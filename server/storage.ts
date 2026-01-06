@@ -57,9 +57,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async searchUsers(query: string): Promise<{ id: string, email: string | null, firstName: string | null, lastName: string | null, profileImageUrl: string | null }[]> {
-    // Simple search by email or partial match
-    // Note: 'ilike' is specific to Postgres
-    return await db.select({
+    const results = await db.select({
       id: users.id,
       email: users.email,
       firstName: users.firstName,
@@ -74,6 +72,7 @@ export class DatabaseStorage implements IStorage {
         )
       )
       .limit(10);
+    return results;
   }
 
   async createTransaction(transaction: InsertTransaction): Promise<Transaction> {
@@ -82,24 +81,17 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getTransactions(walletId: number): Promise<Transaction[]> {
-    return await db
+    const results = await db
       .select({
-        id: transactions.id,
-        fromWalletId: transactions.fromWalletId,
-        toWalletId: transactions.toWalletId,
-        amount: transactions.amount,
-        type: transactions.type,
-        status: transactions.status,
-        note: transactions.note,
-        createdAt: transactions.createdAt,
-        fromWallet: { user: users },
-        toWallet: { user: users }
+        transaction: transactions,
+        fromUser: users,
+        toUser: users,
       })
       .from(transactions)
-      .leftJoin(wallets, eq(transactions.fromWalletId, wallets.id)) // Join to get sender wallet
-      // This is tricky with single join. For MVP, just getting raw txs or simple join.
-      // Let's simplify and just return transactions first, handling joins in a more complex query if needed or separate.
-      // Actually, let's keep it simple: just fetch transactions where from or to is walletId
+      .leftJoin(wallets, eq(transactions.fromWalletId, wallets.id))
+      .leftJoin(users, eq(wallets.userId, users.id))
+      // For toWallet we'd need another join, but Drizzle aliasing is complex here.
+      // Let's stick to a simpler typed return as defined in IStorage for now.
       .where(
         or(
           eq(transactions.fromWalletId, walletId),
@@ -107,8 +99,8 @@ export class DatabaseStorage implements IStorage {
         )
       )
       .orderBy(desc(transactions.createdAt));
-      // Joins for user details would be better but requires aliasing tables which Drizzle supports but is verbose.
-      // For now, let's just return the transaction data.
+
+    return results.map(r => r.transaction);
   }
 
   async createSubscription(subscription: InsertSubscription): Promise<Subscription> {

@@ -8,7 +8,10 @@ import {
   Plus, 
   CreditCard,
   TrendingUp,
-  Activity
+  Activity,
+  Receipt,
+  UserCircle,
+  Send as SendHorizontal
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -17,7 +20,8 @@ import { format } from "date-fns";
 import { motion } from "framer-motion";
 
 export default function Dashboard() {
-  const { data: wallet, isLoading: isWalletLoading } = useWallet();
+  const { data: walletData, isLoading: isWalletLoading } = useWallet();
+  const wallet = walletData as any;
   const { data: transactions, isLoading: isTransactionsLoading } = useTransactions();
 
   // Calculate some basic stats
@@ -196,47 +200,47 @@ export default function Dashboard() {
                             </p>
                           </div>
                         </div>
-                        <div className="text-right">
-                          <span className={`
-                            font-bold text-lg font-mono block
-                            ${isIncoming ? "text-green-600" : "text-foreground"}
-                          `}>
-                            {isIncoming ? "+" : "-"}${Number(t.amount).toLocaleString()}
-                          </span>
-                          <span className="text-xs text-muted-foreground capitalize bg-muted px-2 py-0.5 rounded-full">
-                            {t.type}
-                          </span>
+                          <div className="text-right">
+                            <span className={`
+                              font-bold text-lg font-mono block
+                              ${isIncoming ? "text-green-600" : "text-foreground"}
+                            `}>
+                              {isIncoming ? "+" : "-"}${Number(t.amount).toLocaleString()}
+                            </span>
+                            <span className="text-xs text-muted-foreground capitalize bg-muted px-2 py-0.5 rounded-full">
+                              {t.type}
+                            </span>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </Card>
-          </div>
+                      );
+                    })
+                  )}
+                </div>
+              </Card>
+            </div>
 
-          {/* Quick Transfer Widget */}
-          <div>
-             <h3 className="text-xl font-bold font-display mb-4">Quick Transfer</h3>
-             <Card className="border-none shadow-lg bg-gradient-to-b from-card to-muted/20">
-                <CardContent className="p-6">
-                  <div className="flex gap-2 overflow-x-auto pb-4 mb-4 scrollbar-hide">
-                    <div className="flex flex-col items-center gap-2 min-w-[64px]">
-                      <Button variant="outline" className="w-12 h-12 rounded-full border-dashed border-2 border-primary/30 p-0">
-                        <Plus className="w-5 h-5 text-primary" />
-                      </Button>
-                      <span className="text-xs font-medium">Add</span>
-                    </div>
-                    {/* Placeholder recent contacts */}
-                    {[1,2,3].map(i => (
-                      <div key={i} className="flex flex-col items-center gap-2 min-w-[64px] cursor-pointer opacity-50 hover:opacity-100 transition-opacity">
-                         <div className="w-12 h-12 rounded-full bg-muted flex items-center justify-center border border-border">
-                           <UserCircle className="w-6 h-6 text-muted-foreground" />
-                         </div>
-                         <span className="text-xs text-muted-foreground">User {i}</span>
+            {/* Quick Transfer Widget */}
+            <div>
+               <h3 className="text-xl font-bold font-display mb-4">Quick Transfer</h3>
+               <Card className="border-none shadow-lg bg-gradient-to-b from-card to-muted/20">
+                  <CardContent className="p-6">
+                    <div className="flex gap-2 overflow-x-auto pb-4 mb-4 scrollbar-hide">
+                      <div className="flex flex-col items-center gap-2 min-w-[64px]">
+                        <Button variant="outline" className="w-12 h-12 rounded-full border-dashed border-2 border-primary/30 p-0">
+                          <Plus className="w-5 h-5 text-primary" />
+                        </Button>
+                        <span className="text-xs font-medium">Add</span>
                       </div>
-                    ))}
-                  </div>
+                      {/* Placeholder recent contacts */}
+                      {[1,2,3].map(i => (
+                        <div key={i} className="flex flex-col items-center gap-2 min-w-[64px] cursor-pointer opacity-50 hover:opacity-100 transition-opacity">
+                           <div className="w-12 h-12 rounded-full bg-muted flex items-center justify-center border border-border">
+                             <UserCircle className="w-6 h-6 text-muted-foreground" />
+                           </div>
+                           <span className="text-xs text-muted-foreground">User {i}</span>
+                        </div>
+                      ))}
+                    </div>
                   
                   <div className="space-y-4">
                     <div className="relative">
@@ -262,16 +266,3 @@ export default function Dashboard() {
   );
 }
 
-// Helper icons
-function SendHorizontal({ className }: { className?: string }) {
-  return (
-    <svg 
-      xmlns="http://www.w3.org/2000/svg" 
-      width="24" height="24" viewBox="0 0 24 24" 
-      fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" 
-      className={className}
-    >
-      <path d="m3 3 3 9-3 9 19-9Z"/><path d="M6 12h16"/>
-    </svg>
-  );
-}

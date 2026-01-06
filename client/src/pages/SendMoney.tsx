@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -18,44 +18,25 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
 import { Search, Send, UserCircle, CheckCircle2, Loader2 } from "lucide-react";
-import { useDebounce } from "@/hooks/use-debounce"; // We'll implement this inline if needed or simpler approach
 import { motion, AnimatePresence } from "framer-motion";
-
-// Custom debounce hook
-function useDebounceValue<T>(value: T, delay: number): T {
-  const [debouncedValue, setDebouncedValue] = useState<T>(value);
-  const [isDebouncing, setIsDebouncing] = useState(false);
-
-  useState(() => {
-    const handler = setTimeout(() => {
-      setDebouncedValue(value);
-      setIsDebouncing(false);
-    }, delay);
-    
-    setIsDebouncing(true);
-    return () => clearTimeout(handler);
-  }, [value, delay]);
-
-  return debouncedValue;
-}
 
 const sendSchema = api.transactions.send.input;
 
 export default function SendMoney() {
   const { toast } = useToast();
-  const sendMutation = useSendMoney();
+  const sendMoney = useSendMoney();
+  const sendMutation = sendMoney as any;
   const [step, setStep] = useState<"recipient" | "amount" | "confirm">("recipient");
   const [selectedUser, setSelectedUser] = useState<{ email: string; name: string } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  
-  // Debounce search
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setSearchQuery(e.target.value);
-    // Simple debounce
-    const timeoutId = setTimeout(() => setDebouncedQuery(e.target.value), 300);
-    return () => clearTimeout(timeoutId);
-  };
+
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      setDebouncedQuery(searchQuery);
+    }, 300);
+    return () => clearTimeout(handler);
+  }, [searchQuery]);
 
   const { data: searchResults, isLoading: isSearching } = useSearchUsers(debouncedQuery);
 
@@ -81,7 +62,7 @@ export default function SendMoney() {
         setSelectedUser(null);
         setSearchQuery("");
       },
-      onError: (error) => {
+      onError: (error: any) => {
         toast({
           title: "Transfer Failed",
           description: error.message,

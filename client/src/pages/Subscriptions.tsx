@@ -4,6 +4,7 @@ import { useSubscriptions, useCreateSubscription, useCancelSubscription } from "
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Dialog,
   DialogContent,
@@ -29,29 +30,29 @@ const subscriptionSchema = api.subscriptions.create.input;
 
 export default function Subscriptions() {
   const { data: subscriptions, isLoading } = useSubscriptions();
-  const createMutation = useCreateSubscription();
-  const cancelMutation = useCancelSubscription();
+  const createMutation = useCreateSubscription() as any;
+  const cancelMutation = useCancelSubscription() as any;
   const { toast } = useToast();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
 
-  const form = useForm<z.infer<typeof subscriptionSchema>>({
+  const form = useForm<any>({
     resolver: zodResolver(subscriptionSchema),
     defaultValues: {
       name: "",
       amount: "0.00",
       frequency: "monthly",
-      nextPaymentDate: new Date().toISOString(),
+      nextPaymentDate: new Date(),
     }
   });
 
-  const onSubmit = (data: z.infer<typeof subscriptionSchema>) => {
+  const onSubmit = (data: any) => {
     createMutation.mutate(data, {
       onSuccess: () => {
         setIsDialogOpen(false);
         form.reset();
         toast({ title: "Subscription added successfully" });
       },
-      onError: (err) => {
+      onError: (err: any) => {
         toast({ title: "Error", description: err.message, variant: "destructive" });
       }
     });
@@ -138,7 +139,7 @@ export default function Subscriptions() {
                         selected={date}
                         onSelect={(d) => {
                           setDate(d);
-                          if(d) form.setValue("nextPaymentDate", d.toISOString());
+                          if(d) form.setValue("nextPaymentDate", d);
                         }}
                         disabled={(date) => date < new Date()}
                         initialFocus
