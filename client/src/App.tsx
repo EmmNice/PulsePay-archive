@@ -4,13 +4,56 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/not-found";
+import Home from "@/pages/Home";
+import SendMoney from "@/pages/SendMoney";
+import Transactions from "@/pages/Transactions";
+import Subscriptions from "@/pages/Subscriptions";
+import RequestMoney from "@/pages/RequestMoney";
+import { useAuth } from "@/hooks/use-auth";
+import { useEffect } from "react";
+import { useToast } from "@/hooks/use-toast";
+
+// Protected Route wrapper
+function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
+  const { isAuthenticated, isLoading } = useAuth();
+  const { toast } = useToast();
+
+  useEffect(() => {
+    if (!isLoading && !isAuthenticated) {
+      toast({
+        title: "Unauthorized",
+        description: "Please login to access this page",
+        variant: "destructive"
+      });
+      setTimeout(() => window.location.href = "/api/login", 1000);
+    }
+  }, [isLoading, isAuthenticated, toast]);
+
+  if (isLoading) return null;
+  
+  if (!isAuthenticated) {
+    return null; // Will redirect via effect
+  }
+
+  return <Component />;
+}
 
 function Router() {
   return (
     <Switch>
-      {/* Add pages below */}
-      {/* <Route path="/" component={Home}/> */}
-      {/* Fallback to 404 */}
+      <Route path="/" component={Home} />
+      <Route path="/send">
+        <ProtectedRoute component={SendMoney} />
+      </Route>
+      <Route path="/request">
+        <ProtectedRoute component={RequestMoney} />
+      </Route>
+      <Route path="/transactions">
+        <ProtectedRoute component={Transactions} />
+      </Route>
+      <Route path="/subscriptions">
+        <ProtectedRoute component={Subscriptions} />
+      </Route>
       <Route component={NotFound} />
     </Switch>
   );

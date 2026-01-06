@@ -1,16 +1,150 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
+import { api } from "@shared/routes";
+import { z } from "zod";
+import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
+import { isAuthenticated } from "./replit_integrations/auth";
 
 export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
-  // put application routes here
-  // prefix all routes with /api
+  // Auth setup
+  await setupAuth(app);
+  registerAuthRoutes(app);
 
-  // use storage to perform CRUD operations on the storage interface
-  // e.g. storage.insertUser(user) or storage.getUserByUsername(username)
+  // Helper to get or create wallet for logged in user
+  const getOrCreateWallet = async (userId: string) => {
+    let wallet = await storage.getWallet(userId);
+    if (!wallet) {
+      wallet = await storage.createWallet(userId);
+    }
+    return wallet;
+  };
+
+  // --- Wallet Routes ---
+
+  app.get(api.wallet.get.path, isAuthenticated, async (req: any, res) => {
+    const userId = req.user.claims.sub;
+    const wallet = await getOrCreateWallet(userId);
+    res.json({ ...wallet, user: req.user }); // Return wallet + user info
+  });
+
+  app.get(api.wallet.searchUsers.path, isAuthenticated, async (req, res) => {
+    const { q } = req.query;
+    if (typeof q !== 'string' || !q) return res.json([]);
+    const users = await storage.searchUsers(q);
+    res.json(users);
+  });
+
+  // --- Transaction Routes ---
+
+  app.get(api.transactions.list.path, isAuthenticated, async (req: any, res) => {
+    const userId = req.user.claims.sub;
+    const wallet = await getOrCreateWallet(userId);
+    const txs = await storage.getTransactions(wallet.id);
+    res.json(txs);
+  });
+
+  app.post(api.transactions.send.path, isAuthenticated, async (req: any, res) => {
+    const userId = req.user.claims.sub;
+    const input = api.transactions.send.input.parse(req.body);
+    const amount = parseFloat(input.amount);
+    
+    // 1. Get sender wallet
+    const senderWallet = await getOrCreateWallet(userId);
+    if (parseFloat(senderWallet.balance) < amount) {
+      return res.status(400).json({ message: "Insufficient funds" });
+    }
+
+    // 2. Find receiver wallet
+    // We need to look up the user by email first
+    const [receiverUser] = await storage.searchUsers(input.toEmail);
+    if (!receiverUser) {
+      return res.status(400).json({ message: "User not found" });
+    }
+    
+    // Prevent sending to self
+    if (receiverUser.id === userId) {
+      return res.status(400).json({ message: "Cannot send money to yourself" });
+    }
+
+    const receiverWallet = await getOrCreateWallet(receiverUser.id);
+
+    // 3. Create Transaction
+    const tx = await storage.createTransaction({
+      fromWalletId: senderWallet.id,
+      toWalletId: receiverWallet.id,
+      amount: input.amount, // Store as string/numeric
+      type: "transfer",
+      status: "completed",
+      note: input.note,
+    });
+
+    // 4. Update Balances
+    await storage.updateBalance(senderWallet.id, -amount);
+    await storage.updateBalance(receiverWallet.id, amount);
+
+    res.status(201).json(tx);
+  });
+
+  app.post(api.transactions.request.path, isAuthenticated, async (req: any, res) => {
+    const userId = req.user.claims.sub;
+    const input = api.transactions.request.input.parse(req.body);
+    
+    const requesterWallet = await getOrCreateWallet(userId);
+    
+    // Find who we are requesting FROM
+    const [fromUser] = await storage.searchUsers(input.fromEmail);
+    if (!fromUser) {
+      return res.status(400).json({ message: "User not found" });
+    }
+
+    const fromWallet = await getOrCreateWallet(fromUser.id);
+
+    // Create Request Transaction (status: pending)
+    const tx = await storage.createTransaction({
+      fromWalletId: fromWallet.id, // Money WOULD come from them
+      toWalletId: requesterWallet.id, // Money WOULD go to requester
+      amount: input.amount,
+      type: "request",
+      status: "pending",
+      note: input.note,
+    });
+
+    res.status(201).json(tx);
+  });
+
+  // --- Subscription Routes ---
+
+  app.get(api.subscriptions.list.path, isAuthenticated, async (req: any, res) => {
+    const userId = req.user.claims.sub;
+    const wallet = await getOrCreateWallet(userId);
+    const subs = await storage.getSubscriptions(wallet.id);
+    res.json(subs);
+  });
+
+  app.post(api.subscriptions.create.path, isAuthenticated, async (req: any, res) => {
+    const userId = req.user.claims.sub;
+    const wallet = await getOrCreateWallet(userId);
+    const input = api.subscriptions.create.input.parse(req.body);
+
+    const sub = await storage.createSubscription({
+      ...input,
+      walletId: wallet.id,
+      isActive: true,
+      nextPaymentDate: new Date(input.nextPaymentDate), // Ensure date object
+    });
+
+    res.status(201).json(sub);
+  });
+
+  app.delete(api.subscriptions.cancel.path, isAuthenticated, async (req, res) => {
+    const id = parseInt(req.params.id);
+    await storage.cancelSubscription(id);
+    res.status(200).send();
+  });
 
   return httpServer;
 }

@@ -1,18 +1,83 @@
-import { sql } from "drizzle-orm";
-import { pgTable, text, varchar } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, integer, boolean, timestamp, numeric } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
+import { users } from "./models/auth";
+import { relations } from "drizzle-orm";
 
-export const users = pgTable("users", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  username: text("username").notNull().unique(),
-  password: text("password").notNull(),
+export * from "./models/auth";
+
+// Wallets table - one per user
+export const wallets = pgTable("wallets", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id),
+  balance: numeric("balance", { precision: 10, scale: 2 }).default("1000.00").notNull(),
+  currency: text("currency").default("USD").notNull(),
 });
 
-export const insertUserSchema = createInsertSchema(users).pick({
-  username: true,
-  password: true,
+// Transactions table
+export const transactions = pgTable("transactions", {
+  id: serial("id").primaryKey(),
+  fromWalletId: integer("from_wallet_id").references(() => wallets.id),
+  toWalletId: integer("to_wallet_id").references(() => wallets.id),
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  type: text("type").notNull(), // 'transfer', 'request', 'subscription', 'topup'
+  status: text("status").default("completed").notNull(), // 'completed', 'pending', 'failed'
+  note: text("note"),
+  createdAt: timestamp("created_at").defaultNow(),
 });
 
-export type InsertUser = z.infer<typeof insertUserSchema>;
-export type User = typeof users.$inferSelect;
+// Subscriptions table
+export const subscriptions = pgTable("subscriptions", {
+  id: serial("id").primaryKey(),
+  walletId: integer("wallet_id").notNull().references(() => wallets.id),
+  name: text("name").notNull(),
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  frequency: text("frequency").default("monthly").notNull(),
+  nextPaymentDate: timestamp("next_payment_date").notNull(),
+  isActive: boolean("is_active").default(true).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Relations
+export const walletsRelations = relations(wallets, ({ one, many }) => ({
+  user: one(users, {
+    fields: [wallets.userId],
+    references: [users.id],
+  }),
+  outgoingTransactions: many(transactions, { relationName: "fromWallet" }),
+  incomingTransactions: many(transactions, { relationName: "toWallet" }),
+  subscriptions: many(subscriptions),
+}));
+
+export const transactionsRelations = relations(transactions, ({ one }) => ({
+  fromWallet: one(wallets, {
+    fields: [transactions.fromWalletId],
+    references: [wallets.id],
+    relationName: "fromWallet",
+  }),
+  toWallet: one(wallets, {
+    fields: [transactions.toWalletId],
+    references: [wallets.id],
+    relationName: "toWallet",
+  }),
+}));
+
+export const subscriptionsRelations = relations(subscriptions, ({ one }) => ({
+  wallet: one(wallets, {
+    fields: [subscriptions.walletId],
+    references: [wallets.id],
+  }),
+}));
+
+// Schemas
+export const insertWalletSchema = createInsertSchema(wallets).omit({ id: true });
+export const insertTransactionSchema = createInsertSchema(transactions).omit({ id: true, createdAt: true });
+export const insertSubscriptionSchema = createInsertSchema(subscriptions).omit({ id: true, createdAt: true });
+
+// Types
+export type Wallet = typeof wallets.$inferSelect;
+export type Transaction = typeof transactions.$inferSelect;
+export type Subscription = typeof subscriptions.$inferSelect;
+
+export type InsertTransaction = z.infer<typeof insertTransactionSchema>;
+export type InsertSubscription = z.infer<typeof insertSubscriptionSchema>;
