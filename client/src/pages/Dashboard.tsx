@@ -20,9 +20,21 @@ import { format } from "date-fns";
 import { motion } from "framer-motion";
 
 export default function Dashboard() {
-  const { data: walletData, isLoading: isWalletLoading } = useWallet();
+  const { data: walletData, isLoading: isWalletLoading, error: walletError } = useWallet();
   const wallet = walletData as any;
-  const { data: transactions, isLoading: isTransactionsLoading } = useTransactions();
+  const { data: transactions, isLoading: isTransactionsLoading, error: transactionsError } = useTransactions();
+
+  if (walletError || transactionsError) {
+    return (
+      <Layout>
+        <div className="p-8 text-center">
+          <h2 className="text-2xl font-bold text-destructive mb-2">Error Loading Dashboard</h2>
+          <p className="text-muted-foreground">{(walletError as Error)?.message || (transactionsError as Error)?.message}</p>
+          <Button className="mt-4" onClick={() => window.location.reload()}>Retry</Button>
+        </div>
+      </Layout>
+    );
+  }
 
   // Calculate some basic stats
   const recentTransactions = transactions?.slice(0, 5) || [];

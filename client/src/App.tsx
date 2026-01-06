@@ -36,7 +36,12 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
   );
   
   if (!isAuthenticated) {
-    return null; // Will redirect via effect
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen">
+        <p className="text-muted-foreground mb-4">Redirecting to login...</p>
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+      </div>
+    );
   }
 
   return <Component />;

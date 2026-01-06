@@ -100,8 +100,16 @@ export async function setupAuth(app: Express) {
     }
   };
 
-  passport.serializeUser((user: Express.User, cb) => cb(null, user));
-  passport.deserializeUser((user: Express.User, cb) => cb(null, user));
+  passport.serializeUser((user: any, cb) => {
+    cb(null, JSON.stringify(user));
+  });
+  passport.deserializeUser((user: string, cb) => {
+    try {
+      cb(null, JSON.parse(user));
+    } catch (e) {
+      cb(e);
+    }
+  });
 
   app.get("/api/login", (req, res, next) => {
     ensureStrategy(req.hostname);
