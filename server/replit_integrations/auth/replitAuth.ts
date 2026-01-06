@@ -85,9 +85,7 @@ export async function setupAuth(app: Express) {
   const ensureStrategy = (domain: string) => {
     const strategyName = `replitauth:${domain}`;
     if (!registeredStrategies.has(strategyName)) {
-      const callbackURL = process.env.NODE_ENV === "production" 
-        ? `https://${domain}/api/callback`
-        : `http://${domain}:5000/api/callback`;
+      const callbackURL = `https://${domain}/api/callback`;
       const strategy = new Strategy(
         {
           name: strategyName,
