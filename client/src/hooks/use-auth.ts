@@ -23,12 +23,16 @@ async function logout(): Promise<void> {
 
 export function useAuth() {
   const queryClient = useQueryClient();
-  const { data: user, isLoading } = useQuery<User | null>({
+  const { data: user, isLoading, error } = useQuery<User | null>({
     queryKey: ["/api/auth/user"],
     queryFn: fetchUser,
     retry: false,
     staleTime: 1000 * 60 * 5, // 5 minutes
   });
+
+  if (error) {
+    console.error("Auth fetch error:", error);
+  }
 
   const logoutMutation = useMutation({
     mutationFn: logout,
