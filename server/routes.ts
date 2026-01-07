@@ -136,13 +136,28 @@ export async function registerRoutes(
     const userId = req.user.claims.sub;
     const wallet = await getOrCreateWallet(userId);
     
+    console.log("Creating subscription. Raw body:", req.body);
+    
     // Parse input, allowing nextPaymentDate to be a string and converting it
     const body = { ...req.body };
     if (typeof body.nextPaymentDate === 'string') {
-      body.nextPaymentDate = new Date(body.nextPaymentDate);
+      const parsedDate = new Date(body.nextPaymentDate);
+      if (isNaN(parsedDate.getTime())) {
+        console.error("Invalid date received:", body.nextPaymentDate);
+        return res.status(400).json({ message: "Invalid date format" });
+      }
+      body.nextPaymentDate = parsedDate;
     }
     
-    const input = api.subscriptions.create.input.parse(body);
+    console.log("Parsed body for subscription:", body);
+    
+    let input;
+    try {
+      input = api.subscriptions.create.input.parse(body);
+    } catch (e: any) {
+      console.error("Zod validation error:", e.errors);
+      return res.status(400).json({ message: "Validation failed", errors: e.errors });
+    }
 
     const amountNum = parseFloat(input.amount);
     const walletBalance = parseFloat(wallet.balance);

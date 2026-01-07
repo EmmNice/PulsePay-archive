@@ -52,9 +52,10 @@ export default function Subscriptions() {
       ...data,
       name: data.name.toLowerCase().trim(),
       amount: data.amount.toString(),
-      nextPaymentDate: data.nextPaymentDate instanceof Date ? data.nextPaymentDate.toISOString() : new Date(data.nextPaymentDate).toISOString(),
+      nextPaymentDate: date ? date.toISOString() : new Date().toISOString(),
     };
     
+    console.log("Submitting subscription:", formattedData);
     createMutation.mutate(formattedData, {
       onSuccess: () => {
         setIsDialogOpen(false);
