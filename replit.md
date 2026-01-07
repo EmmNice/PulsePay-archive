@@ -1,0 +1,89 @@
+# PayPulse - Digital Wallet Application
+
+## Overview
+
+PayPulse is a fintech-inspired digital wallet application that enables users to manage money, send/receive payments, view transaction history, and manage recurring subscriptions. The application features a modern React frontend with a polished UI and an Express backend with PostgreSQL database storage.
+
+## User Preferences
+
+Preferred communication style: Simple, everyday language.
+
+## System Architecture
+
+### Frontend Architecture
+- **Framework**: React 18 with TypeScript
+- **Routing**: Wouter (lightweight React router)
+- **State Management**: TanStack React Query for server state and caching
+- **UI Components**: shadcn/ui component library built on Radix UI primitives
+- **Styling**: Tailwind CSS with custom fintech-themed design tokens
+- **Animations**: Framer Motion for smooth transitions
+- **Forms**: React Hook Form with Zod validation
+
+### Backend Architecture
+- **Runtime**: Node.js with Express
+- **Language**: TypeScript with ESM modules
+- **API Pattern**: RESTful endpoints defined in shared routes file
+- **Build Tool**: Vite for frontend, esbuild for server bundling
+
+### Data Storage
+- **Database**: PostgreSQL with Drizzle ORM
+- **Schema Location**: `shared/schema.ts` defines all database tables
+- **Migrations**: Drizzle Kit for schema migrations (`npm run db:push`)
+- **Session Storage**: PostgreSQL-backed sessions via connect-pg-simple
+
+### Authentication
+- **Provider**: Replit OpenID Connect (OIDC) authentication
+- **Session Management**: Express sessions stored in PostgreSQL
+- **Implementation**: Located in `server/replit_integrations/auth/`
+- **User Storage**: Users table with profile information synced from Replit
+
+### Key Design Patterns
+- **Shared Types**: TypeScript schemas shared between frontend and backend via `@shared/` path alias
+- **API Route Definitions**: Centralized in `shared/routes.ts` with Zod schemas for type-safe requests/responses
+- **Protected Routes**: Frontend route guards redirect unauthenticated users to login
+- **Database Storage Interface**: `IStorage` interface in `server/storage.ts` abstracts database operations
+
+### Project Structure
+```
+├── client/           # React frontend
+│   └── src/
+│       ├── components/   # UI components (shadcn/ui)
+│       ├── pages/        # Route pages
+│       ├── hooks/        # Custom React hooks
+│       └── lib/          # Utilities
+├── server/           # Express backend
+│   ├── routes.ts     # API route handlers
+│   ├── storage.ts    # Database operations
+│   └── replit_integrations/  # Auth module
+├── shared/           # Shared types and schemas
+│   ├── schema.ts     # Drizzle database schema
+│   ├── routes.ts     # API route definitions
+│   └── models/       # Data models
+└── migrations/       # Database migrations
+```
+
+## External Dependencies
+
+### Database
+- **PostgreSQL**: Primary data store (provisioned via Replit)
+- **Connection**: Via `DATABASE_URL` environment variable
+
+### Authentication
+- **Replit OIDC**: OpenID Connect provider for user authentication
+- **Required Environment Variables**: 
+  - `REPL_ID` - Replit environment identifier
+  - `ISSUER_URL` - OIDC issuer (defaults to Replit)
+  - `SESSION_SECRET` - Session encryption key
+  - `DATABASE_URL` - PostgreSQL connection string
+
+### Third-Party Libraries
+- **Drizzle ORM**: Type-safe database queries and schema management
+- **Passport.js**: Authentication middleware with OpenID Connect strategy
+- **Zod**: Runtime schema validation for API requests/responses
+- **date-fns**: Date formatting for transactions
+- **Framer Motion**: Animation library for UI transitions
+
+### Development Tools
+- **Vite**: Frontend build and development server with HMR
+- **TSX**: TypeScript execution for development
+- **Drizzle Kit**: Database migration tooling
