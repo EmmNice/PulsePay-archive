@@ -46,7 +46,14 @@ export default function Subscriptions() {
   });
 
   const onSubmit = (data: any) => {
-    createMutation.mutate(data, {
+    // Ensure amount is a string with two decimal places
+    const formattedData = {
+      ...data,
+      amount: parseFloat(data.amount).toFixed(2),
+      nextPaymentDate: new Date(data.nextPaymentDate).toISOString(),
+    };
+    
+    createMutation.mutate(formattedData, {
       onSuccess: () => {
         setIsDialogOpen(false);
         form.reset();

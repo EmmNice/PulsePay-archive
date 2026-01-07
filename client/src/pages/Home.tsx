@@ -52,8 +52,7 @@ export default function Home() {
               Money moving <br/> at the speed of life.
             </h1>
             <p className="text-xl text-muted-foreground max-w-2xl mx-auto mb-10">
-              Send, request, and manage your finances with the next generation of digital banking. 
-              Simple, secure, and instant.
+              PayPulse – Instant money transfers and bill management. Simple, secure, and instant.
             </p>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
               <a href="/api/login">
@@ -101,7 +100,7 @@ export default function Home() {
 
       <footer className="border-t border-border py-12">
         <div className="container mx-auto px-4 text-center text-muted-foreground">
-          <p>&copy; 2025 FinTech App. All rights reserved.</p>
+          <p>&copy; 2025 PayPulse. All rights reserved.</p>
         </div>
       </footer>
     </div>
