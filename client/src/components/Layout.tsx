@@ -29,12 +29,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const NavContent = () => (
     <div className="flex flex-col h-full">
       <div className="p-6">
-        <div className="flex items-center gap-3 mb-8">
-          <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center shadow-lg shadow-primary/30">
-            <span className="text-white font-display font-bold text-xl">F</span>
+          <div className="flex items-center gap-3 mb-8">
+            <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center shadow-lg shadow-primary/30">
+              <span className="text-white font-display font-bold text-xl">P</span>
+            </div>
+            <h1 className="text-xl font-display font-bold text-foreground">PayPulse</h1>
           </div>
-          <h1 className="text-xl font-display font-bold text-foreground">FinTech</h1>
-        </div>
 
         <nav className="space-y-2">
           {navItems.map((item) => {
@@ -95,9 +95,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <div className="lg:hidden fixed top-0 left-0 right-0 z-50 bg-card/80 backdrop-blur-md border-b border-border p-4 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center">
-            <span className="text-white font-display font-bold">F</span>
+            <span className="text-white font-display font-bold">P</span>
           </div>
-          <span className="font-display font-bold">FinTech</span>
+          <span className="font-display font-bold">PayPulse</span>
         </div>
         
         <Sheet open={isMobileMenuOpen} onOpenChange={setIsMobileMenuOpen}>

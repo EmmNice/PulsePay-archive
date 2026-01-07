@@ -25,9 +25,9 @@ export default function Home() {
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center">
-              <span className="text-white font-display font-bold">F</span>
+              <span className="text-white font-display font-bold">P</span>
             </div>
-            <span className="font-display font-bold text-xl">FinTech</span>
+            <span className="font-display font-bold text-xl">PayPulse</span>
           </div>
           <div className="flex items-center gap-4">
             <a href="/api/login">

@@ -9,7 +9,7 @@ import {
   type InsertTransaction,
   type InsertSubscription,
 } from "@shared/schema";
-import { eq, desc, sql, or } from "drizzle-orm";
+import { eq, desc, sql, or, and, lte } from "drizzle-orm";
 import { users } from "@shared/models/auth";
 
 export interface IStorage {
@@ -27,6 +27,7 @@ export interface IStorage {
   createSubscription(subscription: InsertSubscription): Promise<Subscription>;
   getSubscriptions(walletId: number): Promise<Subscription[]>;
   cancelSubscription(id: number): Promise<void>;
+  processRecurringPayments(): Promise<void>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -118,6 +119,52 @@ export class DatabaseStorage implements IStorage {
 
   async cancelSubscription(id: number): Promise<void> {
     await db.update(subscriptions).set({ isActive: false }).where(eq(subscriptions.id, id));
+  }
+
+  async processRecurringPayments(): Promise<void> {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    const activeSubscriptions = await db.select().from(subscriptions)
+      .where(and(
+        eq(subscriptions.isActive, true),
+        lte(subscriptions.nextPaymentDate, today)
+      ));
+
+    for (const sub of activeSubscriptions) {
+      const wallet = await db.select().from(wallets).where(eq(wallets.id, sub.walletId)).limit(1);
+      if (!wallet[0]) continue;
+
+      const amount = parseFloat(sub.amount);
+      const balance = parseFloat(wallet[0].balance);
+
+      if (balance >= amount) {
+        // 1. Create transaction
+        await db.insert(transactions).values({
+          fromWalletId: sub.walletId,
+          toWalletId: null,
+          amount: sub.amount,
+          type: "subscription",
+          status: "completed",
+          note: `Paid ${sub.name} subscription`,
+        });
+
+        // 2. Update balance
+        await db.update(wallets)
+          .set({ balance: (balance - amount).toFixed(2) })
+          .where(eq(wallets.id, sub.walletId));
+
+        // 3. Update next payment date
+        const nextDate = new Date(sub.nextPaymentDate);
+        if (sub.frequency === 'weekly') nextDate.setDate(nextDate.getDate() + 7);
+        else if (sub.frequency === 'monthly') nextDate.setMonth(nextDate.getMonth() + 1);
+        else if (sub.frequency === 'yearly') nextDate.setFullYear(nextDate.getFullYear() + 1);
+
+        await db.update(subscriptions)
+          .set({ nextPaymentDate: nextDate })
+          .where(eq(subscriptions.id, sub.id));
+      }
+    }
   }
 }
 

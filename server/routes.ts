@@ -118,6 +118,10 @@ export async function registerRoutes(
 
   // --- Subscription Routes ---
 
+  // Check and process payments every hour (or whenever app starts)
+  storage.processRecurringPayments();
+  setInterval(() => storage.processRecurringPayments(), 1000 * 60 * 60);
+
   app.get(api.subscriptions.list.path, isAuthenticated, async (req: any, res) => {
     const userId = req.user.claims.sub;
     const wallet = await getOrCreateWallet(userId);
