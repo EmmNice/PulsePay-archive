@@ -171,9 +171,15 @@ export default function Subscriptions() {
                   <div className="flex justify-between items-start">
                     <div>
                       <CardTitle className="text-xl font-display">{sub.name}</CardTitle>
-                      <CardDescription className="capitalize mt-1">{sub.frequency}</CardDescription>
+                      <CardDescription className="capitalize mt-1">
+                        {sub.frequency} • {sub.isActive ? (
+                          <span className="text-green-600 font-medium">Active</span>
+                        ) : (
+                          <span className="text-muted-foreground font-medium">Cancelled</span>
+                        )}
+                      </CardDescription>
                     </div>
-                    <div className="w-10 h-10 rounded-full bg-accent/10 flex items-center justify-center text-accent">
+                    <div className={`w-10 h-10 rounded-full flex items-center justify-center ${sub.isActive ? "bg-accent/10 text-accent" : "bg-muted text-muted-foreground"}`}>
                       <Zap className="w-5 h-5" />
                     </div>
                   </div>

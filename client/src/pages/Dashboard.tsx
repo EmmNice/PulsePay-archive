@@ -130,7 +130,9 @@ export default function Dashboard() {
               <CardContent className="p-6 flex items-center justify-between">
                 <div>
                   <p className="text-sm text-muted-foreground font-medium mb-2">Active Subscriptions</p>
-                  <h3 className="text-3xl font-bold font-display">{wallet?.subscriptions?.length || 0}</h3>
+                  <h3 className="text-3xl font-bold font-display">
+                    {wallet?.subscriptions?.filter((s: any) => s.isActive).length || 0}
+                  </h3>
                 </div>
                 <div className="w-12 h-12 rounded-xl bg-accent/10 flex items-center justify-center text-accent">
                   <CreditCard className="w-6 h-6" />
