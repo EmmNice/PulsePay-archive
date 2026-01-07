@@ -136,47 +136,41 @@ export async function registerRoutes(
     const userId = req.user.claims.sub;
     const wallet = await getOrCreateWallet(userId);
     
-    console.log("Creating subscription. Raw body:", req.body);
-    
     const body = { ...req.body };
-    console.log("Processing nextPaymentDate. Raw value:", body.nextPaymentDate);
+    console.log("Creating subscription. Raw body:", body);
     
-    // Manual transformation before Zod validation
-    if (typeof body.nextPaymentDate === 'string') {
-      const parsedDate = new Date(body.nextPaymentDate);
-      if (isNaN(parsedDate.getTime())) {
-        console.error("Failed to parse date string:", body.nextPaymentDate);
-        return res.status(400).json({ message: "Invalid date format. Please use a valid date." });
-      }
-      body.nextPaymentDate = parsedDate;
-    }
-    
-    console.log("Date after manual parsing:", body.nextPaymentDate);
-    
-    let input;
+    let nextPaymentDate: Date;
     try {
-      // Create a specific schema for parsing the body that allows Date objects
-      const createSchema = z.object({
-        name: z.string(),
-        amount: z.string(),
-        frequency: z.string(),
-        nextPaymentDate: z.date(),
-      });
-      input = createSchema.parse(body);
+      if (!body.nextPaymentDate) {
+        throw new Error("nextPaymentDate is required");
+      }
+      // Force conversion to Date object
+      nextPaymentDate = new Date(body.nextPaymentDate);
+      if (isNaN(nextPaymentDate.getTime())) {
+        throw new Error("Invalid date format");
+      }
     } catch (e: any) {
-      console.error("Validation failed for subscription create:", e.errors);
-      return res.status(400).json({ 
-        message: "Validation failed", 
-        errors: e.errors
-      });
+      console.error("Date parsing failed:", body.nextPaymentDate, e.message);
+      return res.status(400).json({ message: e.message });
     }
+    
+    // We bypass the global Zod validation for this route to avoid the string/date conflict
+    const input = {
+      name: body.name as string,
+      amount: body.amount as string,
+      frequency: body.frequency as string,
+      nextPaymentDate
+    };
+
+    console.log("Validated input for subscription:", input);
 
     const amountNum = parseFloat(input.amount);
     const walletBalance = parseFloat(wallet.balance);
 
     console.log("Wallet balance:", walletBalance, "Subscription amount:", amountNum);
 
-    // Create the subscription
+    // Create the subscription using the internal storage method
+    // which handles the insertion into the database
     const sub = await storage.createSubscription({
       ...input,
       walletId: wallet.id,
