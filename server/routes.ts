@@ -1,6 +1,9 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
+import { db } from "./db";
+import { subscriptions } from "@shared/schema";
+import { eq } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
@@ -134,12 +137,46 @@ export async function registerRoutes(
     const wallet = await getOrCreateWallet(userId);
     const input = api.subscriptions.create.input.parse(req.body);
 
+    const amountNum = parseFloat(input.amount);
+    const walletBalance = parseFloat(wallet.balance);
+
+    // Create the subscription
     const sub = await storage.createSubscription({
       ...input,
       walletId: wallet.id,
       isActive: true,
-      nextPaymentDate: new Date(input.nextPaymentDate), // Ensure date object
+      nextPaymentDate: new Date(input.nextPaymentDate),
     });
+
+    // Check if the next payment date is today or in the past
+    const paymentDate = new Date(input.nextPaymentDate);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    if (paymentDate <= today && walletBalance >= amountNum) {
+      // Record a transaction for the initial deduction
+      await storage.createTransaction({
+        fromWalletId: wallet.id,
+        toWalletId: null,
+        amount: input.amount,
+        type: "subscription",
+        status: "completed",
+        note: `Initial payment for ${input.name} subscription`,
+      });
+
+      // Update wallet balance
+      await storage.updateBalance(wallet.id, -amountNum);
+
+      // Update next payment date for the subscription
+      const nextDate = new Date(paymentDate);
+      if (input.frequency === 'weekly') nextDate.setDate(nextDate.getDate() + 7);
+      else if (input.frequency === 'monthly') nextDate.setMonth(nextDate.getMonth() + 1);
+      else if (input.frequency === 'yearly') nextDate.setFullYear(nextDate.getFullYear() + 1);
+
+      await db.update(subscriptions)
+        .set({ nextPaymentDate: nextDate })
+        .where(eq(subscriptions.id, sub.id));
+    }
 
     res.status(201).json(sub);
   });

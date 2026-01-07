@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Layout } from "@/components/Layout";
 import { useSubscriptions, useCreateSubscription, useCancelSubscription } from "@/hooks/use-wallet";
 import { useToast } from "@/hooks/use-toast";
+import { queryClient } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -49,6 +50,7 @@ export default function Subscriptions() {
     // Ensure amount is a string with two decimal places
     const formattedData = {
       ...data,
+      name: data.name.toLowerCase().trim(),
       amount: parseFloat(data.amount).toFixed(2),
       nextPaymentDate: new Date(data.nextPaymentDate).toISOString(),
     };
@@ -57,6 +59,8 @@ export default function Subscriptions() {
       onSuccess: () => {
         setIsDialogOpen(false);
         form.reset();
+        setDate(new Date()); // Reset date state as well
+        queryClient.invalidateQueries({ queryKey: ["/api/subscriptions"] });
         toast({ title: "Subscription added successfully" });
       },
       onError: (err: any) => {
