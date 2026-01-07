@@ -135,7 +135,14 @@ export async function registerRoutes(
   app.post(api.subscriptions.create.path, isAuthenticated, async (req: any, res) => {
     const userId = req.user.claims.sub;
     const wallet = await getOrCreateWallet(userId);
-    const input = api.subscriptions.create.input.parse(req.body);
+    
+    // Parse input, allowing nextPaymentDate to be a string and converting it
+    const body = { ...req.body };
+    if (typeof body.nextPaymentDate === 'string') {
+      body.nextPaymentDate = new Date(body.nextPaymentDate);
+    }
+    
+    const input = api.subscriptions.create.input.parse(body);
 
     const amountNum = parseFloat(input.amount);
     const walletBalance = parseFloat(wallet.balance);
@@ -145,7 +152,7 @@ export async function registerRoutes(
       ...input,
       walletId: wallet.id,
       isActive: true,
-      nextPaymentDate: new Date(input.nextPaymentDate),
+      nextPaymentDate: input.nextPaymentDate,
     });
 
     // Check if the next payment date is today or in the past

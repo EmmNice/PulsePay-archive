@@ -51,8 +51,8 @@ export default function Subscriptions() {
     const formattedData = {
       ...data,
       name: data.name.toLowerCase().trim(),
-      amount: parseFloat(data.amount).toFixed(2),
-      nextPaymentDate: new Date(data.nextPaymentDate).toISOString(),
+      amount: data.amount.toString(),
+      nextPaymentDate: data.nextPaymentDate instanceof Date ? data.nextPaymentDate.toISOString() : new Date(data.nextPaymentDate).toISOString(),
     };
     
     createMutation.mutate(formattedData, {
