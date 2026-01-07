@@ -141,7 +141,7 @@ export async function registerRoutes(
     const body = { ...req.body };
     console.log("Processing nextPaymentDate. Raw value:", body.nextPaymentDate);
     
-    // Explicitly parse string to Date if needed, and handle ISO strings
+    // Manual transformation before Zod validation
     if (typeof body.nextPaymentDate === 'string') {
       const parsedDate = new Date(body.nextPaymentDate);
       if (isNaN(parsedDate.getTime())) {
@@ -155,16 +155,19 @@ export async function registerRoutes(
     
     let input;
     try {
-      // The schema expects a Date object because nextPaymentDate is timestamp in schema.ts
-      input = api.subscriptions.create.input.parse(body);
+      // Create a specific schema for parsing the body that allows Date objects
+      const createSchema = z.object({
+        name: z.string(),
+        amount: z.string(),
+        frequency: z.string(),
+        nextPaymentDate: z.date(),
+      });
+      input = createSchema.parse(body);
     } catch (e: any) {
-      console.error("Zod validation failed for subscription create:", e.errors);
+      console.error("Validation failed for subscription create:", e.errors);
       return res.status(400).json({ 
         message: "Validation failed", 
-        errors: e.errors.map((err: any) => ({
-          path: err.path.join('.'),
-          message: err.message
-        }))
+        errors: e.errors
       });
     }
 
