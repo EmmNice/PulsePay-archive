@@ -138,29 +138,40 @@ export async function registerRoutes(
     
     console.log("Creating subscription. Raw body:", req.body);
     
-    // Parse input, allowing nextPaymentDate to be a string and converting it
     const body = { ...req.body };
+    console.log("Processing nextPaymentDate. Raw value:", body.nextPaymentDate);
+    
+    // Explicitly parse string to Date if needed, and handle ISO strings
     if (typeof body.nextPaymentDate === 'string') {
       const parsedDate = new Date(body.nextPaymentDate);
       if (isNaN(parsedDate.getTime())) {
-        console.error("Invalid date received:", body.nextPaymentDate);
-        return res.status(400).json({ message: "Invalid date format" });
+        console.error("Failed to parse date string:", body.nextPaymentDate);
+        return res.status(400).json({ message: "Invalid date format. Please use a valid date." });
       }
       body.nextPaymentDate = parsedDate;
     }
     
-    console.log("Parsed body for subscription:", body);
+    console.log("Date after manual parsing:", body.nextPaymentDate);
     
     let input;
     try {
+      // The schema expects a Date object because nextPaymentDate is timestamp in schema.ts
       input = api.subscriptions.create.input.parse(body);
     } catch (e: any) {
-      console.error("Zod validation error:", e.errors);
-      return res.status(400).json({ message: "Validation failed", errors: e.errors });
+      console.error("Zod validation failed for subscription create:", e.errors);
+      return res.status(400).json({ 
+        message: "Validation failed", 
+        errors: e.errors.map((err: any) => ({
+          path: err.path.join('.'),
+          message: err.message
+        }))
+      });
     }
 
     const amountNum = parseFloat(input.amount);
     const walletBalance = parseFloat(wallet.balance);
+
+    console.log("Wallet balance:", walletBalance, "Subscription amount:", amountNum);
 
     // Create the subscription
     const sub = await storage.createSubscription({
@@ -170,34 +181,42 @@ export async function registerRoutes(
       nextPaymentDate: input.nextPaymentDate,
     });
 
+    console.log("Subscription created in DB:", sub);
+
     // Check if the next payment date is today or in the past
     const paymentDate = new Date(input.nextPaymentDate);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    if (paymentDate <= today && walletBalance >= amountNum) {
-      // Record a transaction for the initial deduction
-      await storage.createTransaction({
-        fromWalletId: wallet.id,
-        toWalletId: null,
-        amount: input.amount,
-        type: "subscription",
-        status: "completed",
-        note: `Initial payment for ${input.name} subscription`,
-      });
+    if (paymentDate <= today) {
+      if (walletBalance >= amountNum) {
+        console.log("Processing initial payment deduction...");
+        // Record a transaction for the initial deduction
+        await storage.createTransaction({
+          fromWalletId: wallet.id,
+          toWalletId: null,
+          amount: input.amount,
+          type: "subscription",
+          status: "completed",
+          note: `Initial payment for ${input.name} subscription`,
+        });
 
-      // Update wallet balance
-      await storage.updateBalance(wallet.id, -amountNum);
+        // Update wallet balance
+        await storage.updateBalance(wallet.id, -amountNum);
 
-      // Update next payment date for the subscription
-      const nextDate = new Date(paymentDate);
-      if (input.frequency === 'weekly') nextDate.setDate(nextDate.getDate() + 7);
-      else if (input.frequency === 'monthly') nextDate.setMonth(nextDate.getMonth() + 1);
-      else if (input.frequency === 'yearly') nextDate.setFullYear(nextDate.getFullYear() + 1);
+        // Update next payment date for the subscription
+        const nextDate = new Date(paymentDate);
+        if (input.frequency === 'weekly') nextDate.setDate(nextDate.getDate() + 7);
+        else if (input.frequency === 'monthly') nextDate.setMonth(nextDate.getMonth() + 1);
+        else if (input.frequency === 'yearly') nextDate.setFullYear(nextDate.getFullYear() + 1);
 
-      await db.update(subscriptions)
-        .set({ nextPaymentDate: nextDate })
-        .where(eq(subscriptions.id, sub.id));
+        console.log("Updating next payment date to:", nextDate);
+        await db.update(subscriptions)
+          .set({ nextPaymentDate: nextDate })
+          .where(eq(subscriptions.id, sub.id));
+      } else {
+        console.log("Insufficient funds for initial deduction, but subscription created.");
+      }
     }
 
     res.status(201).json(sub);

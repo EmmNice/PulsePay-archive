@@ -47,15 +47,18 @@ export default function Subscriptions() {
   });
 
   const onSubmit = (data: any) => {
-    // Ensure amount is a string with two decimal places
+    // We must ensure the date being sent is what the server expects
+    // The server is currently failing because it's receiving a string that Zod 
+    // might not be liking if it's expecting a Date object in the input schema
     const formattedData = {
       ...data,
       name: data.name.toLowerCase().trim(),
       amount: data.amount.toString(),
+      // Send as ISO string, but the backend will manually parse it before Zod validation
       nextPaymentDate: date ? date.toISOString() : new Date().toISOString(),
     };
     
-    console.log("Submitting subscription:", formattedData);
+    console.log("Submitting subscription to API:", formattedData);
     createMutation.mutate(formattedData, {
       onSuccess: () => {
         setIsDialogOpen(false);
@@ -65,7 +68,9 @@ export default function Subscriptions() {
         toast({ title: "Subscription added successfully" });
       },
       onError: (err: any) => {
-        toast({ title: "Error", description: err.message, variant: "destructive" });
+        console.error("Mutation error:", err);
+        const errorMessage = err instanceof Error ? err.message : "Failed to create subscription";
+        toast({ title: "Error", description: errorMessage, variant: "destructive" });
       }
     });
   };
