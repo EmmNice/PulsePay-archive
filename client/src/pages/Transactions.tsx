@@ -2,28 +2,188 @@ import { Layout } from "@/components/Layout";
 import { useTransactions, useWallet } from "@/hooks/use-wallet";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { format } from "date-fns";
-import { ArrowUpRight, ArrowDownLeft, Filter, Download } from "lucide-react";
+import { format, isWithinInterval, startOfDay, endOfDay } from "date-fns";
+import { ArrowUpRight, ArrowDownLeft, Filter, Download, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useState, useMemo } from "react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuHeader,
+  DropdownMenuTrigger,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 export default function Transactions() {
   const { data: wallet } = useWallet();
   const { data: transactions, isLoading } = useTransactions();
 
+  // Filter States
+  const [filterType, setFilterType] = useState<string>("all");
+  const [minAmount, setMinAmount] = useState<string>("");
+  const [maxAmount, setMaxAmount] = useState<string>("");
+  const [startDate, setStartDate] = useState<string>("");
+  const [endDate, setEndDate] = useState<string>("");
+
+  const filteredTransactions = useMemo(() => {
+    if (!transactions) return [];
+
+    return transactions.filter((t) => {
+      const isIncoming = t.toWalletId === wallet?.id;
+      const amount = parseFloat(t.amount);
+      const date = new Date(t.createdAt!);
+
+      // Type Filter
+      if (filterType !== "all") {
+        if (filterType === "sent" && (isIncoming || t.type !== "transfer")) return false;
+        if (filterType === "received" && (!isIncoming || t.type !== "transfer")) return false;
+        if (filterType === "subscription" && t.type !== "subscription") return false;
+      }
+
+      // Amount Filter
+      if (minAmount && amount < parseFloat(minAmount)) return false;
+      if (maxAmount && amount > parseFloat(maxAmount)) return false;
+
+      // Date Filter
+      if (startDate && date < startOfDay(new Date(startDate))) return false;
+      if (endDate && date > endOfDay(new Date(endDate))) return false;
+
+      return true;
+    });
+  }, [transactions, wallet, filterType, minAmount, maxAmount, startDate, endDate]);
+
+  const exportToCSV = () => {
+    if (!filteredTransactions.length) return;
+
+    const headers = ["Date", "Type", "From/To", "Amount", "Status", "Note"];
+    const rows = filteredTransactions.map((t) => {
+      const isIncoming = t.toWalletId === wallet?.id;
+      return [
+        format(new Date(t.createdAt!), "yyyy-MM-dd HH:mm:ss"),
+        t.type,
+        isIncoming ? "Received" : "Sent",
+        `${isIncoming ? "+" : "-"}${t.amount}`,
+        t.status,
+        t.note || "",
+      ];
+    });
+
+    const csvContent = [headers, ...rows].map((e) => e.join(",")).join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const link = document.createElement("a");
+    const url = URL.createObjectURL(blob);
+    link.setAttribute("href", url);
+    link.setAttribute("download", `paypulse_transactions_${format(new Date(), "yyyyMMdd")}.csv`);
+    link.style.visibility = "hidden";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const resetFilters = () => {
+    setFilterType("all");
+    setMinAmount("");
+    setMaxAmount("");
+    setStartDate("");
+    setEndDate("");
+  };
+
+  const hasActiveFilters = filterType !== "all" || minAmount || maxAmount || startDate || endDate;
+
   return (
     <Layout>
       <div className="space-y-8">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <h1 className="text-3xl font-display font-bold">Transaction History</h1>
             <p className="text-muted-foreground">View details of all your past activity.</p>
           </div>
           <div className="flex gap-2">
-            <Button variant="outline" className="gap-2">
-              <Filter className="w-4 h-4" />
-              Filter
-            </Button>
-            <Button variant="outline" className="gap-2">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant={hasActiveFilters ? "default" : "outline"} className="gap-2 rounded-xl">
+                  <Filter className="w-4 h-4" />
+                  Filter {hasActiveFilters && "•"}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent className="w-80 p-4 rounded-2xl shadow-xl" align="end">
+                <div className="flex items-center justify-between mb-4">
+                  <DropdownMenuLabel className="p-0">Filter Transactions</DropdownMenuLabel>
+                  {hasActiveFilters && (
+                    <Button variant="ghost" size="sm" onClick={resetFilters} className="h-8 px-2 text-xs">
+                      Reset
+                    </Button>
+                  )}
+                </div>
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <Label>Transaction Type</Label>
+                    <Select value={filterType} onValueChange={setFilterType}>
+                      <SelectTrigger className="rounded-xl">
+                        <SelectValue placeholder="All types" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Types</SelectItem>
+                        <SelectItem value="sent">Sent Payments</SelectItem>
+                        <SelectItem value="received">Received Payments</SelectItem>
+                        <SelectItem value="subscription">Subscriptions</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-2">
+                      <Label>Min Amount</Label>
+                      <Input
+                        type="number"
+                        placeholder="0"
+                        value={minAmount}
+                        onChange={(e) => setMinAmount(e.target.value)}
+                        className="rounded-xl"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Max Amount</Label>
+                      <Input
+                        type="number"
+                        placeholder="Any"
+                        value={maxAmount}
+                        onChange={(e) => setMaxAmount(e.target.value)}
+                        className="rounded-xl"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Date Range</Label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        type="date"
+                        value={startDate}
+                        onChange={(e) => setStartDate(e.target.value)}
+                        className="rounded-xl"
+                      />
+                      <Input
+                        type="date"
+                        value={endDate}
+                        onChange={(e) => setEndDate(e.target.value)}
+                        className="rounded-xl"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            <Button variant="outline" className="gap-2 rounded-xl" onClick={exportToCSV}>
               <Download className="w-4 h-4" />
               Export
             </Button>
@@ -48,12 +208,12 @@ export default function Transactions() {
                     <Skeleton className="h-4 w-2/3" />
                   </div>
                 ))
-              ) : transactions?.length === 0 ? (
+              ) : filteredTransactions.length === 0 ? (
                 <div className="p-12 text-center text-muted-foreground">
-                  No transactions found.
+                  No transactions found matching your filters.
                 </div>
               ) : (
-                transactions?.map((t) => {
+                filteredTransactions.map((t) => {
                   const isIncoming = t.toWalletId === wallet?.id;
                   
                   return (
