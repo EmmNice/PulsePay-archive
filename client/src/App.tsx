@@ -12,6 +12,7 @@ import RequestMoney from "@/pages/RequestMoney";
 import Airtime from "@/pages/Airtime";
 import DataTopup from "@/pages/DataTopup";
 import Electricity from "@/pages/Electricity";
+import CableTV from "@/pages/CableTV";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect } from "react";
 import { useToast } from "@/hooks/use-toast";
@@ -67,6 +68,9 @@ function Router() {
       </Route>
       <Route path="/electricity">
         <ProtectedRoute component={Electricity} />
+      </Route>
+      <Route path="/cable">
+        <ProtectedRoute component={CableTV} />
       </Route>
       <Route path="/request">
         <ProtectedRoute component={RequestMoney} />

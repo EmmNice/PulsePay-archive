@@ -11,7 +11,8 @@ import {
   X,
   Smartphone,
   Wifi,
-  Zap
+  Zap,
+  Tv
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
@@ -29,6 +30,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { href: "/airtime", label: "Airtime", icon: Smartphone },
     { href: "/data", label: "Data", icon: Wifi },
     { href: "/electricity", label: "Electricity", icon: Zap },
+    { href: "/cable", label: "Cable TV", icon: Tv },
     { href: "/send", label: "Send Money", icon: SendHorizontal },
     { href: "/transactions", label: "History", icon: Receipt },
     { href: "/subscriptions", label: "Subscriptions", icon: CreditCard },

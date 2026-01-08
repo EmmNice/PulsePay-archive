@@ -118,6 +118,20 @@ export const api = {
         201: z.custom<typeof transactions.$inferSelect>(),
         400: errorSchemas.validation,
       },
+    },
+    cable: {
+      method: 'POST' as const,
+      path: '/api/cable/pay',
+      input: z.object({
+        provider: z.enum(['DSTV', 'GOTV', 'Startimes']),
+        smartcardNumber: z.string().min(10),
+        planName: z.string(),
+        amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount"),
+      }),
+      responses: {
+        201: z.custom<typeof transactions.$inferSelect>(),
+        400: errorSchemas.validation,
+      },
     }
   },
   subscriptions: {
