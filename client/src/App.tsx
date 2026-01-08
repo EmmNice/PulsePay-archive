@@ -10,6 +10,7 @@ import Transactions from "@/pages/Transactions";
 import Subscriptions from "@/pages/Subscriptions";
 import RequestMoney from "@/pages/RequestMoney";
 import Airtime from "@/pages/Airtime";
+import DataTopup from "@/pages/DataTopup";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect } from "react";
 import { useToast } from "@/hooks/use-toast";
@@ -59,6 +60,9 @@ function Router() {
       </Route>
       <Route path="/airtime">
         <ProtectedRoute component={Airtime} />
+      </Route>
+      <Route path="/data">
+        <ProtectedRoute component={DataTopup} />
       </Route>
       <Route path="/request">
         <ProtectedRoute component={RequestMoney} />

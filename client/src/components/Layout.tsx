@@ -9,7 +9,8 @@ import {
   UserCircle,
   Menu,
   X,
-  Smartphone
+  Smartphone,
+  Wifi
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
@@ -25,6 +26,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const navItems = [
     { href: "/", label: "Dashboard", icon: LayoutDashboard },
     { href: "/airtime", label: "Airtime", icon: Smartphone },
+    { href: "/data", label: "Data", icon: Wifi },
     { href: "/send", label: "Send Money", icon: SendHorizontal },
     { href: "/transactions", label: "History", icon: Receipt },
     { href: "/subscriptions", label: "Subscriptions", icon: CreditCard },

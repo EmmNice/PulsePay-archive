@@ -117,6 +117,30 @@ export async function registerRoutes(
     res.status(201).json(tx);
   });
 
+  app.post(api.transactions.data.path, isAuthenticated, async (req: any, res) => {
+    const userId = req.user.claims.sub;
+    const input = api.transactions.data.input.parse(req.body);
+    const amount = parseFloat(input.amount);
+    
+    const wallet = await getOrCreateWallet(userId);
+    if (parseFloat(wallet.balance) < amount) {
+      return res.status(400).json({ message: "Insufficient funds" });
+    }
+
+    const tx = await storage.createTransaction({
+      fromWalletId: wallet.id,
+      toWalletId: null,
+      amount: amount.toString(),
+      type: "topup",
+      status: "completed",
+      note: `Data top-up (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
+    });
+
+    await storage.updateBalance(wallet.id, -amount);
+
+    res.status(201).json(tx);
+  });
+
   app.post(api.transactions.request.path, isAuthenticated, async (req: any, res) => {
     const userId = req.user.claims.sub;
     const input = api.transactions.request.input.parse(req.body);

@@ -105,7 +105,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createSubscription(subscription: InsertSubscription): Promise<Subscription> {
-    const [sub] = await db.insert(subscriptions).values(subscription).returning();
+    const [sub] = await db.insert(subscriptions).values([subscription]).returning();
     return sub;
   }
 

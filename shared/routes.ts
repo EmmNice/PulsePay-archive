@@ -90,6 +90,20 @@ export const api = {
         201: z.custom<typeof transactions.$inferSelect>(),
         400: errorSchemas.validation,
       },
+    },
+    data: {
+      method: 'POST' as const,
+      path: '/api/data/topup',
+      input: z.object({
+        network: z.enum(['MTN', 'Glo', 'Airtel', '9mobile']),
+        phoneNumber: z.string().min(10),
+        planId: z.string(),
+        amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount"),
+      }),
+      responses: {
+        201: z.custom<typeof transactions.$inferSelect>(),
+        400: errorSchemas.validation,
+      },
     }
   },
   subscriptions: {
