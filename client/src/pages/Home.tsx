@@ -1,8 +1,10 @@
 import { useAuth } from "@/hooks/use-auth";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
-import { ArrowRight, ShieldCheck, Zap, Globe } from "lucide-react";
+import { ArrowRight, ShieldCheck, Zap, Globe, Activity } from "lucide-react";
 import Dashboard from "./Dashboard";
+import { Logo } from "@/components/Logo";
+import { ThemeToggle } from "@/components/ThemeToggle";
 
 // If authenticated, show Dashboard. If not, show Landing Page.
 export default function Home() {
@@ -23,13 +25,9 @@ export default function Home() {
       {/* Navigation */}
       <header className="border-b border-border/40 backdrop-blur-sm sticky top-0 z-50">
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center">
-              <span className="text-white font-display font-bold">P</span>
-            </div>
-            <span className="font-display font-bold text-xl">PayPulse</span>
-          </div>
+          <Logo />
           <div className="flex items-center gap-4">
+            <ThemeToggle />
             <a href="/api/login">
               <Button variant="ghost" className="font-medium">Login</Button>
             </a>
