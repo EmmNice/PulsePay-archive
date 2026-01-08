@@ -13,6 +13,7 @@ import Airtime from "@/pages/Airtime";
 import DataTopup from "@/pages/DataTopup";
 import Electricity from "@/pages/Electricity";
 import CableTV from "@/pages/CableTV";
+import FundWallet from "@/pages/FundWallet";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect } from "react";
 import { useToast } from "@/hooks/use-toast";
@@ -57,6 +58,9 @@ function Router() {
   return (
     <Switch>
       <Route path="/" component={Home} />
+      <Route path="/fund">
+        <ProtectedRoute component={FundWallet} />
+      </Route>
       <Route path="/send">
         <ProtectedRoute component={SendMoney} />
       </Route>

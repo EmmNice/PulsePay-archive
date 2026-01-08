@@ -132,6 +132,18 @@ export const api = {
         201: z.custom<typeof transactions.$inferSelect>(),
         400: errorSchemas.validation,
       },
+    },
+    fund: {
+      method: 'POST' as const,
+      path: '/api/wallet/fund',
+      input: z.object({
+        amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount"),
+        method: z.string(),
+      }),
+      responses: {
+        201: z.custom<typeof transactions.$inferSelect>(),
+        400: errorSchemas.validation,
+      },
     }
   },
   subscriptions: {

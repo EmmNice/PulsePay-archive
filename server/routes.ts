@@ -194,6 +194,25 @@ export async function registerRoutes(
     res.status(201).json(tx);
   });
 
+  app.post(api.transactions.fund.path, isAuthenticated, async (req: any, res) => {
+    const userId = req.user.claims.sub;
+    const input = api.transactions.fund.input.parse(req.body);
+    const amount = parseFloat(input.amount);
+    
+    const wallet = await getOrCreateWallet(userId);
+    const tx = await storage.createTransaction({
+      fromWalletId: null,
+      toWalletId: wallet.id,
+      amount: amount.toString(),
+      type: "topup",
+      status: "completed",
+      note: `Wallet funding via ${input.method}`,
+    });
+
+    await storage.updateBalance(wallet.id, amount);
+    res.status(201).json(tx);
+  });
+
   app.post(api.transactions.request.path, isAuthenticated, async (req: any, res) => {
     const userId = req.user.claims.sub;
     const input = api.transactions.request.input.parse(req.body);
