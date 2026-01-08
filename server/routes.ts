@@ -136,46 +136,35 @@ export async function registerRoutes(
     const userId = req.user.claims.sub;
     const wallet = await getOrCreateWallet(userId);
     
-    const body = { ...req.body };
-    console.log("Creating subscription. Raw body:", body);
+    console.log("Creating subscription. Raw body:", req.body);
     
-    let nextPaymentDate: Date;
+    let input;
     try {
-      if (!body.nextPaymentDate) {
-        throw new Error("nextPaymentDate is required");
-      }
-      // Force conversion to Date object
-      nextPaymentDate = new Date(body.nextPaymentDate);
-      if (isNaN(nextPaymentDate.getTime())) {
-        throw new Error("Invalid date format");
-      }
+      input = api.subscriptions.create.input.parse(req.body);
     } catch (e: any) {
-      console.error("Date parsing failed:", body.nextPaymentDate, e.message);
-      return res.status(400).json({ message: e.message });
+      console.error("Zod validation failed for subscription create:", e.errors);
+      return res.status(400).json({ 
+        message: "Validation failed", 
+        errors: e.errors
+      });
     }
-    
-    // We bypass the global Zod validation for this route to avoid the string/date conflict
-    const input = {
-      name: body.name as string,
-      amount: body.amount as string,
-      frequency: body.frequency as string,
-      nextPaymentDate
-    };
 
-    console.log("Validated input for subscription:", input);
+    const nextPaymentDate = new Date(input.nextPaymentDate);
+    if (isNaN(nextPaymentDate.getTime())) {
+      return res.status(400).json({ message: "Invalid date format" });
+    }
 
     const amountNum = parseFloat(input.amount);
     const walletBalance = parseFloat(wallet.balance);
 
     console.log("Wallet balance:", walletBalance, "Subscription amount:", amountNum);
 
-    // Create the subscription using the internal storage method
-    // which handles the insertion into the database
+    // Create the subscription
     const sub = await storage.createSubscription({
       ...input,
+      nextPaymentDate,
       walletId: wallet.id,
       isActive: true,
-      nextPaymentDate: input.nextPaymentDate,
     });
 
     console.log("Subscription created in DB:", sub);

@@ -72,7 +72,11 @@ export const subscriptionsRelations = relations(subscriptions, ({ one }) => ({
 // Schemas
 export const insertWalletSchema = createInsertSchema(wallets).omit({ id: true });
 export const insertTransactionSchema = createInsertSchema(transactions).omit({ id: true, createdAt: true });
-export const insertSubscriptionSchema = createInsertSchema(subscriptions).omit({ id: true, createdAt: true });
+
+// Custom Insert Schema for Subscriptions to handle string dates from client
+export const insertSubscriptionSchema = createInsertSchema(subscriptions, {
+  nextPaymentDate: z.string().or(z.date()),
+}).omit({ id: true, createdAt: true });
 
 // Types
 export type Wallet = typeof wallets.$inferSelect;
