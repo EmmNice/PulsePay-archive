@@ -92,6 +92,31 @@ export async function registerRoutes(
     res.status(201).json(tx);
   });
 
+  app.post(api.transactions.airtime.path, isAuthenticated, async (req: any, res) => {
+    const userId = req.user.claims.sub;
+    const input = api.transactions.airtime.input.parse(req.body);
+    const amount = parseFloat(input.amount);
+    const discountedAmount = amount * 0.95;
+    
+    const wallet = await getOrCreateWallet(userId);
+    if (parseFloat(wallet.balance) < discountedAmount) {
+      return res.status(400).json({ message: "Insufficient funds" });
+    }
+
+    const tx = await storage.createTransaction({
+      fromWalletId: wallet.id,
+      toWalletId: null,
+      amount: discountedAmount.toString(),
+      type: "airtime",
+      status: "completed",
+      note: `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
+    });
+
+    await storage.updateBalance(wallet.id, -discountedAmount);
+
+    res.status(201).json(tx);
+  });
+
   app.post(api.transactions.request.path, isAuthenticated, async (req: any, res) => {
     const userId = req.user.claims.sub;
     const input = api.transactions.request.input.parse(req.body);

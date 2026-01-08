@@ -20,7 +20,7 @@ export const transactions = pgTable("transactions", {
   fromWalletId: integer("from_wallet_id").references(() => wallets.id),
   toWalletId: integer("to_wallet_id").references(() => wallets.id),
   amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
-  type: text("type").notNull(), // 'transfer', 'request', 'subscription', 'topup'
+  type: text("type").notNull(), // 'transfer', 'request', 'subscription', 'topup', 'airtime'
   status: text("status").default("completed").notNull(), // 'completed', 'pending', 'failed'
   note: text("note"),
   createdAt: timestamp("created_at").defaultNow(),
