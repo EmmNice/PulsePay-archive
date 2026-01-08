@@ -141,6 +141,35 @@ export async function registerRoutes(
     res.status(201).json(tx);
   });
 
+  app.post(api.transactions.electricity.path, isAuthenticated, async (req: any, res) => {
+    const userId = req.user.claims.sub;
+    const input = api.transactions.electricity.input.parse(req.body);
+    const amount = parseFloat(input.amount);
+    
+    const wallet = await getOrCreateWallet(userId);
+    if (parseFloat(wallet.balance) < amount) {
+      return res.status(400).json({ message: "Insufficient funds" });
+    }
+
+    const token = Math.floor(1000 + Math.random() * 9000) + "-" + 
+                  Math.floor(1000 + Math.random() * 9000) + "-" + 
+                  Math.floor(1000 + Math.random() * 9000) + "-" + 
+                  Math.floor(1000 + Math.random() * 9000);
+
+    const tx = await storage.createTransaction({
+      fromWalletId: wallet.id,
+      toWalletId: null,
+      amount: amount.toString(),
+      type: "topup",
+      status: "completed",
+      note: `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`,
+    });
+
+    await storage.updateBalance(wallet.id, -amount);
+
+    res.status(201).json(tx);
+  });
+
   app.post(api.transactions.request.path, isAuthenticated, async (req: any, res) => {
     const userId = req.user.claims.sub;
     const input = api.transactions.request.input.parse(req.body);

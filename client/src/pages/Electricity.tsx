@@ -1,0 +1,188 @@
+import { Layout } from "@/components/Layout";
+import { useWallet } from "@/hooks/use-wallet";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import { useMutation } from "@tanstack/react-query";
+import { Zap } from "lucide-react";
+import { useState } from "react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+
+const discos = [
+  "IKEDC (Ikeja)",
+  "EKEDC (Eko)",
+  "AEDC (Abuja)",
+  "KEDCO (Kano)",
+  "PHED (Port Harcourt)",
+  "JED (Jos)",
+  "EEDC (Enugu)",
+  "IBEDC (Ibadan)",
+  "KAEDCO (Kaduna)",
+];
+
+const electricitySchema = z.object({
+  disco: z.string().min(1, "Please select a DISCO"),
+  meterNumber: z.string().min(10, "Meter number must be at least 10 digits"),
+  type: z.enum(['prepaid', 'postpaid']),
+  amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount"),
+});
+
+type ElectricityForm = z.infer<typeof electricitySchema>;
+
+export default function Electricity() {
+  const { data: wallet } = useWallet();
+  const { toast } = useToast();
+  const [successToken, setSuccessToken] = useState<string | null>(null);
+  
+  const form = useForm<ElectricityForm>({
+    resolver: zodResolver(electricitySchema),
+    defaultValues: {
+      disco: '',
+      meterNumber: '',
+      type: 'prepaid',
+      amount: '',
+    }
+  });
+
+  const mutation = useMutation({
+    mutationFn: async (values: ElectricityForm) => {
+      const res = await apiRequest("POST", "/api/electricity/pay", values);
+      return res.json();
+    },
+    onSuccess: (data) => {
+      const note = data.note || "";
+      const tokenMatch = note.match(/Token: ([\d-]+)/);
+      if (tokenMatch) {
+        setSuccessToken(tokenMatch[1]);
+      } else {
+        toast({
+          title: "Success",
+          description: "Electricity bill paid successfully",
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
+      form.reset();
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Failed",
+        description: error.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  return (
+    <Layout>
+      <div className="max-w-2xl mx-auto space-y-8">
+        <div>
+          <h1 className="text-3xl font-display font-bold tracking-tight">Electricity Bill</h1>
+          <p className="text-muted-foreground">Pay your utility bills quickly and securely.</p>
+        </div>
+
+        <Card className="border-border/50 shadow-sm rounded-2xl">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Zap className="w-5 h-5 text-primary" />
+              Payment Details
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={form.handleSubmit((data) => mutation.mutate(data))} className="space-y-6">
+              <div className="space-y-2">
+                <Label>DISCO (Distribution Company)</Label>
+                <Select 
+                  value={form.watch("disco")} 
+                  onValueChange={(v) => form.setValue("disco", v)}
+                >
+                  <SelectTrigger className="rounded-xl h-12">
+                    <SelectValue placeholder="Select DISCO" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {discos.map((d) => (
+                      <SelectItem key={d} value={d}>{d}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Meter Type</Label>
+                  <Select 
+                    value={form.watch("type")} 
+                    onValueChange={(v) => form.setValue("type", v as any)}
+                  >
+                    <SelectTrigger className="rounded-xl h-12">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="prepaid">Prepaid</SelectItem>
+                      <SelectItem value="postpaid">Postpaid</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Amount (₦)</Label>
+                  <Input 
+                    {...form.register("amount")}
+                    type="number"
+                    placeholder="Enter amount"
+                    className="rounded-xl h-12"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label>Meter Number</Label>
+                <Input 
+                  {...form.register("meterNumber")}
+                  placeholder="Enter 11-13 digit meter number"
+                  className="rounded-xl h-12"
+                />
+              </div>
+
+              <Button 
+                type="submit" 
+                className="w-full h-12 rounded-xl text-lg font-semibold"
+                disabled={mutation.isPending}
+              >
+                {mutation.isPending ? "Processing..." : "Pay Bill"}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+
+        <Dialog open={!!successToken} onOpenChange={() => setSuccessToken(null)}>
+          <DialogContent className="rounded-2xl">
+            <DialogHeader>
+              <DialogTitle>Payment Successful</DialogTitle>
+              <DialogDescription>
+                Your electricity token has been generated.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="py-6 flex flex-col items-center justify-center space-y-4">
+              <div className="p-6 bg-primary/10 rounded-2xl border border-primary/20 w-full text-center">
+                <p className="text-xs font-medium text-primary uppercase tracking-widest mb-2">Your Token</p>
+                <p className="text-2xl font-mono font-bold tracking-tighter text-primary">
+                  {successToken}
+                </p>
+              </div>
+              <Button onClick={() => setSuccessToken(null)} className="w-full rounded-xl">
+                Close
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </div>
+    </Layout>
+  );
+}

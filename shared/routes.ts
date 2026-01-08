@@ -104,6 +104,20 @@ export const api = {
         201: z.custom<typeof transactions.$inferSelect>(),
         400: errorSchemas.validation,
       },
+    },
+    electricity: {
+      method: 'POST' as const,
+      path: '/api/electricity/pay',
+      input: z.object({
+        disco: z.string(),
+        meterNumber: z.string().min(10),
+        type: z.enum(['prepaid', 'postpaid']),
+        amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount"),
+      }),
+      responses: {
+        201: z.custom<typeof transactions.$inferSelect>(),
+        400: errorSchemas.validation,
+      },
     }
   },
   subscriptions: {
