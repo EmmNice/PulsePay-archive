@@ -13,7 +13,8 @@ import {
   Wifi,
   Zap,
   Tv,
-  PlusCircle
+  PlusCircle,
+  HeadphonesIcon
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
@@ -35,6 +36,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { href: "/cable", label: "Cable TV", icon: Tv },
     { href: "/transactions", label: "History", icon: Receipt },
     { href: "/subscriptions", label: "Subscriptions", icon: CreditCard },
+    { href: "/support", label: "Support", icon: HeadphonesIcon },
   ];
 
   const NavContent = () => (

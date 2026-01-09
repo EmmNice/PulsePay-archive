@@ -2,12 +2,13 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { db } from "./db";
-import { subscriptions } from "@shared/schema";
+import { subscriptions, supportMessages } from "@shared/schema";
 import { eq } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
 import { isAuthenticated } from "./replit_integrations/auth";
+import { insertSupportMessageSchema } from "@shared/schema";
 
 export async function registerRoutes(
   httpServer: Server,
@@ -324,6 +325,25 @@ export async function registerRoutes(
     const id = parseInt(req.params.id);
     await storage.cancelSubscription(id);
     res.status(200).send();
+  });
+
+  app.post("/api/support", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const data = insertSupportMessageSchema.parse({
+        ...req.body,
+        userId,
+        email: req.user.claims.email || ""
+      });
+      const message = await storage.createSupportMessage(data);
+      res.status(201).json(message);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({ message: error.errors[0].message });
+      } else {
+        res.status(500).json({ message: "Internal server error" });
+      }
+    }
   });
 
   return httpServer;

@@ -3,11 +3,14 @@ import {
   wallets,
   transactions,
   subscriptions,
+  supportMessages,
   type Wallet,
   type Transaction,
   type Subscription,
   type InsertTransaction,
   type InsertSubscription,
+  type SupportMessage,
+  type InsertSupportMessage,
 } from "@shared/schema";
 import { eq, desc, sql, or, and, lte } from "drizzle-orm";
 import { users } from "@shared/models/auth";
@@ -28,6 +31,9 @@ export interface IStorage {
   getSubscriptions(walletId: number): Promise<Subscription[]>;
   cancelSubscription(id: number): Promise<void>;
   processRecurringPayments(): Promise<void>;
+
+  // Support
+  createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -166,6 +172,11 @@ export class DatabaseStorage implements IStorage {
           .where(eq(subscriptions.id, sub.id));
       }
     }
+  }
+
+  async createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage> {
+    const [msg] = await db.insert(supportMessages).values([message]).returning();
+    return msg;
   }
 }
 

@@ -49,6 +49,20 @@ export const walletsRelations = relations(wallets, ({ one, many }) => ({
   subscriptions: many(subscriptions),
 }));
 
+// Support Messages
+export const supportMessages = pgTable("support_messages", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id),
+  email: text("email").notNull(),
+  subject: text("subject").notNull(), // 'Balance', 'Airtime', 'Data', 'Other'
+  message: text("message").notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export const insertSupportMessageSchema = createInsertSchema(supportMessages).omit({ id: true, createdAt: true });
+export type SupportMessage = typeof supportMessages.$inferSelect;
+export type InsertSupportMessage = z.infer<typeof insertSupportMessageSchema>;
+
 export const transactionsRelations = relations(transactions, ({ one }) => ({
   fromWallet: one(wallets, {
     fields: [transactions.fromWalletId],
