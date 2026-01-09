@@ -1,4 +1,4 @@
-import generatedLogo from "@assets/generated_images/fintech_lightning_pulse_wallet_logo.png";
+import generatedLogo from "@assets/generated_images/professional_minimal_lightning_bolt_logo.png";
 import { Link } from "wouter";
 
 export function Logo({ className = "" }: { className?: string }) {
