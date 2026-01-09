@@ -61,9 +61,6 @@ function Router() {
       <Route path="/fund">
         <ProtectedRoute component={FundWallet} />
       </Route>
-      <Route path="/send">
-        <ProtectedRoute component={SendMoney} />
-      </Route>
       <Route path="/airtime">
         <ProtectedRoute component={Airtime} />
       </Route>
@@ -75,9 +72,6 @@ function Router() {
       </Route>
       <Route path="/cable">
         <ProtectedRoute component={CableTV} />
-      </Route>
-      <Route path="/request">
-        <ProtectedRoute component={RequestMoney} />
       </Route>
       <Route path="/transactions">
         <ProtectedRoute component={Transactions} />

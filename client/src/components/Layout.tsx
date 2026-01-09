@@ -33,7 +33,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { href: "/data", label: "Data", icon: Wifi },
     { href: "/electricity", label: "Electricity", icon: Zap },
     { href: "/cable", label: "Cable TV", icon: Tv },
-    { href: "/send", label: "Send Money", icon: SendHorizontal },
     { href: "/transactions", label: "History", icon: Receipt },
     { href: "/subscriptions", label: "Subscriptions", icon: CreditCard },
   ];

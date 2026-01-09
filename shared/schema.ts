@@ -11,7 +11,7 @@ export const wallets = pgTable("wallets", {
   id: serial("id").primaryKey(),
   userId: text("user_id").notNull().references(() => users.id),
   balance: numeric("balance", { precision: 10, scale: 2 }).default("1000.00").notNull(),
-  currency: text("currency").default("USD").notNull(),
+  currency: text("currency").default("NGN").notNull(),
 });
 
 // Transactions table
@@ -20,7 +20,7 @@ export const transactions = pgTable("transactions", {
   fromWalletId: integer("from_wallet_id").references(() => wallets.id),
   toWalletId: integer("to_wallet_id").references(() => wallets.id),
   amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
-  type: text("type").notNull(), // 'transfer', 'request', 'subscription', 'topup', 'airtime'
+  type: text("type").notNull(), // 'subscription', 'topup', 'airtime', 'data', 'electricity', 'cable'
   status: text("status").default("completed").notNull(), // 'completed', 'pending', 'failed'
   note: text("note"),
   createdAt: timestamp("created_at").defaultNow(),

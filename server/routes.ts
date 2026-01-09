@@ -328,3 +328,29 @@ export async function registerRoutes(
 
   return httpServer;
 }
+// Custom Signup Route for PayPulse
+router.post('/api/signup', async (req, res) => {
+  const { name, phone, email, password } = req.body;
+
+  if (!name || !phone || !email || !password) {
+    return res.json({ success: false, message: 'All fields are required' });
+  }
+
+  // Check if user already exists
+  const existingUser = await db.get(`user:${email}`);
+  if (existingUser) {
+    return res.json({ success: false, message: 'Email already registered' });
+  }
+
+  // Save new user
+  await db.set(`user:${email}`, {
+    name,
+    phone,
+    email,
+    password, // We'll hash later
+    balance: 5000,
+    createdAt: new Date().toISOString()
+  });
+
+  res.json({ success: true, message: 'Account created successfully!' });
+});
