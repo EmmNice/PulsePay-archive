@@ -13,7 +13,9 @@ import {
   Wallet as WalletIcon,
   ArrowUpRight,
   ArrowDownLeft,
-  ChevronRight
+  ChevronRight,
+  Eye,
+  EyeOff
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -21,12 +23,22 @@ import { Card, CardContent } from "@/components/ui/card";
 import { format } from "date-fns";
 import { motion } from "framer-motion";
 import { useAuth } from "@/hooks/use-auth";
+import { useState, useEffect } from "react";
 
 export default function Dashboard() {
   const { user } = useAuth();
   const { data: walletData, isLoading: isWalletLoading, error: walletError } = useWallet();
   const wallet = walletData as any;
   const { data: transactions, isLoading: isTransactionsLoading, error: transactionsError } = useTransactions();
+  
+  const [showBalance, setShowBalance] = useState(() => {
+    const saved = localStorage.getItem("paypulse_show_balance");
+    return saved === null ? true : saved === "true";
+  });
+
+  useEffect(() => {
+    localStorage.setItem("paypulse_show_balance", showBalance.toString());
+  }, [showBalance]);
 
   if (walletError || transactionsError) {
     return (
@@ -69,12 +81,26 @@ export default function Dashboard() {
           <div className="absolute top-0 right-0 -mr-16 -mt-16 w-64 h-64 rounded-full bg-white/10 blur-3xl" />
           
           <div className="relative z-10 flex flex-col items-center text-center space-y-2">
-            <p className="text-primary-foreground/80 font-medium">Wallet Balance</p>
+            <div className="flex items-center gap-2">
+              <p className="text-primary-foreground/80 font-medium">Wallet Balance</p>
+              <Button 
+                variant="ghost" 
+                size="icon" 
+                className="h-6 w-6 text-white/70 hover:text-white hover:bg-white/10 rounded-full"
+                onClick={() => setShowBalance(!showBalance)}
+                data-testid="button-toggle-balance"
+              >
+                {showBalance ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </Button>
+            </div>
             {isWalletLoading ? (
               <Skeleton className="h-12 w-48 bg-white/20" />
             ) : (
               <h2 className="text-5xl font-display font-bold tracking-tight">
-                ₦{Number(wallet?.balance).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                {showBalance 
+                  ? `₦${Number(wallet?.balance).toLocaleString('en-NG', { minimumFractionDigits: 2 })}`
+                  : "••••••"
+                }
               </h2>
             )}
             <div className="pt-4">
