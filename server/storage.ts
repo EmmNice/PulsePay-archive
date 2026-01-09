@@ -85,14 +85,8 @@ export class DatabaseStorage implements IStorage {
     const results = await db
       .select({
         transaction: transactions,
-        fromUser: users,
-        toUser: users,
       })
       .from(transactions)
-      .leftJoin(wallets, eq(transactions.fromWalletId, wallets.id))
-      .leftJoin(users, eq(wallets.userId, users.id))
-      // For toWallet we'd need another join, but Drizzle aliasing is complex here.
-      // Let's stick to a simpler typed return as defined in IStorage for now.
       .where(
         or(
           eq(transactions.fromWalletId, walletId),
@@ -105,7 +99,14 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createSubscription(subscription: InsertSubscription): Promise<Subscription> {
-    const [sub] = await db.insert(subscriptions).values([subscription]).returning();
+    const nextPaymentDate = typeof subscription.nextPaymentDate === 'string' 
+      ? new Date(subscription.nextPaymentDate) 
+      : subscription.nextPaymentDate;
+      
+    const [sub] = await db.insert(subscriptions).values([{
+      ...subscription,
+      nextPaymentDate: nextPaymentDate
+    }]).returning();
     return sub;
   }
 
