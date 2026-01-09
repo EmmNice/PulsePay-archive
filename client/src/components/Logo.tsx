@@ -1,4 +1,4 @@
-import generatedLogo from "@assets/generated_images/flash-style_lightning_pulse_icon_logo.png";
+import generatedLogo from "@assets/generated_images/fintech_lightning_pulse_wallet_logo.png";
 import { Link } from "wouter";
 
 export function Logo({ className = "" }: { className?: string }) {
@@ -10,7 +10,7 @@ export function Logo({ className = "" }: { className?: string }) {
             <img 
               src={generatedLogo} 
               alt="PayPulse Logo" 
-              className="w-8 h-8 object-contain brightness-0 invert" 
+              className="w-full h-full object-cover" 
             />
           </div>
           <div className="absolute -top-1 -right-1 w-3 h-3 bg-accent rounded-full border-2 border-background animate-bounce" />
