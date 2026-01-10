@@ -11,7 +11,6 @@ import Airtime from "@/pages/Airtime";
 import DataTopup from "@/pages/DataTopup";
 import Electricity from "@/pages/Electricity";
 import CableTV from "@/pages/CableTV";
-import FundWallet from "@/pages/FundWallet";
 import Support from "@/pages/Support";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect } from "react";
@@ -57,9 +56,6 @@ function Router() {
   return (
     <Switch>
       <Route path="/" component={Home} />
-      <Route path="/fund">
-        <ProtectedRoute component={FundWallet} />
-      </Route>
       <Route path="/airtime">
         <ProtectedRoute component={Airtime} />
       </Route>
