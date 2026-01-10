@@ -59,8 +59,8 @@ export default function Dashboard() {
     { href: "/data", label: "Data", icon: Wifi, color: "bg-blue-500", shadow: "shadow-blue-500/20" },
     { href: "/electricity", label: "Electricity", icon: Zap, color: "bg-yellow-500", shadow: "shadow-yellow-500/20" },
     { href: "/cable", label: "Cable TV", icon: Tv, color: "bg-purple-500", shadow: "shadow-purple-500/20" },
-    { href: "/fund", label: "Fund Wallet", icon: PlusCircle, color: "bg-green-600", shadow: "shadow-green-600/20" },
     { href: "/subscriptions", label: "Subscriptions", icon: CreditCard, color: "bg-pink-500", shadow: "shadow-pink-500/20" },
+    { href: "/fund", label: "Fund Wallet", icon: PlusCircle, color: "bg-green-600", shadow: "shadow-green-600/20" },
   ];
 
   return (
@@ -82,7 +82,7 @@ export default function Dashboard() {
           
           <div className="relative z-10 flex flex-col items-center text-center space-y-2">
             <div className="flex items-center gap-2">
-              <p className="text-primary-foreground/80 font-medium">Wallet Balance</p>
+              <p className="text-primary-foreground/80 font-medium">Spending Balance</p>
               <Button 
                 variant="ghost" 
                 size="icon" 
@@ -161,6 +161,7 @@ export default function Dashboard() {
               ) : (
                 recentTransactions.map((t) => {
                   const isIncoming = t.toWalletId === wallet?.id;
+                  const isTopup = t.type === "topup" || t.type === "airtime" || t.type === "subscription";
                   
                   return (
                     <div key={t.id} className="p-4 hover:bg-muted/30 transition-colors flex items-center justify-between">
@@ -172,7 +173,11 @@ export default function Dashboard() {
                             : "bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400"
                           }
                         `}>
-                          {isIncoming ? <ArrowDownLeft className="w-5 h-5" /> : <Smartphone className="w-5 h-5" />}
+                          {isIncoming ? <ArrowDownLeft className="w-5 h-5" /> : (
+                            t.type === "airtime" ? <Smartphone className="w-5 h-5" /> :
+                            t.type === "subscription" ? <CreditCard className="w-5 h-5" /> :
+                            <Receipt className="w-5 h-5" />
+                          )}
                         </div>
                         <div>
                           <p className="font-semibold text-foreground text-sm">
