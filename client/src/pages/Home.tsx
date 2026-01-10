@@ -47,21 +47,22 @@ export default function Home() {
 
           <div className="container mx-auto px-4 relative z-10 text-center">
             <h1 className="text-5xl lg:text-7xl font-display font-bold tracking-tight mb-6 bg-clip-text text-transparent bg-gradient-to-b from-foreground to-foreground/70">
-              Money moving <br/> at the speed of life.
+              Recharge & Pay Bills Instantly – Save More with PayPulse
             </h1>
             <p className="text-xl text-muted-foreground max-w-2xl mx-auto mb-10">
-              PayPulse – Instant bill management and VTU services. Buy airtime, data, and pay utilities instantly.
+              Recharge instantly, pay bills, buy data – no stress. PayPulse – Your Everyday VTU & Bill Payment App.
             </p>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
               <a href="/api/login">
                 <Button size="lg" className="rounded-full text-lg h-14 px-8 shadow-xl shadow-primary/25">
-                  Create Free Account
-                  <ArrowRight className="ml-2 w-5 h-5" />
+                  Get Started
                 </Button>
               </a>
-              <Button size="lg" variant="outline" className="rounded-full text-lg h-14 px-8 bg-background/50 backdrop-blur">
-                View Demo
-              </Button>
+              <a href="/api/login">
+                <Button size="lg" variant="outline" className="rounded-full text-lg h-14 px-8 bg-background/50 backdrop-blur-sm border-border/50 hover:bg-background/80">
+                  Login
+                </Button>
+              </a>
             </div>
           </div>
         </section>
