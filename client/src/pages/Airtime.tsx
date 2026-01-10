@@ -45,7 +45,7 @@ export default function Airtime() {
     onSuccess: (data) => {
       toast({
         title: "Success",
-        description: `Airtime sent to ${form.getValues("phoneNumber")}`,
+        description: `Airtime of ₦${form.getValues("amount")} sent to ${form.getValues("phoneNumber")} successfully!`,
       });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
@@ -130,12 +130,7 @@ export default function Airtime() {
           </CardContent>
         </Card>
 
-        <div className="p-4 bg-primary/5 rounded-2xl border border-primary/10">
-          <p className="text-sm text-primary font-medium flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
-            Wallet Balance: ₦{wallet?.balance}
-          </p>
-        </div>
+        {/* Balance check removed for direct pay simulation */}
       </div>
     </Layout>
   );

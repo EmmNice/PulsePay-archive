@@ -61,10 +61,14 @@ export default function Electricity() {
       const tokenMatch = note.match(/Token: ([\d-]+)/);
       if (tokenMatch) {
         setSuccessToken(tokenMatch[1]);
+        toast({
+          title: "Payment Successful",
+          description: `Electricity bill of ₦${form.getValues("amount")} paid successfully!`,
+        });
       } else {
         toast({
           title: "Success",
-          description: "Electricity bill paid successfully",
+          description: `Electricity bill of ₦${form.getValues("amount")} paid successfully!`,
         });
       }
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });

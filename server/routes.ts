@@ -100,9 +100,7 @@ export async function registerRoutes(
     const discountedAmount = amount * 0.95;
     
     const wallet = await getOrCreateWallet(userId);
-    if (parseFloat(wallet.balance) < discountedAmount) {
-      return res.status(400).json({ message: "Insufficient funds" });
-    }
+    // Removed balance check for direct pay simulation
 
     const tx = await storage.createTransaction({
       fromWalletId: wallet.id,
@@ -113,7 +111,11 @@ export async function registerRoutes(
       note: `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
     });
 
-    await storage.updateBalance(wallet.id, -discountedAmount);
+    // Update wallet balance - keeping balance for history/stats if needed, 
+    // but the user said "no wallet deduction", however transactions usually need a balance.
+    // Given "no wallet deduction", we might still want to track the "spending" if the card still exists.
+    // If we want it to be purely simulation without balance impact:
+    // await storage.updateBalance(wallet.id, -discountedAmount);
 
     res.status(201).json(tx);
   });
@@ -124,10 +126,7 @@ export async function registerRoutes(
     const amount = parseFloat(input.amount);
     
     const wallet = await getOrCreateWallet(userId);
-    if (parseFloat(wallet.balance) < amount) {
-      return res.status(400).json({ message: "Insufficient funds" });
-    }
-
+    
     const tx = await storage.createTransaction({
       fromWalletId: wallet.id,
       toWalletId: null,
@@ -136,8 +135,6 @@ export async function registerRoutes(
       status: "completed",
       note: `Data top-up (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
     });
-
-    await storage.updateBalance(wallet.id, -amount);
 
     res.status(201).json(tx);
   });
@@ -148,9 +145,6 @@ export async function registerRoutes(
     const amount = parseFloat(input.amount);
     
     const wallet = await getOrCreateWallet(userId);
-    if (parseFloat(wallet.balance) < amount) {
-      return res.status(400).json({ message: "Insufficient funds" });
-    }
 
     const token = Math.floor(1000 + Math.random() * 9000) + "-" + 
                   Math.floor(1000 + Math.random() * 9000) + "-" + 
@@ -166,8 +160,6 @@ export async function registerRoutes(
       note: `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`,
     });
 
-    await storage.updateBalance(wallet.id, -amount);
-
     res.status(201).json(tx);
   });
 
@@ -177,9 +169,6 @@ export async function registerRoutes(
     const amount = parseFloat(input.amount);
     
     const wallet = await getOrCreateWallet(userId);
-    if (parseFloat(wallet.balance) < amount) {
-      return res.status(400).json({ message: "Insufficient funds" });
-    }
 
     const tx = await storage.createTransaction({
       fromWalletId: wallet.id,
@@ -189,8 +178,6 @@ export async function registerRoutes(
       status: "completed",
       note: `Cable TV (${input.provider} - ${input.planName}) for Smartcard: ${input.smartcardNumber}`,
     });
-
-    await storage.updateBalance(wallet.id, -amount);
 
     res.status(201).json(tx);
   });

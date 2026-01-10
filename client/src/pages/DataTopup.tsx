@@ -74,7 +74,7 @@ export default function DataTopup() {
     onSuccess: () => {
       toast({
         title: "Success",
-        description: `Data bundle sent to ${form.getValues("phoneNumber")}`,
+        description: `Data bundle sent to ${form.getValues("phoneNumber")} successfully!`,
       });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });

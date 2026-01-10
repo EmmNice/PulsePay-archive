@@ -74,7 +74,7 @@ export default function CableTV() {
     onSuccess: () => {
       toast({
         title: "Success",
-        description: `Cable TV subscription successful for ${form.getValues("smartcardNumber")}`,
+        description: `Cable TV subscription for ${form.getValues("smartcardNumber")} successful!`,
       });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
