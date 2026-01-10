@@ -29,7 +29,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   const navItems = [
     { href: "/", label: "Dashboard", icon: LayoutDashboard },
-    { href: "/fund", label: "Fund Wallet", icon: PlusCircle },
     { href: "/airtime", label: "Airtime", icon: Smartphone },
     { href: "/data", label: "Data", icon: Wifi },
     { href: "/electricity", label: "Electricity", icon: Zap },

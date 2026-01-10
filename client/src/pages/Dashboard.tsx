@@ -60,7 +60,6 @@ export default function Dashboard() {
     { href: "/electricity", label: "Electricity", icon: Zap, color: "bg-yellow-500", shadow: "shadow-yellow-500/20" },
     { href: "/cable", label: "Cable TV", icon: Tv, color: "bg-purple-500", shadow: "shadow-purple-500/20" },
     { href: "/subscriptions", label: "Subscriptions", icon: CreditCard, color: "bg-pink-500", shadow: "shadow-pink-500/20" },
-    { href: "/fund", label: "Fund Wallet", icon: PlusCircle, color: "bg-green-600", shadow: "shadow-green-600/20" },
   ];
 
   return (
@@ -103,14 +102,6 @@ export default function Dashboard() {
                 }
               </h2>
             )}
-            <div className="pt-4">
-              <Link href="/fund">
-                <Button className="bg-white text-primary hover:bg-white/90 rounded-full px-8 py-6 h-auto font-bold text-lg shadow-lg">
-                  <PlusCircle className="w-5 h-5 mr-2" />
-                  Add Money
-                </Button>
-              </Link>
-            </div>
           </div>
         </motion.div>
 
