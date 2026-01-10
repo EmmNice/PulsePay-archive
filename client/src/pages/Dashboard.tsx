@@ -74,8 +74,43 @@ export default function Dashboard() {
           </div>
         </div>
 
+        {/* Spending Balance Card */}
+        <Card className="bg-primary text-primary-foreground border-none overflow-hidden relative shadow-xl shadow-primary/20">
+          <div className="absolute top-0 right-0 w-64 h-64 bg-white/10 rounded-full -mr-32 -mt-32 blur-3xl animate-pulse" />
+          <CardContent className="p-8 relative z-10">
+            <div className="flex flex-col space-y-6">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-primary-foreground/80">
+                  <span className="text-sm font-medium tracking-wide uppercase">Spending Balance</span>
+                  <Button 
+                    variant="ghost" 
+                    size="icon" 
+                    className="h-8 w-8 hover:bg-white/10 text-primary-foreground/80 rounded-full"
+                    onClick={() => setShowBalance(!showBalance)}
+                  >
+                    {showBalance ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </Button>
+                </div>
+              </div>
+              
+              <div className="text-5xl font-bold tracking-tighter">
+                {showBalance ? `₦${Number(wallet?.balance || 5000).toLocaleString()}` : "••••••"}
+              </div>
+
+              <div className="pt-2">
+                <Link href="/add-funds">
+                  <Button variant="outline" className="bg-white/10 border-white/20 hover:bg-white/20 text-white rounded-full px-8 h-10 font-semibold transition-all hover:scale-105 active:scale-95">
+                    <PlusCircle className="w-5 h-5 mr-2" />
+                    Add Funds
+                  </Button>
+                </Link>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
         {/* Quick Actions Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-6">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6">
           {quickActions.map((action) => (
             <Link key={action.href} href={action.href}>
               <Card className="hover-elevate cursor-pointer border-none shadow-md h-full group bg-card">
