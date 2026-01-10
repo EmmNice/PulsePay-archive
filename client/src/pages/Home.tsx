@@ -50,7 +50,7 @@ export default function Home() {
               Money moving <br/> at the speed of life.
             </h1>
             <p className="text-xl text-muted-foreground max-w-2xl mx-auto mb-10">
-              PayPulse – Instant money transfers and bill management. Simple, secure, and instant.
+              PayPulse – Instant bill management and VTU services. Buy airtime, data, and pay utilities instantly.
             </p>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
               <a href="/api/login">
@@ -74,22 +74,22 @@ export default function Home() {
                 <div className="w-12 h-12 bg-green-100 dark:bg-green-900/30 text-green-600 rounded-xl flex items-center justify-center mb-6">
                   <Zap className="w-6 h-6" />
                 </div>
-                <h3 className="text-xl font-bold mb-2">Instant Transfers</h3>
-                <p className="text-muted-foreground">Send money to anyone, anywhere, instantly. No waiting days for funds to clear.</p>
+                <h3 className="text-xl font-bold mb-2">Instant Utility Payments</h3>
+                <p className="text-muted-foreground">Pay electricity bills and generate tokens instantly. No more waiting in lines.</p>
               </div>
               <div className="bg-card p-8 rounded-2xl shadow-sm border border-border/50">
                 <div className="w-12 h-12 bg-blue-100 dark:bg-blue-900/30 text-blue-600 rounded-xl flex items-center justify-center mb-6">
-                  <ShieldCheck className="w-6 h-6" />
+                  <Smartphone className="w-6 h-6" />
                 </div>
-                <h3 className="text-xl font-bold mb-2">Bank-Grade Security</h3>
-                <p className="text-muted-foreground">Your money is protected by enterprise-grade encryption and security protocols.</p>
+                <h3 className="text-xl font-bold mb-2">Airtime & Data</h3>
+                <p className="text-muted-foreground">Top up airtime and data for all major networks in Nigeria with exclusive discounts.</p>
               </div>
               <div className="bg-card p-8 rounded-2xl shadow-sm border border-border/50">
                 <div className="w-12 h-12 bg-purple-100 dark:bg-purple-900/30 text-purple-600 rounded-xl flex items-center justify-center mb-6">
-                  <Globe className="w-6 h-6" />
+                  <Tv className="w-6 h-6" />
                 </div>
-                <h3 className="text-xl font-bold mb-2">Global Access</h3>
-                <p className="text-muted-foreground">Access your funds from anywhere in the world. Your wallet travels with you.</p>
+                <h3 className="text-xl font-bold mb-2">Cable TV Subscriptions</h3>
+                <p className="text-muted-foreground">Renew your DSTV, GOTV, and Startimes subscriptions in seconds from your dashboard.</p>
               </div>
             </div>
           </div>

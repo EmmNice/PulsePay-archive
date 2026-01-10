@@ -64,57 +64,28 @@ export default function Dashboard() {
 
   return (
     <Layout>
-      <div className="max-w-4xl mx-auto space-y-6">
+      <div className="max-w-4xl mx-auto space-y-8">
         {/* Greeting */}
-        <div>
-          <h1 className="text-2xl font-bold text-foreground">Welcome back, {user?.firstName || "User"}</h1>
-          <p className="text-muted-foreground">What would you like to do today?</p>
+        <div className="flex items-center justify-between">
+          <div>
+            <h1 className="text-3xl font-bold text-foreground">Welcome back, {user?.firstName || "User"}</h1>
+            <p className="text-muted-foreground">Select a service to get started</p>
+          </div>
+          <div className="hidden md:block">
+            <ThemeToggle />
+          </div>
         </div>
 
-        {/* Balance Card */}
-        <motion.div 
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="p-8 rounded-3xl bg-gradient-to-br from-primary to-blue-700 text-white shadow-xl shadow-primary/25 relative overflow-hidden"
-        >
-          <div className="absolute top-0 right-0 -mr-16 -mt-16 w-64 h-64 rounded-full bg-white/10 blur-3xl" />
-          
-          <div className="relative z-10 flex flex-col items-center text-center space-y-2">
-            <div className="flex items-center gap-2">
-              <p className="text-primary-foreground/80 font-medium">Spending Balance</p>
-              <Button 
-                variant="ghost" 
-                size="icon" 
-                className="h-6 w-6 text-white/70 hover:text-white hover:bg-white/10 rounded-full"
-                onClick={() => setShowBalance(!showBalance)}
-                data-testid="button-toggle-balance"
-              >
-                {showBalance ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </Button>
-            </div>
-            {isWalletLoading ? (
-              <Skeleton className="h-12 w-48 bg-white/20" />
-            ) : (
-              <h2 className="text-5xl font-display font-bold tracking-tight">
-                {showBalance 
-                  ? `₦${Number(wallet?.balance).toLocaleString('en-NG', { minimumFractionDigits: 2 })}`
-                  : "••••••"
-                }
-              </h2>
-            )}
-          </div>
-        </motion.div>
-
         {/* Quick Actions Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-6">
           {quickActions.map((action) => (
             <Link key={action.href} href={action.href}>
-              <Card className="hover-elevate cursor-pointer border-none shadow-sm h-full group">
-                <CardContent className="p-6 flex flex-col items-center text-center space-y-3">
-                  <div className={`w-12 h-12 rounded-2xl ${action.color} text-white flex items-center justify-center shadow-lg ${action.shadow} group-hover:scale-110 transition-transform`}>
-                    <action.icon className="w-6 h-6" />
+              <Card className="hover-elevate cursor-pointer border-none shadow-md h-full group bg-card">
+                <CardContent className="p-8 flex flex-col items-center text-center space-y-4">
+                  <div className={`w-16 h-16 rounded-2xl ${action.color} text-white flex items-center justify-center shadow-lg ${action.shadow} group-hover:scale-110 transition-transform`}>
+                    <action.icon className="w-8 h-8" />
                   </div>
-                  <span className="font-semibold text-sm">{action.label}</span>
+                  <span className="font-bold text-lg">{action.label}</span>
                 </CardContent>
               </Card>
             </Link>
@@ -122,12 +93,12 @@ export default function Dashboard() {
         </div>
 
         {/* Recent Activity */}
-        <div className="space-y-4">
+        <div className="space-y-4 pt-4">
           <div className="flex items-center justify-between px-2">
-            <h3 className="text-lg font-bold">Recent Activity</h3>
+            <h3 className="text-xl font-bold">Recent Purchases</h3>
             <Link href="/transactions">
-              <Button variant="ghost" size="sm" className="text-primary font-semibold">
-                See All <ChevronRight className="w-4 h-4 ml-1" />
+              <Button variant="ghost" size="sm" className="text-primary font-semibold hover:bg-primary/10">
+                View History <ChevronRight className="w-4 h-4 ml-1" />
               </Button>
             </Link>
           </div>
