@@ -1,7 +1,7 @@
 import { useAuth } from "@/hooks/use-auth";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
-import { ArrowRight, ShieldCheck, Zap, Globe, Activity } from "lucide-react";
+import { ArrowRight, ShieldCheck, Zap, Globe, Activity, Smartphone, Tv } from "lucide-react";
 import Dashboard from "./Dashboard";
 import { Logo } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";

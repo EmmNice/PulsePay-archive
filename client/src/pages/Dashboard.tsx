@@ -24,6 +24,7 @@ import { format } from "date-fns";
 import { motion } from "framer-motion";
 import { useAuth } from "@/hooks/use-auth";
 import { useState, useEffect } from "react";
+import { ThemeToggle } from "@/components/ThemeToggle";
 
 export default function Dashboard() {
   const { user } = useAuth();
@@ -70,9 +71,6 @@ export default function Dashboard() {
           <div>
             <h1 className="text-3xl font-bold text-foreground">Welcome back, {user?.firstName || "User"}</h1>
             <p className="text-muted-foreground">Select a service to get started</p>
-          </div>
-          <div className="hidden md:block">
-            <ThemeToggle />
           </div>
         </div>
 
