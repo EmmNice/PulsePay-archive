@@ -12,6 +12,7 @@ import DataTopup from "@/pages/DataTopup";
 import Electricity from "@/pages/Electricity";
 import CableTV from "@/pages/CableTV";
 import Support from "@/pages/Support";
+import AddFunds from "@/pages/AddFunds";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect } from "react";
 import { useToast } from "@/hooks/use-toast";
@@ -76,6 +77,9 @@ function Router() {
       </Route>
       <Route path="/support">
         <ProtectedRoute component={Support} />
+      </Route>
+      <Route path="/add-funds">
+        <ProtectedRoute component={AddFunds} />
       </Route>
       <Route component={NotFound} />
     </Switch>
