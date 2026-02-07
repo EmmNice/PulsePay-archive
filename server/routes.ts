@@ -163,23 +163,34 @@ export async function registerRoutes(
     res.status(201).json(tx);
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, async (req: any, res) => {
-    const userId = req.user.claims.sub;
-    const input = api.transactions.cable.input.parse(req.body);
-    const amount = parseFloat(input.amount);
-    
-    const wallet = await getOrCreateWallet(userId);
+  app.post("/api/wallet/fund", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const { amount } = req.body;
+      
+      if (!amount || isNaN(parseFloat(amount))) {
+        return res.status(400).json({ message: "Invalid amount" });
+      }
 
-    const tx = await storage.createTransaction({
-      fromWalletId: wallet.id,
-      toWalletId: null,
-      amount: amount.toString(),
-      type: "topup",
-      status: "completed",
-      note: `Cable TV (${input.provider} - ${input.planName}) for Smartcard: ${input.smartcardNumber}`,
-    });
+      const wallet = await getOrCreateWallet(userId);
+      const fundAmount = parseFloat(amount);
+      
+      const tx = await storage.createTransaction({
+        fromWalletId: null,
+        toWalletId: wallet.id,
+        amount: fundAmount.toString(),
+        type: "topup",
+        status: "completed",
+        note: "Wallet funding via Card Payment",
+      });
 
-    res.status(201).json(tx);
+      await storage.updateBalance(wallet.id, fundAmount);
+
+      res.status(200).json(tx);
+    } catch (error: any) {
+      console.error("Error funding wallet:", error);
+      res.status(500).json({ message: error.message || "Internal server error" });
+    }
   });
 
   // app.post(api.transactions.fund.path, isAuthenticated, async (req: any, res) => {
