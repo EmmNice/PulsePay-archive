@@ -60,7 +60,8 @@ export default function Dashboard() {
     { href: "/data", label: "Data", icon: Wifi, color: "bg-blue-500", shadow: "shadow-blue-500/20" },
     { href: "/electricity", label: "Electricity", icon: Zap, color: "bg-yellow-500", shadow: "shadow-yellow-500/20" },
     { href: "/cable", label: "Cable TV", icon: Tv, color: "bg-purple-500", shadow: "shadow-purple-500/20" },
-    { href: "/subscriptions", label: "Subscriptions", icon: CreditCard, color: "bg-pink-500", shadow: "shadow-pink-500/20" },
+    { href: "/subscriptions", label: "Subs", icon: CreditCard, color: "bg-pink-500", shadow: "shadow-pink-500/20" },
+    { href: "/add-funds", label: "Add Funds", icon: PlusCircle, color: "bg-green-500", shadow: "shadow-green-500/20" },
   ];
 
   return (
@@ -110,15 +111,15 @@ export default function Dashboard() {
         </Card>
 
         {/* Quick Actions Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-4 md:gap-6">
           {quickActions.map((action) => (
             <Link key={action.href} href={action.href}>
-              <Card className="hover-elevate cursor-pointer border-none shadow-md h-full group bg-card">
-                <CardContent className="p-8 flex flex-col items-center text-center space-y-4">
-                  <div className={`w-16 h-16 rounded-2xl ${action.color} text-white flex items-center justify-center shadow-lg ${action.shadow} group-hover:scale-110 transition-transform`}>
-                    <action.icon className="w-8 h-8" />
+              <Card className="hover-elevate cursor-pointer border-none shadow-sm h-full group bg-card active:scale-95 transition-all">
+                <CardContent className="p-6 md:p-8 flex flex-col items-center text-center space-y-3">
+                  <div className={`w-14 h-14 md:w-16 md:h-16 rounded-2xl ${action.color} text-white flex items-center justify-center shadow-lg ${action.shadow} group-hover:scale-110 transition-transform`}>
+                    <action.icon className="w-7 h-7 md:w-8 md:h-8" />
                   </div>
-                  <span className="font-bold text-lg">{action.label}</span>
+                  <span className="font-bold text-sm md:text-lg">{action.label}</span>
                 </CardContent>
               </Card>
             </Link>
