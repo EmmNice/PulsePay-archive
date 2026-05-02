@@ -15,6 +15,7 @@ import {
   HeadphonesIcon,
   Bell,
   ChevronDown,
+  ShieldCheck,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
@@ -68,6 +69,26 @@ function NavContent({ onClose }: { onClose?: () => void }) {
             </Link>
           );
         })}
+
+        {/* Admin link — only visible to admin user */}
+        {user?.id === "52560845" && (
+          <Link href="/admin">
+            <div
+              onClick={onClose}
+              data-testid="nav-admin"
+              className={`
+                flex items-center gap-3 px-4 py-3 rounded-xl cursor-pointer transition-all duration-200 group mt-2 border border-dashed
+                ${location === "/admin"
+                  ? "bg-primary text-primary-foreground shadow-lg shadow-primary/20 border-transparent"
+                  : "text-primary border-primary/30 hover:bg-primary/10"
+                }
+              `}
+            >
+              <ShieldCheck className="w-5 h-5 flex-shrink-0" />
+              <span className="font-semibold text-sm">Admin Panel</span>
+            </div>
+          </Link>
+        )}
       </div>
 
       {/* User profile + logout */}
