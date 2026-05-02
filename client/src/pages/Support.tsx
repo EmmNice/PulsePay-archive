@@ -1,3 +1,4 @@
+import { useState, useEffect, useRef } from "react";
 import { Layout } from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -11,72 +12,139 @@ import { insertSupportMessageSchema } from "@shared/schema";
 import { useMutation } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { HeadphonesIcon, Send } from "lucide-react";
+import { useAuth } from "@/hooks/use-auth";
+import { useChat, type ChatMessage } from "@/hooks/use-chat";
+import { HeadphonesIcon, Send, MessageCircle, FileText, WifiOff } from "lucide-react";
+
+type SupportTab = "message" | "livechat";
 
 export default function Support() {
   const { toast } = useToast();
-  
+  const { user } = useAuth();
+  const [activeTab, setActiveTab] = useState<SupportTab>("message");
+
+  // ── ticket form ──────────────────────────────────────────────
   const form = useForm({
     resolver: zodResolver(insertSupportMessageSchema.omit({ userId: true, email: true })),
-    defaultValues: {
-      subject: "",
-      message: ""
-    }
+    defaultValues: { subject: "", message: "" },
   });
 
-  const mutation = useMutation({
-    mutationFn: async (data: any) => {
-      const res = await apiRequest("POST", "/api/support", data);
-      return res.json();
-    },
+  const ticketMutation = useMutation({
+    mutationFn: async (data: any) => (await apiRequest("POST", "/api/support", data)).json(),
     onSuccess: () => {
-      toast({
-        title: "Message Sent",
-        description: "Your message has been received. We will get back to you shortly.",
-      });
+      toast({ title: "Message Sent", description: "We'll get back to you shortly." });
       form.reset();
     },
-    onError: (error: Error) => {
-      toast({
-        title: "Error",
-        description: error.message,
-        variant: "destructive",
-      });
-    }
+    onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
+
+  // ── live chat ────────────────────────────────────────────────
+  const userId = user?.id || "";
+  const userName = user?.firstName || user?.email || "User";
+  const { connected, joinRoom, sendMessage, sendTyping, addHandler } = useChat(userId, userName, false);
+
+  const [roomId, setRoomId] = useState<number | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [adminTyping, setAdminTyping] = useState(false);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Get or create room once user is available
+  useEffect(() => {
+    if (!userId) return;
+    apiRequest("POST", "/api/chat/room").then(r => r.json()).then(room => setRoomId(room.id));
+  }, [userId]);
+
+  // Join room when connected and we have a roomId
+  useEffect(() => {
+    if (connected && roomId) joinRoom(roomId);
+  }, [connected, roomId, joinRoom]);
+
+  // Handle incoming WS messages
+  useEffect(() => {
+    return addHandler((msg) => {
+      if (msg.type === "history" && msg.roomId === roomId) {
+        setMessages(msg.messages);
+      }
+      if (msg.type === "message" && msg.message.roomId === roomId) {
+        setMessages(prev => prev.find(m => m.id === msg.message.id) ? prev : [...prev, msg.message]);
+      }
+      if (msg.type === "typing" && msg.isAdmin) {
+        setAdminTyping(true);
+        if (typingTimer.current) clearTimeout(typingTimer.current);
+        typingTimer.current = setTimeout(() => setAdminTyping(false), 2000);
+      }
+    });
+  }, [addHandler, roomId]);
+
+  // Auto-scroll on new messages
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, adminTyping]);
+
+  const handleSend = () => {
+    if (!chatInput.trim() || !roomId) return;
+    sendMessage(roomId, chatInput.trim());
+    setChatInput("");
+  };
+
+  const tabs = [
+    { key: "message" as SupportTab, label: "Send Message", icon: FileText },
+    { key: "livechat" as SupportTab, label: "Live Chat", icon: MessageCircle },
+  ];
 
   return (
     <Layout>
       <div className="max-w-2xl mx-auto space-y-6">
+        {/* Header */}
         <div>
           <h1 className="text-3xl font-bold">Customer Support</h1>
-          <p className="text-muted-foreground">Need help? Send us a message and we'll get back to you.</p>
+          <p className="text-muted-foreground">Need help? We're here for you.</p>
         </div>
 
-        <Card className="border-none shadow-lg">
-          <CardHeader>
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center">
-                <HeadphonesIcon className="w-5 h-5" />
+        {/* Tab switcher */}
+        <div className="flex gap-2 p-1 bg-muted rounded-xl w-fit">
+          {tabs.map(t => (
+            <button
+              key={t.key}
+              onClick={() => setActiveTab(t.key)}
+              data-testid={`tab-support-${t.key}`}
+              className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-all ${
+                activeTab === t.key
+                  ? "bg-card shadow text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <t.icon className="w-4 h-4" />
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* ── Send Message tab ── */}
+        {activeTab === "message" && (
+          <Card className="border-none shadow-lg">
+            <CardHeader>
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center">
+                  <HeadphonesIcon className="w-5 h-5" />
+                </div>
+                <div>
+                  <CardTitle>Contact Us</CardTitle>
+                  <CardDescription>Average response time: 2 hours</CardDescription>
+                </div>
               </div>
-              <div>
-                <CardTitle>Contact Us</CardTitle>
-                <CardDescription>Average response time: 2 hours</CardDescription>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <Form {...form}>
-              <form onSubmit={form.handleSubmit((data) => mutation.mutate(data))} className="space-y-4">
-                <FormField
-                  control={form.control}
-                  name="subject"
-                  render={({ field }) => (
+            </CardHeader>
+            <CardContent>
+              <Form {...form}>
+                <form onSubmit={form.handleSubmit((d) => ticketMutation.mutate(d))} className="space-y-4">
+                  <FormField control={form.control} name="subject" render={({ field }) => (
                     <FormItem>
                       <FormLabel>Subject</FormLabel>
                       <Select onValueChange={field.onChange} defaultValue={field.value}>
                         <FormControl>
-                          <SelectTrigger>
+                          <SelectTrigger data-testid="select-support-subject">
                             <SelectValue placeholder="Select a subject" />
                           </SelectTrigger>
                         </FormControl>
@@ -89,45 +157,123 @@ export default function Support() {
                       </Select>
                       <FormMessage />
                     </FormItem>
-                  )}
-                />
+                  )} />
 
-                <FormField
-                  control={form.control}
-                  name="message"
-                  render={({ field }) => (
+                  <FormField control={form.control} name="message" render={({ field }) => (
                     <FormItem>
                       <FormLabel>Message</FormLabel>
                       <FormControl>
-                        <Textarea 
-                          placeholder="Tell us what's wrong..." 
+                        <Textarea
+                          placeholder="Tell us what's wrong..."
                           className="min-h-[150px] resize-none"
-                          {...field} 
+                          data-testid="textarea-support-message"
+                          {...field}
                         />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
-                  )}
-                />
+                  )} />
 
-                <Button 
-                  type="submit" 
-                  className="w-full h-12 text-lg font-semibold"
-                  disabled={mutation.isPending}
+                  <Button
+                    type="submit"
+                    className="w-full h-12 text-base font-semibold"
+                    disabled={ticketMutation.isPending}
+                    data-testid="button-support-submit"
+                  >
+                    {ticketMutation.isPending ? "Sending..." : <><Send className="w-4 h-4 mr-2" />Send Message</>}
+                  </Button>
+                </form>
+              </Form>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* ── Live Chat tab ── */}
+        {activeTab === "livechat" && (
+          <Card className="border-none shadow-lg overflow-hidden">
+            {/* Chat header */}
+            <div className="flex items-center justify-between px-5 py-4 bg-primary text-primary-foreground">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-full bg-white/20 flex items-center justify-center">
+                  <MessageCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <p className="font-bold text-sm">PayPulse Support</p>
+                  <div className="flex items-center gap-1.5 mt-0.5">
+                    {connected
+                      ? <><span className="w-1.5 h-1.5 rounded-full bg-green-300 animate-pulse" /><span className="text-[11px] opacity-80">Online — we reply instantly</span></>
+                      : <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-[11px] opacity-60">Reconnecting...</span></>
+                    }
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Messages area */}
+            <div className="flex flex-col bg-muted/20" style={{ height: 420 }}>
+              <div className="flex-1 overflow-y-auto p-5 space-y-3">
+                {messages.length === 0 && (
+                  <div className="flex flex-col items-center justify-center h-full text-center py-8">
+                    <div className="w-14 h-14 rounded-full bg-primary/10 flex items-center justify-center mb-3">
+                      <MessageCircle className="w-7 h-7 text-primary" />
+                    </div>
+                    <p className="font-semibold text-foreground">Start a conversation</p>
+                    <p className="text-sm text-muted-foreground mt-1">Send a message and an available agent will respond right away.</p>
+                  </div>
+                )}
+
+                {messages.map((m) => (
+                  <div key={m.id} className={`flex ${m.isAdmin ? "justify-start" : "justify-end"}`}>
+                    <div className={`max-w-[80%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
+                      m.isAdmin
+                        ? "bg-card border border-border/60 text-foreground rounded-tl-sm"
+                        : "bg-primary text-primary-foreground rounded-tr-sm"
+                    }`}>
+                      {m.isAdmin && <p className="text-[10px] font-bold text-primary mb-0.5">Support Agent</p>}
+                      {m.message}
+                      <p className={`text-[10px] mt-1 ${m.isAdmin ? "text-muted-foreground" : "text-primary-foreground/60"}`}>
+                        {new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+
+                {adminTyping && (
+                  <div className="flex justify-start">
+                    <div className="bg-card border border-border/60 px-4 py-2.5 rounded-2xl rounded-tl-sm flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground animate-bounce" style={{ animationDelay: "0ms" }} />
+                      <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground animate-bounce" style={{ animationDelay: "150ms" }} />
+                      <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground animate-bounce" style={{ animationDelay: "300ms" }} />
+                    </div>
+                  </div>
+                )}
+
+                <div ref={bottomRef} />
+              </div>
+
+              {/* Input */}
+              <div className="flex items-center gap-3 px-4 py-3 border-t border-border/60 bg-card shrink-0">
+                <Input
+                  value={chatInput}
+                  onChange={e => { setChatInput(e.target.value); if (roomId) sendTyping(roomId); }}
+                  onKeyDown={e => e.key === "Enter" && !e.shiftKey && handleSend()}
+                  placeholder="Type your message..."
+                  className="rounded-xl text-sm h-11 flex-1"
+                  data-testid="input-livechat-message"
+                />
+                <Button
+                  size="icon"
+                  onClick={handleSend}
+                  disabled={!chatInput.trim() || !connected}
+                  className="rounded-xl h-11 w-11 shrink-0"
+                  data-testid="button-livechat-send"
                 >
-                  {mutation.isPending ? (
-                    "Sending..."
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4 mr-2" />
-                      Send Message
-                    </>
-                  )}
+                  <Send className="w-4 h-4" />
                 </Button>
-              </form>
-            </Form>
-          </CardContent>
-        </Card>
+              </div>
+            </div>
+          </Card>
+        )}
       </div>
     </Layout>
   );
