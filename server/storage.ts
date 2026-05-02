@@ -34,6 +34,12 @@ export interface IStorage {
 
   // Support
   createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage>;
+
+  // Admin
+  getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; createdAt: Date | null; balance: string }[]>;
+  getAllTransactions(): Promise<Transaction[]>;
+  getAllSupportMessages(): Promise<SupportMessage[]>;
+  getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number }>;
 }
 
 export class DatabaseStorage implements IStorage {
