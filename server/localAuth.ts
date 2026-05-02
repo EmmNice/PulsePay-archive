@@ -77,6 +77,12 @@ export function registerLocalAuthRoutes(app: Express) {
         return res.status(401).json({ message: "Invalid email or password" });
       }
 
+      if (user.isSuspended) {
+        return res.status(403).json({
+          message: `Your account has been suspended${user.suspendedReason ? ": " + user.suspendedReason : ". Please contact support."}`,
+        });
+      }
+
       req.session.userId = user.id;
       req.session.authProvider = "local";
 

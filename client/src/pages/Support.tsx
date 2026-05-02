@@ -248,7 +248,7 @@ export default function Support() {
                         ? "bg-card border border-border/60 text-foreground rounded-tl-sm"
                         : "bg-primary text-primary-foreground rounded-tr-sm"
                     }`}>
-                      {m.isAdmin && <p className="text-[10px] font-bold text-primary mb-0.5">Support Agent</p>}
+                      {m.isAdmin && <p className="text-[10px] font-bold text-primary mb-0.5">{m.senderName || "Support Agent"}</p>}
                       {m.message}
                       <p className={`text-[10px] mt-1 ${m.isAdmin ? "text-muted-foreground" : "text-primary-foreground/60"}`}>
                         {new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}

@@ -383,6 +383,50 @@ export async function registerRoutes(
     }
   });
 
+  // Admin: suspend / unsuspend a user
+  app.patch("/api/admin/users/:userId/suspend", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      const { userId } = req.params;
+      const { suspend, reason } = req.body;
+      const SUPER_ADMIN_ID = "52560845";
+      if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot suspend super admin" });
+      const [updated] = await db
+        .update(users)
+        .set({ isSuspended: !!suspend, suspendedReason: suspend ? (reason || null) : null, updatedAt: new Date() })
+        .where(eq(users.id, userId))
+        .returning();
+      if (!updated) return res.status(404).json({ message: "User not found" });
+      const { passwordHash: _, ...safeUser } = updated as any;
+      res.json(safeUser);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to update suspension" });
+    }
+  });
+
+  // Admin: refund a transaction (credit wallet back)
+  app.post("/api/admin/transactions/:txId/refund", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      const txId = Number(req.params.txId);
+      const [tx] = await db.select().from(transactions).where(eq(transactions.id, txId));
+      if (!tx) return res.status(404).json({ message: "Transaction not found" });
+      if (!tx.fromWalletId) return res.status(400).json({ message: "No wallet to refund to" });
+
+      const refundTx = await storage.createTransaction({
+        fromWalletId: null,
+        toWalletId: tx.fromWalletId,
+        amount: tx.amount,
+        type: "topup",
+        status: "completed",
+        note: `Refund for transaction #${txId}`,
+      });
+      await storage.updateBalance(tx.fromWalletId, parseFloat(tx.amount));
+      await db.update(transactions).set({ status: "failed", note: (tx.note || "") + " [Refunded]" }).where(eq(transactions.id, txId));
+      res.json({ refundTransaction: refundTx });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to process refund" });
+    }
+  });
+
   // Admin: get full user detail (profile + wallet + transactions)
   app.get("/api/admin/users/:userId/details", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {

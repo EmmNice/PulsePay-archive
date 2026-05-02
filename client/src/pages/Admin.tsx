@@ -12,6 +12,7 @@ import {
   CheckCircle2, RotateCcw, Clock, ChevronDown, ChevronUp,
   MessageCircle, Send, Circle, ChevronRight, Wallet,
   PlusCircle, MinusCircle, Phone, Mail, CalendarDays,
+  Ban, Undo2, CornerUpLeft,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
@@ -174,6 +175,30 @@ export default function Admin() {
     }, 300);
   };
 
+  const [suspendReason, setSuspendReason] = useState("");
+
+  const suspendMutation = useMutation({
+    mutationFn: ({ userId, suspend, reason }: { userId: string; suspend: boolean; reason?: string }) =>
+      apiRequest("PATCH", `/api/admin/users/${userId}/suspend`, { suspend, reason }),
+    onSuccess: (_, { suspend }) => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      setSuspendReason("");
+      toast({ title: suspend ? "Account suspended" : "Account reinstated", description: suspend ? "User has been suspended." : "User can now log in again." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update suspension.", variant: "destructive" }),
+  });
+
+  const refundMutation = useMutation({
+    mutationFn: (txId: number) => apiRequest("POST", `/api/admin/transactions/${txId}/refund`, {}),
+    onSuccess: () => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast({ title: "Refund processed", description: "The amount has been credited back to the user's wallet." });
+    },
+    onError: (e: any) => toast({ title: "Refund failed", description: e.message || "Could not process refund.", variant: "destructive" }),
+  });
+
   const handleBalanceSubmit = () => {
     if (!selectedUserId || !balanceAmount) return;
     const amt = parseFloat(balanceAmount);
@@ -187,7 +212,7 @@ export default function Admin() {
 
   // ── Admin Live Chat state ────────────────────────────────────
   const adminUserId = user?.id || "";
-  const adminName = user?.firstName || "Admin";
+  const adminName = [user?.firstName, user?.lastName].filter(Boolean).join(" ") || "Admin";
   const { connected: chatConnected, joinRoom: chatJoinRoom, sendMessage: chatSendMsg, sendTyping: chatSendTyping, addHandler: chatAddHandler, getRooms } = useChat(adminUserId, adminName, true);
 
   const [chatRoomsList, setChatRoomsList] = useState<ChatRoom[]>([]);
@@ -571,9 +596,11 @@ export default function Admin() {
                               <p className="text-sm font-semibold">{u.firstName || "—"} {u.lastName || ""}</p>
                               {isSA && <Crown className="w-3.5 h-3.5 text-yellow-500 shrink-0" />}
                               {isUserAdmin && !isSA && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
+                              {u.isSuspended && <Ban className="w-3.5 h-3.5 text-red-500 shrink-0" />}
                             </div>
                             <p className="text-xs text-muted-foreground truncate">{u.email || "No email"}</p>
-                            {u.createdAt && <p className="text-[10px] text-muted-foreground/60 mt-0.5">Joined {format(new Date(u.createdAt), "MMM d, yyyy")}</p>}
+                            {u.isSuspended && <p className="text-[10px] text-red-500 font-semibold mt-0.5">Suspended{u.suspendedReason ? ": " + u.suspendedReason : ""}</p>}
+                            {!u.isSuspended && u.createdAt && <p className="text-[10px] text-muted-foreground/60 mt-0.5">Joined {format(new Date(u.createdAt), "MMM d, yyyy")}</p>}
                           </div>
                           <div className="flex items-center gap-3 shrink-0">
                             <p className="text-sm font-bold">₦{Number(u.balance).toLocaleString()}</p>
@@ -655,6 +682,17 @@ export default function Admin() {
                             <p className="text-xs opacity-60 mt-0.5">{wallet ? `Wallet #${wallet.id}` : "No wallet"}</p>
                           </div>
 
+                          {/* Suspended banner */}
+                          {u.isSuspended && (
+                            <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800">
+                              <Ban className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                              <div>
+                                <p className="text-xs font-bold text-red-700 dark:text-red-400">Account Suspended</p>
+                                {u.suspendedReason && <p className="text-[11px] text-red-600 dark:text-red-400/80 mt-0.5">{u.suspendedReason}</p>}
+                              </div>
+                            </div>
+                          )}
+
                           {/* Action buttons */}
                           <div className="grid grid-cols-2 gap-2">
                             {chatRoom && (
@@ -682,6 +720,44 @@ export default function Admin() {
                               </button>
                             )}
                           </div>
+
+                          {/* Suspend / Unsuspend section */}
+                          {!isSA && (
+                            <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-3">
+                              <p className="text-xs font-bold text-foreground">Account Suspension</p>
+                              {u.isSuspended ? (
+                                <button
+                                  onClick={() => suspendMutation.mutate({ userId: u.id, suspend: false })}
+                                  disabled={suspendMutation.isPending}
+                                  className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-green-500 hover:bg-green-600 text-white text-xs font-bold transition-colors disabled:opacity-50"
+                                  data-testid={`btn-unsuspend-${u.id}`}
+                                >
+                                  <Undo2 className="w-4 h-4" />
+                                  {suspendMutation.isPending ? "Processing..." : "Reinstate Account"}
+                                </button>
+                              ) : (
+                                <>
+                                  <input
+                                    type="text"
+                                    placeholder="Reason for suspension..."
+                                    value={suspendReason}
+                                    onChange={e => setSuspendReason(e.target.value)}
+                                    className="w-full px-3 py-2 rounded-xl border border-border bg-card text-sm focus:outline-none focus:ring-2 focus:ring-red-400/30"
+                                    data-testid={`input-suspend-reason-${u.id}`}
+                                  />
+                                  <button
+                                    onClick={() => suspendMutation.mutate({ userId: u.id, suspend: true, reason: suspendReason.trim() || undefined })}
+                                    disabled={suspendMutation.isPending}
+                                    className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-red-500 hover:bg-red-600 text-white text-xs font-bold transition-colors disabled:opacity-50"
+                                    data-testid={`btn-suspend-${u.id}`}
+                                  >
+                                    <Ban className="w-4 h-4" />
+                                    {suspendMutation.isPending ? "Processing..." : "Suspend Account"}
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
 
                           {/* Balance adjustment */}
                           <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-3">
@@ -739,28 +815,47 @@ export default function Admin() {
                               <div className="space-y-2">
                                 {txs.slice(0, 20).map((t: any) => {
                                   const TxIcon = getTxIcon(t.type);
+                                  const isDebit = !!t.fromWalletId && t.type !== "topup";
+                                  const alreadyRefunded = t.note?.includes("[Refunded]");
                                   return (
-                                    <div key={t.id} className="flex items-center gap-2.5 p-2.5 rounded-xl bg-muted/30 border border-border/40 hover:bg-muted/60 transition-colors">
-                                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(t.type)}`}>
-                                        <TxIcon className="w-3.5 h-3.5" />
+                                    <div key={t.id} className="p-2.5 rounded-xl bg-muted/30 border border-border/40 space-y-2">
+                                      <div className="flex items-center gap-2.5">
+                                        <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(t.type)}`}>
+                                          <TxIcon className="w-3.5 h-3.5" />
+                                        </div>
+                                        <div className="flex-1 min-w-0">
+                                          <p className="text-xs font-semibold truncate">{t.note || t.type}</p>
+                                          <p className="text-[10px] text-muted-foreground">{t.createdAt ? format(new Date(t.createdAt), "MMM d · h:mm a") : "—"}</p>
+                                        </div>
+                                        <div className="flex flex-col items-end gap-1 shrink-0">
+                                          <p className="text-xs font-bold">₦{Number(t.amount).toLocaleString()}</p>
+                                          <select
+                                            value={t.status}
+                                            onChange={e => txStatusMutation.mutate({ txId: t.id, status: e.target.value })}
+                                            className="text-[10px] border border-border rounded-md px-1.5 py-0.5 bg-card cursor-pointer focus:outline-none"
+                                            data-testid={`select-tx-status-${t.id}`}
+                                          >
+                                            <option value="completed">Completed</option>
+                                            <option value="pending">Pending</option>
+                                            <option value="failed">Failed</option>
+                                          </select>
+                                        </div>
                                       </div>
-                                      <div className="flex-1 min-w-0">
-                                        <p className="text-xs font-semibold truncate">{t.note || t.type}</p>
-                                        <p className="text-[10px] text-muted-foreground">{t.createdAt ? format(new Date(t.createdAt), "MMM d · h:mm a") : "—"}</p>
-                                      </div>
-                                      <div className="flex flex-col items-end gap-1 shrink-0">
-                                        <p className="text-xs font-bold">₦{Number(t.amount).toLocaleString()}</p>
-                                        <select
-                                          value={t.status}
-                                          onChange={e => txStatusMutation.mutate({ txId: t.id, status: e.target.value })}
-                                          className="text-[10px] border border-border rounded-md px-1.5 py-0.5 bg-card cursor-pointer focus:outline-none"
-                                          data-testid={`select-tx-status-${t.id}`}
+                                      {/* Refund button — show for debit transactions that haven't been refunded yet */}
+                                      {isDebit && !alreadyRefunded && (
+                                        <button
+                                          onClick={() => refundMutation.mutate(t.id)}
+                                          disabled={refundMutation.isPending}
+                                          className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-orange-100 hover:bg-orange-200 dark:bg-orange-900/20 dark:hover:bg-orange-900/40 text-orange-700 dark:text-orange-400 text-[11px] font-semibold transition-colors disabled:opacity-50"
+                                          data-testid={`btn-refund-${t.id}`}
                                         >
-                                          <option value="completed">Completed</option>
-                                          <option value="pending">Pending</option>
-                                          <option value="failed">Failed</option>
-                                        </select>
-                                      </div>
+                                          <CornerUpLeft className="w-3 h-3" />
+                                          Refund ₦{Number(t.amount).toLocaleString()} to wallet
+                                        </button>
+                                      )}
+                                      {alreadyRefunded && (
+                                        <p className="text-[10px] text-center text-green-600 dark:text-green-400 font-semibold">✓ Refunded</p>
+                                      )}
                                     </div>
                                   );
                                 })}
