@@ -56,14 +56,14 @@ export default function Home() {
           <Logo />
           <div className="flex items-center gap-2 sm:gap-3">
             <ThemeToggle />
-            <a href="/api/login" className="hidden sm:block">
+            <Link href="/login" className="hidden sm:block">
               <Button variant="ghost" className="font-medium" data-testid="link-login-nav">Login</Button>
-            </a>
-            <a href="/api/login">
+            </Link>
+            <Link href="/signup">
               <Button className="rounded-full px-5 sm:px-6 font-semibold" data-testid="link-getstarted-nav">
                 Get Started
               </Button>
-            </a>
+            </Link>
           </div>
         </div>
       </header>
