@@ -1,10 +1,13 @@
-import { Switch, Route } from "wouter";
+import { Switch, Route, useLocation } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/not-found";
 import Home from "@/pages/Home";
+import Login from "@/pages/Login";
+import Signup from "@/pages/Signup";
+import Dashboard from "@/pages/Dashboard";
 import Transactions from "@/pages/Transactions";
 import Subscriptions from "@/pages/Subscriptions";
 import Airtime from "@/pages/Airtime";
@@ -16,35 +19,31 @@ import AddFunds from "@/pages/AddFunds";
 import Admin from "@/pages/Admin";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect } from "react";
-import { useToast } from "@/hooks/use-toast";
+import { ThemeProvider } from "@/hooks/use-theme";
 
-// Protected Route wrapper
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
   const { isAuthenticated, isLoading } = useAuth();
-  const { toast } = useToast();
+  const [, navigate] = useLocation();
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
-      toast({
-        title: "Unauthorized",
-        description: "Please login to access this page",
-        variant: "destructive"
-      });
-      setTimeout(() => window.location.href = "/api/login", 1000);
+      navigate("/login");
     }
-  }, [isLoading, isAuthenticated, toast]);
+  }, [isLoading, isAuthenticated, navigate]);
 
-  if (isLoading) return (
-    <div className="flex items-center justify-center min-h-screen">
-      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-    </div>
-  );
-  
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-green-600"></div>
+      </div>
+    );
+  }
+
   if (!isAuthenticated) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen">
         <p className="text-muted-foreground mb-4">Redirecting to login...</p>
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-green-600"></div>
       </div>
     );
   }
@@ -52,12 +51,15 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
   return <Component />;
 }
 
-import { ThemeProvider } from "@/hooks/use-theme";
-
 function Router() {
   return (
     <Switch>
       <Route path="/" component={Home} />
+      <Route path="/login" component={Login} />
+      <Route path="/signup" component={Signup} />
+      <Route path="/dashboard">
+        <ProtectedRoute component={Dashboard} />
+      </Route>
       <Route path="/airtime">
         <ProtectedRoute component={Airtime} />
       </Route>

@@ -189,7 +189,8 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean }[]> {
-    const result = await db
+    // Get all users
+    const allUsers = await db
       .select({
         id: users.id,
         email: users.email,
@@ -197,15 +198,31 @@ export class DatabaseStorage implements IStorage {
         lastName: users.lastName,
         profileImageUrl: users.profileImageUrl,
         createdAt: users.createdAt,
-        balance: wallets.balance,
         isAdmin: users.isAdmin,
         isSuperAdmin: users.isSuperAdmin,
       })
       .from(users)
-      .leftJoin(wallets, eq(wallets.userId, users.id))
       .orderBy(desc(users.createdAt));
 
-    return result.map(r => ({ ...r, balance: r.balance ?? "0.00" }));
+    // Get wallet balances separately and pick the highest balance per user
+    const allWallets = await db.select().from(wallets);
+    const walletByUser = new Map<string, string>();
+    for (const w of allWallets) {
+      const existing = walletByUser.get(w.userId);
+      if (!existing || parseFloat(w.balance) > parseFloat(existing)) {
+        walletByUser.set(w.userId, w.balance);
+      }
+    }
+
+    // Deduplicate by id (keep first occurrence = most recently created)
+    const seen = new Set<string>();
+    const deduped = allUsers.filter(u => {
+      if (seen.has(u.id)) return false;
+      seen.add(u.id);
+      return true;
+    });
+
+    return deduped.map(r => ({ ...r, balance: walletByUser.get(r.id) ?? "0.00" }));
   }
 
   async setAdminRole(userId: string, isAdmin: boolean): Promise<void> {

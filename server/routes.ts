@@ -6,17 +6,67 @@ import { subscriptions, supportMessages } from "@shared/schema";
 import { eq } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
-import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
-import { isAuthenticated } from "./replit_integrations/auth";
+import { setupAuth } from "./replit_integrations/auth";
 import { insertSupportMessageSchema } from "@shared/schema";
+import { registerLocalAuthRoutes } from "./localAuth";
+import { users } from "@shared/models/auth";
+
+// Unified auth middleware — works for both local session and Replit OIDC
+const isAuthenticated = async (req: any, res: any, next: any) => {
+  // 1. Local session auth
+  if (req.session?.userId) {
+    const [user] = await db.select().from(users).where(eq(users.id, req.session.userId));
+    if (user) {
+      req.localUser = user;
+      return next();
+    }
+  }
+  // 2. Replit OIDC auth
+  if (req.isAuthenticated && req.isAuthenticated()) {
+    const oidcUser = req.user as any;
+    if (oidcUser?.expires_at) {
+      const now = Math.floor(Date.now() / 1000);
+      if (now <= oidcUser.expires_at) {
+        req.localUser = null; // will be resolved per-route
+        return next();
+      }
+    }
+  }
+  return res.status(401).json({ message: "Unauthorized" });
+};
+
+// Get the resolved user ID from either auth method
+const getUserId = (req: any): string => {
+  if (req.localUser) return req.localUser.id;
+  return req.user?.claims?.sub;
+};
 
 export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
-  // Auth setup
+  // Auth setup (Replit OIDC + session middleware)
   await setupAuth(app);
-  registerAuthRoutes(app);
+
+  // Register local email/password auth routes
+  registerLocalAuthRoutes(app);
+
+  // Unified /api/auth/user endpoint — works for both auth systems
+  app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) return res.status(404).json({ message: "User not found" });
+      const { passwordHash: _, ...safeUser } = user as any;
+      res.json(safeUser);
+    } catch (error) {
+      console.error("Error fetching user:", error);
+      res.status(500).json({ message: "Failed to fetch user" });
+    }
+  });
+
+  // Replit OIDC callback/logout still needed
+  // (setupAuth registers /api/login, /api/callback, /api/logout)
 
   // Helper to get or create wallet for logged in user
   const getOrCreateWallet = async (userId: string) => {
@@ -30,77 +80,34 @@ export async function registerRoutes(
   // --- Wallet Routes ---
 
   app.get(api.wallet.get.path, isAuthenticated, async (req: any, res) => {
-    const userId = req.user.claims.sub;
+    const userId = getUserId(req);
     const wallet = await getOrCreateWallet(userId);
-    res.json({ ...wallet, user: req.user }); // Return wallet + user info
+    res.json({ ...wallet, user: req.user });
   });
 
   app.get(api.wallet.searchUsers.path, isAuthenticated, async (req, res) => {
     const { q } = req.query;
     if (typeof q !== 'string' || !q) return res.json([]);
-    const users = await storage.searchUsers(q);
-    res.json(users);
+    const usersResult = await storage.searchUsers(q);
+    res.json(usersResult);
   });
 
   // --- Transaction Routes ---
 
   app.get(api.transactions.list.path, isAuthenticated, async (req: any, res) => {
-    const userId = req.user.claims.sub;
+    const userId = getUserId(req);
     const wallet = await getOrCreateWallet(userId);
     const txs = await storage.getTransactions(wallet.id);
     res.json(txs);
   });
 
-  // app.post(api.transactions.send.path, isAuthenticated, async (req: any, res) => {
-  //   const userId = req.user.claims.sub;
-  //   const input = api.transactions.send.input.parse(req.body);
-  //   const amount = parseFloat(input.amount);
-  //   
-  //   // 1. Get sender wallet
-  //   const senderWallet = await getOrCreateWallet(userId);
-  //   if (parseFloat(senderWallet.balance) < amount) {
-  //     return res.status(400).json({ message: "Insufficient funds" });
-  //   }
-  //
-  //   // 2. Find receiver wallet
-  //   // We need to look up the user by email first
-  //   const [receiverUser] = await storage.searchUsers(input.toEmail);
-  //   if (!receiverUser) {
-  //     return res.status(400).json({ message: "User not found" });
-  //   }
-  //   
-  //   // Prevent sending to self
-  //   if (receiverUser.id === userId) {
-  //     return res.status(400).json({ message: "Cannot send money to yourself" });
-  //   }
-  //
-  //   const receiverWallet = await getOrCreateWallet(receiverUser.id);
-  //
-  //   // 3. Create Transaction
-  //   const tx = await storage.createTransaction({
-  //     fromWalletId: senderWallet.id,
-  //     toWalletId: receiverWallet.id,
-  //     amount: input.amount, // Store as string/numeric
-  //     type: "transfer",
-  //     status: "completed",
-  //     note: input.note,
-  //   });
-  //
-  //   // 4. Update Balances
-  //   await storage.updateBalance(senderWallet.id, -amount);
-  //   await storage.updateBalance(receiverWallet.id, amount);
-  //
-  //   res.status(201).json(tx);
-  // });
-
   app.post(api.transactions.airtime.path, isAuthenticated, async (req: any, res) => {
-    const userId = req.user.claims.sub;
+    const userId = getUserId(req);
     const input = api.transactions.airtime.input.parse(req.body);
     const amount = parseFloat(input.amount);
     const discountedAmount = amount * 0.95;
     
     const wallet = await getOrCreateWallet(userId);
-    // Removed balance check for direct pay simulation
 
     const tx = await storage.createTransaction({
       fromWalletId: wallet.id,
@@ -111,17 +118,11 @@ export async function registerRoutes(
       note: `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
     });
 
-    // Update wallet balance - keeping balance for history/stats if needed, 
-    // but the user said "no wallet deduction", however transactions usually need a balance.
-    // Given "no wallet deduction", we might still want to track the "spending" if the card still exists.
-    // If we want it to be purely simulation without balance impact:
-    // await storage.updateBalance(wallet.id, -discountedAmount);
-
     res.status(201).json(tx);
   });
 
   app.post(api.transactions.data.path, isAuthenticated, async (req: any, res) => {
-    const userId = req.user.claims.sub;
+    const userId = getUserId(req);
     const input = api.transactions.data.input.parse(req.body);
     const amount = parseFloat(input.amount);
     
@@ -140,7 +141,7 @@ export async function registerRoutes(
   });
 
   app.post(api.transactions.electricity.path, isAuthenticated, async (req: any, res) => {
-    const userId = req.user.claims.sub;
+    const userId = getUserId(req);
     const input = api.transactions.electricity.input.parse(req.body);
     const amount = parseFloat(input.amount);
     
@@ -165,7 +166,7 @@ export async function registerRoutes(
 
   app.post("/api/wallet/fund", isAuthenticated, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = getUserId(req);
       const { amount } = req.body;
       
       if (!amount || isNaN(parseFloat(amount))) {
@@ -193,70 +194,21 @@ export async function registerRoutes(
     }
   });
 
-  // app.post(api.transactions.fund.path, isAuthenticated, async (req: any, res) => {
-  //   const userId = req.user.claims.sub;
-  //   const input = api.transactions.fund.input.parse(req.body);
-  //   const amount = parseFloat(input.amount);
-  //   
-  //   const wallet = await getOrCreateWallet(userId);
-  //   const tx = await storage.createTransaction({
-  //     fromWalletId: null,
-  //     toWalletId: wallet.id,
-  //     amount: amount.toString(),
-  //     type: "topup",
-  //     status: "completed",
-  //     note: `Wallet funding via ${input.method}`,
-  //   });
-  //
-  //   await storage.updateBalance(wallet.id, amount);
-  //   res.status(201).json(tx);
-  // });
-
-  // app.post(api.transactions.request.path, isAuthenticated, async (req: any, res) => {
-  //   const userId = req.user.claims.sub;
-  //   const input = api.transactions.request.input.parse(req.body);
-  //   
-  //   const requesterWallet = await getOrCreateWallet(userId);
-  //   
-  //   // Find who we are requesting FROM
-  //   const [fromUser] = await storage.searchUsers(input.fromEmail);
-  //   if (!fromUser) {
-  //     return res.status(400).json({ message: "User not found" });
-  //   }
-  //
-  //   const fromWallet = await getOrCreateWallet(fromUser.id);
-  //
-  //   // Create Request Transaction (status: pending)
-  //   const tx = await storage.createTransaction({
-  //     fromWalletId: fromWallet.id, // Money WOULD come from them
-  //     toWalletId: requesterWallet.id, // Money WOULD go to requester
-  //     amount: input.amount,
-  //     type: "request",
-  //     status: "pending",
-  //     note: input.note,
-  //   });
-  //
-  //   res.status(201).json(tx);
-  // });
-
   // --- Subscription Routes ---
 
-  // Check and process payments every hour (or whenever app starts)
   storage.processRecurringPayments();
   setInterval(() => storage.processRecurringPayments(), 1000 * 60 * 60);
 
   app.get(api.subscriptions.list.path, isAuthenticated, async (req: any, res) => {
-    const userId = req.user.claims.sub;
+    const userId = getUserId(req);
     const wallet = await getOrCreateWallet(userId);
     const subs = await storage.getSubscriptions(wallet.id);
     res.json(subs);
   });
 
   app.post(api.subscriptions.create.path, isAuthenticated, async (req: any, res) => {
-    const userId = req.user.claims.sub;
+    const userId = getUserId(req);
     const wallet = await getOrCreateWallet(userId);
-    
-    console.log("Creating subscription. Raw body:", req.body);
     
     let input;
     try {
@@ -281,9 +233,6 @@ export async function registerRoutes(
       return res.status(400).json({ message: "Insufficient funds for initial payment" });
     }
 
-    console.log("Wallet balance:", walletBalance, "Subscription amount:", amountNum);
-
-    // Create the subscription
     const sub = await storage.createSubscription({
       ...input,
       nextPaymentDate,
@@ -291,8 +240,6 @@ export async function registerRoutes(
       isActive: true,
     });
 
-    console.log("Processing initial payment deduction...");
-    // Record a transaction for the initial deduction
     await storage.createTransaction({
       fromWalletId: wallet.id,
       toWalletId: null,
@@ -302,16 +249,13 @@ export async function registerRoutes(
       note: `Paid ${input.name} subscription`,
     });
 
-    // Update wallet balance
     await storage.updateBalance(wallet.id, -amountNum);
 
-    // Update next payment date for the subscription
     const nextDate = new Date(nextPaymentDate);
     if (input.frequency === 'weekly') nextDate.setDate(nextDate.getDate() + 7);
     else if (input.frequency === 'monthly') nextDate.setMonth(nextDate.getMonth() + 1);
     else if (input.frequency === 'yearly') nextDate.setFullYear(nextDate.getFullYear() + 1);
 
-    console.log("Updating next payment date to:", nextDate);
     await db.update(subscriptions)
       .set({ nextPaymentDate: nextDate })
       .where(eq(subscriptions.id, sub.id));
@@ -328,43 +272,43 @@ export async function registerRoutes(
   // --- Admin Routes ---
   const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
 
-  const isAdmin = async (req: any, res: any, next: any) => {
-    if (!req.user) return res.status(401).json({ message: "Unauthorized" });
-    const userId = req.user.claims.sub;
+  const isAdminMiddleware = async (req: any, res: any, next: any) => {
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ message: "Unauthorized" });
     if (userId === SUPER_ADMIN_ID) return next();
     const userRecord = await storage.getUserById(userId);
     if (!userRecord?.isAdmin) return res.status(403).json({ message: "Forbidden" });
     next();
   };
 
-  const isSuperAdmin = (req: any, res: any, next: any) => {
-    if (!req.user) return res.status(401).json({ message: "Unauthorized" });
-    if (req.user.claims.sub !== SUPER_ADMIN_ID) return res.status(403).json({ message: "Forbidden" });
+  const isSuperAdminMiddleware = (req: any, res: any, next: any) => {
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    if (userId !== SUPER_ADMIN_ID) return res.status(403).json({ message: "Forbidden" });
     next();
   };
 
-  app.get("/api/admin/stats", isAuthenticated, isAdmin, async (_req, res) => {
+  app.get("/api/admin/stats", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const stats = await storage.getAdminStats();
     res.json(stats);
   });
 
-  app.get("/api/admin/users", isAuthenticated, isAdmin, async (_req, res) => {
+  app.get("/api/admin/users", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const allUsers = await storage.getAllUsers();
     res.json(allUsers);
   });
 
-  app.get("/api/admin/transactions", isAuthenticated, isAdmin, async (_req, res) => {
+  app.get("/api/admin/transactions", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const allTxs = await storage.getAllTransactions();
     res.json(allTxs);
   });
 
-  app.get("/api/admin/support", isAuthenticated, isAdmin, async (_req, res) => {
+  app.get("/api/admin/support", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const msgs = await storage.getAllSupportMessages();
     res.json(msgs);
   });
 
-  // Role management — super admin only
-  app.patch("/api/admin/users/:id/role", isAuthenticated, isSuperAdmin, async (req: any, res) => {
+  app.patch("/api/admin/users/:id/role", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     const { id } = req.params;
     const { isAdmin: makeAdmin } = req.body;
     if (id === SUPER_ADMIN_ID) return res.status(400).json({ message: "Cannot change super admin role" });
@@ -374,11 +318,13 @@ export async function registerRoutes(
 
   app.post("/api/support", isAuthenticated, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = getUserId(req);
+      const oidcEmail = req.user?.claims?.email;
+      const localEmail = req.localUser?.email;
       const data = insertSupportMessageSchema.parse({
         ...req.body,
         userId,
-        email: req.user.claims.email || ""
+        email: localEmail || oidcEmail || ""
       });
       const message = await storage.createSupportMessage(data);
       res.status(201).json(message);
