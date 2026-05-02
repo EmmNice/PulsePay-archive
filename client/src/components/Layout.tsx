@@ -70,8 +70,8 @@ function NavContent({ onClose }: { onClose?: () => void }) {
           );
         })}
 
-        {/* Admin link — only visible to admin user */}
-        {user?.id === "52560845" && (
+        {/* Admin link — only visible to admins */}
+        {(user?.isAdmin || user?.isSuperAdmin) && (
           <Link href="/admin">
             <div
               onClick={onClose}

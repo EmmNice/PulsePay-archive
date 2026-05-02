@@ -10,7 +10,7 @@ export * from "./models/auth";
 export const wallets = pgTable("wallets", {
   id: serial("id").primaryKey(),
   userId: text("user_id").notNull().references(() => users.id),
-  balance: numeric("balance", { precision: 10, scale: 2 }).default("1000.00").notNull(),
+  balance: numeric("balance", { precision: 10, scale: 2 }).default("0.00").notNull(),
   currency: text("currency").default("NGN").notNull(),
 });
 

@@ -58,7 +58,6 @@ export default function Subscriptions() {
       nextPaymentDate: date ? date.toISOString() : new Date().toISOString(),
     };
     
-    console.log("Submitting subscription to API:", formattedData);
     createMutation.mutate(formattedData, {
       onSuccess: () => {
         setIsDialogOpen(false);
@@ -115,7 +114,7 @@ export default function Subscriptions() {
                 <div className="space-y-2">
                   <Label>Amount</Label>
                   <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">$</span>
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">₦</span>
                     <Input {...form.register("amount")} className="pl-8" placeholder="0.00" type="number" step="0.01" />
                   </div>
                 </div>
@@ -204,7 +203,7 @@ export default function Subscriptions() {
                 <CardContent>
                   <div className="mt-4 flex items-end justify-between">
                     <div>
-                      <p className="text-3xl font-bold tracking-tight">${Number(sub.amount).toLocaleString()}</p>
+                      <p className="text-3xl font-bold tracking-tight">₦{Number(sub.amount).toLocaleString()}</p>
                       <p className="text-xs text-muted-foreground mt-2 flex items-center gap-1">
                         <AlertCircle className="w-3 h-3" />
                         Next: {format(new Date(sub.nextPaymentDate), "MMM d, yyyy")}

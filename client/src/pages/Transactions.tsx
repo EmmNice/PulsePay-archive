@@ -255,7 +255,7 @@ export default function Transactions() {
                       
                       <div className="col-span-6 md:col-span-2 text-right">
                         <span className={`font-bold font-mono ${isIncoming ? "text-green-600" : "text-foreground"}`}>
-                          {isIncoming ? "+" : "-"}${Number(t.amount).toLocaleString()}
+                          {isIncoming ? "+" : "-"}₦{Number(t.amount).toLocaleString()}
                         </span>
                       </div>
                     </div>

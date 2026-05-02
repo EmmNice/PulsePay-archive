@@ -100,7 +100,7 @@ export default function Home() {
                   Buy airtime, data, pay electricity bills, renew cable TV — all in one app. Fast, secure and built for Nigeria.
                 </p>
                 <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3 mb-10">
-                  <a href="/api/login" className="w-full sm:w-auto">
+                  <Link href="/signup" className="w-full sm:w-auto">
                     <Button
                       size="lg"
                       className="w-full sm:w-auto rounded-full text-base h-14 px-8 shadow-xl shadow-primary/25 font-semibold"
@@ -109,8 +109,8 @@ export default function Home() {
                       Get Started Free
                       <ArrowRight className="ml-2 w-5 h-5" />
                     </Button>
-                  </a>
-                  <a href="/api/login" className="w-full sm:w-auto">
+                  </Link>
+                  <Link href="/login" className="w-full sm:w-auto">
                     <Button
                       size="lg"
                       variant="outline"
@@ -119,7 +119,7 @@ export default function Home() {
                     >
                       I have an account
                     </Button>
-                  </a>
+                  </Link>
                 </div>
 
                 {/* Trust row */}
@@ -134,7 +134,7 @@ export default function Home() {
                   </div>
                   <div className="flex items-center gap-2">
                     <Star className="w-4 h-4 text-yellow-500 fill-yellow-500" />
-                    <span>Trusted by 50,000+ users</span>
+                    <span>5% discount on airtime</span>
                   </div>
                 </div>
               </motion.div>
@@ -289,14 +289,14 @@ export default function Home() {
           <div className="container mx-auto px-4">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-6 text-center">
               {[
-                { icon: Users, value: "50K+", label: "Active Users" },
-                { icon: TrendingUp, value: "₦2B+", label: "Processed" },
-                { icon: Zap, value: "99.9%", label: "Uptime" },
-                { icon: Star, value: "4.9/5", label: "User Rating" },
+                { icon: Smartphone, value: "MTN, Glo, Airtel, 9mobile", label: "Networks Supported" },
+                { icon: Zap, value: "99.9%", label: "Uptime Guaranteed" },
+                { icon: ShieldCheck, value: "Bank-grade", label: "Security Standard" },
+                { icon: Clock, value: "24/7", label: "Instant Delivery" },
               ].map((s) => (
                 <div key={s.label} className="space-y-1">
                   <s.icon className="w-6 h-6 text-primary mx-auto mb-2" />
-                  <div className="text-2xl sm:text-3xl font-bold text-foreground">{s.value}</div>
+                  <div className="text-xl sm:text-2xl font-bold text-foreground">{s.value}</div>
                   <div className="text-xs sm:text-sm text-muted-foreground">{s.label}</div>
                 </div>
               ))}

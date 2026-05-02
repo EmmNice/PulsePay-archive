@@ -80,7 +80,7 @@ export default function Dashboard() {
   }
 
   const recentTransactions = transactions?.slice(0, 6) || [];
-  const balance = Number(wallet?.balance ?? 5000);
+  const balance = Number(wallet?.balance ?? 0);
 
   const getGreeting = () => {
     const h = new Date().getHours();
