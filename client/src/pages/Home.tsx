@@ -22,6 +22,7 @@ import Dashboard from "./Dashboard";
 import { Logo } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { motion } from "framer-motion";
+import { Link } from "wouter";
 
 export default function Home() {
   const { isAuthenticated, isLoading } = useAuth();
