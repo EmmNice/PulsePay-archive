@@ -477,10 +477,27 @@ export async function registerRoutes(
     }
   });
 
-  // Admin: list all rooms with meta
+  // User: get their own chat messages
+  app.get("/api/chat/messages", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [room] = await db.select().from(chatRooms).where(eq(chatRooms.userId, userId)).limit(1);
+      if (!room) return res.json([]);
+      const msgs = await db.select().from(chatMessages)
+        .where(eq(chatMessages.roomId, room.id))
+        .orderBy(chatMessages.createdAt)
+        .limit(200);
+      res.json(msgs);
+    } catch (e) {
+      res.status(500).json({ message: "Failed to fetch messages" });
+    }
+  });
+
+  // Admin: list all rooms with meta (lastMessage + unreadCount)
   app.get("/api/admin/chat/rooms", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try {
-      const rooms = await db.select({
+      const { and: dbAnd } = await import("drizzle-orm");
+      const baseRooms = await db.select({
         id: chatRooms.id,
         userId: chatRooms.userId,
         status: chatRooms.status,
@@ -490,7 +507,16 @@ export async function registerRoutes(
         lastName: users.lastName,
         email: users.email,
       }).from(chatRooms).leftJoin(users, eq(chatRooms.userId, users.id)).orderBy(desc(chatRooms.updatedAt));
-      res.json(rooms);
+
+      const result = [];
+      for (const r of baseRooms) {
+        const [lastMsg] = await db.select().from(chatMessages)
+          .where(eq(chatMessages.roomId, r.id)).orderBy(desc(chatMessages.createdAt)).limit(1);
+        const unread = await db.select().from(chatMessages)
+          .where(dbAnd(eq(chatMessages.roomId, r.id), eq(chatMessages.isAdmin, false), eq(chatMessages.isRead, false)));
+        result.push({ ...r, lastMessage: lastMsg || null, unreadCount: unread.length });
+      }
+      res.json(result);
     } catch (e) {
       res.status(500).json({ message: "Failed to fetch rooms" });
     }

@@ -9,7 +9,7 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { insertSupportMessageSchema } from "@shared/schema";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
@@ -44,6 +44,7 @@ export default function Support() {
   const { connected, joinRoom, sendMessage, sendTyping, addHandler } = useChat(userId, userName, false);
 
   const [roomId, setRoomId] = useState<number | null>(null);
+  const roomIdRef = useRef<number | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [adminTyping, setAdminTyping] = useState(false);
@@ -53,22 +54,38 @@ export default function Support() {
   // Get or create room once user is available
   useEffect(() => {
     if (!userId) return;
-    apiRequest("POST", "/api/chat/room").then(r => r.json()).then(room => setRoomId(room.id));
+    apiRequest("POST", "/api/chat/room").then(r => r.json()).then(room => {
+      setRoomId(room.id);
+      roomIdRef.current = room.id;
+    });
   }, [userId]);
+
+  // Load message history via REST — reliable, no WebSocket race condition
+  const { data: restMessages, refetch: refetchMessages } = useQuery<ChatMessage[]>({
+    queryKey: ["/api/chat/messages"],
+    enabled: !!userId && activeTab === "livechat",
+    refetchInterval: activeTab === "livechat" ? 15000 : false,
+  });
+
+  // Seed messages from REST, then let WebSocket add new ones on top
+  useEffect(() => {
+    if (restMessages) setMessages(restMessages);
+  }, [restMessages]);
 
   // Join room when connected and we have a roomId
   useEffect(() => {
     if (connected && roomId) joinRoom(roomId);
   }, [connected, roomId, joinRoom]);
 
-  // Handle incoming WS messages
+  // Handle incoming WS messages (real-time layer on top of REST)
   useEffect(() => {
     return addHandler((msg) => {
-      if (msg.type === "history" && msg.roomId === roomId) {
+      if (msg.type === "history" && msg.roomId === roomIdRef.current) {
         setMessages(msg.messages);
       }
-      if (msg.type === "message" && msg.message.roomId === roomId) {
+      if (msg.type === "message" && msg.message.roomId === roomIdRef.current) {
         setMessages(prev => prev.find(m => m.id === msg.message.id) ? prev : [...prev, msg.message]);
+        refetchMessages();
       }
       if (msg.type === "typing" && msg.isAdmin) {
         setAdminTyping(true);
@@ -76,7 +93,7 @@ export default function Support() {
         typingTimer.current = setTimeout(() => setAdminTyping(false), 2000);
       }
     });
-  }, [addHandler, roomId]);
+  }, [addHandler, refetchMessages]);
 
   // Auto-scroll on new messages
   useEffect(() => {
@@ -87,6 +104,8 @@ export default function Support() {
     if (!chatInput.trim() || !roomId) return;
     sendMessage(roomId, chatInput.trim());
     setChatInput("");
+    // Optimistically refetch after short delay
+    setTimeout(() => refetchMessages(), 500);
   };
 
   const tabs = [

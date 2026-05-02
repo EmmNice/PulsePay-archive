@@ -127,10 +127,11 @@ export default function Admin() {
   // ── Admin Live Chat state ────────────────────────────────────
   const adminUserId = user?.id || "";
   const adminName = user?.firstName || "Admin";
-  const { connected: chatConnected, joinRoom: chatJoinRoom, sendMessage: chatSendMsg, sendTyping: chatSendTyping, addHandler: chatAddHandler } = useChat(adminUserId, adminName, true);
+  const { connected: chatConnected, joinRoom: chatJoinRoom, sendMessage: chatSendMsg, sendTyping: chatSendTyping, addHandler: chatAddHandler, getRooms } = useChat(adminUserId, adminName, true);
 
   const [chatRoomsList, setChatRoomsList] = useState<ChatRoom[]>([]);
   const [selectedRoom, setSelectedRoom] = useState<ChatRoom | null>(null);
+  const selectedRoomRef = useRef<ChatRoom | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [userTyping, setUserTyping] = useState(false);
@@ -138,21 +139,47 @@ export default function Admin() {
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Keep ref in sync so WS handler always has the latest value (no stale closure)
+  useEffect(() => { selectedRoomRef.current = selectedRoom; }, [selectedRoom]);
+
+  // Fetch rooms via REST API — reliable primary source, no WebSocket race condition
+  const { data: restRooms, refetch: refetchRooms } = useQuery<any[]>({
+    queryKey: ["/api/admin/chat/rooms"],
+    enabled: tab === "chat" || tab === "overview",
+    refetchInterval: tab === "chat" ? 10000 : false, // poll every 10s when on chat tab
+  });
+
+  // Merge REST rooms into state, preserving live unread counts from WS
+  useEffect(() => {
+    if (!restRooms) return;
+    setChatRoomsList(prev => {
+      const wsUnread = new Map(prev.map(r => [r.id, r.unreadCount]));
+      const merged = restRooms.map((r: any) => ({ ...r, unreadCount: wsUnread.get(r.id) ?? r.unreadCount ?? 0 }));
+      setTotalUnread(merged.reduce((s, r) => s + r.unreadCount, 0));
+      return merged;
+    });
+  }, [restRooms]);
+
+  // WebSocket handler — real-time updates on top of REST data
   useEffect(() => {
     return chatAddHandler((msg) => {
       if (msg.type === "rooms_list") {
         setChatRoomsList(msg.rooms);
         setTotalUnread(msg.rooms.reduce((s: number, r: ChatRoom) => s + r.unreadCount, 0));
       }
-      if (msg.type === "history" && msg.roomId === selectedRoom?.id) {
-        setChatMessages(msg.messages);
+      if (msg.type === "history") {
+        if (msg.roomId === selectedRoomRef.current?.id) setChatMessages(msg.messages);
       }
-      if (msg.type === "message" && msg.message.roomId === selectedRoom?.id) {
-        setChatMessages(prev => prev.find(m => m.id === msg.message.id) ? prev : [...prev, msg.message]);
+      if (msg.type === "message") {
+        if (msg.message.roomId === selectedRoomRef.current?.id) {
+          setChatMessages(prev => prev.find(m => m.id === msg.message.id) ? prev : [...prev, msg.message]);
+        }
       }
       if (msg.type === "new_message_notify") {
         setChatRoomsList(prev => prev.map(r => r.id === msg.roomId ? { ...r, unreadCount: r.unreadCount + 1 } : r));
         setTotalUnread(n => n + 1);
+        // Also refresh rooms list from REST to get latest lastMessage preview
+        refetchRooms();
       }
       if (msg.type === "typing" && !msg.isAdmin) {
         setUserTyping(true);
@@ -160,7 +187,17 @@ export default function Admin() {
         typingTimer.current = setTimeout(() => setUserTyping(false), 2000);
       }
     });
-  }, [chatAddHandler, selectedRoom]);
+  }, [chatAddHandler, refetchRooms]);
+
+  // When WS connects, request fresh rooms list
+  useEffect(() => {
+    if (chatConnected) getRooms();
+  }, [chatConnected, getRooms]);
+
+  // When switching to chat tab, refresh rooms from REST
+  useEffect(() => {
+    if (tab === "chat") refetchRooms();
+  }, [tab, refetchRooms]);
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -168,6 +205,7 @@ export default function Admin() {
 
   const openRoom = (room: ChatRoom) => {
     setSelectedRoom(room);
+    selectedRoomRef.current = room;
     setChatMessages([]);
     chatJoinRoom(room.id);
     setChatRoomsList(prev => prev.map(r => r.id === room.id ? { ...r, unreadCount: 0 } : r));
