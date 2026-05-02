@@ -246,7 +246,11 @@ export default function Signup() {
                           type="email"
                           placeholder="you@example.com"
                           autoComplete="email"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
                           {...field}
+                          onChange={e => field.onChange(e.target.value.trim().toLowerCase())}
                         />
                       </FormControl>
                       <FormMessage />
@@ -290,6 +294,9 @@ export default function Signup() {
                             type={showPassword ? "text" : "password"}
                             placeholder="Min. 6 characters"
                             autoComplete="new-password"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
                             {...field}
                           />
                           <button

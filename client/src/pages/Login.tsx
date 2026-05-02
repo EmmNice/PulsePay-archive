@@ -93,7 +93,11 @@ export default function Login() {
                           type="email"
                           placeholder="you@example.com"
                           autoComplete="email"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
                           {...field}
+                          onChange={e => field.onChange(e.target.value.trim().toLowerCase())}
                         />
                       </FormControl>
                       <FormMessage />
@@ -114,6 +118,9 @@ export default function Login() {
                             type={showPassword ? "text" : "password"}
                             placeholder="Enter your password"
                             autoComplete="current-password"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
                             {...field}
                           />
                           <button
