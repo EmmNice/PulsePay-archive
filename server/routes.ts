@@ -10,6 +10,7 @@ import { setupAuth } from "./replit_integrations/auth";
 import { insertSupportMessageSchema } from "@shared/schema";
 import { registerLocalAuthRoutes } from "./localAuth";
 import { users } from "@shared/models/auth";
+import bcrypt from "bcryptjs";
 
 // Unified auth middleware — works for both local session and Replit OIDC
 const isAuthenticated = async (req: any, res: any, next: any) => {
@@ -413,7 +414,6 @@ export async function registerRoutes(
         return res.status(400).json({ message: "Password change is not available for this account type" });
       }
 
-      const bcrypt = await import("bcrypt");
       const valid = await bcrypt.compare(currentPassword, user.passwordHash);
       if (!valid) {
         return res.status(400).json({ message: "Current password is incorrect" });

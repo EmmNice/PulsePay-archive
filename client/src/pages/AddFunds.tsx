@@ -12,7 +12,7 @@ import { useMutation } from "@tanstack/react-query";
 import { PlusCircle, CreditCard } from "lucide-react";
 
 const addFundsSchema = z.object({
-  amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount"),
+  amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount").refine(v => parseFloat(v) >= 100, { message: "Minimum funding amount is ₦100" }),
 });
 
 type AddFundsForm = z.infer<typeof addFundsSchema>;
@@ -77,10 +77,13 @@ export default function AddFunds() {
                   <Input 
                     {...form.register("amount")}
                     type="number"
-                    placeholder="Enter amount"
+                    placeholder="Minimum ₦100"
                     className="rounded-xl h-12 pl-8"
                   />
                 </div>
+                {form.formState.errors.amount && (
+                  <p className="text-xs text-destructive">{form.formState.errors.amount.message}</p>
+                )}
               </div>
 
               <div className="p-4 bg-muted/50 rounded-xl border border-border/50 space-y-3">

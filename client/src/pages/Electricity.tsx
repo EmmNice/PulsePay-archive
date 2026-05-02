@@ -31,7 +31,7 @@ const electricitySchema = z.object({
   disco: z.string().min(1, "Please select a DISCO"),
   meterNumber: z.string().min(10, "Meter number must be at least 10 digits"),
   type: z.enum(['prepaid', 'postpaid']),
-  amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount"),
+  amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount").refine(v => parseFloat(v) >= 500, { message: "Minimum electricity payment is ₦500" }),
 });
 
 type ElectricityForm = z.infer<typeof electricitySchema>;
@@ -139,9 +139,12 @@ export default function Electricity() {
                   <Input 
                     {...form.register("amount")}
                     type="number"
-                    placeholder="Enter amount"
+                    placeholder="Min ₦500"
                     className="rounded-xl h-12"
                   />
+                  {form.formState.errors.amount && (
+                    <p className="text-xs text-destructive col-span-2">{form.formState.errors.amount.message}</p>
+                  )}
                 </div>
               </div>
 

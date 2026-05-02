@@ -16,7 +16,7 @@ import { Smartphone } from "lucide-react";
 const airtimeSchema = z.object({
   network: z.enum(['MTN', 'Glo', 'Airtel', '9mobile']),
   phoneNumber: z.string().min(10, "Phone number must be at least 10 digits"),
-  amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount"),
+  amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount").refine(v => parseFloat(v) >= 50, { message: "Minimum airtime amount is ₦50" }),
 });
 
 type AirtimeForm = z.infer<typeof airtimeSchema>;
@@ -109,10 +109,13 @@ export default function Airtime() {
                 <Input 
                   {...form.register("amount")}
                   type="number"
-                  placeholder="Enter amount"
+                  placeholder="Minimum ₦50"
                   className="rounded-xl h-12"
                 />
-                {amount && (
+                {form.formState.errors.amount && (
+                  <p className="text-xs text-destructive">{form.formState.errors.amount.message}</p>
+                )}
+                {amount && !form.formState.errors.amount && (
                   <p className="text-sm text-green-600 font-medium animate-in fade-in slide-in-from-top-1">
                     You pay: ₦{discountedAmount} (5% off)
                   </p>

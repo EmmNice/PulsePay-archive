@@ -38,16 +38,11 @@ export default function Transactions() {
     if (!transactions) return [];
 
     return transactions.filter((t) => {
-      const isIncoming = t.toWalletId === wallet?.id;
       const amount = parseFloat(t.amount);
       const date = new Date(t.createdAt!);
 
       // Type Filter
-      if (filterType !== "all") {
-        if (filterType === "sent" && (isIncoming || t.type !== "transfer")) return false;
-        if (filterType === "received" && (!isIncoming || t.type !== "transfer")) return false;
-        if (filterType === "subscription" && t.type !== "subscription") return false;
-      }
+      if (filterType !== "all" && t.type !== filterType) return false;
 
       // Amount Filter
       if (minAmount && amount < parseFloat(minAmount)) return false;
@@ -59,7 +54,7 @@ export default function Transactions() {
 
       return true;
     });
-  }, [transactions, wallet, filterType, minAmount, maxAmount, startDate, endDate]);
+  }, [transactions, filterType, minAmount, maxAmount, startDate, endDate]);
 
   const exportToCSV = () => {
     if (!filteredTransactions.length) return;
@@ -133,8 +128,11 @@ export default function Transactions() {
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="all">All Types</SelectItem>
-                        <SelectItem value="sent">Sent Payments</SelectItem>
-                        <SelectItem value="received">Received Payments</SelectItem>
+                        <SelectItem value="topup">Wallet Funding</SelectItem>
+                        <SelectItem value="airtime">Airtime</SelectItem>
+                        <SelectItem value="data">Data Bundles</SelectItem>
+                        <SelectItem value="electricity">Electricity</SelectItem>
+                        <SelectItem value="cable">Cable TV</SelectItem>
                         <SelectItem value="subscription">Subscriptions</SelectItem>
                       </SelectContent>
                     </Select>
