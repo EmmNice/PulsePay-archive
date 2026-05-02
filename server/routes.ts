@@ -102,66 +102,90 @@ export async function registerRoutes(
   });
 
   app.post(api.transactions.airtime.path, isAuthenticated, async (req: any, res) => {
-    const userId = getUserId(req);
-    const input = api.transactions.airtime.input.parse(req.body);
-    const amount = parseFloat(input.amount);
-    const discountedAmount = amount * 0.95;
-    
-    const wallet = await getOrCreateWallet(userId);
+    try {
+      const userId = getUserId(req);
+      const input = api.transactions.airtime.input.parse(req.body);
+      const amount = parseFloat(input.amount);
+      const discountedAmount = parseFloat((amount * 0.95).toFixed(2));
 
-    const tx = await storage.createTransaction({
-      fromWalletId: wallet.id,
-      toWalletId: null,
-      amount: discountedAmount.toString(),
-      type: "airtime",
-      status: "completed",
-      note: `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
-    });
+      const wallet = await getOrCreateWallet(userId);
+      const balance = parseFloat(wallet.balance);
+      if (balance < discountedAmount) {
+        return res.status(400).json({ message: `Insufficient balance. You need ₦${discountedAmount.toLocaleString()} but have ₦${balance.toLocaleString()}.` });
+      }
 
-    res.status(201).json(tx);
+      const tx = await storage.createTransaction({
+        fromWalletId: wallet.id,
+        toWalletId: null,
+        amount: discountedAmount.toString(),
+        type: "airtime",
+        status: "completed",
+        note: `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
+      });
+      await storage.updateBalance(wallet.id, -discountedAmount);
+      res.status(201).json(tx);
+    } catch (err: any) {
+      res.status(500).json({ message: err.message || "Failed to process airtime" });
+    }
   });
 
   app.post(api.transactions.data.path, isAuthenticated, async (req: any, res) => {
-    const userId = getUserId(req);
-    const input = api.transactions.data.input.parse(req.body);
-    const amount = parseFloat(input.amount);
-    
-    const wallet = await getOrCreateWallet(userId);
-    
-    const tx = await storage.createTransaction({
-      fromWalletId: wallet.id,
-      toWalletId: null,
-      amount: amount.toString(),
-      type: "topup",
-      status: "completed",
-      note: `Data top-up (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
-    });
+    try {
+      const userId = getUserId(req);
+      const input = api.transactions.data.input.parse(req.body);
+      const amount = parseFloat(input.amount);
 
-    res.status(201).json(tx);
+      const wallet = await getOrCreateWallet(userId);
+      const balance = parseFloat(wallet.balance);
+      if (balance < amount) {
+        return res.status(400).json({ message: `Insufficient balance. You need ₦${amount.toLocaleString()} but have ₦${balance.toLocaleString()}.` });
+      }
+
+      const tx = await storage.createTransaction({
+        fromWalletId: wallet.id,
+        toWalletId: null,
+        amount: amount.toString(),
+        type: "data",
+        status: "completed",
+        note: `Data bundle (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
+      });
+      await storage.updateBalance(wallet.id, -amount);
+      res.status(201).json(tx);
+    } catch (err: any) {
+      res.status(500).json({ message: err.message || "Failed to process data purchase" });
+    }
   });
 
   app.post(api.transactions.electricity.path, isAuthenticated, async (req: any, res) => {
-    const userId = getUserId(req);
-    const input = api.transactions.electricity.input.parse(req.body);
-    const amount = parseFloat(input.amount);
-    
-    const wallet = await getOrCreateWallet(userId);
+    try {
+      const userId = getUserId(req);
+      const input = api.transactions.electricity.input.parse(req.body);
+      const amount = parseFloat(input.amount);
 
-    const token = Math.floor(1000 + Math.random() * 9000) + "-" + 
-                  Math.floor(1000 + Math.random() * 9000) + "-" + 
-                  Math.floor(1000 + Math.random() * 9000) + "-" + 
-                  Math.floor(1000 + Math.random() * 9000);
+      const wallet = await getOrCreateWallet(userId);
+      const balance = parseFloat(wallet.balance);
+      if (balance < amount) {
+        return res.status(400).json({ message: `Insufficient balance. You need ₦${amount.toLocaleString()} but have ₦${balance.toLocaleString()}.` });
+      }
 
-    const tx = await storage.createTransaction({
-      fromWalletId: wallet.id,
-      toWalletId: null,
-      amount: amount.toString(),
-      type: "topup",
-      status: "completed",
-      note: `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`,
-    });
+      const token = Math.floor(1000 + Math.random() * 9000) + "-" +
+                    Math.floor(1000 + Math.random() * 9000) + "-" +
+                    Math.floor(1000 + Math.random() * 9000) + "-" +
+                    Math.floor(1000 + Math.random() * 9000);
 
-    res.status(201).json(tx);
+      const tx = await storage.createTransaction({
+        fromWalletId: wallet.id,
+        toWalletId: null,
+        amount: amount.toString(),
+        type: "electricity",
+        status: "completed",
+        note: `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`,
+      });
+      await storage.updateBalance(wallet.id, -amount);
+      res.status(201).json(tx);
+    } catch (err: any) {
+      res.status(500).json({ message: err.message || "Failed to process electricity payment" });
+    }
   });
 
   app.post("/api/wallet/fund", isAuthenticated, async (req: any, res) => {
@@ -314,6 +338,93 @@ export async function registerRoutes(
     if (id === SUPER_ADMIN_ID) return res.status(400).json({ message: "Cannot change super admin role" });
     await storage.setAdminRole(id, !!makeAdmin);
     res.json({ success: true });
+  });
+
+  app.post(api.transactions.cable.path, isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const input = api.transactions.cable.input.parse(req.body);
+      const amount = parseFloat(input.amount);
+
+      const wallet = await getOrCreateWallet(userId);
+      const balance = parseFloat(wallet.balance);
+      if (balance < amount) {
+        return res.status(400).json({ message: `Insufficient balance. You need ₦${amount.toLocaleString()} but have ₦${balance.toLocaleString()}.` });
+      }
+
+      const tx = await storage.createTransaction({
+        fromWalletId: wallet.id,
+        toWalletId: null,
+        amount: amount.toString(),
+        type: "cable",
+        status: "completed",
+        note: `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`,
+      });
+      await storage.updateBalance(wallet.id, -amount);
+      res.status(201).json(tx);
+    } catch (err: any) {
+      res.status(500).json({ message: err.message || "Failed to process cable TV payment" });
+    }
+  });
+
+  // --- Profile Update Route ---
+  app.patch("/api/auth/profile", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { firstName, lastName, phone } = req.body;
+
+      const updateData: Record<string, string> = {};
+      if (typeof firstName === "string" && firstName.trim()) updateData.firstName = firstName.trim();
+      if (typeof lastName === "string") updateData.lastName = lastName.trim();
+      if (typeof phone === "string") updateData.phone = phone.trim();
+
+      if (Object.keys(updateData).length === 0) {
+        return res.status(400).json({ message: "No valid fields to update" });
+      }
+
+      const [updated] = await db
+        .update(users)
+        .set({ ...updateData, updatedAt: new Date() })
+        .where(eq(users.id, userId))
+        .returning();
+
+      const { passwordHash: _, ...safeUser } = updated as any;
+      res.json(safeUser);
+    } catch (err: any) {
+      res.status(500).json({ message: err.message || "Failed to update profile" });
+    }
+  });
+
+  // --- Change Password Route ---
+  app.patch("/api/auth/password", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { currentPassword, newPassword } = req.body;
+
+      if (!currentPassword || !newPassword) {
+        return res.status(400).json({ message: "Current and new password are required" });
+      }
+      if (newPassword.length < 8) {
+        return res.status(400).json({ message: "New password must be at least 8 characters" });
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user || !user.passwordHash) {
+        return res.status(400).json({ message: "Password change is not available for this account type" });
+      }
+
+      const bcrypt = await import("bcrypt");
+      const valid = await bcrypt.compare(currentPassword, user.passwordHash);
+      if (!valid) {
+        return res.status(400).json({ message: "Current password is incorrect" });
+      }
+
+      const hashed = await bcrypt.hash(newPassword, 10);
+      await db.update(users).set({ passwordHash: hashed, updatedAt: new Date() }).where(eq(users.id, userId));
+      res.json({ message: "Password updated successfully" });
+    } catch (err: any) {
+      res.status(500).json({ message: err.message || "Failed to change password" });
+    }
   });
 
   app.post("/api/support", isAuthenticated, async (req: any, res) => {

@@ -54,7 +54,7 @@ export class DatabaseStorage implements IStorage {
   async createWallet(userId: string): Promise<Wallet> {
     const [wallet] = await db
       .insert(wallets)
-      .values({ userId, balance: "1000.00", currency: "NGN" })
+      .values({ userId, balance: "0.00", currency: "NGN" })
       .returning();
     return wallet;
   }

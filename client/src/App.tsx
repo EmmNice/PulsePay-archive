@@ -17,6 +17,7 @@ import CableTV from "@/pages/CableTV";
 import Support from "@/pages/Support";
 import AddFunds from "@/pages/AddFunds";
 import Admin from "@/pages/Admin";
+import Profile from "@/pages/Profile";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
@@ -34,7 +35,7 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
   if (isLoading) {
     return (
       <div className="flex items-center justify-center min-h-screen">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-green-600"></div>
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
       </div>
     );
   }
@@ -43,7 +44,7 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
     return (
       <div className="flex flex-col items-center justify-center min-h-screen">
         <p className="text-muted-foreground mb-4">Redirecting to login...</p>
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-green-600"></div>
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
       </div>
     );
   }
@@ -86,6 +87,9 @@ function Router() {
       </Route>
       <Route path="/admin">
         <ProtectedRoute component={Admin} />
+      </Route>
+      <Route path="/profile">
+        <ProtectedRoute component={Profile} />
       </Route>
       <Route component={NotFound} />
     </Switch>

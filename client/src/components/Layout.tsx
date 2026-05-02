@@ -16,6 +16,7 @@ import {
   Bell,
   ChevronDown,
   ShieldCheck,
+  Settings,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
@@ -32,6 +33,7 @@ const navItems = [
   { href: "/transactions", label: "Transactions", icon: Receipt },
   { href: "/subscriptions", label: "Subscriptions", icon: CreditCard },
   { href: "/support", label: "Support", icon: HeadphonesIcon },
+  { href: "/profile", label: "Profile", icon: Settings },
 ];
 
 function NavContent({ onClose }: { onClose?: () => void }) {
