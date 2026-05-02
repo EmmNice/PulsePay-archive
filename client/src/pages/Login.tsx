@@ -96,8 +96,8 @@ export default function Login() {
                           autoCapitalize="none"
                           autoCorrect="off"
                           spellCheck={false}
+                          inputMode="email"
                           {...field}
-                          onChange={e => field.onChange(e.target.value.trim().toLowerCase())}
                         />
                       </FormControl>
                       <FormMessage />
