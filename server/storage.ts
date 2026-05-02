@@ -34,6 +34,7 @@ export interface IStorage {
 
   // Support
   createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage>;
+  updateSupportMessageStatus(id: number, status: "open" | "resolved"): Promise<SupportMessage>;
 
   // Admin
   getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean }[]>;
@@ -185,6 +186,14 @@ export class DatabaseStorage implements IStorage {
 
   async createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage> {
     const [msg] = await db.insert(supportMessages).values([message]).returning();
+    return msg;
+  }
+
+  async updateSupportMessageStatus(id: number, status: "open" | "resolved"): Promise<SupportMessage> {
+    const [msg] = await db.update(supportMessages)
+      .set({ status, resolvedAt: status === "resolved" ? new Date() : null })
+      .where(eq(supportMessages.id, id))
+      .returning();
     return msg;
   }
 

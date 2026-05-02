@@ -66,8 +66,10 @@ export const supportMessages = pgTable("support_messages", {
   id: serial("id").primaryKey(),
   userId: text("user_id").notNull().references(() => users.id),
   email: text("email").notNull(),
-  subject: text("subject").notNull(), // 'Balance', 'Airtime', 'Data', 'Other'
+  subject: text("subject").notNull(),
   message: text("message").notNull(),
+  status: text("status").default("open").notNull(), // 'open' | 'resolved'
+  resolvedAt: timestamp("resolved_at"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

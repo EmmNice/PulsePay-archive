@@ -333,6 +333,20 @@ export async function registerRoutes(
     res.json(msgs);
   });
 
+  app.patch("/api/admin/support/:id/status", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      const { status } = req.body;
+      if (!["open", "resolved"].includes(status)) {
+        return res.status(400).json({ message: "Invalid status" });
+      }
+      const msg = await storage.updateSupportMessageStatus(id, status);
+      res.json(msg);
+    } catch (err: any) {
+      res.status(500).json({ message: err.message || "Failed to update status" });
+    }
+  });
+
   app.patch("/api/admin/users/:id/role", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     const { id } = req.params;
     const { isAdmin: makeAdmin } = req.body;

@@ -7,8 +7,9 @@ import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
   Smartphone, Wifi, Zap, Tv, CreditCard, Receipt,
   ArrowDownLeft, LayoutDashboard, Search, LogOut,
-  ShieldCheck, ShieldOff, Shield, Crown, ChevronRight,
-  AlertCircle, BadgeCheck, UserCheck, UserX, X,
+  ShieldCheck, Shield, Crown,
+  AlertCircle, UserCheck, UserX, X,
+  CheckCircle2, RotateCcw, Clock, ChevronDown, ChevronUp,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
@@ -18,6 +19,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 
 type AdminTab = "overview" | "users" | "transactions" | "support";
+type SupportFilter = "all" | "open" | "resolved";
 
 const SUPER_ADMIN_ID = "52560845";
 
@@ -74,6 +76,8 @@ export default function Admin() {
   const { toast } = useToast();
   const [tab, setTab] = useState<AdminTab>("overview");
   const [search, setSearch] = useState("");
+  const [supportFilter, setSupportFilter] = useState<SupportFilter>("all");
+  const [expandedMsg, setExpandedMsg] = useState<number | null>(null);
   const isSuperAdmin = user?.id === SUPER_ADMIN_ID;
 
   const { data: stats, isLoading: statsLoading } = useQuery<{
@@ -93,6 +97,17 @@ export default function Admin() {
   const { data: supportMsgs, isLoading: supportLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/support"],
     enabled: tab === "support",
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: ({ id, status }: { id: number; status: "open" | "resolved" }) =>
+      apiRequest("PATCH", `/api/admin/support/${id}/status`, { status }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/support"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
+      toast({ title: "Updated", description: "Ticket status updated." });
+    },
+    onError: () => toast({ title: "Error", description: "Could not update status.", variant: "destructive" }),
   });
 
   const roleMutation = useMutation({
@@ -119,9 +134,13 @@ export default function Admin() {
   const filteredTxs = (allTxs ?? []).filter(t =>
     !search || t.type?.toLowerCase().includes(filterText) || t.note?.toLowerCase().includes(filterText)
   );
-  const filteredMsgs = (supportMsgs ?? []).filter(m =>
-    !search || m.email?.toLowerCase().includes(filterText) || m.subject?.toLowerCase().includes(filterText) || m.message?.toLowerCase().includes(filterText)
-  );
+  const filteredMsgs = (supportMsgs ?? []).filter(m => {
+    const matchesSearch = !search || m.email?.toLowerCase().includes(filterText) || m.subject?.toLowerCase().includes(filterText) || m.message?.toLowerCase().includes(filterText);
+    const matchesStatus = supportFilter === "all" || m.status === supportFilter;
+    return matchesSearch && matchesStatus;
+  });
+  const openCount = (supportMsgs ?? []).filter(m => m.status === "open").length;
+  const resolvedCount = (supportMsgs ?? []).filter(m => m.status === "resolved").length;
 
   const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
 
@@ -462,33 +481,130 @@ export default function Admin() {
 
           {/* ── SUPPORT ── */}
           {tab === "support" && (
-            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
-              <div className="p-5 border-b border-border/50">
-                <h2 className="font-bold text-base">Support Messages <span className="text-muted-foreground font-normal text-sm">({filteredMsgs.length})</span></h2>
+            <div className="space-y-4">
+              {/* Filter tabs */}
+              <div className="flex items-center gap-2 flex-wrap">
+                {([
+                  { key: "all", label: "All", count: (supportMsgs ?? []).length },
+                  { key: "open", label: "Open", count: openCount },
+                  { key: "resolved", label: "Resolved", count: resolvedCount },
+                ] as { key: SupportFilter; label: string; count: number }[]).map(f => (
+                  <button
+                    key={f.key}
+                    onClick={() => setSupportFilter(f.key)}
+                    className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold transition-all ${
+                      supportFilter === f.key
+                        ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
+                        : "bg-card border border-border text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {f.key === "open" && <Clock className="w-3.5 h-3.5" />}
+                    {f.key === "resolved" && <CheckCircle2 className="w-3.5 h-3.5" />}
+                    {f.label}
+                    <span className={`text-xs px-1.5 py-0.5 rounded-full font-bold ${supportFilter === f.key ? "bg-white/20" : "bg-muted"}`}>
+                      {f.count}
+                    </span>
+                  </button>
+                ))}
               </div>
-              {supportLoading ? (
-                <div className="divide-y divide-border/50">{[1,2,3].map(i => (<div key={i} className="p-5 space-y-2"><Skeleton className="h-4 w-48" /><Skeleton className="h-3 w-32" /><Skeleton className="h-16 w-full" /></div>))}</div>
-              ) : filteredMsgs.length === 0 ? (
-                <div className="py-16 text-center text-muted-foreground"><HeadphonesIcon className="w-10 h-10 mx-auto mb-3 opacity-30" /><p>No support messages</p></div>
-              ) : (
-                <div className="divide-y divide-border/50">
-                  {filteredMsgs.map((m: any) => (
-                    <div key={m.id} className="p-5 hover:bg-muted/30 transition-colors" data-testid={`admin-support-${m.id}`}>
-                      <div className="flex items-start justify-between gap-3 mb-3">
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <p className="text-sm font-bold">{m.email}</p>
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-semibold">{m.subject}</span>
-                          </div>
-                          <p className="text-xs text-muted-foreground mt-0.5">{m.createdAt ? format(new Date(m.createdAt), "MMM d, yyyy · h:mm a") : "—"}</p>
-                        </div>
-                        <AlertCircle className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
-                      </div>
-                      <p className="text-sm text-foreground/80 leading-relaxed bg-muted/50 rounded-xl p-3 border border-border/40">{m.message}</p>
-                    </div>
-                  ))}
+
+              <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+                <div className="p-5 border-b border-border/50 flex items-center justify-between">
+                  <h2 className="font-bold text-base">
+                    {supportFilter === "open" ? "Open Tickets" : supportFilter === "resolved" ? "Resolved Tickets" : "All Support Messages"}
+                    <span className="text-muted-foreground font-normal text-sm ml-2">({filteredMsgs.length})</span>
+                  </h2>
+                  {openCount > 0 && (
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-orange-600 dark:text-orange-400 bg-orange-100 dark:bg-orange-900/20 px-3 py-1.5 rounded-full">
+                      <AlertCircle className="w-3.5 h-3.5" />
+                      {openCount} need{openCount === 1 ? "s" : ""} attention
+                    </span>
+                  )}
                 </div>
-              )}
+
+                {supportLoading ? (
+                  <div className="divide-y divide-border/50">
+                    {[1,2,3].map(i => (
+                      <div key={i} className="p-5 space-y-3">
+                        <div className="flex justify-between"><Skeleton className="h-4 w-48" /><Skeleton className="h-6 w-20 rounded-full" /></div>
+                        <Skeleton className="h-3 w-32" />
+                        <Skeleton className="h-16 w-full rounded-xl" />
+                      </div>
+                    ))}
+                  </div>
+                ) : filteredMsgs.length === 0 ? (
+                  <div className="py-16 text-center text-muted-foreground">
+                    <CheckCircle2 className="w-10 h-10 mx-auto mb-3 opacity-30" />
+                    <p className="font-medium">
+                      {supportFilter === "open" ? "No open tickets — all clear!" : supportFilter === "resolved" ? "No resolved tickets yet" : "No support messages"}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-border/50">
+                    {filteredMsgs.map((m: any) => {
+                      const isOpen = m.status !== "resolved";
+                      const isExpanded = expandedMsg === m.id;
+                      return (
+                        <div key={m.id} className={`transition-colors ${isOpen ? "hover:bg-orange-50/50 dark:hover:bg-orange-900/10" : "hover:bg-muted/30"}`} data-testid={`admin-support-${m.id}`}>
+                          {/* Header row — always visible */}
+                          <div
+                            className="flex items-start gap-3 p-5 cursor-pointer"
+                            onClick={() => setExpandedMsg(isExpanded ? null : m.id)}
+                          >
+                            <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${isOpen ? "bg-orange-100 dark:bg-orange-900/20" : "bg-green-100 dark:bg-green-900/20"}`}>
+                              {isOpen
+                                ? <AlertCircle className="w-4 h-4 text-orange-500 dark:text-orange-400" />
+                                : <CheckCircle2 className="w-4 h-4 text-green-600 dark:text-green-400" />
+                              }
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <p className="text-sm font-bold truncate">{m.email}</p>
+                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-semibold shrink-0">{m.subject}</span>
+                                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold shrink-0 ${isOpen ? "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400" : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"}`}>
+                                  {isOpen ? "Open" : "Resolved"}
+                                </span>
+                              </div>
+                              <p className="text-xs text-muted-foreground mt-0.5">
+                                Received {m.createdAt ? format(new Date(m.createdAt), "MMM d, yyyy · h:mm a") : "—"}
+                                {!isOpen && m.resolvedAt && ` · Resolved ${format(new Date(m.resolvedAt), "MMM d · h:mm a")}`}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  statusMutation.mutate({ id: m.id, status: isOpen ? "resolved" : "open" });
+                                }}
+                                disabled={statusMutation.isPending}
+                                className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg font-semibold transition-all ${
+                                  isOpen
+                                    ? "bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900/20 dark:text-green-400"
+                                    : "bg-muted text-muted-foreground hover:bg-orange-100 hover:text-orange-700 dark:hover:bg-orange-900/20 dark:hover:text-orange-400"
+                                }`}
+                                data-testid={`btn-support-status-${m.id}`}
+                              >
+                                {isOpen ? <><CheckCircle2 className="w-3.5 h-3.5" /> Resolve</> : <><RotateCcw className="w-3.5 h-3.5" /> Reopen</>}
+                              </button>
+                              {isExpanded ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
+                            </div>
+                          </div>
+
+                          {/* Expanded message body */}
+                          {isExpanded && (
+                            <div className="px-5 pb-5">
+                              <div className="ml-12 p-4 bg-muted/50 rounded-xl border border-border/40">
+                                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Message</p>
+                                <p className="text-sm text-foreground/90 leading-relaxed">{m.message}</p>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </main>
