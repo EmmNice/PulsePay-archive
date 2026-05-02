@@ -87,3 +87,11 @@ Preferred communication style: Simple, everyday language.
 - **Vite**: Frontend build and development server with HMR
 - **TSX**: TypeScript execution for development
 - **Drizzle Kit**: Database migration tooling
+
+## Pending Features
+
+### Welcome Email on Signup (not yet implemented)
+- The signup flow (`server/localAuth.ts`) creates the user account and wallet but does not send a welcome email.
+- To add this: connect **Resend** (resend.com, free tier) or **SendGrid** via the Replit integrations panel.
+- The send logic should go in `server/localAuth.ts` right after `await storage.createWallet(user.id)`.
+- Email should greet the user by first name and confirm their PayPulse account is ready.
