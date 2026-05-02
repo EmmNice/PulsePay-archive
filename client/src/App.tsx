@@ -13,6 +13,7 @@ import Electricity from "@/pages/Electricity";
 import CableTV from "@/pages/CableTV";
 import Support from "@/pages/Support";
 import AddFunds from "@/pages/AddFunds";
+import Admin from "@/pages/Admin";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect } from "react";
 import { useToast } from "@/hooks/use-toast";
@@ -80,6 +81,9 @@ function Router() {
       </Route>
       <Route path="/add-funds">
         <ProtectedRoute component={AddFunds} />
+      </Route>
+      <Route path="/admin">
+        <ProtectedRoute component={Admin} />
       </Route>
       <Route component={NotFound} />
     </Switch>

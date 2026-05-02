@@ -325,6 +325,37 @@ export async function registerRoutes(
     res.status(200).send();
   });
 
+  // --- Admin Routes ---
+  // Simple admin check: first registered user or by env var ADMIN_USER_ID
+  const isAdmin = (req: any, res: any, next: any) => {
+    if (!req.user) return res.status(401).json({ message: "Unauthorized" });
+    const adminId = process.env.ADMIN_USER_ID;
+    if (adminId && req.user.claims.sub !== adminId) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+    next();
+  };
+
+  app.get("/api/admin/stats", isAuthenticated, isAdmin, async (_req, res) => {
+    const stats = await storage.getAdminStats();
+    res.json(stats);
+  });
+
+  app.get("/api/admin/users", isAuthenticated, isAdmin, async (_req, res) => {
+    const allUsers = await storage.getAllUsers();
+    res.json(allUsers);
+  });
+
+  app.get("/api/admin/transactions", isAuthenticated, isAdmin, async (_req, res) => {
+    const allTxs = await storage.getAllTransactions();
+    res.json(allTxs);
+  });
+
+  app.get("/api/admin/support", isAuthenticated, isAdmin, async (_req, res) => {
+    const msgs = await storage.getAllSupportMessages();
+    res.json(msgs);
+  });
+
   app.post("/api/support", isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;

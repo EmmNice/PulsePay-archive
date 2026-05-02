@@ -184,6 +184,52 @@ export class DatabaseStorage implements IStorage {
     const [msg] = await db.insert(supportMessages).values([message]).returning();
     return msg;
   }
+
+  async getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; createdAt: Date | null; balance: string }[]> {
+    const result = await db
+      .select({
+        id: users.id,
+        email: users.email,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        profileImageUrl: users.profileImageUrl,
+        createdAt: users.createdAt,
+        balance: wallets.balance,
+      })
+      .from(users)
+      .leftJoin(wallets, eq(wallets.userId, users.id))
+      .orderBy(desc(users.createdAt));
+
+    return result.map(r => ({ ...r, balance: r.balance ?? "0.00" }));
+  }
+
+  async getAllTransactions(): Promise<Transaction[]> {
+    return await db
+      .select()
+      .from(transactions)
+      .orderBy(desc(transactions.createdAt))
+      .limit(500);
+  }
+
+  async getAllSupportMessages(): Promise<SupportMessage[]> {
+    return await db
+      .select()
+      .from(supportMessages)
+      .orderBy(desc(supportMessages.createdAt));
+  }
+
+  async getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number }> {
+    const [userCount] = await db.select({ count: sql<number>`count(*)` }).from(users);
+    const [txCount] = await db.select({ count: sql<number>`count(*)`, volume: sql<string>`coalesce(sum(amount), 0)` }).from(transactions);
+    const [msgCount] = await db.select({ count: sql<number>`count(*)` }).from(supportMessages);
+
+    return {
+      totalUsers: Number(userCount?.count ?? 0),
+      totalTransactions: Number(txCount?.count ?? 0),
+      totalVolume: Number(txCount?.volume ?? 0).toFixed(2),
+      totalSupportMessages: Number(msgCount?.count ?? 0),
+    };
+  }
 }
 
 export const storage = new DatabaseStorage();
