@@ -2,7 +2,7 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { db } from "./db";
-import { subscriptions, supportMessages, chatRooms, chatMessages } from "@shared/schema";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions } from "@shared/schema";
 import { eq, desc } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
@@ -380,6 +380,72 @@ export async function registerRoutes(
       res.status(201).json(tx);
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Failed to process cable TV payment" });
+    }
+  });
+
+  // Admin: get full user detail (profile + wallet + transactions)
+  app.get("/api/admin/users/:userId/details", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      const { userId } = req.params;
+      const [userRow] = await db.select().from(users).where(eq(users.id, userId));
+      if (!userRow) return res.status(404).json({ message: "User not found" });
+      const { passwordHash: _, ...safeUser } = userRow as any;
+
+      const wallet = await storage.getWallet(userId);
+      const txs = wallet ? await storage.getTransactions(wallet.id) : [];
+      const [chatRoom] = await db.select().from(chatRooms).where(eq(chatRooms.userId, userId)).limit(1);
+
+      res.json({ user: safeUser, wallet: wallet || null, transactions: txs, chatRoom: chatRoom || null });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to fetch user details" });
+    }
+  });
+
+  // Admin: adjust user wallet balance (credit or debit)
+  app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      const { userId } = req.params;
+      const { amount, note } = req.body;
+      const parsed = parseFloat(amount);
+      if (isNaN(parsed) || parsed === 0) return res.status(400).json({ message: "Invalid amount" });
+
+      let wallet = await storage.getWallet(userId);
+      if (!wallet) wallet = await storage.createWallet(userId);
+
+      const newBalance = parseFloat(wallet.balance) + parsed;
+      if (newBalance < 0) return res.status(400).json({ message: "Balance cannot go below zero" });
+
+      const tx = await storage.createTransaction({
+        fromWalletId: parsed < 0 ? wallet.id : null,
+        toWalletId: parsed > 0 ? wallet.id : null,
+        amount: Math.abs(parsed).toString(),
+        type: "topup",
+        status: "completed",
+        note: note || (parsed > 0 ? "Admin credit adjustment" : "Admin debit adjustment"),
+      });
+      const updated = await storage.updateBalance(wallet.id, parsed);
+      res.json({ wallet: updated, transaction: tx });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to adjust balance" });
+    }
+  });
+
+  // Admin: update transaction status
+  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      const { status } = req.body;
+      if (!["pending", "completed", "failed"].includes(status)) {
+        return res.status(400).json({ message: "Invalid status" });
+      }
+      const [tx] = await db
+        .update(transactions)
+        .set({ status })
+        .where(eq(transactions.id, Number(req.params.txId)))
+        .returning();
+      if (!tx) return res.status(404).json({ message: "Transaction not found" });
+      res.json(tx);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to update transaction" });
     }
   });
 

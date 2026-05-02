@@ -10,7 +10,8 @@ import {
   ShieldCheck, Shield, Crown,
   AlertCircle, UserCheck, UserX, X,
   CheckCircle2, RotateCcw, Clock, ChevronDown, ChevronUp,
-  MessageCircle, Send, Circle,
+  MessageCircle, Send, Circle, ChevronRight, Wallet,
+  PlusCircle, MinusCircle, Phone, Mail, CalendarDays,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
@@ -123,6 +124,66 @@ export default function Admin() {
     },
     onError: () => toast({ title: "Error", description: "Could not update role.", variant: "destructive" }),
   });
+
+  // ── User Detail Panel ─────────────────────────────────────────
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [balanceAmount, setBalanceAmount] = useState("");
+  const [balanceNote, setBalanceNote] = useState("");
+  const [balanceMode, setBalanceMode] = useState<"credit" | "debit">("credit");
+
+  const { data: userDetail, isLoading: userDetailLoading, refetch: refetchUserDetail } = useQuery<{
+    user: any; wallet: any; transactions: any[]; chatRoom: any;
+  }>({
+    queryKey: ["/api/admin/users", selectedUserId, "details"],
+    queryFn: () => fetch(`/api/admin/users/${selectedUserId}/details`).then(r => r.json()),
+    enabled: !!selectedUserId,
+  });
+
+  const balanceMutation = useMutation({
+    mutationFn: ({ userId, amount, note }: { userId: string; amount: number; note: string }) =>
+      apiRequest("PATCH", `/api/admin/users/${userId}/balance`, { amount, note }),
+    onSuccess: () => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      setBalanceAmount("");
+      setBalanceNote("");
+      toast({ title: "Balance updated", description: "Wallet balance adjusted successfully." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to adjust balance.", variant: "destructive" }),
+  });
+
+  const txStatusMutation = useMutation({
+    mutationFn: ({ txId, status }: { txId: number; status: string }) =>
+      apiRequest("PATCH", `/api/admin/transactions/${txId}/status`, { status }),
+    onSuccess: () => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
+      toast({ title: "Transaction updated", description: "Status changed successfully." });
+    },
+    onError: () => toast({ title: "Error", description: "Failed to update transaction.", variant: "destructive" }),
+  });
+
+  const openUserChat = (chatRoom: any) => {
+    if (!chatRoom) return;
+    setSelectedUserId(null);
+    setTab("chat");
+    // Find and open this room once chat tab loads
+    setTimeout(() => {
+      const room = chatRoomsList.find(r => r.id === chatRoom.id);
+      if (room) openRoom(room);
+    }, 300);
+  };
+
+  const handleBalanceSubmit = () => {
+    if (!selectedUserId || !balanceAmount) return;
+    const amt = parseFloat(balanceAmount);
+    if (isNaN(amt) || amt <= 0) return;
+    balanceMutation.mutate({
+      userId: selectedUserId,
+      amount: balanceMode === "credit" ? amt : -amt,
+      note: balanceNote.trim() || (balanceMode === "credit" ? "Admin credit" : "Admin debit"),
+    });
+  };
 
   // ── Admin Live Chat state ────────────────────────────────────
   const adminUserId = user?.id || "";
@@ -472,68 +533,246 @@ export default function Admin() {
 
           {/* ── USERS ── */}
           {tab === "users" && (
-            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
-              <div className="p-5 border-b border-border/50 flex items-center justify-between">
-                <h2 className="font-bold text-base">All Users <span className="text-muted-foreground font-normal text-sm">({filteredUsers.length})</span></h2>
-                {isSuperAdmin && (
+            <div className="flex gap-5 items-start">
+              {/* User list */}
+              <div className="flex-1 min-w-0 bg-card border border-border/60 rounded-2xl overflow-hidden">
+                <div className="p-5 border-b border-border/50 flex items-center justify-between">
+                  <h2 className="font-bold text-base">All Users <span className="text-muted-foreground font-normal text-sm">({filteredUsers.length})</span></h2>
                   <div className="text-xs text-muted-foreground bg-muted px-3 py-1.5 rounded-lg">
-                    Click "Grant Admin" to promote a user
+                    Click a user to view &amp; manage
+                  </div>
+                </div>
+                {usersLoading ? (
+                  <div className="divide-y divide-border/50">
+                    {[1,2,3,4,5].map(i => (
+                      <div key={i} className="flex items-center gap-3 p-4"><Skeleton className="w-10 h-10 rounded-full shrink-0" /><div className="flex-1 space-y-1.5"><Skeleton className="h-4 w-36" /><Skeleton className="h-3 w-48" /></div><Skeleton className="h-8 w-24 rounded-lg" /></div>
+                    ))}
+                  </div>
+                ) : filteredUsers.length === 0 ? (
+                  <div className="py-16 text-center text-muted-foreground"><Users className="w-10 h-10 mx-auto mb-3 opacity-30" /><p>No users found</p></div>
+                ) : (
+                  <div className="divide-y divide-border/50">
+                    {filteredUsers.map((u: any) => {
+                      const isSA = u.id === SUPER_ADMIN_ID;
+                      const isUserAdmin = u.isAdmin || isSA;
+                      const isSelected = selectedUserId === u.id;
+                      return (
+                        <div
+                          key={u.id}
+                          className={`flex items-center gap-3 p-4 cursor-pointer transition-colors ${isSelected ? "bg-primary/8 border-l-2 border-l-primary" : "hover:bg-muted/30"}`}
+                          onClick={() => setSelectedUserId(isSelected ? null : u.id)}
+                          data-testid={`admin-user-${u.id}`}
+                        >
+                          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm shrink-0">
+                            {(u.firstName?.[0] || u.email?.[0] || "?").toUpperCase()}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="text-sm font-semibold">{u.firstName || "—"} {u.lastName || ""}</p>
+                              {isSA && <Crown className="w-3.5 h-3.5 text-yellow-500 shrink-0" />}
+                              {isUserAdmin && !isSA && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
+                            </div>
+                            <p className="text-xs text-muted-foreground truncate">{u.email || "No email"}</p>
+                            {u.createdAt && <p className="text-[10px] text-muted-foreground/60 mt-0.5">Joined {format(new Date(u.createdAt), "MMM d, yyyy")}</p>}
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <p className="text-sm font-bold">₦{Number(u.balance).toLocaleString()}</p>
+                            <ChevronRight className={`w-4 h-4 text-muted-foreground transition-transform ${isSelected ? "rotate-90 text-primary" : ""}`} />
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
-              {usersLoading ? (
-                <div className="divide-y divide-border/50">
-                  {[1,2,3,4,5].map(i => (
-                    <div key={i} className="flex items-center gap-3 p-4"><Skeleton className="w-10 h-10 rounded-full shrink-0" /><div className="flex-1 space-y-1.5"><Skeleton className="h-4 w-36" /><Skeleton className="h-3 w-48" /></div><Skeleton className="h-8 w-24 rounded-lg" /></div>
-                  ))}
-                </div>
-              ) : filteredUsers.length === 0 ? (
-                <div className="py-16 text-center text-muted-foreground"><Users className="w-10 h-10 mx-auto mb-3 opacity-30" /><p>No users found</p></div>
-              ) : (
-                <div className="divide-y divide-border/50">
-                  {filteredUsers.map((u: any) => {
+
+              {/* User detail panel */}
+              {selectedUserId && (
+                <div className="w-96 shrink-0 bg-card border border-border/60 rounded-2xl overflow-hidden flex flex-col max-h-[calc(100vh-160px)] sticky top-24">
+                  {userDetailLoading ? (
+                    <div className="p-6 space-y-4">
+                      <Skeleton className="h-16 w-16 rounded-full mx-auto" />
+                      <Skeleton className="h-5 w-40 mx-auto" />
+                      <Skeleton className="h-4 w-56 mx-auto" />
+                      <Skeleton className="h-20 w-full rounded-xl" />
+                      <Skeleton className="h-32 w-full rounded-xl" />
+                    </div>
+                  ) : userDetail ? (() => {
+                    const u = userDetail.user;
+                    const wallet = userDetail.wallet;
+                    const txs = userDetail.transactions ?? [];
+                    const chatRoom = userDetail.chatRoom;
                     const isSA = u.id === SUPER_ADMIN_ID;
                     const isUserAdmin = u.isAdmin || isSA;
                     return (
-                      <div key={u.id} className="flex items-center gap-3 p-4 hover:bg-muted/30 transition-colors" data-testid={`admin-user-${u.id}`}>
-                        <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm shrink-0">
-                          {(u.firstName?.[0] || u.email?.[0] || "?").toUpperCase()}
+                      <div className="flex flex-col overflow-hidden h-full">
+                        {/* Panel header */}
+                        <div className="flex items-center justify-between px-5 py-3.5 border-b border-border/50 shrink-0">
+                          <p className="font-bold text-sm">User Profile</p>
+                          <button onClick={() => setSelectedUserId(null)} className="text-muted-foreground hover:text-foreground transition-colors">
+                            <X className="w-4 h-4" />
+                          </button>
                         </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <p className="text-sm font-semibold">{u.firstName || "—"} {u.lastName || ""}</p>
-                            {isSA && <Crown className="w-3.5 h-3.5 text-yellow-500 shrink-0" />}
-                            {isUserAdmin && !isSA && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
+
+                        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                          {/* Avatar + name */}
+                          <div className="flex flex-col items-center text-center gap-2">
+                            <div className="w-16 h-16 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-2xl font-bold">
+                              {(u.firstName?.[0] || u.email?.[0] || "?").toUpperCase()}
+                            </div>
+                            <div>
+                              <div className="flex items-center justify-center gap-1.5">
+                                <p className="font-bold text-base">{u.firstName || "—"} {u.lastName || ""}</p>
+                                {isSA && <Crown className="w-4 h-4 text-yellow-500" />}
+                                {isUserAdmin && !isSA && <ShieldCheck className="w-4 h-4 text-primary" />}
+                              </div>
+                              <div className="flex items-center justify-center gap-1 text-xs text-muted-foreground mt-0.5">
+                                <Mail className="w-3 h-3" />
+                                {u.email || "No email"}
+                              </div>
+                              {u.phone && (
+                                <div className="flex items-center justify-center gap-1 text-xs text-muted-foreground mt-0.5">
+                                  <Phone className="w-3 h-3" />
+                                  {u.phone}
+                                </div>
+                              )}
+                              {u.createdAt && (
+                                <div className="flex items-center justify-center gap-1 text-xs text-muted-foreground mt-0.5">
+                                  <CalendarDays className="w-3 h-3" />
+                                  Joined {format(new Date(u.createdAt), "MMM d, yyyy")}
+                                </div>
+                              )}
+                            </div>
                           </div>
-                          <p className="text-xs text-muted-foreground truncate">{u.email || "No email"}</p>
-                          {u.createdAt && <p className="text-[10px] text-muted-foreground/60 mt-0.5">Joined {format(new Date(u.createdAt), "MMM d, yyyy")}</p>}
-                        </div>
-                        <div className="flex flex-col items-end gap-2 shrink-0">
-                          <p className="text-sm font-bold">₦{Number(u.balance).toLocaleString()}</p>
-                          {isSuperAdmin && !isSA && (
+
+                          {/* Wallet balance */}
+                          <div className="bg-gradient-to-br from-primary to-accent rounded-2xl p-4 text-white">
+                            <div className="flex items-center gap-2 mb-1">
+                              <Wallet className="w-4 h-4 opacity-80" />
+                              <p className="text-xs font-semibold opacity-80">Wallet Balance</p>
+                            </div>
+                            <p className="text-2xl font-bold">₦{Number(wallet?.balance ?? 0).toLocaleString()}</p>
+                            <p className="text-xs opacity-60 mt-0.5">{wallet ? `Wallet #${wallet.id}` : "No wallet"}</p>
+                          </div>
+
+                          {/* Action buttons */}
+                          <div className="grid grid-cols-2 gap-2">
+                            {chatRoom && (
+                              <button
+                                onClick={() => openUserChat(chatRoom)}
+                                className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-primary/10 text-primary hover:bg-primary/20 transition-colors text-xs font-semibold"
+                                data-testid={`btn-open-chat-${u.id}`}
+                              >
+                                <MessageCircle className="w-4 h-4" />
+                                Open Chat
+                              </button>
+                            )}
+                            {isSuperAdmin && !isSA && (
+                              <button
+                                onClick={(e) => { e.stopPropagation(); roleMutation.mutate({ userId: u.id, makeAdmin: !isUserAdmin }); }}
+                                disabled={roleMutation.isPending}
+                                className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors ${
+                                  isUserAdmin
+                                    ? "bg-red-100 text-red-700 hover:bg-red-200 dark:bg-red-900/20 dark:text-red-400"
+                                    : "bg-muted text-muted-foreground hover:bg-primary/10 hover:text-primary"
+                                }`}
+                                data-testid={`btn-role-panel-${u.id}`}
+                              >
+                                {isUserAdmin ? <><UserX className="w-4 h-4" /> Revoke Admin</> : <><UserCheck className="w-4 h-4" /> Grant Admin</>}
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Balance adjustment */}
+                          <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-3">
+                            <p className="text-xs font-bold text-foreground">Adjust Wallet Balance</p>
+                            <div className="flex gap-2">
+                              <button
+                                onClick={() => setBalanceMode("credit")}
+                                className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-semibold transition-colors ${balanceMode === "credit" ? "bg-green-500 text-white" : "bg-card border border-border text-muted-foreground hover:border-green-400"}`}
+                              >
+                                <PlusCircle className="w-3.5 h-3.5" /> Credit
+                              </button>
+                              <button
+                                onClick={() => setBalanceMode("debit")}
+                                className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-semibold transition-colors ${balanceMode === "debit" ? "bg-red-500 text-white" : "bg-card border border-border text-muted-foreground hover:border-red-400"}`}
+                              >
+                                <MinusCircle className="w-3.5 h-3.5" /> Debit
+                              </button>
+                            </div>
+                            <input
+                              type="number"
+                              placeholder="Amount (₦)"
+                              value={balanceAmount}
+                              onChange={e => setBalanceAmount(e.target.value)}
+                              className="w-full px-3 py-2 rounded-xl border border-border bg-card text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                              data-testid="input-balance-amount"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Reason / note (optional)"
+                              value={balanceNote}
+                              onChange={e => setBalanceNote(e.target.value)}
+                              className="w-full px-3 py-2 rounded-xl border border-border bg-card text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                              data-testid="input-balance-note"
+                            />
                             <button
-                              onClick={() => roleMutation.mutate({ userId: u.id, makeAdmin: !isUserAdmin })}
-                              disabled={roleMutation.isPending}
-                              className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg font-semibold transition-all ${
-                                isUserAdmin
-                                  ? "bg-red-100 text-red-700 hover:bg-red-200 dark:bg-red-900/20 dark:text-red-400"
-                                  : "bg-primary/10 text-primary hover:bg-primary/20"
+                              onClick={handleBalanceSubmit}
+                              disabled={balanceMutation.isPending || !balanceAmount}
+                              className={`w-full py-2.5 rounded-xl text-xs font-bold transition-colors ${
+                                balanceMode === "credit"
+                                  ? "bg-green-500 hover:bg-green-600 text-white disabled:opacity-50"
+                                  : "bg-red-500 hover:bg-red-600 text-white disabled:opacity-50"
                               }`}
-                              data-testid={`btn-role-${u.id}`}
+                              data-testid="btn-balance-submit"
                             >
-                              {isUserAdmin ? <><UserX className="w-3.5 h-3.5" /> Revoke</> : <><UserCheck className="w-3.5 h-3.5" /> Grant Admin</>}
+                              {balanceMutation.isPending ? "Processing..." : `${balanceMode === "credit" ? "Credit" : "Debit"} ₦${balanceAmount || "0"}`}
                             </button>
-                          )}
-                          {!isSuperAdmin && isUserAdmin && (
-                            <span className="text-[10px] px-2.5 py-1 rounded-full bg-primary/10 text-primary font-bold">Admin</span>
-                          )}
-                          {isSA && (
-                            <span className="text-[10px] px-2.5 py-1 rounded-full bg-yellow-100 text-yellow-700 dark:bg-yellow-900/20 dark:text-yellow-400 font-bold">Super Admin</span>
-                          )}
+                          </div>
+
+                          {/* Recent transactions */}
+                          <div>
+                            <p className="text-xs font-bold text-foreground mb-2">Transactions ({txs.length})</p>
+                            {txs.length === 0 ? (
+                              <div className="py-6 text-center text-xs text-muted-foreground border border-border/40 rounded-xl">No transactions yet</div>
+                            ) : (
+                              <div className="space-y-2">
+                                {txs.slice(0, 20).map((t: any) => {
+                                  const TxIcon = getTxIcon(t.type);
+                                  return (
+                                    <div key={t.id} className="flex items-center gap-2.5 p-2.5 rounded-xl bg-muted/30 border border-border/40 hover:bg-muted/60 transition-colors">
+                                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(t.type)}`}>
+                                        <TxIcon className="w-3.5 h-3.5" />
+                                      </div>
+                                      <div className="flex-1 min-w-0">
+                                        <p className="text-xs font-semibold truncate">{t.note || t.type}</p>
+                                        <p className="text-[10px] text-muted-foreground">{t.createdAt ? format(new Date(t.createdAt), "MMM d · h:mm a") : "—"}</p>
+                                      </div>
+                                      <div className="flex flex-col items-end gap-1 shrink-0">
+                                        <p className="text-xs font-bold">₦{Number(t.amount).toLocaleString()}</p>
+                                        <select
+                                          value={t.status}
+                                          onChange={e => txStatusMutation.mutate({ txId: t.id, status: e.target.value })}
+                                          className="text-[10px] border border-border rounded-md px-1.5 py-0.5 bg-card cursor-pointer focus:outline-none"
+                                          data-testid={`select-tx-status-${t.id}`}
+                                        >
+                                          <option value="completed">Completed</option>
+                                          <option value="pending">Pending</option>
+                                          <option value="failed">Failed</option>
+                                        </select>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
-                  })}
+                  })() : (
+                    <div className="py-10 text-center text-muted-foreground text-sm">Could not load user details</div>
+                  )}
                 </div>
               )}
             </div>
