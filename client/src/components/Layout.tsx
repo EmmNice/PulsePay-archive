@@ -1,20 +1,20 @@
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
-import { 
-  LayoutDashboard, 
-  SendHorizontal, 
-  Receipt, 
-  CreditCard, 
-  LogOut, 
+import {
+  LayoutDashboard,
+  Receipt,
+  CreditCard,
+  LogOut,
   UserCircle,
   Menu,
-  X,
   Smartphone,
   Wifi,
   Zap,
   Tv,
   PlusCircle,
-  HeadphonesIcon
+  HeadphonesIcon,
+  Bell,
+  ChevronDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
@@ -22,114 +22,150 @@ import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { Logo } from "./Logo";
 import { ThemeToggle } from "./ThemeToggle";
 
-export function Layout({ children }: { children: React.ReactNode }) {
+const navItems = [
+  { href: "/", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/airtime", label: "Airtime", icon: Smartphone },
+  { href: "/data", label: "Data Bundles", icon: Wifi },
+  { href: "/electricity", label: "Electricity", icon: Zap },
+  { href: "/cable", label: "Cable TV", icon: Tv },
+  { href: "/transactions", label: "Transactions", icon: Receipt },
+  { href: "/subscriptions", label: "Subscriptions", icon: CreditCard },
+  { href: "/support", label: "Support", icon: HeadphonesIcon },
+];
+
+function NavContent({ onClose }: { onClose?: () => void }) {
   const { user, logout } = useAuth();
   const [location] = useLocation();
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  const navItems = [
-    { href: "/", label: "Dashboard", icon: LayoutDashboard },
-    { href: "/airtime", label: "Airtime", icon: Smartphone },
-    { href: "/data", label: "Data", icon: Wifi },
-    { href: "/electricity", label: "Electricity", icon: Zap },
-    { href: "/cable", label: "Cable TV", icon: Tv },
-    { href: "/transactions", label: "History", icon: Receipt },
-    { href: "/subscriptions", label: "Subscriptions", icon: CreditCard },
-    { href: "/support", label: "Support", icon: HeadphonesIcon },
-  ];
-
-  const NavContent = () => (
-    <div className="flex flex-col h-full">
-      <div className="p-6">
-        <div className="mb-8 flex items-center justify-between">
-          <Logo />
-          <div className="lg:hidden">
-            <ThemeToggle />
-          </div>
-        </div>
-
-        <nav className="space-y-2">
-          {navItems.map((item) => {
-            const isActive = location === item.href;
-            return (
-              <Link key={item.href} href={item.href}>
-                <div 
-                  className={`
-                    flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 cursor-pointer group
-                    ${isActive 
-                      ? "bg-primary text-white shadow-md shadow-primary/25 translate-x-1" 
-                      : "text-muted-foreground hover:bg-muted hover:text-foreground hover:translate-x-1"
-                    }
-                  `}
-                >
-                  <item.icon className={`w-5 h-5 ${isActive ? "text-white" : "text-muted-foreground group-hover:text-foreground"}`} />
-                  <span className="font-medium">{item.label}</span>
-                </div>
-              </Link>
-            );
-          })}
-        </nav>
+  return (
+    <div className="flex flex-col h-full bg-card">
+      {/* Logo area */}
+      <div className="px-6 pt-6 pb-4 border-b border-border/50">
+        <Logo />
       </div>
 
-      <div className="mt-auto p-6 border-t border-border/50">
-        <div className="flex items-center justify-between mb-4">
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Settings</p>
+      {/* Nav links */}
+      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+        {navItems.map((item) => {
+          const isActive = location === item.href;
+          return (
+            <Link key={item.href} href={item.href}>
+              <div
+                onClick={onClose}
+                data-testid={`nav-${item.label.toLowerCase().replace(/\s/g, "-")}`}
+                className={`
+                  flex items-center gap-3 px-4 py-3 rounded-xl cursor-pointer transition-all duration-200 group
+                  ${isActive
+                    ? "bg-primary text-primary-foreground shadow-lg shadow-primary/20"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  }
+                `}
+              >
+                <item.icon className={`w-5 h-5 flex-shrink-0 ${isActive ? "text-primary-foreground" : "text-muted-foreground group-hover:text-foreground"}`} />
+                <span className="font-medium text-sm">{item.label}</span>
+                {isActive && <div className="ml-auto w-1.5 h-1.5 rounded-full bg-primary-foreground/60" />}
+              </div>
+            </Link>
+          );
+        })}
+      </div>
+
+      {/* User profile + logout */}
+      <div className="px-3 py-4 border-t border-border/50 space-y-3">
+        <div className="flex items-center justify-between px-2">
           <ThemeToggle />
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 gap-2 text-xs"
+            onClick={() => logout()}
+            data-testid="button-logout"
+          >
+            <LogOut className="w-4 h-4" />
+            Sign out
+          </Button>
         </div>
-        <div className="flex items-center gap-3 mb-4 p-3 rounded-xl bg-muted/50 border border-border/50">
+
+        <div className="flex items-center gap-3 p-3 rounded-xl bg-muted/50 border border-border/50">
           {user?.profileImageUrl ? (
-            <img src={user.profileImageUrl} alt="Profile" className="w-10 h-10 rounded-full" />
+            <img src={user.profileImageUrl} alt="Profile" className="w-9 h-9 rounded-full object-cover ring-2 ring-primary/20" />
           ) : (
-            <UserCircle className="w-10 h-10 text-muted-foreground" />
+            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm">
+              {(user?.firstName?.[0] || "U").toUpperCase()}
+            </div>
           )}
           <div className="flex-1 min-w-0">
-            <p className="font-medium text-sm truncate">{user?.firstName || "User"}</p>
-            <p className="text-xs text-muted-foreground truncate">{user?.email}</p>
+            <p className="font-semibold text-sm truncate">{user?.firstName || "User"}</p>
+            <p className="text-xs text-muted-foreground truncate">{user?.email || "account"}</p>
           </div>
         </div>
-        
-        <Button 
-          variant="outline" 
-          className="w-full justify-start gap-2 border-border/50 hover:bg-destructive/10 hover:text-destructive hover:border-destructive/20"
-          onClick={() => logout()}
-        >
-          <LogOut className="w-4 h-4" />
-          Sign Out
-        </Button>
       </div>
     </div>
   );
+}
+
+export function Layout({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  const [location] = useLocation();
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  const currentPage = navItems.find((n) => n.href === location)?.label || "Dashboard";
 
   return (
-    <div className="min-h-screen bg-muted/30 flex">
+    <div className="min-h-screen bg-muted/20 flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-72 bg-card border-r border-border h-screen sticky top-0">
+      <aside className="hidden lg:flex flex-col w-64 bg-card border-r border-border h-screen sticky top-0 shrink-0">
         <NavContent />
       </aside>
 
-      {/* Mobile Header */}
-      <div className="lg:hidden fixed top-0 left-0 right-0 z-50 bg-card/80 backdrop-blur-md border-b border-border p-4 flex items-center justify-between">
-        <Logo />
-        
-        <div className="flex items-center gap-2">
-          <ThemeToggle />
-          <Sheet open={isMobileMenuOpen} onOpenChange={setIsMobileMenuOpen}>
-            <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" className="rounded-full">
-                <Menu className="w-6 h-6" />
-              </Button>
-            </SheetTrigger>
-            <SheetContent side="left" className="p-0 w-80">
-              <NavContent />
-            </SheetContent>
-          </Sheet>
-        </div>
-      </div>
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top bar */}
+        <header className="sticky top-0 z-40 bg-card/80 backdrop-blur-md border-b border-border/60 px-4 lg:px-8 h-16 flex items-center justify-between">
+          {/* Mobile: logo + hamburger */}
+          <div className="flex items-center gap-3 lg:hidden">
+            <Sheet open={isMobileMenuOpen} onOpenChange={setIsMobileMenuOpen}>
+              <SheetTrigger asChild>
+                <Button variant="ghost" size="icon" className="rounded-xl" data-testid="button-mobile-menu">
+                  <Menu className="w-5 h-5" />
+                </Button>
+              </SheetTrigger>
+              <SheetContent side="left" className="p-0 w-72 border-r border-border">
+                <NavContent onClose={() => setIsMobileMenuOpen(false)} />
+              </SheetContent>
+            </Sheet>
+            <Logo />
+          </div>
 
-      {/* Main Content */}
-      <main className="flex-1 p-4 lg:p-8 pt-20 lg:pt-8 max-w-[1600px] mx-auto w-full">
-        {children}
-      </main>
+          {/* Desktop: page title */}
+          <div className="hidden lg:block">
+            <h2 className="font-bold text-lg text-foreground">{currentPage}</h2>
+          </div>
+
+          {/* Right: actions */}
+          <div className="flex items-center gap-2">
+            <ThemeToggle />
+            <Button variant="ghost" size="icon" className="rounded-xl relative" data-testid="button-notifications">
+              <Bell className="w-5 h-5" />
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-primary rounded-full" />
+            </Button>
+            <div className="hidden lg:flex items-center gap-2 pl-2 border-l border-border/60">
+              {user?.profileImageUrl ? (
+                <img src={user.profileImageUrl} alt="Profile" className="w-8 h-8 rounded-full object-cover ring-2 ring-primary/20" />
+              ) : (
+                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-xs">
+                  {(user?.firstName?.[0] || "U").toUpperCase()}
+                </div>
+              )}
+              <span className="text-sm font-medium">{user?.firstName || "User"}</span>
+            </div>
+          </div>
+        </header>
+
+        {/* Page content */}
+        <main className="flex-1 p-4 lg:p-8">
+          {children}
+        </main>
+      </div>
     </div>
   );
 }
