@@ -2,8 +2,8 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { db } from "./db";
-import { subscriptions, supportMessages } from "@shared/schema";
-import { eq } from "drizzle-orm";
+import { subscriptions, supportMessages, chatRooms, chatMessages } from "@shared/schema";
+import { eq, desc } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth } from "./replit_integrations/auth";
@@ -11,6 +11,7 @@ import { insertSupportMessageSchema } from "@shared/schema";
 import { registerLocalAuthRoutes } from "./localAuth";
 import { users } from "@shared/models/auth";
 import bcrypt from "bcryptjs";
+import { setupChatWebSocket } from "./chat";
 
 // Unified auth middleware — works for both local session and Replit OIDC
 const isAuthenticated = async (req: any, res: any, next: any) => {
@@ -461,6 +462,55 @@ export async function registerRoutes(
       }
     }
   });
+
+  // ── Live Chat REST ──────────────────────────────────────────
+  // Get or create chat room for logged-in user
+  app.post("/api/chat/room", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const existing = await db.select().from(chatRooms).where(eq(chatRooms.userId, userId)).limit(1);
+      if (existing.length > 0) return res.json(existing[0]);
+      const [room] = await db.insert(chatRooms).values({ userId, status: "open" }).returning();
+      res.json(room);
+    } catch (e) {
+      res.status(500).json({ message: "Failed to get/create chat room" });
+    }
+  });
+
+  // Admin: list all rooms with meta
+  app.get("/api/admin/chat/rooms", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const rooms = await db.select({
+        id: chatRooms.id,
+        userId: chatRooms.userId,
+        status: chatRooms.status,
+        updatedAt: chatRooms.updatedAt,
+        createdAt: chatRooms.createdAt,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        email: users.email,
+      }).from(chatRooms).leftJoin(users, eq(chatRooms.userId, users.id)).orderBy(desc(chatRooms.updatedAt));
+      res.json(rooms);
+    } catch (e) {
+      res.status(500).json({ message: "Failed to fetch rooms" });
+    }
+  });
+
+  // Admin: get room messages
+  app.get("/api/admin/chat/rooms/:roomId/messages", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      const msgs = await db.select().from(chatMessages)
+        .where(eq(chatMessages.roomId, Number(req.params.roomId)))
+        .orderBy(chatMessages.createdAt)
+        .limit(200);
+      res.json(msgs);
+    } catch (e) {
+      res.status(500).json({ message: "Failed to fetch messages" });
+    }
+  });
+
+  // Set up WebSocket chat server
+  setupChatWebSocket(httpServer);
 
   return httpServer;
 }

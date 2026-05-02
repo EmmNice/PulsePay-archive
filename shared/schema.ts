@@ -49,6 +49,29 @@ export const walletsRelations = relations(wallets, ({ one, many }) => ({
   subscriptions: many(subscriptions),
 }));
 
+// Live Chat
+export const chatRooms = pgTable("chat_rooms", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  status: text("status").default("open").notNull(), // 'open' | 'closed'
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const chatMessages = pgTable("chat_messages", {
+  id: serial("id").primaryKey(),
+  roomId: integer("room_id").notNull().references(() => chatRooms.id),
+  senderId: varchar("sender_id").notNull(),
+  senderName: text("sender_name").notNull(),
+  isAdmin: boolean("is_admin").default(false).notNull(),
+  message: text("message").notNull(),
+  isRead: boolean("is_read").default(false).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export type ChatRoom = typeof chatRooms.$inferSelect;
+export type ChatMessage = typeof chatMessages.$inferSelect;
+
 // Password Reset Tokens
 export const passwordResetTokens = pgTable("password_reset_tokens", {
   id: serial("id").primaryKey(),

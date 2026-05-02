@@ -88,6 +88,17 @@ Preferred communication style: Simple, everyday language.
 - **TSX**: TypeScript execution for development
 - **Drizzle Kit**: Database migration tooling
 
+## Live Chat System
+
+Real-time WebSocket chat between users and admins.
+
+- **WebSocket server**: `server/chat.ts` — attached to the HTTP server at `/ws/chat`
+- **DB tables**: `chat_rooms` (one per user), `chat_messages` (all messages with `isAdmin`, `isRead`)
+- **REST**: `POST /api/chat/room` (get/create room), `GET /api/admin/chat/rooms`, `GET /api/admin/chat/rooms/:id/messages`
+- **User side**: Floating `ChatWidget` in `Layout.tsx` (hidden for admin accounts) — opens a polished chat panel, shows typing indicator, unread badge
+- **Admin side**: "Live Chat" tab in `Admin.tsx` — left panel lists all conversations with unread count badges; right panel is the full chat window with real-time send/receive
+- **Hook**: `client/src/hooks/use-chat.ts` — manages WS lifecycle, reconnects, message dispatch
+
 ## Pending Features
 
 ### Welcome Email on Signup (not yet implemented)

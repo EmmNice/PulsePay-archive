@@ -23,6 +23,7 @@ import { useState } from "react";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { Logo } from "./Logo";
 import { ThemeToggle } from "./ThemeToggle";
+import { ChatWidget } from "./ChatWidget";
 
 const navItems = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -188,6 +189,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
           {children}
         </main>
       </div>
+
+      {/* Floating chat widget — shown to non-admin users */}
+      {user && !user.isAdmin && !user.isSuperAdmin && <ChatWidget />}
     </div>
   );
 }

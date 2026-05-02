@@ -1,6 +1,6 @@
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Link } from "wouter";
 import { format } from "date-fns";
 import {
@@ -10,6 +10,7 @@ import {
   ShieldCheck, Shield, Crown,
   AlertCircle, UserCheck, UserX, X,
   CheckCircle2, RotateCcw, Clock, ChevronDown, ChevronUp,
+  MessageCircle, Send, Circle,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
@@ -17,8 +18,11 @@ import { Logo } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
+import { useChat, type ChatMessage, type ChatRoom } from "@/hooks/use-chat";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 
-type AdminTab = "overview" | "users" | "transactions" | "support";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "chat";
 type SupportFilter = "all" | "open" | "resolved";
 
 const SUPER_ADMIN_ID = "52560845";
@@ -120,11 +124,68 @@ export default function Admin() {
     onError: () => toast({ title: "Error", description: "Could not update role.", variant: "destructive" }),
   });
 
+  // ── Admin Live Chat state ────────────────────────────────────
+  const adminUserId = user?.id || "";
+  const adminName = user?.firstName || "Admin";
+  const { connected: chatConnected, joinRoom: chatJoinRoom, sendMessage: chatSendMsg, sendTyping: chatSendTyping, addHandler: chatAddHandler } = useChat(adminUserId, adminName, true);
+
+  const [chatRoomsList, setChatRoomsList] = useState<ChatRoom[]>([]);
+  const [selectedRoom, setSelectedRoom] = useState<ChatRoom | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [userTyping, setUserTyping] = useState(false);
+  const [totalUnread, setTotalUnread] = useState(0);
+  const chatBottomRef = useRef<HTMLDivElement>(null);
+  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return chatAddHandler((msg) => {
+      if (msg.type === "rooms_list") {
+        setChatRoomsList(msg.rooms);
+        setTotalUnread(msg.rooms.reduce((s: number, r: ChatRoom) => s + r.unreadCount, 0));
+      }
+      if (msg.type === "history" && msg.roomId === selectedRoom?.id) {
+        setChatMessages(msg.messages);
+      }
+      if (msg.type === "message" && msg.message.roomId === selectedRoom?.id) {
+        setChatMessages(prev => prev.find(m => m.id === msg.message.id) ? prev : [...prev, msg.message]);
+      }
+      if (msg.type === "new_message_notify") {
+        setChatRoomsList(prev => prev.map(r => r.id === msg.roomId ? { ...r, unreadCount: r.unreadCount + 1 } : r));
+        setTotalUnread(n => n + 1);
+      }
+      if (msg.type === "typing" && !msg.isAdmin) {
+        setUserTyping(true);
+        if (typingTimer.current) clearTimeout(typingTimer.current);
+        typingTimer.current = setTimeout(() => setUserTyping(false), 2000);
+      }
+    });
+  }, [chatAddHandler, selectedRoom]);
+
+  useEffect(() => {
+    chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [chatMessages, userTyping]);
+
+  const openRoom = (room: ChatRoom) => {
+    setSelectedRoom(room);
+    setChatMessages([]);
+    chatJoinRoom(room.id);
+    setChatRoomsList(prev => prev.map(r => r.id === room.id ? { ...r, unreadCount: 0 } : r));
+    setTotalUnread(prev => Math.max(0, prev - room.unreadCount));
+  };
+
+  const handleAdminSend = () => {
+    if (!chatInput.trim() || !selectedRoom) return;
+    chatSendMsg(selectedRoom.id, chatInput.trim());
+    setChatInput("");
+  };
+
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
     { key: "support", label: "Support", icon: HeadphonesIcon, count: stats?.totalSupportMessages },
+    { key: "chat", label: "Live Chat", icon: MessageCircle, count: totalUnread || undefined },
   ];
 
   const filterText = search.toLowerCase();
@@ -607,6 +668,150 @@ export default function Admin() {
               </div>
             </div>
           )}
+          {/* ── LIVE CHAT ── */}
+          {tab === "chat" && (
+            <div className="flex gap-5 h-[calc(100vh-180px)] min-h-[500px]">
+              {/* Rooms list */}
+              <div className="w-72 shrink-0 bg-card border border-border/60 rounded-2xl flex flex-col overflow-hidden">
+                <div className="flex items-center justify-between px-4 py-3 border-b border-border/50">
+                  <div className="flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 text-primary" />
+                    <span className="font-bold text-sm">Conversations</span>
+                    {totalUnread > 0 && (
+                      <span className="w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">{totalUnread}</span>
+                    )}
+                  </div>
+                  <div className={`flex items-center gap-1 text-[10px] font-semibold ${chatConnected ? "text-green-500" : "text-muted-foreground"}`}>
+                    <Circle className={`w-2 h-2 fill-current ${chatConnected ? "text-green-500" : "text-muted-foreground"}`} />
+                    {chatConnected ? "Online" : "Connecting"}
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto divide-y divide-border/40">
+                  {chatRoomsList.length === 0 ? (
+                    <div className="py-12 text-center text-sm text-muted-foreground">
+                      <MessageCircle className="w-8 h-8 mx-auto mb-2 opacity-30" />
+                      No conversations yet
+                    </div>
+                  ) : chatRoomsList.map(room => {
+                    const name = room.firstName ? `${room.firstName} ${room.lastName || ""}`.trim() : room.email || `User #${room.userId.slice(-4)}`;
+                    const isSelected = selectedRoom?.id === room.id;
+                    return (
+                      <button
+                        key={room.id}
+                        onClick={() => openRoom(room)}
+                        data-testid={`admin-chat-room-${room.id}`}
+                        className={`w-full flex items-start gap-3 px-4 py-3.5 text-left transition-colors ${isSelected ? "bg-primary/10 border-l-2 border-l-primary" : "hover:bg-muted/60"}`}
+                      >
+                        <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0 mt-0.5">
+                          {(name[0] || "?").toUpperCase()}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-1">
+                            <p className={`text-sm truncate font-semibold ${isSelected ? "text-primary" : "text-foreground"}`}>{name}</p>
+                            {room.unreadCount > 0 && (
+                              <span className="w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center shrink-0">{room.unreadCount}</span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                            {room.lastMessage ? room.lastMessage.message : "No messages yet"}
+                          </p>
+                          {room.updatedAt && (
+                            <p className="text-[10px] text-muted-foreground/60 mt-0.5">
+                              {format(new Date(room.updatedAt), "MMM d · h:mm a")}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Chat window */}
+              <div className="flex-1 bg-card border border-border/60 rounded-2xl flex flex-col overflow-hidden">
+                {!selectedRoom ? (
+                  <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground">
+                    <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mb-4">
+                      <MessageCircle className="w-8 h-8 text-primary" />
+                    </div>
+                    <p className="font-semibold text-foreground">Select a conversation</p>
+                    <p className="text-sm mt-1">Choose a customer chat from the left to respond</p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Chat header */}
+                    <div className="flex items-center gap-3 px-5 py-3.5 border-b border-border/50 shrink-0">
+                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold">
+                        {((selectedRoom.firstName || selectedRoom.email || "U")[0]).toUpperCase()}
+                      </div>
+                      <div>
+                        <p className="font-bold text-sm">
+                          {selectedRoom.firstName ? `${selectedRoom.firstName} ${selectedRoom.lastName || ""}`.trim() : selectedRoom.email}
+                        </p>
+                        <p className="text-xs text-muted-foreground">{selectedRoom.email}</p>
+                      </div>
+                      {userTyping && (
+                        <div className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground italic">
+                          <span className="flex gap-0.5">
+                            <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground animate-bounce" style={{ animationDelay: "0ms" }} />
+                            <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground animate-bounce" style={{ animationDelay: "150ms" }} />
+                            <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground animate-bounce" style={{ animationDelay: "300ms" }} />
+                          </span>
+                          typing...
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Messages */}
+                    <div className="flex-1 overflow-y-auto p-5 space-y-3 bg-muted/10">
+                      {chatMessages.length === 0 && (
+                        <div className="text-center py-8 text-sm text-muted-foreground">No messages yet. Start the conversation!</div>
+                      )}
+                      {chatMessages.map(m => (
+                        <div key={m.id} className={`flex ${m.isAdmin ? "justify-end" : "justify-start"}`}>
+                          <div className={`max-w-[70%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
+                            m.isAdmin
+                              ? "bg-primary text-primary-foreground rounded-tr-sm"
+                              : "bg-card border border-border/60 text-foreground rounded-tl-sm"
+                          }`}>
+                            {!m.isAdmin && <p className="text-[10px] font-bold text-primary mb-0.5">{m.senderName}</p>}
+                            {m.message}
+                            <p className={`text-[10px] mt-1 ${m.isAdmin ? "text-primary-foreground/60" : "text-muted-foreground"}`}>
+                              {new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                      <div ref={chatBottomRef} />
+                    </div>
+
+                    {/* Input */}
+                    <div className="flex items-center gap-3 px-4 py-3 border-t border-border/50 shrink-0">
+                      <Input
+                        value={chatInput}
+                        onChange={e => { setChatInput(e.target.value); if (selectedRoom) chatSendTyping(selectedRoom.id); }}
+                        onKeyDown={e => e.key === "Enter" && !e.shiftKey && handleAdminSend()}
+                        placeholder="Reply to customer..."
+                        className="rounded-xl h-10 text-sm"
+                        data-testid="input-admin-chat"
+                      />
+                      <Button
+                        size="icon"
+                        onClick={handleAdminSend}
+                        disabled={!chatInput.trim() || !chatConnected}
+                        className="rounded-xl h-10 w-10 shrink-0"
+                        data-testid="button-admin-chat-send"
+                      >
+                        <Send className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
         </main>
       </div>
     </div>
