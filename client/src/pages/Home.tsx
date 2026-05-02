@@ -10,8 +10,6 @@ import {
   CreditCard,
   CheckCircle2,
   Star,
-  Users,
-  TrendingUp,
   Lock,
   Clock,
   Sparkles,
@@ -467,7 +465,7 @@ export default function Home() {
                 <p className="text-white/80 text-lg mb-8">
                   Join thousands of Nigerians paying smarter, faster and cheaper with PayPulse.
                 </p>
-                <a href="/api/login">
+                <Link href="/signup">
                   <Button
                     size="lg"
                     className="rounded-full text-base h-14 px-10 bg-white text-primary hover:bg-white/90 font-bold shadow-xl"
@@ -476,7 +474,7 @@ export default function Home() {
                     Create Free Account
                     <ArrowRight className="ml-2 w-5 h-5" />
                   </Button>
-                </a>
+                </Link>
               </div>
             </div>
           </div>
