@@ -18,6 +18,8 @@ import Support from "@/pages/Support";
 import AddFunds from "@/pages/AddFunds";
 import Admin from "@/pages/Admin";
 import Profile from "@/pages/Profile";
+import ForgotPassword from "@/pages/ForgotPassword";
+import ResetPassword from "@/pages/ResetPassword";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
@@ -58,6 +60,8 @@ function Router() {
       <Route path="/" component={Home} />
       <Route path="/login" component={Login} />
       <Route path="/signup" component={Signup} />
+      <Route path="/forgot-password" component={ForgotPassword} />
+      <Route path="/reset-password" component={ResetPassword} />
       <Route path="/dashboard">
         <ProtectedRoute component={Dashboard} />
       </Route>

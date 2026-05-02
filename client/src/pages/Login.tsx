@@ -130,6 +130,12 @@ export default function Login() {
                   )}
                 />
 
+                <div className="flex justify-end -mt-2">
+                  <Link href="/forgot-password" className="text-sm text-primary hover:underline" data-testid="link-forgot-password">
+                    Forgot password?
+                  </Link>
+                </div>
+
                 <Button
                   data-testid="button-login"
                   type="submit"
