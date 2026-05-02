@@ -61,10 +61,11 @@ export default function Support() {
   }, [userId]);
 
   // Load message history via REST — reliable, no WebSocket race condition
+  // Poll every 4s on live chat tab so admin replies appear quickly even if WS hiccups
   const { data: restMessages, refetch: refetchMessages } = useQuery<ChatMessage[]>({
     queryKey: ["/api/chat/messages"],
-    enabled: !!userId && activeTab === "livechat",
-    refetchInterval: activeTab === "livechat" ? 15000 : false,
+    enabled: !!userId,
+    refetchInterval: activeTab === "livechat" ? 4000 : 20000,
   });
 
   // Seed messages from REST, then let WebSocket add new ones on top

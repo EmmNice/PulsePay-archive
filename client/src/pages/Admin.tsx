@@ -12,7 +12,7 @@ import {
   CheckCircle2, RotateCcw, Clock, ChevronDown, ChevronUp,
   MessageCircle, Send, Circle, ChevronRight, Wallet,
   PlusCircle, MinusCircle, Phone, Mail, CalendarDays,
-  Ban, Undo2, CornerUpLeft,
+  Ban, Undo2, CornerUpLeft, RefreshCw,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
@@ -228,23 +228,39 @@ export default function Admin() {
   // Keep ref in sync so WS handler always has the latest value (no stale closure)
   useEffect(() => { selectedRoomRef.current = selectedRoom; }, [selectedRoom]);
 
-  // Fetch rooms via REST API — reliable primary source, no WebSocket race condition
+  // Fetch rooms via REST API — always enabled, fast poll on chat tab, slow background poll otherwise
   const { data: restRooms, refetch: refetchRooms } = useQuery<any[]>({
     queryKey: ["/api/admin/chat/rooms"],
-    enabled: tab === "chat" || tab === "overview",
-    refetchInterval: tab === "chat" ? 10000 : false, // poll every 10s when on chat tab
+    enabled: true,
+    refetchInterval: tab === "chat" ? 3000 : 20000,
   });
 
-  // Merge REST rooms into state, preserving live unread counts from WS
+  // Update rooms list from REST — source of truth
   useEffect(() => {
     if (!restRooms) return;
-    setChatRoomsList(prev => {
-      const wsUnread = new Map(prev.map(r => [r.id, r.unreadCount]));
-      const merged = restRooms.map((r: any) => ({ ...r, unreadCount: wsUnread.get(r.id) ?? r.unreadCount ?? 0 }));
-      setTotalUnread(merged.reduce((s, r) => s + r.unreadCount, 0));
+    setChatRoomsList(restRooms);
+    setTotalUnread(restRooms.reduce((s: number, r: any) => s + (r.unreadCount ?? 0), 0));
+  }, [restRooms]);
+
+  // REST fallback for active room messages — catches new messages even if WS fails
+  const { data: restRoomMessages } = useQuery<any[]>({
+    queryKey: ["/api/admin/chat/rooms", selectedRoom?.id, "messages"],
+    queryFn: () => fetch(`/api/admin/chat/rooms/${selectedRoom!.id}/messages`).then(r => r.json()),
+    enabled: !!selectedRoom,
+    refetchInterval: 4000,
+  });
+
+  // Merge REST room messages with WS messages — deduplicate by id
+  useEffect(() => {
+    if (!restRoomMessages) return;
+    setChatMessages(prev => {
+      const wsOnly = prev.filter(m => !restRoomMessages.find((rm: any) => rm.id === m.id));
+      const merged = [...restRoomMessages, ...wsOnly].sort((a, b) =>
+        new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      );
       return merged;
     });
-  }, [restRooms]);
+  }, [restRoomMessages]);
 
   // WebSocket handler — real-time updates on top of REST data
   useEffect(() => {
@@ -1053,9 +1069,19 @@ export default function Admin() {
                       <span className="w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">{totalUnread}</span>
                     )}
                   </div>
-                  <div className={`flex items-center gap-1 text-[10px] font-semibold ${chatConnected ? "text-green-500" : "text-muted-foreground"}`}>
-                    <Circle className={`w-2 h-2 fill-current ${chatConnected ? "text-green-500" : "text-muted-foreground"}`} />
-                    {chatConnected ? "Online" : "Connecting"}
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => refetchRooms()}
+                      className="p-1 rounded-lg hover:bg-muted transition-colors"
+                      title="Refresh conversations"
+                      data-testid="button-refresh-rooms"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-muted-foreground" />
+                    </button>
+                    <div className={`flex items-center gap-1 text-[10px] font-semibold ${chatConnected ? "text-green-500" : "text-muted-foreground"}`}>
+                      <Circle className={`w-2 h-2 fill-current ${chatConnected ? "text-green-500" : "text-muted-foreground"}`} />
+                      {chatConnected ? "Live" : "Polling"}
+                    </div>
                   </div>
                 </div>
 
