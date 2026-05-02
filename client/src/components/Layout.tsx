@@ -25,7 +25,7 @@ import { Logo } from "./Logo";
 import { ThemeToggle } from "./ThemeToggle";
 
 const navItems = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/airtime", label: "Airtime", icon: Smartphone },
   { href: "/data", label: "Data Bundles", icon: Wifi },
   { href: "/electricity", label: "Electricity", icon: Zap },
@@ -167,9 +167,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
           {/* Right: actions */}
           <div className="flex items-center gap-2">
             <ThemeToggle />
-            <Button variant="ghost" size="icon" className="rounded-xl relative" data-testid="button-notifications">
+            <Button variant="ghost" size="icon" className="rounded-xl" data-testid="button-notifications">
               <Bell className="w-5 h-5" />
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-primary rounded-full" />
             </Button>
             <div className="hidden lg:flex items-center gap-2 pl-2 border-l border-border/60">
               {user?.profileImageUrl ? (

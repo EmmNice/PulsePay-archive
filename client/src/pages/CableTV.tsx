@@ -25,7 +25,7 @@ const cablePlans = {
     { name: "GOtv Supa+", price: 12500 },
     { name: "GOtv Supa", price: 7600 },
     { name: "GOtv Max", price: 5700 },
-    { name: "GOtv Jolli", price: 39500 },
+    { name: "GOtv Jolli", price: 3950 },
     { name: "GOtv Jinja", price: 2700 },
   ],
   Startimes: [
