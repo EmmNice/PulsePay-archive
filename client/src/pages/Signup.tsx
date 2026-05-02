@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useLocation, Link } from "wouter";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -8,10 +8,10 @@ import { apiRequest } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { useToast } from "@/hooks/use-toast";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { motion, AnimatePresence } from "framer-motion";
 
 const signupSchema = z.object({
   firstName: z.string().min(1, "First name is required").max(50),
@@ -27,12 +27,117 @@ const signupSchema = z.object({
 
 type SignupForm = z.infer<typeof signupSchema>;
 
+function WelcomeScreen({ firstName }: { firstName: string }) {
+  const [, navigate] = useLocation();
+  const [countdown, setCountdown] = useState(4);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setCountdown((c) => {
+        if (c <= 1) {
+          clearInterval(timer);
+          navigate("/");
+          return 0;
+        }
+        return c - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [navigate]);
+
+  const perks = [
+    { icon: Smartphone, text: "Buy airtime with 5% discount" },
+    { icon: Wifi, text: "Instant data bundles for all networks" },
+    { icon: Zap, text: "Pay electricity & cable bills in seconds" },
+  ];
+
+  return (
+    <div className="min-h-screen bg-background flex items-center justify-center px-4 overflow-hidden relative">
+      <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
+
+      <motion.div
+        initial={{ opacity: 0, scale: 0.9 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={{ duration: 0.5, ease: "easeOut" }}
+        className="w-full max-w-md text-center relative z-10"
+      >
+        <motion.div
+          initial={{ scale: 0 }}
+          animate={{ scale: 1 }}
+          transition={{ delay: 0.2, duration: 0.5, type: "spring", stiffness: 200 }}
+          className="w-24 h-24 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center mx-auto mb-6 shadow-2xl shadow-primary/40"
+        >
+          <CheckCircle2 className="w-12 h-12 text-white" />
+        </motion.div>
+
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.4, duration: 0.5 }}
+        >
+          <div className="flex items-center justify-center gap-2 mb-3">
+            <Sparkles className="w-5 h-5 text-primary" />
+            <span className="text-sm font-semibold text-primary uppercase tracking-widest">Account Created</span>
+            <Sparkles className="w-5 h-5 text-primary" />
+          </div>
+
+          <h1 className="text-4xl font-display font-bold text-foreground mb-2">
+            Welcome, {firstName}! 🎉
+          </h1>
+          <p className="text-muted-foreground text-lg mb-8">
+            Your PayPulse wallet is ready. Here's what you can do right away:
+          </p>
+
+          <div className="glass-card p-5 mb-8 text-left space-y-3">
+            {perks.map((perk, i) => (
+              <motion.div
+                key={perk.text}
+                initial={{ opacity: 0, x: -20 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ delay: 0.6 + i * 0.15, duration: 0.4 }}
+                className="flex items-center gap-3"
+              >
+                <div className="w-9 h-9 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+                  <perk.icon className="w-4 h-4 text-primary" />
+                </div>
+                <span className="text-sm font-medium text-foreground">{perk.text}</span>
+                <CheckCircle2 className="w-4 h-4 text-green-500 ml-auto shrink-0" />
+              </motion.div>
+            ))}
+          </div>
+
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 1.1, duration: 0.4 }}
+          >
+            <Button
+              onClick={() => navigate("/")}
+              className="w-full h-12 rounded-full text-base font-semibold shadow-lg shadow-primary/25 mb-4"
+            >
+              Go to my Dashboard
+              <ArrowRight className="ml-2 w-4 h-4" />
+            </Button>
+
+            <p className="text-xs text-muted-foreground">
+              Redirecting automatically in{" "}
+              <span className="font-bold text-primary">{countdown}</span>{" "}
+              second{countdown !== 1 ? "s" : ""}...
+            </p>
+          </motion.div>
+        </motion.div>
+      </motion.div>
+    </div>
+  );
+}
+
 export default function Signup() {
   const [, navigate] = useLocation();
-  const { toast } = useToast();
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [welcomeUser, setWelcomeUser] = useState<{ firstName: string } | null>(null);
 
   const form = useForm<SignupForm>({
     resolver: zodResolver(signupSchema),
@@ -47,25 +152,24 @@ export default function Signup() {
     },
     onSuccess: (user) => {
       queryClient.setQueryData(["/api/auth/user"], user);
-      toast({ title: "Account created!", description: "Welcome to PayPulse." });
-      navigate("/");
+      setWelcomeUser({ firstName: user.firstName || "there" });
     },
     onError: (err: any) => {
-      toast({
-        title: "Sign up failed",
-        description: err.message || "Could not create your account. Please try again.",
-        variant: "destructive",
+      form.setError("root", {
+        message: err.message || "Could not create your account. Please try again.",
       });
     },
   });
 
+  if (welcomeUser) {
+    return <WelcomeScreen firstName={welcomeUser.firstName} />;
+  }
+
   return (
     <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
-      {/* Blob backgrounds */}
       <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
       <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
 
-      {/* Header — matches Home.tsx exactly */}
       <header className="border-b border-border/40 backdrop-blur-md bg-background/70 sticky top-0 z-50">
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
           <Logo />
@@ -78,7 +182,6 @@ export default function Signup() {
         </div>
       </header>
 
-      {/* Main content */}
       <main className="flex-1 flex items-center justify-center px-4 py-12 relative z-10">
         <div className="w-full max-w-md">
           <div className="text-center mb-8">
@@ -87,6 +190,19 @@ export default function Signup() {
           </div>
 
           <div className="glass-card p-8">
+            <AnimatePresence>
+              {form.formState.errors.root && (
+                <motion.div
+                  initial={{ opacity: 0, y: -8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  className="mb-4 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-sm text-destructive font-medium"
+                >
+                  {form.formState.errors.root.message}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
             <Form {...form}>
               <form onSubmit={form.handleSubmit((d) => signupMutation.mutate(d))} className="space-y-4">
                 <div className="grid grid-cols-2 gap-3">
