@@ -36,10 +36,13 @@ export interface IStorage {
   createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage>;
 
   // Admin
-  getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; createdAt: Date | null; balance: string }[]>;
+  getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean }[]>;
   getAllTransactions(): Promise<Transaction[]>;
   getAllSupportMessages(): Promise<SupportMessage[]>;
   getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number }>;
+  setAdminRole(userId: string, isAdmin: boolean): Promise<void>;
+  setSuperAdminRole(userId: string, isSuperAdmin: boolean): Promise<void>;
+  getUserById(userId: string): Promise<{ isAdmin: boolean; isSuperAdmin: boolean } | undefined>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -185,7 +188,7 @@ export class DatabaseStorage implements IStorage {
     return msg;
   }
 
-  async getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; createdAt: Date | null; balance: string }[]> {
+  async getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean }[]> {
     const result = await db
       .select({
         id: users.id,
@@ -195,12 +198,27 @@ export class DatabaseStorage implements IStorage {
         profileImageUrl: users.profileImageUrl,
         createdAt: users.createdAt,
         balance: wallets.balance,
+        isAdmin: users.isAdmin,
+        isSuperAdmin: users.isSuperAdmin,
       })
       .from(users)
       .leftJoin(wallets, eq(wallets.userId, users.id))
       .orderBy(desc(users.createdAt));
 
     return result.map(r => ({ ...r, balance: r.balance ?? "0.00" }));
+  }
+
+  async setAdminRole(userId: string, isAdmin: boolean): Promise<void> {
+    await db.update(users).set({ isAdmin }).where(eq(users.id, userId));
+  }
+
+  async setSuperAdminRole(userId: string, isSuperAdmin: boolean): Promise<void> {
+    await db.update(users).set({ isSuperAdmin, isAdmin: isSuperAdmin ? true : undefined }).where(eq(users.id, userId));
+  }
+
+  async getUserById(userId: string): Promise<{ isAdmin: boolean; isSuperAdmin: boolean } | undefined> {
+    const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
+    return user;
   }
 
   async getAllTransactions(): Promise<Transaction[]> {

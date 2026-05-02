@@ -326,13 +326,20 @@ export async function registerRoutes(
   });
 
   // --- Admin Routes ---
-  // Simple admin check: first registered user or by env var ADMIN_USER_ID
-  const isAdmin = (req: any, res: any, next: any) => {
+  const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
+
+  const isAdmin = async (req: any, res: any, next: any) => {
     if (!req.user) return res.status(401).json({ message: "Unauthorized" });
-    const adminId = process.env.ADMIN_USER_ID;
-    if (adminId && req.user.claims.sub !== adminId) {
-      return res.status(403).json({ message: "Forbidden" });
-    }
+    const userId = req.user.claims.sub;
+    if (userId === SUPER_ADMIN_ID) return next();
+    const userRecord = await storage.getUserById(userId);
+    if (!userRecord?.isAdmin) return res.status(403).json({ message: "Forbidden" });
+    next();
+  };
+
+  const isSuperAdmin = (req: any, res: any, next: any) => {
+    if (!req.user) return res.status(401).json({ message: "Unauthorized" });
+    if (req.user.claims.sub !== SUPER_ADMIN_ID) return res.status(403).json({ message: "Forbidden" });
     next();
   };
 
@@ -354,6 +361,15 @@ export async function registerRoutes(
   app.get("/api/admin/support", isAuthenticated, isAdmin, async (_req, res) => {
     const msgs = await storage.getAllSupportMessages();
     res.json(msgs);
+  });
+
+  // Role management — super admin only
+  app.patch("/api/admin/users/:id/role", isAuthenticated, isSuperAdmin, async (req: any, res) => {
+    const { id } = req.params;
+    const { isAdmin: makeAdmin } = req.body;
+    if (id === SUPER_ADMIN_ID) return res.status(400).json({ message: "Cannot change super admin role" });
+    await storage.setAdminRole(id, !!makeAdmin);
+    res.json({ success: true });
   });
 
   app.post("/api/support", isAuthenticated, async (req: any, res) => {
