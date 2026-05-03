@@ -27,12 +27,19 @@ Preferred communication style: Simple, everyday language.
 
 ### Data Storage
 - **Database**: PostgreSQL with Drizzle ORM
+- **Primary DB**: Neon (neon.tech) — single external database shared by BOTH dev preview and production deployment
+- **Connection priority**: `PRIMARY_DATABASE_URL` secret (Neon) → falls back to `DATABASE_URL` (Replit internal, dev only)
+- **Why Neon**: Replit's built-in Helium DB is environment-scoped — dev and prod each get a separate instance automatically. Using Neon as a single external DB ensures all users and data are unified across both environments.
 - **Schema Location**: `shared/schema.ts` defines all database tables
-- **Migrations**: Drizzle Kit for schema migrations (`npm run db:push`)
+- **Migrations**: Drizzle Kit for schema migrations (`npm run db:push`) — targets `PRIMARY_DATABASE_URL` if set
 - **Session Storage**: PostgreSQL-backed sessions via connect-pg-simple
 
+### Demo Data Cleanup
+- On every server startup, `server/index.ts` runs `removeDemoData()` which deletes fake seed users (`user_1`, `user_2`, `user_3`) and all their associated transactions, wallets, subscriptions, chat rooms, and messages.
+- This ensures the production database is also cleaned up automatically after redeployment.
+
 ### Authentication
-- **Provider**: Replit OpenID Connect (OIDC) authentication
+- **Provider**: Replit OpenID Connect (OIDC) + local email/password (dual auth)
 - **Session Management**: Express sessions stored in PostgreSQL
 - **Implementation**: Located in `server/replit_integrations/auth/`
 - **User Storage**: Users table with profile information synced from Replit
@@ -65,16 +72,18 @@ Preferred communication style: Simple, everyday language.
 ## External Dependencies
 
 ### Database
-- **PostgreSQL**: Primary data store (provisioned via Replit)
-- **Connection**: Via `DATABASE_URL` environment variable
+- **PostgreSQL (Neon)**: Primary data store shared across dev + prod
+- **Connection**: Via `PRIMARY_DATABASE_URL` secret (neon.tech connection string)
+- **Fallback**: `DATABASE_URL` (Replit Helium, available in dev workspace only)
 
 ### Authentication
 - **Replit OIDC**: OpenID Connect provider for user authentication
-- **Required Environment Variables**: 
+- **Required Environment Variables**:
   - `REPL_ID` - Replit environment identifier
   - `ISSUER_URL` - OIDC issuer (defaults to Replit)
   - `SESSION_SECRET` - Session encryption key
-  - `DATABASE_URL` - PostgreSQL connection string
+  - `PRIMARY_DATABASE_URL` - Neon PostgreSQL connection string (shared dev+prod)
+  - `DATABASE_URL` - Replit internal PostgreSQL (dev fallback only)
 
 ### Third-Party Libraries
 - **Drizzle ORM**: Type-safe database queries and schema management
