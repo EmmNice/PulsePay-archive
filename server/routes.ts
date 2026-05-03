@@ -635,15 +635,23 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/support", isAuthenticated, checkSuspension, async (req: any, res) => {
+  // Support messages — allows both authenticated and unauthenticated users
+  app.post("/api/support", async (req: any, res) => {
     try {
-      const userId = getUserId(req);
+      const userId = req.session?.userId || req.user?.claims?.sub || req.body.userId || null;
       const oidcEmail = req.user?.claims?.email;
       const localEmail = req.localUser?.email;
+      const email = req.body.email || localEmail || oidcEmail || "";
+
+      if (!email) {
+        return res.status(400).json({ message: "Email is required" });
+      }
+
       const data = insertSupportMessageSchema.parse({
-        ...req.body,
+        subject: req.body.subject,
+        message: req.body.message,
+        email,
         userId,
-        email: localEmail || oidcEmail || ""
       });
       const message = await storage.createSupportMessage(data);
       res.status(201).json(message);
