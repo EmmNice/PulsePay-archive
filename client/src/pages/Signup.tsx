@@ -384,8 +384,8 @@ export default function Signup() {
 
           <p className="text-center text-xs text-muted-foreground mt-3">
             By creating an account you agree to our{" "}
-            <span className="underline cursor-pointer">Terms of Service</span> and{" "}
-            <span className="underline cursor-pointer">Privacy Policy</span>.
+            <Link href="/terms" className="underline cursor-pointer">Terms of Service</Link> and{" "}
+            <Link href="/privacy" className="underline cursor-pointer">Privacy Policy</Link>.
           </p>
         </div>
       </main>

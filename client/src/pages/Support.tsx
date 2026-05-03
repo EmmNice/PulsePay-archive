@@ -14,7 +14,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { useChat, type ChatMessage } from "@/hooks/use-chat";
-import { HeadphonesIcon, Send, MessageCircle, FileText, WifiOff } from "lucide-react";
+import { HeadphonesIcon, Send, MessageCircle, FileText, WifiOff, ShieldAlert, Wallet, ArrowRightLeft, CircleHelp } from "lucide-react";
 
 type SupportTab = "message" | "livechat";
 
@@ -113,6 +113,12 @@ export default function Support() {
     { key: "message" as SupportTab, label: "Send Message", icon: FileText },
     { key: "livechat" as SupportTab, label: "Live Chat", icon: MessageCircle },
   ];
+  const policyItems = [
+    { icon: Wallet, title: "Wallet usage", text: "Funds in your wallet can be used for in-app services and cannot be withdrawn externally at this time." },
+    { icon: ArrowRightLeft, title: "Transfers", text: "You can transfer money to other PayPulse users. Always verify recipient details before sending." },
+    { icon: ShieldAlert, title: "Security notice", text: "Never share your password or OTP. PayPulse will never ask for your password." },
+    { icon: CircleHelp, title: "Common issues", text: "If your wallet is not updating, refresh the app or check transaction history. For failed transfers, confirm balance and recipient details." },
+  ];
 
   return (
     <Layout>
@@ -120,7 +126,7 @@ export default function Support() {
         {/* Header */}
         <div>
           <h1 className="text-3xl font-bold">Customer Support</h1>
-          <p className="text-muted-foreground">Need help? We're here for you.</p>
+          <p className="text-muted-foreground">Need help? We're here for you. Email support@paypulse.ng for assistance.</p>
         </div>
 
         {/* Tab switcher */}
@@ -152,7 +158,7 @@ export default function Support() {
                 </div>
                 <div>
                   <CardTitle>Contact Us</CardTitle>
-                  <CardDescription>Average response time: 2 hours</CardDescription>
+                  <CardDescription>Response time: 24–48 hours</CardDescription>
                 </div>
               </div>
             </CardHeader>
@@ -207,6 +213,94 @@ export default function Support() {
             </CardContent>
           </Card>
         )}
+
+        <Card className="border-none shadow-lg">
+          <CardHeader>
+            <CardTitle>Key Information</CardTitle>
+            <CardDescription>Important wallet and support details</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4 md:grid-cols-2">
+            {policyItems.map((item) => (
+              <div key={item.title} className="rounded-2xl border border-border/60 bg-muted/20 p-4">
+                <div className="flex items-center gap-2 mb-2">
+                  <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
+                    <item.icon className="w-4 h-4" />
+                  </div>
+                  <p className="font-semibold text-sm">{item.title}</p>
+                </div>
+                <p className="text-sm text-muted-foreground">{item.text}</p>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+
+        <div className="grid gap-6 md:grid-cols-2">
+          <Card className="border-none shadow-lg">
+            <CardHeader>
+              <CardTitle>Privacy Policy</CardTitle>
+              <CardDescription>How PayPulse handles your information</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4 text-sm text-muted-foreground">
+              <p>We respect your privacy and are committed to protecting your personal information.</p>
+              <div className="space-y-2">
+                <p className="font-semibold text-foreground">Information we collect</p>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li>Full name and contact details</li>
+                  <li>Account and login information</li>
+                  <li>Wallet and transaction activity</li>
+                  <li>Device and usage information</li>
+                </ul>
+              </div>
+              <div className="space-y-2">
+                <p className="font-semibold text-foreground">How we use your information</p>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li>Create and manage your account</li>
+                  <li>Process wallet funding, transfers, and in-app payments</li>
+                  <li>Improve security and prevent fraud</li>
+                  <li>Communicate important updates</li>
+                </ul>
+              </div>
+              <p>We do not sell your data. We may share data with payment providers when funding is enabled and with authorities if required by law.</p>
+              <p>You can request access, correction, or deletion of your data.</p>
+              <p className="text-foreground font-medium">Contact: support@paypulse.ng</p>
+            </CardContent>
+          </Card>
+
+          <Card className="border-none shadow-lg">
+            <CardHeader>
+              <CardTitle>Terms of Service</CardTitle>
+              <CardDescription>Rules for using PayPulse</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4 text-sm text-muted-foreground">
+              <p>Effective Date: 2026</p>
+              <div className="space-y-2">
+                <p className="font-semibold text-foreground">Wallet usage</p>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li>Your wallet stores value for use within the PayPulse platform</li>
+                  <li>Funds are intended for in-app services like airtime, data, and bills</li>
+                </ul>
+              </div>
+              <div className="space-y-2">
+                <p className="font-semibold text-foreground">Transfers and spending</p>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li>You may transfer wallet funds to other PayPulse users</li>
+                  <li>You cannot spend more than your available balance</li>
+                  <li>Transactions exceeding your balance will be rejected</li>
+                </ul>
+              </div>
+              <div className="space-y-2">
+                <p className="font-semibold text-foreground">Restrictions</p>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li>Funds deposited into PayPulse cannot be withdrawn externally at this time</li>
+                  <li>All transactions are recorded and may be irreversible once completed</li>
+                  <li>PayPulse may decline or delay transactions for security reasons</li>
+                  <li>Accounts may be suspended for suspicious activity, policy violations, or security concerns</li>
+                </ul>
+              </div>
+              <p className="text-foreground font-medium">Contact: support@paypulse.ng</p>
+            </CardContent>
+          </Card>
+        </div>
 
         {/* ── Live Chat tab ── */}
         {activeTab === "livechat" && (
