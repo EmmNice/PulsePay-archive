@@ -91,7 +91,7 @@ export const supportMessages = pgTable("support_messages", {
   email: text("email").notNull(),
   subject: text("subject").notNull(),
   message: text("message").notNull(),
-  status: text("status").default("pending").notNull(), // 'pending' | 'resolved'
+  status: text("status").default("open").notNull(), // 'open' | 'resolved'
   resolvedAt: timestamp("resolved_at"),
   createdAt: timestamp("created_at").defaultNow(),
 });
