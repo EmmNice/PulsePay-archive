@@ -2,6 +2,8 @@ import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
 import { createServer } from "http";
+import { db } from "./db";
+import { sql } from "drizzle-orm";
 
 const app = express();
 const httpServer = createServer(app);
@@ -59,7 +61,58 @@ app.use((req, res, next) => {
   next();
 });
 
+async function removeDemoData() {
+  try {
+    const fakeUserIds = ["user_1", "user_2", "user_3"];
+    const idList = fakeUserIds.map(id => `'${id}'`).join(", ");
+
+    // Delete in dependency order: transactions → subscriptions → wallets → users
+    await db.execute(sql.raw(`
+      DELETE FROM transactions
+      WHERE from_wallet_id IN (SELECT id FROM wallets WHERE user_id IN (${idList}))
+         OR to_wallet_id IN (SELECT id FROM wallets WHERE user_id IN (${idList}));
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM subscriptions
+      WHERE wallet_id IN (SELECT id FROM wallets WHERE user_id IN (${idList}));
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM chat_messages
+      WHERE room_id IN (SELECT id FROM chat_rooms WHERE user_id IN (${idList}));
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM chat_rooms WHERE user_id IN (${idList});
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM support_messages WHERE user_id IN (${idList});
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM password_reset_tokens WHERE user_id IN (${idList});
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM wallets WHERE user_id IN (${idList});
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM users WHERE id IN (${idList});
+    `));
+
+    log("Demo data cleanup complete", "startup");
+  } catch (err) {
+    log(`Demo data cleanup error (non-fatal): ${err}`, "startup");
+  }
+}
+
 (async () => {
+  // Remove fake/demo seed users and their data on every startup
+  await removeDemoData();
+
   await registerRoutes(httpServer, app);
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
