@@ -87,7 +87,7 @@ export default function Admin() {
   const [selectedUserForAdmin, setSelectedUserForAdmin] = useState<any | null>(null);
   const [showAdminConfirm, setShowAdminConfirm] = useState(false);
   const [adminAction, setAdminAction] = useState<"grant" | "revoke">("grant");
-  const isSuperAdmin = user?.id === SUPER_ADMIN_ID;
+  const isSuperAdmin = user?.isSuperAdmin === true;
 
   // ── In-admin navigation depth tracker ─────────────────────────
   const [historyDepth, setHistoryDepth] = useState(0);
