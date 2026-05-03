@@ -111,23 +111,16 @@ export async function registerRoutes(
       const discountedAmount = parseFloat((amount * 0.95).toFixed(2));
 
       const wallet = await getOrCreateWallet(userId);
-      const balance = parseFloat(wallet.balance);
-      if (balance < discountedAmount) {
-        return res.status(400).json({ message: `Insufficient balance. You need ₦${discountedAmount.toLocaleString()} but have ₦${balance.toLocaleString()}.` });
-      }
-
-      const tx = await storage.createTransaction({
-        fromWalletId: wallet.id,
-        toWalletId: null,
-        amount: discountedAmount.toString(),
-        type: "airtime",
-        status: "completed",
-        note: `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
-      });
-      await storage.updateBalance(wallet.id, -discountedAmount);
-      res.status(201).json(tx);
+      const { transaction } = await storage.debitWallet(
+        wallet.id,
+        discountedAmount,
+        `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
+        "airtime",
+      );
+      res.status(201).json(transaction);
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to process airtime" });
+      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
+      res.status(status).json({ message: err.message || "Failed to process airtime" });
     }
   });
 
@@ -138,23 +131,16 @@ export async function registerRoutes(
       const amount = parseFloat(input.amount);
 
       const wallet = await getOrCreateWallet(userId);
-      const balance = parseFloat(wallet.balance);
-      if (balance < amount) {
-        return res.status(400).json({ message: `Insufficient balance. You need ₦${amount.toLocaleString()} but have ₦${balance.toLocaleString()}.` });
-      }
-
-      const tx = await storage.createTransaction({
-        fromWalletId: wallet.id,
-        toWalletId: null,
-        amount: amount.toString(),
-        type: "data",
-        status: "completed",
-        note: `Data bundle (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
-      });
-      await storage.updateBalance(wallet.id, -amount);
-      res.status(201).json(tx);
+      const { transaction } = await storage.debitWallet(
+        wallet.id,
+        amount,
+        `Data bundle (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
+        "data",
+      );
+      res.status(201).json(transaction);
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to process data purchase" });
+      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
+      res.status(status).json({ message: err.message || "Failed to process data purchase" });
     }
   });
 
@@ -164,29 +150,22 @@ export async function registerRoutes(
       const input = api.transactions.electricity.input.parse(req.body);
       const amount = parseFloat(input.amount);
 
-      const wallet = await getOrCreateWallet(userId);
-      const balance = parseFloat(wallet.balance);
-      if (balance < amount) {
-        return res.status(400).json({ message: `Insufficient balance. You need ₦${amount.toLocaleString()} but have ₦${balance.toLocaleString()}.` });
-      }
-
       const token = Math.floor(1000 + Math.random() * 9000) + "-" +
                     Math.floor(1000 + Math.random() * 9000) + "-" +
                     Math.floor(1000 + Math.random() * 9000) + "-" +
                     Math.floor(1000 + Math.random() * 9000);
 
-      const tx = await storage.createTransaction({
-        fromWalletId: wallet.id,
-        toWalletId: null,
-        amount: amount.toString(),
-        type: "electricity",
-        status: "completed",
-        note: `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`,
-      });
-      await storage.updateBalance(wallet.id, -amount);
-      res.status(201).json(tx);
+      const wallet = await getOrCreateWallet(userId);
+      const { transaction } = await storage.debitWallet(
+        wallet.id,
+        amount,
+        `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`,
+        "electricity",
+      );
+      res.status(201).json(transaction);
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to process electricity payment" });
+      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
+      res.status(status).json({ message: err.message || "Failed to process electricity payment" });
     }
   });
 
@@ -194,26 +173,19 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const { amount } = req.body;
-      
-      if (!amount || isNaN(parseFloat(amount))) {
+
+      if (!amount || isNaN(parseFloat(amount)) || parseFloat(amount) <= 0) {
         return res.status(400).json({ message: "Invalid amount" });
       }
 
       const wallet = await getOrCreateWallet(userId);
-      const fundAmount = parseFloat(amount);
-      
-      const tx = await storage.createTransaction({
-        fromWalletId: null,
-        toWalletId: wallet.id,
-        amount: fundAmount.toString(),
-        type: "topup",
-        status: "completed",
-        note: "Wallet funding via Card Payment",
-      });
-
-      await storage.updateBalance(wallet.id, fundAmount);
-
-      res.status(200).json(tx);
+      const { transaction } = await storage.creditWallet(
+        wallet.id,
+        parseFloat(amount),
+        "Wallet funding via Card Payment",
+        "topup",
+      );
+      res.status(200).json(transaction);
     } catch (error: any) {
       console.error("Error funding wallet:", error);
       res.status(500).json({ message: error.message || "Internal server error" });
@@ -233,60 +205,56 @@ export async function registerRoutes(
   });
 
   app.post(api.subscriptions.create.path, isAuthenticated, async (req: any, res) => {
-    const userId = getUserId(req);
-    const wallet = await getOrCreateWallet(userId);
-    
-    let input;
     try {
-      input = api.subscriptions.create.input.parse(req.body);
-    } catch (e: any) {
-      console.error("Zod validation failed for subscription create:", e.errors);
-      return res.status(400).json({ 
-        message: "Validation failed", 
-        errors: e.errors
+      const userId = getUserId(req);
+      const wallet = await getOrCreateWallet(userId);
+
+      let input;
+      try {
+        input = api.subscriptions.create.input.parse(req.body);
+      } catch (e: any) {
+        console.error("Zod validation failed for subscription create:", e.errors);
+        return res.status(400).json({ message: "Validation failed", errors: e.errors });
+      }
+
+      const nextPaymentDate = new Date(input.nextPaymentDate);
+      if (isNaN(nextPaymentDate.getTime())) {
+        return res.status(400).json({ message: "Invalid date format" });
+      }
+
+      const amountNum = parseFloat(input.amount);
+
+      // Create subscription record first, then atomically debit
+      const sub = await storage.createSubscription({
+        ...input,
+        nextPaymentDate,
+        walletId: wallet.id,
+        isActive: true,
       });
+
+      // Atomic debit — throws "Insufficient balance" if funds are not enough
+      await storage.debitWallet(
+        wallet.id,
+        amountNum,
+        `Paid ${input.name} subscription`,
+        "subscription",
+      );
+
+      // Advance next payment date
+      const nextDate = new Date(nextPaymentDate);
+      if (input.frequency === "weekly") nextDate.setDate(nextDate.getDate() + 7);
+      else if (input.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
+      else if (input.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
+
+      await db.update(subscriptions)
+        .set({ nextPaymentDate: nextDate })
+        .where(eq(subscriptions.id, sub.id));
+
+      res.status(201).json(sub);
+    } catch (err: any) {
+      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
+      res.status(status).json({ message: err.message || "Failed to create subscription" });
     }
-
-    const nextPaymentDate = new Date(input.nextPaymentDate);
-    if (isNaN(nextPaymentDate.getTime())) {
-      return res.status(400).json({ message: "Invalid date format" });
-    }
-
-    const amountNum = parseFloat(input.amount);
-    const walletBalance = parseFloat(wallet.balance);
-
-    if (walletBalance < amountNum) {
-      return res.status(400).json({ message: "Insufficient funds for initial payment" });
-    }
-
-    const sub = await storage.createSubscription({
-      ...input,
-      nextPaymentDate,
-      walletId: wallet.id,
-      isActive: true,
-    });
-
-    await storage.createTransaction({
-      fromWalletId: wallet.id,
-      toWalletId: null,
-      amount: input.amount,
-      type: "subscription",
-      status: "completed",
-      note: `Paid ${input.name} subscription`,
-    });
-
-    await storage.updateBalance(wallet.id, -amountNum);
-
-    const nextDate = new Date(nextPaymentDate);
-    if (input.frequency === 'weekly') nextDate.setDate(nextDate.getDate() + 7);
-    else if (input.frequency === 'monthly') nextDate.setMonth(nextDate.getMonth() + 1);
-    else if (input.frequency === 'yearly') nextDate.setFullYear(nextDate.getFullYear() + 1);
-
-    await db.update(subscriptions)
-      .set({ nextPaymentDate: nextDate })
-      .where(eq(subscriptions.id, sub.id));
-
-    res.status(201).json(sub);
   });
 
   app.delete(api.subscriptions.cancel.path, isAuthenticated, async (req, res) => {
@@ -363,23 +331,16 @@ export async function registerRoutes(
       const amount = parseFloat(input.amount);
 
       const wallet = await getOrCreateWallet(userId);
-      const balance = parseFloat(wallet.balance);
-      if (balance < amount) {
-        return res.status(400).json({ message: `Insufficient balance. You need ₦${amount.toLocaleString()} but have ₦${balance.toLocaleString()}.` });
-      }
-
-      const tx = await storage.createTransaction({
-        fromWalletId: wallet.id,
-        toWalletId: null,
-        amount: amount.toString(),
-        type: "cable",
-        status: "completed",
-        note: `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`,
-      });
-      await storage.updateBalance(wallet.id, -amount);
-      res.status(201).json(tx);
+      const { transaction } = await storage.debitWallet(
+        wallet.id,
+        amount,
+        `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`,
+        "cable",
+      );
+      res.status(201).json(transaction);
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to process cable TV payment" });
+      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
+      res.status(status).json({ message: err.message || "Failed to process cable TV payment" });
     }
   });
 
@@ -403,7 +364,7 @@ export async function registerRoutes(
     }
   });
 
-  // Admin: refund a transaction (credit wallet back)
+  // Admin: refund a transaction (atomic credit back to wallet)
   app.post("/api/admin/transactions/:txId/refund", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const txId = Number(req.params.txId);
@@ -411,16 +372,20 @@ export async function registerRoutes(
       if (!tx) return res.status(404).json({ message: "Transaction not found" });
       if (!tx.fromWalletId) return res.status(400).json({ message: "No wallet to refund to" });
 
-      const refundTx = await storage.createTransaction({
-        fromWalletId: null,
-        toWalletId: tx.fromWalletId,
-        amount: tx.amount,
-        type: "topup",
-        status: "completed",
-        note: `Refund for transaction #${txId}`,
-      });
-      await storage.updateBalance(tx.fromWalletId, parseFloat(tx.amount));
-      await db.update(transactions).set({ status: "failed", note: (tx.note || "") + " [Refunded]" }).where(eq(transactions.id, txId));
+      // Atomic: credit wallet + create refund transaction record
+      const { transaction: refundTx } = await storage.creditWallet(
+        tx.fromWalletId,
+        parseFloat(tx.amount),
+        `Refund for transaction #${txId}`,
+        "credit",
+      );
+
+      // Mark original transaction as refunded
+      await db
+        .update(transactions)
+        .set({ status: "failed", note: (tx.note || "") + " [Refunded]" })
+        .where(eq(transactions.id, txId));
+
       res.json({ refundTransaction: refundTx });
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to process refund" });
@@ -445,7 +410,7 @@ export async function registerRoutes(
     }
   });
 
-  // Admin: adjust user wallet balance (credit or debit)
+  // Admin: adjust user wallet balance (atomic credit or debit)
   app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const { userId } = req.params;
@@ -456,21 +421,28 @@ export async function registerRoutes(
       let wallet = await storage.getWallet(userId);
       if (!wallet) wallet = await storage.createWallet(userId);
 
-      const newBalance = parseFloat(wallet.balance) + parsed;
-      if (newBalance < 0) return res.status(400).json({ message: "Balance cannot go below zero" });
-
-      const tx = await storage.createTransaction({
-        fromWalletId: parsed < 0 ? wallet.id : null,
-        toWalletId: parsed > 0 ? wallet.id : null,
-        amount: Math.abs(parsed).toString(),
-        type: parsed > 0 ? "credit" : "debit",
-        status: "completed",
-        note: note || (parsed > 0 ? "Admin credit" : "Admin debit"),
-      });
-      const updated = await storage.updateBalance(wallet.id, parsed);
-      res.json({ wallet: updated, transaction: tx });
+      if (parsed > 0) {
+        // Credit: add funds atomically
+        const { wallet: updated, transaction: tx } = await storage.creditWallet(
+          wallet.id,
+          parsed,
+          note?.trim() || "Admin credit",
+          "credit",
+        );
+        return res.json({ wallet: updated, transaction: tx });
+      } else {
+        // Debit: remove funds atomically — throws "Insufficient balance" if not enough
+        const { wallet: updated, transaction: tx } = await storage.debitWallet(
+          wallet.id,
+          Math.abs(parsed),
+          note?.trim() || "Admin debit",
+          "debit",
+        );
+        return res.json({ wallet: updated, transaction: tx });
+      }
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to adjust balance" });
+      const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      res.status(status).json({ message: e.message || "Failed to adjust balance" });
     }
   });
 

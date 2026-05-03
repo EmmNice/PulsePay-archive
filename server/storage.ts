@@ -20,6 +20,8 @@ export interface IStorage {
   getWallet(userId: string): Promise<Wallet | undefined>;
   createWallet(userId: string): Promise<Wallet>;
   updateBalance(walletId: number, amountChange: number): Promise<Wallet>;
+  debitWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
+  creditWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
   searchUsers(query: string): Promise<{ id: string, email: string | null, firstName: string | null, lastName: string | null, profileImageUrl: string | null }[]>;
 
   // Transactions
@@ -77,6 +79,85 @@ export class DatabaseStorage implements IStorage {
       throw new Error("Insufficient balance or wallet not found");
     }
     return wallet;
+  }
+
+  // Atomic debit: balance check + balance update + transaction record in one DB transaction.
+  // Throws "Insufficient balance" if funds are not enough — no partial state ever written.
+  async debitWallet(
+    walletId: number,
+    amount: number,
+    note: string,
+    type = "debit",
+  ): Promise<{ wallet: Wallet; transaction: Transaction }> {
+    if (amount <= 0) throw new Error("Debit amount must be greater than zero");
+
+    return await db.transaction(async (tx) => {
+      // Single atomic UPDATE: subtracts only when balance >= amount (DB-enforced)
+      const [updated] = await tx
+        .update(wallets)
+        .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
+        .where(sql`${wallets.id} = ${walletId} AND ${wallets.balance} >= ${amount.toFixed(2)}::numeric`)
+        .returning();
+
+      if (!updated) {
+        // Distinguish "wallet missing" from "insufficient funds"
+        const [existing] = await tx
+          .select({ balance: wallets.balance })
+          .from(wallets)
+          .where(eq(wallets.id, walletId));
+        if (!existing) throw new Error("Wallet not found");
+        const available = parseFloat(existing.balance).toLocaleString("en-NG");
+        throw new Error(`Insufficient balance. Available: ₦${available}`);
+      }
+
+      const [record] = await tx
+        .insert(transactions)
+        .values({
+          fromWalletId: walletId,
+          toWalletId: null,
+          amount: amount.toFixed(2),
+          type,
+          status: "completed",
+          note,
+        })
+        .returning();
+
+      return { wallet: updated, transaction: record };
+    });
+  }
+
+  // Atomic credit: balance update + transaction record in one DB transaction.
+  async creditWallet(
+    walletId: number,
+    amount: number,
+    note: string,
+    type = "credit",
+  ): Promise<{ wallet: Wallet; transaction: Transaction }> {
+    if (amount <= 0) throw new Error("Credit amount must be greater than zero");
+
+    return await db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(wallets)
+        .set({ balance: sql`${wallets.balance} + ${amount.toFixed(2)}::numeric` })
+        .where(eq(wallets.id, walletId))
+        .returning();
+
+      if (!updated) throw new Error("Wallet not found");
+
+      const [record] = await tx
+        .insert(transactions)
+        .values({
+          fromWalletId: null,
+          toWalletId: walletId,
+          amount: amount.toFixed(2),
+          type,
+          status: "completed",
+          note,
+        })
+        .returning();
+
+      return { wallet: updated, transaction: record };
+    });
   }
 
   async searchUsers(query: string): Promise<{ id: string, email: string | null, firstName: string | null, lastName: string | null, profileImageUrl: string | null }[]> {
