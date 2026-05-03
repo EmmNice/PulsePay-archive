@@ -60,6 +60,25 @@ const checkSuspension = async (req: any, res: any, next: any) => {
   }
 };
 
+// Check specific permission — blocks partial restriction
+const checkPermission = (permissionField: keyof typeof users.$inferSelect) => {
+  return async (req: any, res: any, next: any) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (user && !user[permissionField]) {
+        return res.status(403).json({
+          message: "Your access to this service has been restricted. Please contact support.",
+        });
+      }
+      next();
+    } catch (error) {
+      console.error("Error checking permission:", error);
+      res.status(500).json({ message: "Internal server error" });
+    }
+  };
+};
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express
@@ -120,7 +139,7 @@ export async function registerRoutes(
     res.json(txs);
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, checkPermission("canBuyAirtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -141,7 +160,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, checkPermission("canBuyData"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
@@ -161,7 +180,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, checkPermission("canPayElectricity"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -186,7 +205,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/wallet/fund", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/wallet/fund", isAuthenticated, checkSuspension, checkPermission("canFundWallet"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { amount } = req.body;
@@ -221,7 +240,7 @@ export async function registerRoutes(
     res.json(subs);
   });
 
-  app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, checkPermission("canUseWallet"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
@@ -367,7 +386,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, checkPermission("canPayCableTV"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -404,6 +423,38 @@ export async function registerRoutes(
       res.json(safeUser);
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to update suspension" });
+    }
+  });
+
+  // Admin: update user permissions (partial restrictions)
+  app.patch("/api/admin/users/:userId/permissions", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      const { userId } = req.params;
+      const { canBuyAirtime, canBuyData, canPayElectricity, canPayCableTV, canFundWallet, canUseWallet, restrictionReason } = req.body;
+      const SUPER_ADMIN_ID = "52560845";
+      if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot restrict super admin" });
+
+      const updateData: any = { updatedAt: new Date() };
+      if (typeof canBuyAirtime === "boolean") updateData.canBuyAirtime = canBuyAirtime;
+      if (typeof canBuyData === "boolean") updateData.canBuyData = canBuyData;
+      if (typeof canPayElectricity === "boolean") updateData.canPayElectricity = canPayElectricity;
+      if (typeof canPayCableTV === "boolean") updateData.canPayCableTV = canPayCableTV;
+      if (typeof canFundWallet === "boolean") updateData.canFundWallet = canFundWallet;
+      if (typeof canUseWallet === "boolean") updateData.canUseWallet = canUseWallet;
+      if (typeof restrictionReason === "string") updateData.restrictionReason = restrictionReason || null;
+
+      const [updated] = await db
+        .update(users)
+        .set(updateData)
+        .where(eq(users.id, userId))
+        .returning();
+
+      if (!updated) return res.status(404).json({ message: "User not found" });
+      const { passwordHash: _, ...safeUser } = updated as any;
+      console.log(`[AUDIT] Admin action: UPDATE_PERMISSIONS | Target: ${userId} | Requester: ${getUserId(req)} | Timestamp: ${new Date().toISOString()}`);
+      res.json(safeUser);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to update permissions" });
     }
   });
 

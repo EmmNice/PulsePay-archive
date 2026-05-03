@@ -28,6 +28,14 @@ export const users = pgTable("users", {
   isSuperAdmin: boolean("is_super_admin").default(false).notNull(),
   isSuspended: boolean("is_suspended").default(false).notNull(),
   suspendedReason: text("suspended_reason"),
+  // Partial restrictions — allow granular permission control
+  canBuyAirtime: boolean("can_buy_airtime").default(true).notNull(),
+  canBuyData: boolean("can_buy_data").default(true).notNull(),
+  canPayElectricity: boolean("can_pay_electricity").default(true).notNull(),
+  canPayCableTV: boolean("can_pay_cable_tv").default(true).notNull(),
+  canFundWallet: boolean("can_fund_wallet").default(true).notNull(),
+  canUseWallet: boolean("can_use_wallet").default(true).notNull(),
+  restrictionReason: text("restriction_reason"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

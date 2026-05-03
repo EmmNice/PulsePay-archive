@@ -150,6 +150,15 @@ export default function Admin() {
   const [balanceMode, setBalanceMode] = useState<"credit" | "debit">("credit");
   const [showBalanceConfirm, setShowBalanceConfirm] = useState(false);
   const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
+  const [restrictionReason, setRestrictionReason] = useState("");
+  const [permissions, setPermissions] = useState({
+    canBuyAirtime: true,
+    canBuyData: true,
+    canPayElectricity: true,
+    canPayCableTV: true,
+    canFundWallet: true,
+    canUseWallet: true,
+  });
 
   const { data: userDetail, isLoading: userDetailLoading, refetch: refetchUserDetail } = useQuery<{
     user: any; wallet: any; transactions: any[]; chatRoom: any;
@@ -211,6 +220,17 @@ export default function Admin() {
       toast({ title: suspend ? "Account suspended" : "Account reinstated", description: suspend ? "User has been suspended." : "User can now log in again." });
     },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update suspension.", variant: "destructive" }),
+  });
+
+  const permissionsMutation = useMutation({
+    mutationFn: (perms: any) =>
+      apiRequest("PATCH", `/api/admin/users/${selectedUserId}/permissions`, perms),
+    onSuccess: () => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast({ title: "Permissions updated", description: "Access restrictions updated successfully." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update permissions.", variant: "destructive" }),
   });
 
   const refundMutation = useMutation({
@@ -727,6 +747,43 @@ export default function Admin() {
                           </div>
                         </AlertDialogContent>
                       </AlertDialog>
+
+                      {/* Access Control Section */}
+                      {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                        <div className="border-t border-border/50 pt-4">
+                          <h4 className="text-sm font-bold mb-3">Access Control</h4>
+                          <div className="space-y-2">
+                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                              <input type="checkbox" checked={permissions.canBuyAirtime} onChange={(e) => setPermissions({ ...permissions, canBuyAirtime: e.target.checked })} className="rounded w-4 h-4" />
+                              <span className="text-xs">Buy Airtime</span>
+                            </label>
+                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                              <input type="checkbox" checked={permissions.canBuyData} onChange={(e) => setPermissions({ ...permissions, canBuyData: e.target.checked })} className="rounded w-4 h-4" />
+                              <span className="text-xs">Buy Data</span>
+                            </label>
+                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                              <input type="checkbox" checked={permissions.canPayElectricity} onChange={(e) => setPermissions({ ...permissions, canPayElectricity: e.target.checked })} className="rounded w-4 h-4" />
+                              <span className="text-xs">Pay Electricity</span>
+                            </label>
+                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                              <input type="checkbox" checked={permissions.canPayCableTV} onChange={(e) => setPermissions({ ...permissions, canPayCableTV: e.target.checked })} className="rounded w-4 h-4" />
+                              <span className="text-xs">Pay Cable TV</span>
+                            </label>
+                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                              <input type="checkbox" checked={permissions.canFundWallet} onChange={(e) => setPermissions({ ...permissions, canFundWallet: e.target.checked })} className="rounded w-4 h-4" />
+                              <span className="text-xs">Fund Wallet</span>
+                            </label>
+                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                              <input type="checkbox" checked={permissions.canUseWallet} onChange={(e) => setPermissions({ ...permissions, canUseWallet: e.target.checked })} className="rounded w-4 h-4" />
+                              <span className="text-xs">Use Wallet</span>
+                            </label>
+                          </div>
+                          <Input placeholder="Restriction reason..." value={restrictionReason} onChange={(e) => setRestrictionReason(e.target.value)} className="text-sm mt-3" data-testid="admin-restriction-reason" />
+                          <Button size="sm" className="w-full mt-2" onClick={() => permissionsMutation.mutate({ ...permissions, restrictionReason })} disabled={permissionsMutation.isPending} data-testid="admin-permissions-save">
+                            {permissionsMutation.isPending ? "Saving..." : "Save Permissions"}
+                          </Button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Transactions */}
