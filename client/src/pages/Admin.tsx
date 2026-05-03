@@ -89,6 +89,19 @@ function StatusBadge({ status }: { status: string }) {
 export default function Admin() {
   const { user, logout } = useAuth();
   const { toast } = useToast();
+  
+  // Protect admin page - only admins can access
+  if (!user?.isAdmin) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen gap-4 p-6 text-center">
+        <div className="w-16 h-16 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-500 text-3xl">!</div>
+        <h1 className="text-2xl font-bold">Access Denied</h1>
+        <p className="text-muted-foreground max-w-sm">You do not have permission to access the admin panel.</p>
+        <a href="/" className="mt-4 px-6 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 transition-opacity">Return Home</a>
+      </div>
+    );
+  }
+  
   const [tab, setTab] = useState<AdminTab>("overview");
   const [search, setSearch] = useState("");
   const [adminMembersSearch, setAdminMembersSearch] = useState("");

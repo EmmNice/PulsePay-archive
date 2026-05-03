@@ -423,6 +423,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const { suspend, reason } = req.body;
+      const adminId = getUserId(req);
       const SUPER_ADMIN_ID = "52560845";
       if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot suspend super admin" });
       const [updated] = await db
@@ -431,6 +432,9 @@ export async function registerRoutes(
         .where(eq(users.id, userId))
         .returning();
       if (!updated) return res.status(404).json({ message: "User not found" });
+      
+      // Audit log
+      console.log(`[AUDIT] SUSPENSION | Action: ${suspend ? "SUSPEND" : "UNSUSPEND"} | Target: ${userId} | Reason: ${reason || "N/A"} | Admin: ${adminId} | Timestamp: ${new Date().toISOString()}`);
       
       // If suspending, invalidate all sessions for this user
       // Note: In a production system with distributed sessions, you'd delete from a sessions table
@@ -468,7 +472,8 @@ export async function registerRoutes(
 
       if (!updated) return res.status(404).json({ message: "User not found" });
       const { passwordHash: _, ...safeUser } = updated as any;
-      console.log(`[AUDIT] Admin action: UPDATE_PERMISSIONS | Target: ${userId} | Requester: ${getUserId(req)} | Timestamp: ${new Date().toISOString()}`);
+      const adminId = getUserId(req);
+      console.log(`[AUDIT] PERMISSIONS | Action: UPDATE_PERMISSIONS | Target: ${userId} | Permissions: ${JSON.stringify(req.body).slice(0, 100)} | Admin: ${adminId} | Timestamp: ${new Date().toISOString()}`);
       res.json(safeUser);
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to update permissions" });
@@ -526,8 +531,12 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const { amount, note } = req.body;
+      const adminId = getUserId(req);
       const parsed = parseFloat(amount);
-      if (isNaN(parsed) || parsed === 0) return res.status(400).json({ message: "Invalid amount" });
+      
+      // Validate: amount must be number, not zero
+      if (isNaN(parsed) || parsed === 0) return res.status(400).json({ message: "Invalid amount: must be a non-zero number" });
+      if (Math.abs(parsed) > 999999999) return res.status(400).json({ message: "Amount exceeds maximum allowed" });
 
       let wallet = await storage.getWallet(userId);
       if (!wallet) wallet = await storage.createWallet(userId);
@@ -540,6 +549,7 @@ export async function registerRoutes(
           note?.trim() || "Admin credit",
           "credit",
         );
+        console.log(`[AUDIT] BALANCE_ADJUSTMENT | Action: CREDIT | User: ${userId} | Amount: ₦${parsed.toFixed(2)} | Note: ${note?.trim() || "N/A"} | Admin: ${adminId} | Timestamp: ${new Date().toISOString()}`);
         return res.json({ wallet: updated, transaction: tx });
       } else {
         // Debit: remove funds atomically — throws "Insufficient balance" if not enough
@@ -549,6 +559,7 @@ export async function registerRoutes(
           note?.trim() || "Admin debit",
           "debit",
         );
+        console.log(`[AUDIT] BALANCE_ADJUSTMENT | Action: DEBIT | User: ${userId} | Amount: ₦${Math.abs(parsed).toFixed(2)} | Note: ${note?.trim() || "N/A"} | Admin: ${adminId} | Timestamp: ${new Date().toISOString()}`);
         return res.json({ wallet: updated, transaction: tx });
       }
     } catch (e: any) {
