@@ -1164,25 +1164,7 @@ export default function Admin() {
 
           {/* ── ADMIN MEMBERS ── */}
           {tab === "admin-members" && (
-            !isSuperAdmin ? (
-              <div className="flex items-center justify-center py-16">
-                <div className="bg-card border border-border/60 rounded-2xl p-8 max-w-sm w-full text-center space-y-4">
-                  <div className="w-14 h-14 rounded-full bg-red-100 dark:bg-red-900/20 flex items-center justify-center mx-auto">
-                    <X className="w-6 h-6 text-red-600 dark:text-red-400" />
-                  </div>
-                  <h3 className="font-bold text-lg text-foreground">Access Denied</h3>
-                  <p className="text-sm text-muted-foreground">You do not have permission to access this section.</p>
-                  <p className="text-xs text-muted-foreground">Only Super Admin can manage admin roles.</p>
-                  <button
-                    onClick={() => navigateToTab("overview")}
-                    className="w-full px-4 py-2.5 rounded-lg bg-primary text-primary-foreground font-semibold text-sm hover:bg-primary/90 transition-colors"
-                    data-testid="button-admin-access-denied-back"
-                  >
-                    Go back to Overview
-                  </button>
-                </div>
-              </div>
-            ) : (
+            isSuperAdmin ? (
             <div className="space-y-6">
               <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
                 <div className="flex items-center gap-3 p-5 border-b border-border/50">
@@ -1313,6 +1295,24 @@ export default function Admin() {
                 </div>
               )}
             </div>
+            ) : (
+              <div className="flex items-center justify-center py-16">
+                <div className="bg-card border border-border/60 rounded-2xl p-8 max-w-sm w-full text-center space-y-4">
+                  <div className="w-14 h-14 rounded-full bg-red-100 dark:bg-red-900/20 flex items-center justify-center mx-auto">
+                    <X className="w-6 h-6 text-red-600 dark:text-red-400" />
+                  </div>
+                  <h3 className="font-bold text-lg text-foreground">Access Denied</h3>
+                  <p className="text-sm text-muted-foreground">You do not have permission to access this section.</p>
+                  <p className="text-xs text-muted-foreground">Only Super Admin can manage admin roles.</p>
+                  <button
+                    onClick={() => navigateToTab("overview")}
+                    className="w-full px-4 py-2.5 rounded-lg bg-primary text-primary-foreground font-semibold text-sm hover:bg-primary/90 transition-colors"
+                    data-testid="button-admin-access-denied-back"
+                  >
+                    Go back to Overview
+                  </button>
+                </div>
+              </div>
             )
           )}
 
