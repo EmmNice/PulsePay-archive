@@ -275,10 +275,11 @@ export async function registerRoutes(
     next();
   };
 
-  const isSuperAdminMiddleware = (req: any, res: any, next: any) => {
+  const isSuperAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId !== SUPER_ADMIN_ID) return res.status(403).json({ message: "Forbidden" });
+    const userRecord = await storage.getUserById(userId);
+    if (!userRecord?.isSuperAdmin) return res.status(403).json({ message: "You do not have permission to access this section." });
     next();
   };
 
@@ -317,11 +318,36 @@ export async function registerRoutes(
   });
 
   app.patch("/api/admin/users/:id/role", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
-    const { id } = req.params;
-    const { isAdmin: makeAdmin } = req.body;
-    if (id === SUPER_ADMIN_ID) return res.status(400).json({ message: "Cannot change super admin role" });
-    await storage.setAdminRole(id, !!makeAdmin);
-    res.json({ success: true });
+    try {
+      const requesterId = getUserId(req);
+      const { id } = req.params;
+      const { isAdmin: makeAdmin } = req.body;
+      
+      // Prevent changing super admin
+      const targetUser = await storage.getUserById(id);
+      if (!targetUser) return res.status(404).json({ message: "User not found" });
+      if (targetUser.isSuperAdmin) return res.status(400).json({ message: "Cannot change super admin role" });
+      
+      // Prevent removing all admins (ensure at least one super admin exists)
+      if (!makeAdmin) {
+        // Check if trying to remove admin from the user
+        const allUsers = await storage.getAllUsers();
+        const otherAdmins = allUsers.filter(u => u.isSuperAdmin || (u.isAdmin && u.id !== id));
+        if (otherAdmins.length === 0) {
+          return res.status(400).json({ message: "Cannot remove the last admin" });
+        }
+      }
+      
+      // Log the admin action
+      const action = makeAdmin ? "GRANT_ADMIN" : "REVOKE_ADMIN";
+      console.log(`[AUDIT] Admin action: ${action} | Target: ${id} | Requester: ${requesterId} | Timestamp: ${new Date().toISOString()}`);
+      
+      await storage.setAdminRole(id, !!makeAdmin);
+      res.json({ success: true, action: makeAdmin ? "granted" : "revoked" });
+    } catch (err: any) {
+      console.error("Error updating admin role:", err);
+      res.status(500).json({ message: err.message || "Failed to update role" });
+    }
   });
 
   app.post(api.transactions.cable.path, isAuthenticated, async (req: any, res) => {
