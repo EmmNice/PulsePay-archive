@@ -267,20 +267,30 @@ export async function registerRoutes(
   const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
 
   const isAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (!userRecord?.isAdmin) return res.status(403).json({ message: "Forbidden" });
-    next();
+    try {
+      const userId = getUserId(req);
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (userId === SUPER_ADMIN_ID) return next();
+      const userRecord = await storage.getUserById(userId);
+      if (!userRecord?.isAdmin) return res.status(403).json({ message: "Forbidden" });
+      return next();
+    } catch (err: any) {
+      console.error("Admin middleware error:", err);
+      return res.status(500).json({ message: "Internal server error" });
+    }
   };
 
   const isSuperAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    const userRecord = await storage.getUserById(userId);
-    if (!userRecord?.isSuperAdmin) return res.status(403).json({ message: "You do not have permission to access this section." });
-    next();
+    try {
+      const userId = getUserId(req);
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      const userRecord = await storage.getUserById(userId);
+      if (!userRecord?.isSuperAdmin) return res.status(403).json({ message: "You do not have permission to access this section." });
+      return next();
+    } catch (err: any) {
+      console.error("Super admin middleware error:", err);
+      return res.status(500).json({ message: "Internal server error" });
+    }
   };
 
   app.get("/api/admin/stats", isAuthenticated, isAdminMiddleware, async (_req, res) => {

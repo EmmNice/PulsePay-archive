@@ -120,24 +120,48 @@ export default function Admin() {
   // ── In-admin navigation depth tracker ─────────────────────────
   const [historyDepth, setHistoryDepth] = useState(0);
 
-  const { data: stats, isLoading: statsLoading } = useQuery<{
+  const { data: stats, isLoading: statsLoading, error: statsError } = useQuery<{
     totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number;
-  }>({ queryKey: ["/api/admin/stats"] });
+  }>({ queryKey: ["/api/admin/stats"], retry: 1 });
 
-  const { data: allUsers, isLoading: usersLoading } = useQuery<any[]>({
+  const { data: allUsers, isLoading: usersLoading, error: usersError } = useQuery<any[]>({
     queryKey: ["/api/admin/users"],
     enabled: tab === "users" || tab === "overview" || tab === "admin-members",
+    retry: 1,
   });
 
-  const { data: allTxs, isLoading: txsLoading } = useQuery<any[]>({
+  const { data: allTxs, isLoading: txsLoading, error: txsError } = useQuery<any[]>({
     queryKey: ["/api/admin/transactions"],
     enabled: tab === "transactions" || tab === "overview",
+    retry: 1,
   });
 
-  const { data: supportMsgs, isLoading: supportLoading } = useQuery<any[]>({
+  const { data: supportMsgs, isLoading: supportLoading, error: supportError } = useQuery<any[]>({
     queryKey: ["/api/admin/support"],
     enabled: tab === "support",
+    retry: 1,
   });
+
+  // Check for permission errors
+  if (statsError || usersError || txsError || supportError) {
+    const error = statsError || usersError || txsError || supportError;
+    const errorMsg = error instanceof Error ? error.message : "Permission denied";
+    if (errorMsg.includes("403")) {
+      return (
+        <div className="flex items-center justify-center min-h-screen">
+          <div className="text-center">
+            <p className="text-muted-foreground mb-4">You do not have permission to access the admin panel.</p>
+            <button
+              onClick={() => window.location.href = "/dashboard"}
+              className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90"
+            >
+              Go to Dashboard
+            </button>
+          </div>
+        </div>
+      );
+    }
+  }
 
   const statusMutation = useMutation({
     mutationFn: ({ id, status }: { id: number; status: "open" | "resolved" }) =>
