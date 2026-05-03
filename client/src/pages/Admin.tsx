@@ -905,23 +905,65 @@ export default function Admin() {
             ) : (
               <div className="space-y-2">
                 {filteredMsgs.map((m: any) => (
-                  <div key={m.id} className={`p-4 bg-card border rounded-xl cursor-pointer transition-all ${expandedMsg === m.id ? "border-primary/50 shadow-lg" : "border-border/60"}`} onClick={() => setExpandedMsg(expandedMsg === m.id ? null : m.id)} data-testid={`admin-support-${m.id}`}>
-                    <div className="flex items-start justify-between gap-4">
+                  <div key={m.id} className={`bg-card border rounded-xl cursor-pointer transition-all ${expandedMsg === m.id ? "border-primary/50 shadow-lg" : "border-border/60"}`} onClick={() => setExpandedMsg(expandedMsg === m.id ? null : m.id)} data-testid={`admin-support-${m.id}`}>
+                    {/* Collapsed Header */}
+                    <div className="p-4 flex items-start justify-between gap-4">
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 mb-1">
-                          <p className="text-sm font-semibold truncate">{m.subject}</p>
-                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold shrink-0 ${m.status === "open" ? "bg-yellow-100 text-yellow-700" : "bg-green-100 text-green-700"}`}>{m.status}</span>
+                        <div className="flex items-center gap-2 mb-2">
+                          <p className="text-sm font-bold truncate">{m.subject}</p>
+                          <span className={`text-[10px] px-2.5 py-1 rounded-full font-bold shrink-0 uppercase tracking-wide ${m.status === "open" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400" : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"}`}>{m.status}</span>
                         </div>
-                        <p className="text-xs text-muted-foreground">{m.name || "—"} · {m.email}</p>
+                        <p className="text-xs text-muted-foreground mb-1">{m.name || "Anonymous"} · <a href={`mailto:${m.email}`} className="hover:underline">{m.email}</a></p>
+                        <p className="text-xs text-muted-foreground">{m.createdAt ? format(new Date(m.createdAt), "MMM dd, yyyy · hh:mm a") : "Date unavailable"}</p>
                       </div>
-                      {expandedMsg === m.id ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
+                      {expandedMsg === m.id ? <ChevronUp className="w-5 h-5 text-muted-foreground shrink-0 mt-1" /> : <ChevronDown className="w-5 h-5 text-muted-foreground shrink-0 mt-1" />}
                     </div>
+
+                    {/* Expanded Details */}
                     {expandedMsg === m.id && (
-                      <div className="mt-4 space-y-4 border-t border-border/50 pt-4">
-                        <p className="text-sm whitespace-pre-wrap">{m.message}</p>
-                        <div className="flex gap-2">
-                          <Button size="sm" variant={m.status === "open" ? "default" : "outline"} onClick={(e) => { e.stopPropagation(); statusMutation.mutate({ id: m.id, status: "open" }); }} disabled={statusMutation.isPending} data-testid={`admin-support-status-open-${m.id}`}><Clock className="w-3.5 h-3.5 mr-1" /> Open</Button>
-                          <Button size="sm" variant={m.status === "resolved" ? "default" : "outline"} onClick={(e) => { e.stopPropagation(); statusMutation.mutate({ id: m.id, status: "resolved" }); }} disabled={statusMutation.isPending} data-testid={`admin-support-status-resolved-${m.id}`}><CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Resolved</Button>
+                      <div className="border-t border-border/50 bg-muted/20 p-4 space-y-4">
+                        {/* Sender Info */}
+                        <div className="space-y-2 pb-3 border-b border-border/50">
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div>
+                              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Sender Name</p>
+                              <p className="text-sm font-medium text-foreground mt-0.5">{m.name || "Anonymous"}</p>
+                            </div>
+                            <div>
+                              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Email</p>
+                              <p className="text-sm font-medium text-foreground mt-0.5"><a href={`mailto:${m.email}`} className="text-primary hover:underline">{m.email}</a></p>
+                            </div>
+                            <div>
+                              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Submitted</p>
+                              <p className="text-sm font-medium text-foreground mt-0.5">{m.createdAt ? format(new Date(m.createdAt), "MMM dd, yyyy · hh:mm a") : "Date unavailable"}</p>
+                            </div>
+                            <div>
+                              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Status</p>
+                              <span className={`inline-block text-xs px-2.5 py-1 rounded-full font-bold uppercase tracking-wide mt-1 ${m.status === "open" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400" : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"}`}>{m.status}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Subject */}
+                        <div>
+                          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Subject</p>
+                          <p className="text-sm font-medium text-foreground bg-background rounded-lg p-3 border border-border/30">{m.subject}</p>
+                        </div>
+
+                        {/* Message */}
+                        <div>
+                          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Message</p>
+                          <p className="text-sm text-foreground whitespace-pre-wrap bg-background rounded-lg p-4 border border-border/30 max-h-80 overflow-y-auto">{m.message}</p>
+                        </div>
+
+                        {/* Action Buttons */}
+                        <div className="flex gap-2 pt-2">
+                          <Button size="sm" variant={m.status === "open" ? "default" : "outline"} onClick={(e) => { e.stopPropagation(); statusMutation.mutate({ id: m.id, status: "open" }); }} disabled={statusMutation.isPending} data-testid={`admin-support-status-open-${m.id}`} className="flex-1">
+                            <Clock className="w-3.5 h-3.5 mr-2" />Mark as Open
+                          </Button>
+                          <Button size="sm" variant={m.status === "resolved" ? "default" : "outline"} onClick={(e) => { e.stopPropagation(); statusMutation.mutate({ id: m.id, status: "resolved" }); }} disabled={statusMutation.isPending} data-testid={`admin-support-status-resolved-${m.id}`} className="flex-1">
+                            <CheckCircle2 className="w-3.5 h-3.5 mr-2" />Mark as Resolved
+                          </Button>
                         </div>
                       </div>
                     )}
