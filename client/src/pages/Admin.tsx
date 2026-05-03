@@ -630,14 +630,6 @@ export default function Admin() {
                         </div>
                       )}
 
-                      {isSuperAdmin && userDetail.user?.id !== SUPER_ADMIN_ID && (
-                        <div className="border-t border-border/50 pt-4">
-                          <Button variant={userDetail.user?.isAdmin ? "destructive" : "default"} size="sm" className="w-full" onClick={() => { setSelectedUserForAdmin(userDetail.user); setAdminAction(userDetail.user?.isAdmin ? "revoke" : "grant"); setShowAdminConfirm(true); }} data-testid={`admin-toggle-${userDetail.user?.id}`}>
-                            {userDetail.user?.isAdmin ? (<><UserX className="w-3.5 h-3.5 mr-1" /> Revoke Admin</>) : (<><UserCheck className="w-3.5 h-3.5 mr-1" /> Grant Admin</>)}
-                          </Button>
-                        </div>
-                      )}
-
                       {userDetail.user?.id !== SUPER_ADMIN_ID && (
                         <div className="border-t border-border/50 pt-4">
                           {!userDetail.user?.isSuspended ? (
