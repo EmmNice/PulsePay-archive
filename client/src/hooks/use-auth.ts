@@ -7,7 +7,8 @@ async function fetchUser(): Promise<User | null> {
     credentials: "include",
   });
 
-  if (response.status === 401) {
+  // Treat both 401 and 403 as unauthenticated (suspension or session invalid)
+  if (response.status === 401 || response.status === 403) {
     return null;
   }
 

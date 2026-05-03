@@ -95,6 +95,18 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) return res.status(404).json({ message: "User not found" });
+      
+      // Force logout if user is suspended
+      if (user.isSuspended) {
+        // Destroy the local session if it exists
+        if (req.session?.userId) {
+          req.session.destroy((err: any) => {
+            if (err) console.error("Session destroy error:", err);
+          });
+        }
+        return res.status(401).json({ message: "Your account has been suspended. Please contact support." });
+      }
+      
       const { passwordHash: _, ...safeUser } = user as any;
       res.json(safeUser);
     } catch (error) {
@@ -419,6 +431,11 @@ export async function registerRoutes(
         .where(eq(users.id, userId))
         .returning();
       if (!updated) return res.status(404).json({ message: "User not found" });
+      
+      // If suspending, invalidate all sessions for this user
+      // Note: In a production system with distributed sessions, you'd delete from a sessions table
+      // For now, the next /api/auth/user call will force them out
+      
       const { passwordHash: _, ...safeUser } = updated as any;
       res.json(safeUser);
     } catch (e: any) {
