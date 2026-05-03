@@ -434,6 +434,9 @@ export default function Admin() {
     setChatInput("");
   };
 
+  // Calculate adminUsers first (used in tabs)
+  const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
+
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
@@ -457,8 +460,6 @@ export default function Admin() {
   });
   const openCount = (supportMsgs ?? []).filter(m => m.status === "open").length;
   const resolvedCount = (supportMsgs ?? []).filter(m => m.status === "resolved").length;
-
-  const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
 
   return (
     <div className="h-screen overflow-hidden bg-[hsl(var(--muted)/0.3)] flex w-full max-w-full">
