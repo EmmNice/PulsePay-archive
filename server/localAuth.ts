@@ -79,7 +79,7 @@ export function registerLocalAuthRoutes(app: Express) {
 
       if (user.isSuspended) {
         return res.status(403).json({
-          message: `Your account has been suspended${user.suspendedReason ? ": " + user.suspendedReason : ". Please contact support."}`,
+          message: "Your account has been suspended. Please contact support.",
         });
       }
 

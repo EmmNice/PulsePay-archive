@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useLocation, Link } from "wouter";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -22,6 +22,7 @@ type LoginForm = z.infer<typeof loginSchema>;
 
 export default function Login() {
   const [, navigate] = useLocation();
+  const [location] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
@@ -30,6 +31,18 @@ export default function Login() {
     resolver: zodResolver(loginSchema),
     defaultValues: { email: "", password: "" },
   });
+
+  // Check for suspension error in URL
+  useEffect(() => {
+    const params = new URLSearchParams(location.split("?")[1]);
+    if (params.get("error") === "suspended") {
+      toast({
+        title: "Account suspended",
+        description: "Your account has been suspended. Please contact support.",
+        variant: "destructive",
+      });
+    }
+  }, [location, toast]);
 
   const loginMutation = useMutation({
     mutationFn: async (data: LoginForm) => {
@@ -41,11 +54,20 @@ export default function Login() {
       navigate("/");
     },
     onError: (err: any) => {
-      toast({
-        title: "Login failed",
-        description: err.message || "Invalid email or password",
-        variant: "destructive",
-      });
+      const message = err.message || "Invalid email or password";
+      if (message.includes("suspended")) {
+        toast({
+          title: "Account suspended",
+          description: "Your account has been suspended. Please contact support.",
+          variant: "destructive",
+        });
+      } else {
+        toast({
+          title: "Login failed",
+          description: message,
+          variant: "destructive",
+        });
+      }
     },
   });
 

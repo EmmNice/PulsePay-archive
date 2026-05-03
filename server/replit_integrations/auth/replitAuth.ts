@@ -60,6 +60,14 @@ async function upsertUser(claims: any) {
   });
 }
 
+async function checkUserSuspension(userId: string) {
+  const { db } = await import("../../db");
+  const { users } = await import("@shared/models/auth");
+  const { eq } = await import("drizzle-orm");
+  const [user] = await db.select().from(users).where(eq(users.id, userId));
+  return user?.isSuspended || false;
+}
+
 export async function setupAuth(app: Express) {
   app.set("trust proxy", 1);
   app.use(getSession());
@@ -121,11 +129,35 @@ export async function setupAuth(app: Express) {
     })(req, res, next);
   });
 
-  app.get("/api/callback", (req, res, next) => {
+  app.get("/api/callback", async (req, res, next) => {
     ensureStrategy(req.hostname);
-    passport.authenticate(`replitauth:${req.hostname}`, {
-      successRedirect: "/",
-      failureRedirect: "/api/login",
+    
+    // Authenticate with Passport
+    passport.authenticate(`replitauth:${req.hostname}`, async (err: any, user: any, info: any) => {
+      if (err) {
+        return res.redirect("/api/login");
+      }
+      if (!user) {
+        return res.redirect("/api/login");
+      }
+      
+      // Check if user is suspended
+      const isSuspended = await checkUserSuspension(user.claims?.sub);
+      if (isSuspended) {
+        // Log out and redirect to login with error
+        req.logout(() => {
+          res.redirect("/login?error=suspended");
+        });
+        return;
+      }
+      
+      // User is not suspended, proceed with login
+      req.logIn(user, (err) => {
+        if (err) {
+          return res.redirect("/api/login");
+        }
+        res.redirect("/");
+      });
     })(req, res, next);
   });
 
