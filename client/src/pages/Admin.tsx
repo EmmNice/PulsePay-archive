@@ -346,7 +346,7 @@ export default function Admin() {
   const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
 
   return (
-    <div className="min-h-screen bg-[hsl(var(--muted)/0.3)] flex">
+    <div className="h-screen overflow-hidden bg-[hsl(var(--muted)/0.3)] flex w-full max-w-full">
       {/* Sidebar */}
       <aside className="hidden lg:flex flex-col w-64 bg-card border-r border-border h-screen sticky top-0 shrink-0">
         <div className="px-5 pt-6 pb-4 border-b border-border/50">
@@ -415,9 +415,9 @@ export default function Admin() {
         </div>
       </aside>
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Top bar */}
-        <header className="sticky top-0 z-40 bg-card/80 backdrop-blur-md border-b border-border/60 px-4 lg:px-8 h-16 flex items-center justify-between">
+        <header className="sticky top-0 z-40 bg-card/80 backdrop-blur-md border-b border-border/60 px-4 lg:px-8 h-16 flex items-center justify-between shrink-0">
           <div className="hidden lg:flex items-center gap-3">
             <Shield className="w-5 h-5 text-primary" />
             <h1 className="text-lg font-bold">{tabs.find(t => t.key === tab)?.label}</h1>
@@ -429,10 +429,10 @@ export default function Admin() {
           </div>
           <div className="flex items-center gap-2">
             {/* Mobile tabs */}
-            <div className="flex lg:hidden gap-1 overflow-x-auto max-w-[240px]">
+            <div className="flex lg:hidden gap-1 overflow-x-auto" style={{ scrollbarWidth: "none" }}>
               {tabs.map(t => (
                 <button key={t.key} onClick={() => setTab(t.key)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${tab === t.key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all shrink-0 ${tab === t.key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
                   {t.label}
                 </button>
               ))}
@@ -441,7 +441,7 @@ export default function Admin() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-8 space-y-6 pb-10">
+        <main className="flex-1 overflow-y-auto p-4 lg:p-8 space-y-6 pb-10 min-h-0">
 
           {/* Search bar */}
           {tab !== "overview" && (
@@ -574,9 +574,9 @@ export default function Admin() {
 
           {/* ── USERS ── */}
           {tab === "users" && (
-            <div className="flex gap-5 items-start">
-              {/* User list */}
-              <div className="flex-1 min-w-0 bg-card border border-border/60 rounded-2xl overflow-hidden">
+            <div className="flex flex-col lg:flex-row gap-5 lg:items-start">
+              {/* User list — hidden on mobile when a user is selected */}
+              <div className={`flex-1 min-w-0 bg-card border border-border/60 rounded-2xl overflow-hidden ${selectedUserId ? "hidden lg:block" : "block"}`}>
                 <div className="p-5 border-b border-border/50 flex items-center justify-between">
                   <h2 className="font-bold text-base">All Users <span className="text-muted-foreground font-normal text-sm">({filteredUsers.length})</span></h2>
                   <div className="text-xs text-muted-foreground bg-muted px-3 py-1.5 rounded-lg">
@@ -629,9 +629,9 @@ export default function Admin() {
                 )}
               </div>
 
-              {/* User detail panel */}
+              {/* User detail panel — full width on mobile, w-96 sidebar on desktop */}
               {selectedUserId && (
-                <div className="w-96 shrink-0 bg-card border border-border/60 rounded-2xl overflow-hidden flex flex-col max-h-[calc(100vh-160px)] sticky top-24">
+                <div className="w-full lg:w-96 lg:shrink-0 bg-card border border-border/60 rounded-2xl overflow-hidden flex flex-col lg:max-h-[calc(100vh-160px)] lg:sticky lg:top-6">
                   {userDetailLoading ? (
                     <div className="p-6 space-y-4">
                       <Skeleton className="h-16 w-16 rounded-full mx-auto" />
@@ -651,7 +651,16 @@ export default function Admin() {
                       <div className="flex flex-col overflow-hidden h-full">
                         {/* Panel header */}
                         <div className="flex items-center justify-between px-5 py-3.5 border-b border-border/50 shrink-0">
-                          <p className="font-bold text-sm">User Profile</p>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => setSelectedUserId(null)}
+                              className="lg:hidden p-1 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
+                              aria-label="Back to users"
+                            >
+                              <ChevronLeft className="w-4 h-4" />
+                            </button>
+                            <p className="font-bold text-sm">User Profile</p>
+                          </div>
                           <button onClick={() => setSelectedUserId(null)} className="text-muted-foreground hover:text-foreground transition-colors">
                             <X className="w-4 h-4" />
                           </button>
@@ -1058,7 +1067,7 @@ export default function Admin() {
           )}
           {/* ── LIVE CHAT ── */}
           {tab === "chat" && (
-            <div className="flex gap-4 h-[calc(100vh-180px)] min-h-[500px]">
+            <div className="flex gap-4 h-[calc(100vh-9rem)] lg:h-[calc(100vh-180px)] min-h-[400px]">
               {/* Rooms list — full width on mobile when not viewing a chat, sidebar on desktop */}
               <div className={`${showMobileChat ? "hidden lg:flex" : "flex"} flex-col w-full lg:w-72 lg:shrink-0 bg-card border border-border/60 rounded-2xl overflow-hidden`}>
                 <div className="flex items-center justify-between px-4 py-3 border-b border-border/50">
