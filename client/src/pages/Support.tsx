@@ -34,13 +34,15 @@ export default function Support() {
 
   const ticketMutation = useMutation({
     mutationFn: async (data: any) => {
-      const payload = {
+      const payload: any = {
         name: data.name,
         email: data.email || user?.email || "",
         subject: data.subject,
         message: data.message,
-        userId: user?.id || null,
       };
+      if (user?.id) {
+        payload.userId = user.id;
+      }
       const res = await apiRequest("POST", "/api/support", payload);
       return res.json();
     },

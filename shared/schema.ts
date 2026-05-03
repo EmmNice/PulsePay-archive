@@ -100,7 +100,7 @@ export const supportMessages = pgTable("support_messages", {
 export const insertSupportMessageSchema = createInsertSchema(supportMessages)
   .omit({ id: true, createdAt: true, status: true, resolvedAt: true })
   .extend({
-    userId: z.string().optional(),
+    userId: z.string().nullable().optional(),
     name: z.string().min(1, "Name is required"),
     email: z.string().email("Valid email required"),
     subject: z.string().min(1, "Subject is required"),
