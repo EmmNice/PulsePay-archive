@@ -382,6 +382,9 @@ export default function Admin() {
     setChatInput("");
   };
 
+  const filterText = search.toLowerCase();
+  const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
+
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
@@ -391,7 +394,6 @@ export default function Admin() {
     { key: "chat", label: "Live Chat", icon: MessageCircle, count: totalUnread || undefined },
   ];
 
-  const filterText = search.toLowerCase();
   const filteredUsers = (allUsers ?? []).filter(u =>
     !search || u.email?.toLowerCase().includes(filterText) || u.firstName?.toLowerCase().includes(filterText)
   );
@@ -405,7 +407,6 @@ export default function Admin() {
   });
   const openCount = (supportMsgs ?? []).filter(m => m.status === "open").length;
   const resolvedCount = (supportMsgs ?? []).filter(m => m.status === "resolved").length;
-  const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
 
   return (
     <div className="flex gap-4 max-w-7xl mx-auto p-4 lg:p-8 w-full">
