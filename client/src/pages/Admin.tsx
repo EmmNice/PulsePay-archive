@@ -417,26 +417,42 @@ export default function Admin() {
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Top bar */}
-        <header className="sticky top-0 z-40 bg-card/80 backdrop-blur-md border-b border-border/60 px-4 lg:px-8 h-16 flex items-center justify-between shrink-0">
-          <div className="hidden lg:flex items-center gap-3">
+        <header className="sticky top-0 z-40 bg-card/80 backdrop-blur-md border-b border-border/60 px-4 lg:px-8 h-16 flex items-center gap-2 shrink-0">
+          {/* Desktop: section title */}
+          <div className="hidden lg:flex items-center gap-3 flex-1">
             <Shield className="w-5 h-5 text-primary" />
             <h1 className="text-lg font-bold">{tabs.find(t => t.key === tab)?.label}</h1>
           </div>
-          {/* Mobile: logo */}
-          <div className="lg:hidden flex items-center gap-2">
+
+          {/* Mobile: logo — fixed left, never shrinks */}
+          <div className="lg:hidden flex items-center gap-1.5 shrink-0">
             <Logo />
             <span className="text-xs px-2 py-1 bg-primary/10 text-primary rounded-lg font-bold">ADMIN</span>
           </div>
-          <div className="flex items-center gap-2">
-            {/* Mobile tabs */}
-            <div className="flex lg:hidden gap-1 overflow-x-auto" style={{ scrollbarWidth: "none" }}>
+
+          {/* Mobile: tab bar — takes all remaining space, scrolls horizontally */}
+          <div
+            className="lg:hidden flex-1 min-w-0 overflow-x-auto"
+            style={{ scrollbarWidth: "none", WebkitOverflowScrolling: "touch" } as React.CSSProperties}
+          >
+            <div className="flex gap-1 pr-3" style={{ width: "max-content" }}>
               {tabs.map(t => (
-                <button key={t.key} onClick={() => setTab(t.key)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all shrink-0 ${tab === t.key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
+                <button
+                  key={t.key}
+                  onClick={() => setTab(t.key)}
+                  data-testid={`mobile-tab-${t.key}`}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
+                    tab === t.key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                  }`}
+                >
                   {t.label}
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Theme toggle — fixed right, never shrinks */}
+          <div className="shrink-0">
             <ThemeToggle />
           </div>
         </header>
