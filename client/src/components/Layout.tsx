@@ -17,6 +17,7 @@ import {
   ChevronDown,
   ShieldCheck,
   Settings,
+  Home,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
@@ -36,9 +37,20 @@ const navItems = [
   { href: "/profile", label: "Profile", icon: Settings },
 ];
 
+const publicNavItems = [
+  { href: "/", label: "Home", icon: Home },
+  { href: "/login", label: "Login", icon: UserCircle },
+  { href: "/signup", label: "Create Account", icon: PlusCircle },
+  { href: "/privacy", label: "Privacy", icon: ShieldCheck },
+  { href: "/terms", label: "Terms", icon: CreditCard },
+  { href: "/support", label: "Support", icon: HeadphonesIcon },
+];
+
 function NavContent({ onClose }: { onClose?: () => void }) {
   const { user, logout } = useAuth();
   const [location] = useLocation();
+  const isAuthed = !!user;
+  const items = isAuthed ? navItems : publicNavItems;
 
   return (
     <div className="flex flex-col h-full bg-card">
@@ -49,7 +61,7 @@ function NavContent({ onClose }: { onClose?: () => void }) {
 
       {/* Nav links */}
       <div className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-        {navItems.map((item) => {
+        {items.map((item) => {
           const isActive = location === item.href;
           return (
             <Link key={item.href} href={item.href}>
@@ -73,7 +85,7 @@ function NavContent({ onClose }: { onClose?: () => void }) {
         })}
 
         {/* Admin link — only visible to admins */}
-        {(user?.isAdmin || user?.isSuperAdmin) && (
+        {isAuthed && (user?.isAdmin || user?.isSuperAdmin) && (
           <Link href="/admin">
             <div
               onClick={onClose}
@@ -97,31 +109,35 @@ function NavContent({ onClose }: { onClose?: () => void }) {
       <div className="px-3 py-4 border-t border-border/50 space-y-3">
         <div className="flex items-center justify-between px-2">
           <ThemeToggle />
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 gap-2 text-xs"
-            onClick={() => logout()}
-            data-testid="button-logout"
-          >
-            <LogOut className="w-4 h-4" />
-            Sign out
-          </Button>
+          {isAuthed ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 gap-2 text-xs"
+              onClick={() => logout()}
+              data-testid="button-logout"
+            >
+              <LogOut className="w-4 h-4" />
+              Sign out
+            </Button>
+          ) : null}
         </div>
 
-        <div className="flex items-center gap-3 p-3 rounded-xl bg-muted/50 border border-border/50">
-          {user?.profileImageUrl ? (
-            <img src={user.profileImageUrl} alt="Profile" className="w-9 h-9 rounded-full object-cover ring-2 ring-primary/20" />
-          ) : (
-            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm">
-              {(user?.firstName?.[0] || "U").toUpperCase()}
+        {isAuthed ? (
+          <div className="flex items-center gap-3 p-3 rounded-xl bg-muted/50 border border-border/50">
+            {user?.profileImageUrl ? (
+              <img src={user.profileImageUrl} alt="Profile" className="w-9 h-9 rounded-full object-cover ring-2 ring-primary/20" />
+            ) : (
+              <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm">
+                {(user?.firstName?.[0] || "U").toUpperCase()}
+              </div>
+            )}
+            <div className="flex-1 min-w-0">
+              <p className="font-semibold text-sm truncate">{user?.firstName || "User"}</p>
+              <p className="text-xs text-muted-foreground truncate">{user?.email || "account"}</p>
             </div>
-          )}
-          <div className="flex-1 min-w-0">
-            <p className="font-semibold text-sm truncate">{user?.firstName || "User"}</p>
-            <p className="text-xs text-muted-foreground truncate">{user?.email || "account"}</p>
           </div>
-        </div>
+        ) : null}
       </div>
     </div>
   );
@@ -132,7 +148,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const [location] = useLocation();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  const currentPage = navItems.find((n) => n.href === location)?.label || "Dashboard";
+  const currentPage = navItems.find((n) => n.href === location)?.label || publicNavItems.find((n) => n.href === location)?.label || "Dashboard";
+  const isAuthed = !!user;
 
   return (
     <div className="min-h-screen bg-muted/20 flex">
