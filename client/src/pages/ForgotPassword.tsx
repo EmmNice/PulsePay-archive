@@ -110,9 +110,9 @@ export default function ForgotPassword() {
               {devLink && (
                 <div className="mb-6 p-4 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 text-left">
                   <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 mb-2">Dev mode — no email service configured</p>
-                  <Link href={devLink.replace(window.location.origin, "")} className="text-xs text-primary underline break-all">
+                  <a href={devLink} className="text-xs text-primary underline break-all hover:opacity-80 transition-opacity">
                     Click here to reset password
-                  </Link>
+                  </a>
                 </div>
               )}
 
