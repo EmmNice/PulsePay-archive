@@ -41,7 +41,10 @@ export default function Support() {
   // ── live chat ────────────────────────────────────────────────
   const userId = user?.id || "";
   const userName = user?.firstName || user?.email || "User";
-  const { connected, joinRoom, sendMessage, sendTyping, addHandler } = useChat(userId, userName, false);
+  // Only initialize chat if user is authenticated
+  const { connected, error, joinRoom, sendMessage, sendTyping, addHandler } = userId 
+    ? useChat(userId, userName, false)
+    : { connected: false, error: "You must be logged in to use live chat", joinRoom: () => {}, sendMessage: () => {}, sendTyping: () => {}, addHandler: () => () => {} };
 
   const [roomId, setRoomId] = useState<number | null>(null);
   const roomIdRef = useRef<number | null>(null);
@@ -57,7 +60,7 @@ export default function Support() {
     apiRequest("POST", "/api/chat/room").then(r => r.json()).then(room => {
       setRoomId(room.id);
       roomIdRef.current = room.id;
-    });
+    }).catch(err => console.error("Failed to create chat room:", err));
   }, [userId]);
 
   // Load message history via REST — reliable, no WebSocket race condition
@@ -277,9 +280,11 @@ export default function Support() {
                 <div>
                   <p className="font-bold text-sm">PayPulse Support</p>
                   <div className="flex items-center gap-1.5 mt-0.5">
-                    {connected
+                    {error
+                      ? <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-[11px] opacity-60">{error}</span></>
+                      : connected
                       ? <><span className="w-1.5 h-1.5 rounded-full bg-green-300 animate-pulse" /><span className="text-[11px] opacity-80">Online — we reply instantly</span></>
-                      : <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-[11px] opacity-60">Reconnecting...</span></>
+                      : <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-[11px] opacity-60">Connecting...</span></>
                     }
                   </div>
                 </div>
@@ -289,7 +294,15 @@ export default function Support() {
             {/* Messages area */}
             <div className="flex flex-col bg-muted/20" style={{ height: 420 }}>
               <div className="flex-1 overflow-y-auto p-5 space-y-3">
-                {messages.length === 0 && (
+                {error ? (
+                  <div className="flex flex-col items-center justify-center h-full text-center py-8">
+                    <div className="w-14 h-14 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center mb-3">
+                      <WifiOff className="w-7 h-7 text-red-500" />
+                    </div>
+                    <p className="font-semibold text-foreground">Unable to connect</p>
+                    <p className="text-sm text-muted-foreground mt-1">{error}</p>
+                  </div>
+                ) : messages.length === 0 && (
                   <div className="flex flex-col items-center justify-center h-full text-center py-8">
                     <div className="w-14 h-14 rounded-full bg-primary/10 flex items-center justify-center mb-3">
                       <MessageCircle className="w-7 h-7 text-primary" />
@@ -334,14 +347,15 @@ export default function Support() {
                   value={chatInput}
                   onChange={e => { setChatInput(e.target.value); if (roomId) sendTyping(roomId); }}
                   onKeyDown={e => e.key === "Enter" && !e.shiftKey && handleSend()}
-                  placeholder="Type your message..."
+                  placeholder={error ? "Chat unavailable" : "Type your message..."}
+                  disabled={!!error}
                   className="rounded-xl text-sm h-11 flex-1"
                   data-testid="input-livechat-message"
                 />
                 <Button
                   size="icon"
                   onClick={handleSend}
-                  disabled={!chatInput.trim() || !connected}
+                  disabled={!chatInput.trim() || !connected || !!error}
                   className="rounded-xl h-11 w-11 shrink-0"
                   data-testid="button-livechat-send"
                 >
