@@ -82,11 +82,13 @@ export default function Admin() {
   const { toast } = useToast();
   const [tab, setTab] = useState<AdminTab>("overview");
   const [search, setSearch] = useState("");
+  const [adminMembersSearch, setAdminMembersSearch] = useState("");
   const [supportFilter, setSupportFilter] = useState<SupportFilter>("all");
   const [expandedMsg, setExpandedMsg] = useState<number | null>(null);
   const [selectedUserForAdmin, setSelectedUserForAdmin] = useState<any | null>(null);
   const [showAdminConfirm, setShowAdminConfirm] = useState(false);
   const [adminAction, setAdminAction] = useState<"grant" | "revoke">("grant");
+  const [searchResultUser, setSearchResultUser] = useState<any | null>(null);
   const isSuperAdmin = user?.isSuperAdmin === true;
 
   // ── In-admin navigation depth tracker ─────────────────────────
@@ -384,6 +386,11 @@ export default function Admin() {
 
   const filterText = search.toLowerCase();
   const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
+
+  // Admin Members search: find user by exact email or partial match
+  const adminMembersSearchResult = adminMembersSearch.trim() 
+    ? (allUsers ?? []).find(u => u.email?.toLowerCase() === adminMembersSearch.toLowerCase())
+    : null;
 
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
@@ -788,52 +795,98 @@ export default function Admin() {
 
         {tab === "admin-members" && (
           isSuperAdmin ? (
-            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
-              <div className="p-5 border-b border-border/50">
-                <h2 className="font-bold text-base mb-3">Grant or Revoke Admin Access</h2>
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                  <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search..." className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" data-testid="input-admin-member-search" />
-                  {search && <button onClick={() => setSearch("")} className="absolute right-3 top-1/2 -translate-y-1/2"><X className="w-4 h-4 text-muted-foreground" /></button>}
+            <div className="space-y-4">
+              {/* Current Admins List */}
+              <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+                <div className="p-5 border-b border-border/50">
+                  <h2 className="font-bold text-base">Current Administrators</h2>
+                </div>
+                <div className="divide-y divide-border/50 max-h-[400px] overflow-y-auto">
+                  {usersLoading ? (
+                    [1,2,3].map(i => <div key={i} className="flex items-center gap-3 p-4"><Skeleton className="w-10 h-10 rounded-full" /><div className="flex-1 space-y-1.5"><Skeleton className="h-4 w-32" /><Skeleton className="h-3 w-48" /></div><Skeleton className="h-9 w-24 rounded-lg" /></div>)
+                  ) : adminUsers.length === 0 ? (
+                    <div className="py-12 text-center text-muted-foreground"><Users className="w-10 h-10 mx-auto mb-3 opacity-30" />No admins available</div>
+                  ) : (
+                    adminUsers.map((u: any) => {
+                      const isSA = u.id === SUPER_ADMIN_ID;
+                      const canRevoke = isSA ? false : adminUsers.filter(a => a.isSuperAdmin).length > 0;
+                      return (
+                        <div key={u.id} className="flex items-center gap-3 p-4 hover:bg-muted/30 transition-colors">
+                          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm shrink-0">
+                            {(u.firstName?.[0] || u.email?.[0] || "?").toUpperCase()}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <p className="text-sm font-semibold truncate">{u.firstName || "—"} {u.lastName || ""}</p>
+                              {isSA && <Crown className="w-3.5 h-3.5 text-yellow-500 shrink-0" />}
+                              {!isSA && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
+                            </div>
+                            <p className="text-xs text-muted-foreground truncate">{u.email || "No email"}</p>
+                          </div>
+                          {!isSA && (
+                            <button
+                              onClick={() => { setSelectedUserForAdmin(u); setAdminAction("revoke"); setShowAdminConfirm(true); }}
+                              disabled={roleMutation.isPending || !canRevoke}
+                              className="px-4 py-2 rounded-lg text-xs font-semibold transition-colors shrink-0 bg-red-100 text-red-700 hover:bg-red-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                              data-testid={`btn-admin-toggle-${u.id}`}
+                              title={!canRevoke ? "Cannot revoke: at least one super admin must remain" : ""}
+                            >
+                              Revoke
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
 
-              <div className="divide-y divide-border/50 max-h-[600px] overflow-y-auto">
-                {usersLoading ? (
-                  [1,2,3,4].map(i => <div key={i} className="flex items-center gap-3 p-4"><Skeleton className="w-10 h-10 rounded-full" /><div className="flex-1 space-y-1.5"><Skeleton className="h-4 w-32" /><Skeleton className="h-3 w-48" /></div><Skeleton className="h-9 w-24 rounded-lg" /></div>)
-                ) : filteredUsers.length === 0 ? (
-                  <div className="py-12 text-center text-muted-foreground"><Users className="w-10 h-10 mx-auto mb-3 opacity-30" />{search ? "No users found" : "No users available"}</div>
-                ) : (
-                  filteredUsers.map((u: any) => {
-                    const isSA = u.id === SUPER_ADMIN_ID;
-                    const isUserAdmin = u.isAdmin || isSA;
-                    return (
-                      <div key={u.id} className="flex items-center gap-3 p-4 hover:bg-muted/30 transition-colors">
-                        <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm shrink-0">
-                          {(u.firstName?.[0] || u.email?.[0] || "?").toUpperCase()}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <p className="text-sm font-semibold truncate">{u.firstName || "—"} {u.lastName || ""}</p>
-                            {isSA && <Crown className="w-3.5 h-3.5 text-yellow-500 shrink-0" />}
-                            {isUserAdmin && !isSA && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
+              {/* Search for User to Grant Admin */}
+              <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+                <div className="p-5 border-b border-border/50">
+                  <h2 className="font-bold text-base mb-3">Grant Admin to User</h2>
+                  <p className="text-xs text-muted-foreground mb-3">Search by email to find and grant admin access</p>
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                    <input value={adminMembersSearch} onChange={e => setAdminMembersSearch(e.target.value)} placeholder="Enter email address..." className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" data-testid="input-admin-member-search" />
+                    {adminMembersSearch && <button onClick={() => setAdminMembersSearch("")} className="absolute right-3 top-1/2 -translate-y-1/2"><X className="w-4 h-4 text-muted-foreground" /></button>}
+                  </div>
+                </div>
+
+                <div className="divide-y divide-border/50">
+                  {usersLoading ? (
+                    <div className="flex items-center gap-3 p-4"><Skeleton className="w-10 h-10 rounded-full" /><div className="flex-1 space-y-1.5"><Skeleton className="h-4 w-32" /><Skeleton className="h-3 w-48" /></div><Skeleton className="h-9 w-24 rounded-lg" /></div>
+                  ) : !adminMembersSearch ? (
+                    <div className="py-12 text-center text-muted-foreground"><Search className="w-10 h-10 mx-auto mb-3 opacity-30" />Enter an email to search</div>
+                  ) : !adminMembersSearchResult ? (
+                    <div className="py-12 text-center text-muted-foreground"><AlertCircle className="w-10 h-10 mx-auto mb-3 opacity-30" />No user found with that email</div>
+                  ) : (
+                    (() => {
+                      const u = adminMembersSearchResult;
+                      const isUserAdmin = u.isAdmin || u.id === SUPER_ADMIN_ID;
+                      return (
+                        <div className="flex items-center gap-3 p-4 hover:bg-muted/30 transition-colors">
+                          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm shrink-0">
+                            {(u.firstName?.[0] || u.email?.[0] || "?").toUpperCase()}
                           </div>
-                          <p className="text-xs text-muted-foreground truncate">{u.email || "No email"}</p>
-                        </div>
-                        {!isSA && (
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-semibold truncate">{u.firstName || "—"} {u.lastName || ""}</p>
+                            <p className="text-xs text-muted-foreground truncate">{u.email}</p>
+                          </div>
                           <button
-                            onClick={() => { setSelectedUserForAdmin(u); setAdminAction(isUserAdmin ? "revoke" : "grant"); setShowAdminConfirm(true); }}
-                            disabled={roleMutation.isPending}
-                            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors shrink-0 ${isUserAdmin ? "bg-red-100 text-red-700 hover:bg-red-200" : "bg-primary/10 text-primary hover:bg-primary/20"}`}
-                            data-testid={`btn-admin-toggle-${u.id}`}
+                            onClick={() => { setSelectedUserForAdmin(u); setAdminAction("grant"); setShowAdminConfirm(true); }}
+                            disabled={roleMutation.isPending || isUserAdmin}
+                            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors shrink-0 ${isUserAdmin ? "bg-gray-100 text-gray-500 cursor-not-allowed" : "bg-primary/10 text-primary hover:bg-primary/20"}`}
+                            data-testid={`btn-admin-search-grant-${u.id}`}
+                            title={isUserAdmin ? "User is already an admin" : ""}
                           >
-                            {isUserAdmin ? "Revoke" : "Grant"}
+                            {isUserAdmin ? "Already Admin" : "Grant Admin"}
                           </button>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
+                        </div>
+                      );
+                    })()
+                  )}
+                </div>
               </div>
             </div>
           ) : (
