@@ -20,6 +20,8 @@ import Admin from "@/pages/Admin";
 import Profile from "@/pages/Profile";
 import ForgotPassword from "@/pages/ForgotPassword";
 import ResetPassword from "@/pages/ResetPassword";
+import Privacy from "@/pages/Privacy";
+import Terms from "@/pages/Terms";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect, Component } from "react";
 import type { ReactNode } from "react";
@@ -91,6 +93,8 @@ function Router() {
       <Route path="/signup" component={Signup} />
       <Route path="/forgot-password" component={ForgotPassword} />
       <Route path="/reset-password" component={ResetPassword} />
+      <Route path="/privacy" component={Privacy} />
+      <Route path="/terms" component={Terms} />
       <Route path="/dashboard">
         <ProtectedRoute component={Dashboard} />
       </Route>

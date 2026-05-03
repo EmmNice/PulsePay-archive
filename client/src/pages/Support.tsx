@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { Link } from "wouter";
 import { Layout } from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { useChat, type ChatMessage } from "@/hooks/use-chat";
-import { HeadphonesIcon, Send, MessageCircle, FileText, WifiOff, ShieldAlert, Wallet, ArrowRightLeft, CircleHelp } from "lucide-react";
+import { HeadphonesIcon, Send, MessageCircle, FileText, WifiOff, ShieldAlert, Wallet, ArrowRightLeft, CircleHelp, ExternalLink } from "lucide-react";
 
 type SupportTab = "message" | "livechat";
 
@@ -234,73 +235,32 @@ export default function Support() {
           </CardContent>
         </Card>
 
-        <div className="grid gap-6 md:grid-cols-2">
-          <Card className="border-none shadow-lg">
-            <CardHeader>
-              <CardTitle>Privacy Policy</CardTitle>
-              <CardDescription>How PayPulse handles your information</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4 text-sm text-muted-foreground">
-              <p>We respect your privacy and are committed to protecting your personal information.</p>
-              <div className="space-y-2">
-                <p className="font-semibold text-foreground">Information we collect</p>
-                <ul className="list-disc pl-5 space-y-1">
-                  <li>Full name and contact details</li>
-                  <li>Account and login information</li>
-                  <li>Wallet and transaction activity</li>
-                  <li>Device and usage information</li>
-                </ul>
-              </div>
-              <div className="space-y-2">
-                <p className="font-semibold text-foreground">How we use your information</p>
-                <ul className="list-disc pl-5 space-y-1">
-                  <li>Create and manage your account</li>
-                  <li>Process wallet funding, transfers, and in-app payments</li>
-                  <li>Improve security and prevent fraud</li>
-                  <li>Communicate important updates</li>
-                </ul>
-              </div>
-              <p>We do not sell your data. We may share data with payment providers when funding is enabled and with authorities if required by law.</p>
-              <p>You can request access, correction, or deletion of your data.</p>
-              <p className="text-foreground font-medium">Contact: support@paypulse.ng</p>
-            </CardContent>
-          </Card>
-
-          <Card className="border-none shadow-lg">
-            <CardHeader>
-              <CardTitle>Terms of Service</CardTitle>
-              <CardDescription>Rules for using PayPulse</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4 text-sm text-muted-foreground">
-              <p>Effective Date: 2026</p>
-              <div className="space-y-2">
-                <p className="font-semibold text-foreground">Wallet usage</p>
-                <ul className="list-disc pl-5 space-y-1">
-                  <li>Your wallet stores value for use within the PayPulse platform</li>
-                  <li>Funds are intended for in-app services like airtime, data, and bills</li>
-                </ul>
-              </div>
-              <div className="space-y-2">
-                <p className="font-semibold text-foreground">Transfers and spending</p>
-                <ul className="list-disc pl-5 space-y-1">
-                  <li>You may transfer wallet funds to other PayPulse users</li>
-                  <li>You cannot spend more than your available balance</li>
-                  <li>Transactions exceeding your balance will be rejected</li>
-                </ul>
-              </div>
-              <div className="space-y-2">
-                <p className="font-semibold text-foreground">Restrictions</p>
-                <ul className="list-disc pl-5 space-y-1">
-                  <li>Funds deposited into PayPulse cannot be withdrawn externally at this time</li>
-                  <li>All transactions are recorded and may be irreversible once completed</li>
-                  <li>PayPulse may decline or delay transactions for security reasons</li>
-                  <li>Accounts may be suspended for suspicious activity, policy violations, or security concerns</li>
-                </ul>
-              </div>
-              <p className="text-foreground font-medium">Contact: support@paypulse.ng</p>
-            </CardContent>
-          </Card>
-        </div>
+        <Card className="border-none shadow-lg">
+          <CardHeader>
+            <CardTitle>Legal</CardTitle>
+            <CardDescription>Open the full policy pages</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-3 md:grid-cols-2">
+            <Link href="/terms" className="block">
+              <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-open-terms">
+                <div>
+                  <p className="font-semibold text-sm">Terms of Service</p>
+                  <p className="text-xs text-muted-foreground">Wallet use, transfers, and restrictions</p>
+                </div>
+                <ExternalLink className="w-4 h-4 text-muted-foreground" />
+              </button>
+            </Link>
+            <Link href="/privacy" className="block">
+              <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-open-privacy">
+                <div>
+                  <p className="font-semibold text-sm">Privacy Policy</p>
+                  <p className="text-xs text-muted-foreground">What we collect and how we use it</p>
+                </div>
+                <ExternalLink className="w-4 h-4 text-muted-foreground" />
+              </button>
+            </Link>
+          </CardContent>
+        </Card>
 
         {/* ── Live Chat tab ── */}
         {activeTab === "livechat" && (
