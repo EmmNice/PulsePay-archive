@@ -388,7 +388,7 @@ export default function Home() {
             <div className="grid md:grid-cols-3 gap-8 max-w-5xl mx-auto">
               {[
                 { step: "01", title: "Create your account", desc: "Sign up in less than 30 seconds. No paperwork, no stress." },
-                { step: "02", title: "Fund your wallet", desc: "Add money to your spending balance using your debit card or transfer." },
+                { step: "02", title: "Fund your wallet", desc: "Add money to your spending balance using your debit card." },
                 { step: "03", title: "Pay any bill instantly", desc: "Buy airtime, data, pay light bills or renew TV — all in one tap." },
               ].map((s, i) => (
                 <div key={s.step} className="relative">

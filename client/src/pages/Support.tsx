@@ -244,7 +244,7 @@ export default function Support() {
               <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-open-terms">
                 <div>
                   <p className="font-semibold text-sm">Terms of Service</p>
-                  <p className="text-xs text-muted-foreground">Wallet use, transfers, and restrictions</p>
+                  <p className="text-xs text-muted-foreground">Wallet use and restrictions</p>
                 </div>
                 <ExternalLink className="w-4 h-4 text-muted-foreground" />
               </button>
