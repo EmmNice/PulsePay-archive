@@ -601,53 +601,49 @@ export async function registerRoutes(
     }
   });
 
-  // Admin: get all chat rooms
-  app.get("/api/admin/chat/rooms", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  // Admin: list all rooms with meta (lastMessage + unreadCount)
+  app.get("/api/admin/chat/rooms", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try {
-      const rooms = await db.select().from(chatRooms)
-        .orderBy(desc(chatRooms.updatedAt));
-      const enriched = await Promise.all(rooms.map(async (r) => {
+      const { and: dbAnd } = await import("drizzle-orm");
+      const baseRooms = await db.select({
+        id: chatRooms.id,
+        userId: chatRooms.userId,
+        status: chatRooms.status,
+        updatedAt: chatRooms.updatedAt,
+        createdAt: chatRooms.createdAt,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        email: users.email,
+      }).from(chatRooms).leftJoin(users, eq(chatRooms.userId, users.id)).orderBy(desc(chatRooms.updatedAt));
+
+      const result = [];
+      for (const r of baseRooms) {
         const [lastMsg] = await db.select().from(chatMessages)
-          .where(eq(chatMessages.roomId, r.id))
-          .orderBy(desc(chatMessages.createdAt))
-          .limit(1);
+          .where(eq(chatMessages.roomId, r.id)).orderBy(desc(chatMessages.createdAt)).limit(1);
         const unread = await db.select().from(chatMessages)
-          .where(eq(chatMessages.roomId, r.id))
-          .then(msgs => msgs.filter((m: any) => !m.isRead).length);
-        return {
-          ...r,
-          lastMessage: lastMsg?.content || null,
-          unreadCount: unread,
-        };
-      }));
-      res.json(enriched);
+          .where(dbAnd(eq(chatMessages.roomId, r.id), eq(chatMessages.isAdmin, false), eq(chatMessages.isRead, false)));
+        result.push({ ...r, lastMessage: lastMsg || null, unreadCount: unread.length });
+      }
+      res.json(result);
     } catch (e) {
       res.status(500).json({ message: "Failed to fetch rooms" });
     }
   });
 
-  // Admin: get messages for a specific room
+  // Admin: get room messages
   app.get("/api/admin/chat/rooms/:roomId/messages", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
-      const { roomId } = req.params;
       const msgs = await db.select().from(chatMessages)
-        .where(eq(chatMessages.roomId, parseInt(roomId)))
-        .orderBy(desc(chatMessages.createdAt));
-
-      // Mark as read
-      if (msgs.length > 0) {
-        await db.update(chatMessages)
-          .set({ isRead: true })
-          .where(eq(chatMessages.roomId, parseInt(roomId)));
-      }
-
-      res.json(msgs.reverse());
+        .where(eq(chatMessages.roomId, Number(req.params.roomId)))
+        .orderBy(chatMessages.createdAt)
+        .limit(200);
+      res.json(msgs);
     } catch (e) {
-      res.status(500).json({ message: "Failed to fetch room messages" });
+      res.status(500).json({ message: "Failed to fetch messages" });
     }
   });
 
-  // Setup WebSocket for live chat
+  // Set up WebSocket chat server
   setupChatWebSocket(httpServer);
 
   return httpServer;

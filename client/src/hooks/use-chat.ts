@@ -18,7 +18,7 @@ export interface ChatRoom {
   firstName: string | null;
   lastName: string | null;
   email: string | null;
-  lastMessage: string | null;
+  lastMessage: ChatMessage | null;
   unreadCount: number;
   updatedAt: string;
 }

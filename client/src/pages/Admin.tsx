@@ -24,7 +24,7 @@ import { useChat, type ChatMessage, type ChatRoom } from "@/hooks/use-chat";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "chat";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members";
 type SupportFilter = "all" | "open" | "resolved";
 
 const SUPER_ADMIN_ID = "52560845";
@@ -87,7 +87,7 @@ export default function Admin() {
   const [selectedUserForAdmin, setSelectedUserForAdmin] = useState<any | null>(null);
   const [showAdminConfirm, setShowAdminConfirm] = useState(false);
   const [adminAction, setAdminAction] = useState<"grant" | "revoke">("grant");
-  const isSuperAdmin = user?.id === SUPER_ADMIN_ID;
+  const isSuperAdmin = user?.isSuperAdmin === true;
 
   // ── In-admin navigation depth tracker ─────────────────────────
   const [historyDepth, setHistoryDepth] = useState(0);
@@ -98,7 +98,7 @@ export default function Admin() {
 
   const { data: allUsers, isLoading: usersLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/users"],
-    enabled: tab === "users" || tab === "overview",
+    enabled: tab === "users" || tab === "overview" || tab === "admin-members",
   });
 
   const { data: allTxs, isLoading: txsLoading } = useQuery<any[]>({
@@ -385,6 +385,7 @@ export default function Admin() {
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
+    ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: allUsers ? (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID).length : 0 }] : []),
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
     { key: "support", label: "Support", icon: HeadphonesIcon, count: stats?.totalSupportMessages },
     { key: "chat", label: "Live Chat", icon: MessageCircle, count: totalUnread || undefined },
@@ -405,13 +406,15 @@ export default function Admin() {
   const openCount = (supportMsgs ?? []).filter(m => m.status === "open").length;
   const resolvedCount = (supportMsgs ?? []).filter(m => m.status === "resolved").length;
 
+  const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
+
   return (
-    <div className="h-screen overflow-hidden bg-[hsl(var(--muted)/0.3)] flex w-full max-w-full">
-      {/* Sidebar */}
-      <aside className="hidden lg:flex flex-col w-64 bg-card border-r border-border h-screen sticky top-0 shrink-0">
-        <div className="px-5 pt-6 pb-4 border-b border-border/50">
+    <div className="flex gap-4 max-w-7xl mx-auto p-4 lg:p-8 w-full">
+      {/* Sidebar — visible on desktop */}
+      <aside className="hidden lg:flex flex-col gap-4 w-56 shrink-0">
+        <div className="bg-card border border-border/60 rounded-2xl p-4">
           <Logo />
-          <div className="mt-3 flex items-center gap-2 px-3 py-2 rounded-xl bg-primary/10 border border-primary/20">
+          <div className="mt-4 flex items-center gap-3 px-3 py-2.5 rounded-xl bg-primary/10 border border-primary/20">
             <Shield className="w-4 h-4 text-primary shrink-0" />
             <div className="min-w-0">
               <p className="text-xs font-bold text-primary">Admin Panel</p>
@@ -420,13 +423,13 @@ export default function Admin() {
           </div>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+        <nav className="flex flex-col gap-1 bg-card border border-border/60 rounded-2xl p-2">
           {tabs.map((t) => (
             <button
               key={t.key}
               onClick={() => navigateToTab(t.key)}
               data-testid={`admin-tab-${t.key}`}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all ${
+              className={`flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all ${
                 tab === t.key
                   ? "bg-primary text-primary-foreground shadow-lg shadow-primary/20"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -443,7 +446,7 @@ export default function Admin() {
           ))}
         </nav>
 
-        <div className="p-4 border-t border-border/50 space-y-3">
+        <div className="flex flex-col gap-2 bg-card border border-border/60 rounded-2xl p-3">
           <Link href="/">
             <button className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-muted hover:text-foreground transition-all">
               <LayoutDashboard className="w-4 h-4" /> Back to App
@@ -455,7 +458,7 @@ export default function Admin() {
           >
             <LogOut className="w-4 h-4" /> Sign out
           </button>
-          <div className="flex items-center gap-3 p-3 rounded-xl bg-muted/50 border border-border/50">
+          <div className="flex items-center gap-3 p-3 rounded-xl bg-muted/50 border border-border/50 mt-2">
             {user?.profileImageUrl ? (
               <img src={user.profileImageUrl} className="w-8 h-8 rounded-full object-cover ring-2 ring-primary/20" alt="avatar" />
             ) : (
@@ -475,502 +478,96 @@ export default function Admin() {
         </div>
       </aside>
 
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Top bar — two rows on mobile (branding + tabs), single row on desktop */}
-        <header className="sticky top-0 z-40 bg-card/80 backdrop-blur-md border-b border-border/60 shrink-0">
-          {/* Row 1: back button / logo / theme toggle */}
-          <div className="flex items-center gap-2 px-4 lg:px-8 h-14 lg:h-16">
-            {/* Desktop: optional back + section title */}
-            <div className="hidden lg:flex items-center gap-2 flex-1">
-              {canGoBack && (
-                <button
-                  onClick={navigateBack}
-                  className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground shrink-0"
-                  aria-label="Go back"
-                  data-testid="btn-admin-back-desktop"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
+      {/* Main content */}
+      <main className="flex-1 min-w-0 space-y-4">
+        {/* Mobile tab bar */}
+        <div className="lg:hidden flex gap-2 overflow-x-auto pb-2 scrollbar-hide">
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              onClick={() => navigateToTab(t.key)}
+              data-testid={`admin-tab-mobile-${t.key}`}
+              className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
+                tab === t.key
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-card border border-border/60 text-muted-foreground"
+              }`}
+            >
+              <t.icon className="w-3.5 h-3.5" />
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Tab content */}
+        {tab === "overview" && (
+          <div className="space-y-4">
+            {/* Stats grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {statsLoading ? (
+                <>
+                  {Array(4).fill(null).map((_, i) => <Skeleton key={i} className="h-[120px] rounded-2xl" />)}
+                </>
+              ) : (
+                <>
+                  <StatCard icon={Users} label="Total Users" value={stats?.totalUsers || 0} color="bg-gradient-to-br from-blue-500 to-cyan-500" />
+                  <StatCard icon={ArrowLeftRight} label="Transactions" value={stats?.totalTransactions || 0} color="bg-gradient-to-br from-green-500 to-emerald-500" />
+                  <StatCard icon={TrendingUp} label="Total Volume" value={`₦${parseFloat(stats?.totalVolume || "0").toLocaleString("en-NG", { maximumFractionDigits: 2 })}`} color="bg-gradient-to-br from-purple-500 to-pink-500" />
+                  <StatCard icon={HeadphonesIcon} label="Support Messages" value={stats?.totalSupportMessages || 0} color="bg-gradient-to-br from-orange-500 to-red-500" />
+                </>
               )}
-              <Shield className="w-5 h-5 text-primary" />
-              <h1 className="text-lg font-bold">{tabs.find(t => t.key === tab)?.label}</h1>
             </div>
 
-            {/* Mobile: logo and back */}
-            <div className="flex lg:hidden items-center gap-2 flex-1 min-w-0">
-              {canGoBack && (
-                <button onClick={navigateBack} className="p-1.5 rounded-lg hover:bg-muted transition-colors shrink-0">
-                  <ChevronLeft className="w-5 h-5 text-foreground" />
-                </button>
-              )}
-              <Logo />
-              <h1 className="text-sm font-bold truncate">{tabs.find(t => t.key === tab)?.label}</h1>
-            </div>
-
-            {/* Theme toggle (mobile + desktop) */}
-            <div className="flex items-center gap-2">
-              <ThemeToggle />
-            </div>
-          </div>
-
-          {/* Row 2: tabs (mobile only) */}
-          <div className="flex lg:hidden overflow-x-auto px-2 py-2 gap-1 scrollbar-hide">
-            {tabs.map((t) => (
-              <button
-                key={t.key}
-                onClick={() => navigateToTab(t.key)}
-                data-testid={`admin-tab-mobile-${t.key}`}
-                className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all shrink-0 ${
-                  tab === t.key
-                    ? "bg-primary text-primary-foreground shadow-lg shadow-primary/20"
-                    : "bg-muted text-muted-foreground hover:bg-muted/80"
-                }`}
-              >
-                <t.icon className="w-3.5 h-3.5" />
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </header>
-
-        {/* Main content */}
-        <main className="flex-1 overflow-hidden">
-          {tab === "overview" && (
-            <div className="h-full overflow-y-auto">
-              <div className="p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
-                <div>
-                  <h2 className="text-2xl font-bold">Dashboard</h2>
-                  <p className="text-muted-foreground text-sm mt-1">System overview and key metrics</p>
-                </div>
-
-                {statsLoading ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {Array(4).fill(null).map((_, i) => <Skeleton key={i} className="h-[140px] rounded-2xl" />)}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <StatCard icon={Users} label="Total Users" value={stats?.totalUsers || 0} color="bg-gradient-to-br from-blue-500 to-cyan-500" />
-                    <StatCard icon={ArrowLeftRight} label="Transactions" value={stats?.totalTransactions || 0} color="bg-gradient-to-br from-green-500 to-emerald-500" />
-                    <StatCard icon={TrendingUp} label="Total Volume" value={`₦${parseFloat(stats?.totalVolume || "0").toLocaleString("en-NG", { maximumFractionDigits: 2 })}`} color="bg-gradient-to-br from-purple-500 to-pink-500" />
-                    <StatCard icon={HeadphonesIcon} label="Support Messages" value={stats?.totalSupportMessages || 0} color="bg-gradient-to-br from-orange-500 to-red-500" />
-                  </div>
-                )}
-
-                {/* Quick access to all sections */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Recent Users */}
-                  <div className="bg-card border border-border/60 rounded-2xl p-6">
-                    <div className="flex items-center justify-between mb-4">
-                      <h3 className="font-bold flex items-center gap-2"><Users className="w-4 h-4" /> Recent Users</h3>
-                      <button onClick={() => navigateToTab("users")} className="text-xs text-primary hover:underline">View all</button>
-                    </div>
-                    {usersLoading ? (
-                      <div className="space-y-3">
-                        {Array(3).fill(null).map((_, i) => <Skeleton key={i} className="h-10" />)}
-                      </div>
-                    ) : (allUsers ?? []).slice(0, 5).length === 0 ? (
-                      <p className="text-xs text-muted-foreground">No users yet</p>
-                    ) : (
-                      <div className="space-y-2">
-                        {(allUsers ?? []).slice(0, 5).map((u: any) => (
-                          <button
-                            key={u.id}
-                            onClick={() => navigateToUser(u.id)}
-                            className="w-full text-left p-2 rounded-lg hover:bg-muted transition-colors"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              {u.profileImageUrl ? (
-                                <img src={u.profileImageUrl} className="w-8 h-8 rounded-full object-cover shrink-0" alt="avatar" />
-                              ) : (
-                                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0">
-                                  {(u.firstName?.[0] || "U").toUpperCase()}
-                                </div>
-                              )}
-                              <div className="flex-1 min-w-0">
-                                <p className="text-xs font-bold truncate">{u.firstName || "Unknown"}</p>
-                                <p className="text-[10px] text-muted-foreground truncate">{u.email}</p>
-                              </div>
-                              {(u.isAdmin || u.id === SUPER_ADMIN_ID) && <ShieldCheck className="w-3.5 h-3.5 text-yellow-500 shrink-0" />}
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Recent Transactions */}
-                  <div className="bg-card border border-border/60 rounded-2xl p-6">
-                    <div className="flex items-center justify-between mb-4">
-                      <h3 className="font-bold flex items-center gap-2"><ArrowLeftRight className="w-4 h-4" /> Recent Transactions</h3>
-                      <button onClick={() => navigateToTab("transactions")} className="text-xs text-primary hover:underline">View all</button>
-                    </div>
-                    {txsLoading ? (
-                      <div className="space-y-3">
-                        {Array(3).fill(null).map((_, i) => <Skeleton key={i} className="h-10" />)}
-                      </div>
-                    ) : (allTxs ?? []).slice(0, 5).length === 0 ? (
-                      <p className="text-xs text-muted-foreground">No transactions yet</p>
-                    ) : (
-                      <div className="space-y-2">
-                        {(allTxs ?? []).slice(0, 5).map((tx: any) => {
-                          const Icon = getTxIcon(tx.type);
-                          return (
-                            <div key={tx.id} className="flex items-center gap-2 p-2 rounded-lg bg-muted/50">
-                              <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(tx.type)}`}>
-                                <Icon className="w-4 h-4" />
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <p className="text-xs font-semibold truncate capitalize">{tx.type}</p>
-                                <p className="text-[10px] text-muted-foreground truncate">{tx.note}</p>
-                              </div>
-                              <StatusBadge status={tx.status} />
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {tab === "users" && (
-            <div className="h-full overflow-y-auto">
-              <div className="p-6 lg:p-8 max-w-7xl mx-auto space-y-4">
-                <div>
-                  <h2 className="text-2xl font-bold">Users</h2>
-                  <p className="text-muted-foreground text-sm mt-1">Manage user accounts and permissions</p>
-                </div>
-
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-                  <Input
-                    placeholder="Search users by name or email..."
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    className="pl-9 bg-card border-border"
-                    data-testid="admin-users-search"
-                  />
-                </div>
-
-                {selectedUserId ? (
-                  <div className="space-y-6">
-                    {userDetailLoading ? (
-                      <div className="space-y-4">
-                        {Array(3).fill(null).map((_, i) => <Skeleton key={i} className="h-20" />)}
-                      </div>
-                    ) : userDetail ? (
-                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                        {/* User Profile Card */}
-                        <div className="lg:col-span-1 bg-card border border-border/60 rounded-2xl p-6 space-y-4">
-                          <div className="flex flex-col items-center text-center">
-                            {userDetail.user?.profileImageUrl ? (
-                              <img src={userDetail.user.profileImageUrl} className="w-16 h-16 rounded-full object-cover ring-2 ring-primary/20 mb-3" alt="avatar" />
-                            ) : (
-                              <div className="w-16 h-16 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-lg font-bold mb-3">
-                                {(userDetail.user?.firstName?.[0] || "U").toUpperCase()}
-                              </div>
-                            )}
-                            <p className="font-bold">{userDetail.user?.firstName || "Unknown"} {userDetail.user?.lastName || ""}</p>
-                            <p className="text-xs text-muted-foreground">{userDetail.user?.email}</p>
-                            {userDetail.user?.isSuspended && (
-                              <div className="mt-2 px-3 py-1 bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 rounded-lg text-xs font-semibold flex items-center gap-1">
-                                <Ban className="w-3 h-3" /> Suspended
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="border-t border-border/50 pt-4 space-y-2 text-sm">
-                            <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Phone</span>
-                              <span className="font-semibold">{userDetail.user?.phone || "N/A"}</span>
-                            </div>
-                            <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Status</span>
-                              <span className={`px-2 py-1 rounded text-xs font-semibold ${userDetail.user?.isSuspended ? "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400" : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"}`}>
-                                {userDetail.user?.isSuspended ? "Suspended" : "Active"}
-                              </span>
-                            </div>
-                            {userDetail.user?.isAdmin && (
-                              <div className="flex items-center justify-between">
-                                <span className="text-muted-foreground">Role</span>
-                                <span className="flex items-center gap-1"><ShieldCheck className="w-3.5 h-3.5 text-yellow-500" /> Admin</span>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Balance Section */}
-                          {userDetail.wallet && (
-                            <div className="border-t border-border/50 pt-4 space-y-3">
-                              <div>
-                                <p className="text-xs text-muted-foreground mb-1">Wallet Balance</p>
-                                <p className="text-2xl font-bold">₦{parseFloat(userDetail.wallet.balance).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
-                              </div>
-                              <div className="space-y-2">
-                                <div>
-                                  <label className="text-xs font-semibold mb-1 block">Amount</label>
-                                  <Input
-                                    type="number"
-                                    placeholder="0.00"
-                                    value={balanceAmount}
-                                    onChange={(e) => setBalanceAmount(e.target.value)}
-                                    className="bg-muted border-border text-sm"
-                                    data-testid="admin-balance-input"
-                                  />
-                                </div>
-                                <div>
-                                  <label className="text-xs font-semibold mb-1 block">Mode</label>
-                                  <div className="flex gap-2">
-                                    <Button
-                                      variant={balanceMode === "credit" ? "default" : "outline"}
-                                      size="sm"
-                                      onClick={() => setBalanceMode("credit")}
-                                      className="flex-1"
-                                      data-testid="admin-balance-credit"
-                                    >
-                                      <PlusCircle className="w-3.5 h-3.5 mr-1" /> Credit
-                                    </Button>
-                                    <Button
-                                      variant={balanceMode === "debit" ? "default" : "outline"}
-                                      size="sm"
-                                      onClick={() => setBalanceMode("debit")}
-                                      className="flex-1"
-                                      data-testid="admin-balance-debit"
-                                    >
-                                      <MinusCircle className="w-3.5 h-3.5 mr-1" /> Debit
-                                    </Button>
-                                  </div>
-                                </div>
-                                <div>
-                                  <label className="text-xs font-semibold mb-1 block">Note (optional)</label>
-                                  <Input
-                                    placeholder="Reason for adjustment..."
-                                    value={balanceNote}
-                                    onChange={(e) => setBalanceNote(e.target.value)}
-                                    className="bg-muted border-border text-sm"
-                                    data-testid="admin-balance-note"
-                                  />
-                                </div>
-                                <Button
-                                  onClick={handleBalanceSubmit}
-                                  disabled={!balanceAmount || balanceMutation.isPending}
-                                  className="w-full"
-                                  data-testid="admin-balance-submit"
-                                >
-                                  {balanceMutation.isPending ? "Updating..." : "Update Balance"}
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Admin Role Toggle */}
-                          {isSuperAdmin && userDetail.user?.id !== SUPER_ADMIN_ID && (
-                            <div className="border-t border-border/50 pt-4 space-y-2">
-                              <Button
-                                variant={userDetail.user?.isAdmin ? "destructive" : "default"}
-                                size="sm"
-                                className="w-full"
-                                onClick={() => {
-                                  setSelectedUserForAdmin(userDetail.user);
-                                  setAdminAction(userDetail.user?.isAdmin ? "revoke" : "grant");
-                                  setShowAdminConfirm(true);
-                                }}
-                                data-testid={`admin-toggle-${userDetail.user?.id}`}
-                              >
-                                {userDetail.user?.isAdmin ? (
-                                  <><UserX className="w-3.5 h-3.5 mr-1" /> Revoke Admin</> 
-                                ) : (
-                                  <><UserCheck className="w-3.5 h-3.5 mr-1" /> Grant Admin</>
-                                )}
-                              </Button>
-                            </div>
-                          )}
-
-                          {/* Suspend / Unsuspend */}
-                          {userDetail.user?.id !== SUPER_ADMIN_ID && (
-                            <div className="border-t border-border/50 pt-4 space-y-2">
-                              {!userDetail.user?.isSuspended ? (
-                                <div className="space-y-2">
-                                  <Input
-                                    placeholder="Suspension reason (optional)..."
-                                    value={suspendReason}
-                                    onChange={(e) => setSuspendReason(e.target.value)}
-                                    className="bg-muted border-border text-sm"
-                                    data-testid="admin-suspend-reason"
-                                  />
-                                  <Button
-                                    variant="destructive"
-                                    size="sm"
-                                    className="w-full"
-                                    onClick={() => suspendMutation.mutate({ userId: userDetail.user.id, suspend: true, reason: suspendReason || undefined })}
-                                    disabled={suspendMutation.isPending}
-                                    data-testid="admin-suspend-btn"
-                                  >
-                                    <Ban className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Suspending..." : "Suspend Account"}
-                                  </Button>
-                                </div>
-                              ) : (
-                                <Button
-                                  size="sm"
-                                  className="w-full"
-                                  onClick={() => suspendMutation.mutate({ userId: userDetail.user.id, suspend: false })}
-                                  disabled={suspendMutation.isPending}
-                                  data-testid="admin-unsuspend-btn"
-                                >
-                                  <Undo2 className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Reinstating..." : "Reinstate Account"}
-                                </Button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* User Transactions */}
-                        <div className="lg:col-span-2 bg-card border border-border/60 rounded-2xl p-6">
-                          <h3 className="font-bold mb-4 flex items-center gap-2">
-                            <Receipt className="w-4 h-4" /> Recent Transactions ({userDetail.transactions?.length || 0})
-                          </h3>
-                          {userDetail.transactions && userDetail.transactions.length > 0 ? (
-                            <div className="space-y-2 max-h-[500px] overflow-y-auto">
-                              {userDetail.transactions.map((tx: any) => {
-                                const Icon = getTxIcon(tx.type);
-                                return (
-                                  <div key={tx.id} className="flex items-center gap-3 p-3 rounded-lg bg-muted/50 hover:bg-muted transition-colors">
-                                    <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(tx.type)}`}>
-                                      <Icon className="w-5 h-5" />
-                                    </div>
-                                    <div className="flex-1 min-w-0">
-                                      <p className="text-xs font-semibold capitalize">{tx.type}</p>
-                                      <p className="text-[10px] text-muted-foreground truncate">{tx.note}</p>
-                                    </div>
-                                    <div className="text-right shrink-0">
-                                      <p className="text-xs font-bold">₦{parseFloat(tx.amount).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
-                                      <StatusBadge status={tx.status} />
-                                    </div>
-                                    {isSuperAdmin && (
-                                      <div className="flex gap-1 shrink-0">
-                                        <select
-                                          value={tx.status}
-                                          onChange={(e) => txStatusMutation.mutate({ txId: tx.id, status: e.target.value })}
-                                          className="text-xs px-2 py-1 rounded border border-border bg-card"
-                                          data-testid={`admin-tx-status-${tx.id}`}
-                                        >
-                                          <option value="pending">Pending</option>
-                                          <option value="completed">Completed</option>
-                                          <option value="failed">Failed</option>
-                                        </select>
-                                        <Button
-                                          variant="outline"
-                                          size="sm"
-                                          onClick={() => refundMutation.mutate(tx.id)}
-                                          disabled={refundMutation.isPending}
-                                          data-testid={`admin-refund-${tx.id}`}
-                                        >
-                                          <CornerUpLeft className="w-3.5 h-3.5" />
-                                        </Button>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <p className="text-xs text-muted-foreground">No transactions yet</p>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="text-center text-muted-foreground">User not found</p>
-                    )}
-                  </div>
-                ) : usersLoading ? (
-                  <div className="space-y-3">
-                    {Array(5).fill(null).map((_, i) => <Skeleton key={i} className="h-14" />)}
-                  </div>
-                ) : filteredUsers.length === 0 ? (
-                  <div className="text-center py-12">
-                    <Users className="w-12 h-12 mx-auto text-muted-foreground/30 mb-3" />
-                    <p className="text-muted-foreground">No users found</p>
-                  </div>
+            {/* Quick stats */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-card border border-border/60 rounded-2xl p-6">
+                <h3 className="font-bold flex items-center gap-2 mb-4"><Users className="w-4 h-4" /> Recent Users</h3>
+                {usersLoading ? (
+                  <div className="space-y-3">{Array(3).fill(null).map((_, i) => <Skeleton key={i} className="h-10" />)}</div>
+                ) : (allUsers ?? []).slice(0, 5).length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No users yet</p>
                 ) : (
                   <div className="space-y-2">
-                    {filteredUsers.map((u: any) => (
-                      <button
-                        key={u.id}
-                        onClick={() => navigateToUser(u.id)}
-                        data-testid={`admin-user-${u.id}`}
-                        className="w-full flex items-center gap-4 p-4 bg-card border border-border/60 rounded-xl hover:border-primary/50 hover:shadow-md transition-all"
-                      >
+                    {(allUsers ?? []).slice(0, 5).map((u: any) => (
+                      <button key={u.id} onClick={() => navigateToUser(u.id)} className="w-full flex items-center gap-2 p-2 rounded-lg hover:bg-muted transition-colors text-left">
                         {u.profileImageUrl ? (
-                          <img src={u.profileImageUrl} className="w-10 h-10 rounded-full object-cover ring-2 ring-primary/10" alt="avatar" />
+                          <img src={u.profileImageUrl} className="w-8 h-8 rounded-full object-cover" alt="avatar" />
                         ) : (
-                          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold">
+                          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold">
                             {(u.firstName?.[0] || "U").toUpperCase()}
                           </div>
                         )}
-                        <div className="flex-1 min-w-0 text-left">
-                          <p className="text-sm font-semibold">{u.firstName || "Unknown"} {u.lastName || ""}</p>
-                          <p className="text-xs text-muted-foreground truncate">{u.email}</p>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs font-semibold truncate">{u.firstName}</p>
+                          <p className="text-[10px] text-muted-foreground truncate">{u.email}</p>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {u.isSuspended && <Ban className="w-4 h-4 text-red-500" />}
-                          {(u.isAdmin || u.id === SUPER_ADMIN_ID) && <ShieldCheck className="w-4 h-4 text-yellow-500" />}
-                          <ChevronRight className="w-4 h-4 text-muted-foreground" />
-                        </div>
+                        {(u.isAdmin || u.id === SUPER_ADMIN_ID) && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
                       </button>
                     ))}
                   </div>
                 )}
               </div>
-            </div>
-          )}
 
-          {tab === "transactions" && (
-            <div className="h-full overflow-y-auto">
-              <div className="p-6 lg:p-8 max-w-7xl mx-auto space-y-4">
-                <div>
-                  <h2 className="text-2xl font-bold">Transactions</h2>
-                  <p className="text-muted-foreground text-sm mt-1">View and manage all system transactions</p>
-                </div>
-
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-                  <Input
-                    placeholder="Search by type or note..."
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    className="pl-9 bg-card border-border"
-                    data-testid="admin-txs-search"
-                  />
-                </div>
-
+              <div className="bg-card border border-border/60 rounded-2xl p-6">
+                <h3 className="font-bold flex items-center gap-2 mb-4"><ArrowLeftRight className="w-4 h-4" /> Recent Transactions</h3>
                 {txsLoading ? (
-                  <div className="space-y-3">
-                    {Array(5).fill(null).map((_, i) => <Skeleton key={i} className="h-16" />)}
-                  </div>
-                ) : filteredTxs.length === 0 ? (
-                  <div className="text-center py-12">
-                    <ArrowLeftRight className="w-12 h-12 mx-auto text-muted-foreground/30 mb-3" />
-                    <p className="text-muted-foreground">No transactions found</p>
-                  </div>
+                  <div className="space-y-3">{Array(3).fill(null).map((_, i) => <Skeleton key={i} className="h-10" />)}</div>
+                ) : (allTxs ?? []).slice(0, 5).length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No transactions yet</p>
                 ) : (
                   <div className="space-y-2">
-                    {filteredTxs.map((tx: any) => {
+                    {(allTxs ?? []).slice(0, 5).map((tx: any) => {
                       const Icon = getTxIcon(tx.type);
                       return (
-                        <div key={tx.id} className="flex items-center gap-4 p-4 bg-card border border-border/60 rounded-xl hover:border-primary/50 transition-all">
-                          <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(tx.type)}`}>
-                            <Icon className="w-5 h-5" />
+                        <div key={tx.id} className="flex items-center gap-2 p-2 rounded-lg bg-muted/50">
+                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(tx.type)}`}>
+                            <Icon className="w-4 h-4" />
                           </div>
                           <div className="flex-1 min-w-0">
-                            <p className="text-sm font-semibold capitalize">{tx.type}</p>
-                            <p className="text-xs text-muted-foreground truncate">{tx.note}</p>
-                            <p className="text-[10px] text-muted-foreground mt-0.5">{format(new Date(tx.createdAt), "dd MMM yyyy, HH:mm")}</p>
+                            <p className="text-xs font-semibold capitalize truncate">{tx.type}</p>
+                            <p className="text-[10px] text-muted-foreground truncate">{tx.note}</p>
                           </div>
-                          <div className="text-right shrink-0">
-                            <p className="text-sm font-bold">₦{parseFloat(tx.amount).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
-                            <StatusBadge status={tx.status} />
-                          </div>
+                          <StatusBadge status={tx.status} />
                         </div>
                       );
                     })}
@@ -978,262 +575,397 @@ export default function Admin() {
                 )}
               </div>
             </div>
-          )}
+          </div>
+        )}
 
-          {tab === "support" && (
-            <div className="h-full overflow-y-auto">
-              <div className="p-6 lg:p-8 max-w-7xl mx-auto space-y-4">
-                <div>
-                  <h2 className="text-2xl font-bold">Support Messages</h2>
-                  <p className="text-muted-foreground text-sm mt-1">Manage customer support tickets</p>
-                </div>
+        {tab === "users" && (
+          <div className="space-y-4">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+              <Input placeholder="Search by name or email..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" data-testid="admin-users-search" />
+            </div>
 
-                <div className="flex gap-2 flex-wrap">
-                  {(["all", "open", "resolved"] as const).map((f) => (
-                    <Button
-                      key={f}
-                      variant={supportFilter === f ? "default" : "outline"}
-                      size="sm"
-                      onClick={() => setSupportFilter(f)}
-                      data-testid={`admin-support-filter-${f}`}
-                    >
-                      {f === "all" ? "All" : f === "open" ? `Open (${openCount})` : `Resolved (${resolvedCount})`}
-                    </Button>
-                  ))}
-                </div>
-
-                {supportLoading ? (
-                  <div className="space-y-3">
-                    {Array(5).fill(null).map((_, i) => <Skeleton key={i} className="h-16" />)}
-                  </div>
-                ) : filteredMsgs.length === 0 ? (
-                  <div className="text-center py-12">
-                    <HeadphonesIcon className="w-12 h-12 mx-auto text-muted-foreground/30 mb-3" />
-                    <p className="text-muted-foreground">No support messages</p>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {filteredMsgs.map((m: any) => (
-                      <div
-                        key={m.id}
-                        className={`p-4 bg-card border rounded-xl cursor-pointer transition-all ${expandedMsg === m.id ? "border-primary/50 shadow-lg" : "border-border/60 hover:border-primary/30"}`}
-                        onClick={() => setExpandedMsg(expandedMsg === m.id ? null : m.id)}
-                        data-testid={`admin-support-${m.id}`}
-                      >
-                        <div className="flex items-start justify-between gap-4">
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 mb-1">
-                              <p className="text-sm font-semibold truncate">{m.subject}</p>
-                              <span
-                                className={`text-[10px] px-2 py-0.5 rounded-full font-bold shrink-0 ${
-                                  m.status === "open"
-                                    ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400"
-                                    : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
-                                }`}
-                              >
-                                {m.status}
-                              </span>
-                            </div>
-                            <p className="text-xs text-muted-foreground">{m.email}</p>
-                            <p className="text-[10px] text-muted-foreground mt-1">{format(new Date(m.createdAt), "dd MMM yyyy, HH:mm")}</p>
-                          </div>
-                          {expandedMsg === m.id ? <ChevronUp className="w-4 h-4 text-muted-foreground shrink-0" /> : <ChevronDown className="w-4 h-4 text-muted-foreground shrink-0" />}
-                        </div>
-                        {expandedMsg === m.id && (
-                          <div className="mt-4 space-y-4 border-t border-border/50 pt-4">
-                            <p className="text-sm whitespace-pre-wrap break-words">{m.message}</p>
-                            <div className="flex gap-2">
-                              <Button
-                                size="sm"
-                                variant={m.status === "open" ? "default" : "outline"}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  statusMutation.mutate({ id: m.id, status: "open" });
-                                }}
-                                disabled={statusMutation.isPending}
-                                data-testid={`admin-support-status-open-${m.id}`}
-                              >
-                                <Clock className="w-3.5 h-3.5 mr-1" /> Open
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant={m.status === "resolved" ? "default" : "outline"}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  statusMutation.mutate({ id: m.id, status: "resolved" });
-                                }}
-                                disabled={statusMutation.isPending}
-                                data-testid={`admin-support-status-resolved-${m.id}`}
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Resolved
-                              </Button>
-                            </div>
+            {selectedUserId ? (
+              <div className="space-y-4">
+                {userDetailLoading ? (
+                  <div className="space-y-4">{Array(3).fill(null).map((_, i) => <Skeleton key={i} className="h-20" />)}</div>
+                ) : userDetail ? (
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    {/* User profile card */}
+                    <div className="bg-card border border-border/60 rounded-2xl p-6 space-y-4">
+                      <div className="text-center">
+                        {userDetail.user?.profileImageUrl ? (
+                          <img src={userDetail.user.profileImageUrl} className="w-16 h-16 rounded-full object-cover mx-auto mb-3 ring-2 ring-primary/20" alt="avatar" />
+                        ) : (
+                          <div className="w-16 h-16 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-lg font-bold mx-auto mb-3">
+                            {(userDetail.user?.firstName?.[0] || "U").toUpperCase()}
                           </div>
                         )}
+                        <p className="font-bold">{userDetail.user?.firstName} {userDetail.user?.lastName}</p>
+                        <p className="text-xs text-muted-foreground">{userDetail.user?.email}</p>
                       </div>
-                    ))}
+
+                      {userDetail.wallet && (
+                        <div className="border-t border-border/50 pt-4 space-y-3">
+                          <div>
+                            <p className="text-xs text-muted-foreground">Wallet Balance</p>
+                            <p className="text-2xl font-bold">₦{parseFloat(userDetail.wallet.balance).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
+                          </div>
+                          <div className="space-y-2">
+                            <Input type="number" placeholder="0.00" value={balanceAmount} onChange={(e) => setBalanceAmount(e.target.value)} className="text-sm" data-testid="admin-balance-input" />
+                            <div className="flex gap-2">
+                              <Button variant={balanceMode === "credit" ? "default" : "outline"} size="sm" onClick={() => setBalanceMode("credit")} className="flex-1" data-testid="admin-balance-credit"><PlusCircle className="w-3.5 h-3.5 mr-1" /> Credit</Button>
+                              <Button variant={balanceMode === "debit" ? "default" : "outline"} size="sm" onClick={() => setBalanceMode("debit")} className="flex-1" data-testid="admin-balance-debit"><MinusCircle className="w-3.5 h-3.5 mr-1" /> Debit</Button>
+                            </div>
+                            <Input placeholder="Note..." value={balanceNote} onChange={(e) => setBalanceNote(e.target.value)} className="text-sm" data-testid="admin-balance-note" />
+                            <Button onClick={handleBalanceSubmit} disabled={!balanceAmount || balanceMutation.isPending} className="w-full" data-testid="admin-balance-submit">{balanceMutation.isPending ? "Updating..." : "Update Balance"}</Button>
+                          </div>
+                        </div>
+                      )}
+
+                      {isSuperAdmin && userDetail.user?.id !== SUPER_ADMIN_ID && (
+                        <div className="border-t border-border/50 pt-4">
+                          <Button variant={userDetail.user?.isAdmin ? "destructive" : "default"} size="sm" className="w-full" onClick={() => { setSelectedUserForAdmin(userDetail.user); setAdminAction(userDetail.user?.isAdmin ? "revoke" : "grant"); setShowAdminConfirm(true); }} data-testid={`admin-toggle-${userDetail.user?.id}`}>
+                            {userDetail.user?.isAdmin ? (<><UserX className="w-3.5 h-3.5 mr-1" /> Revoke Admin</>) : (<><UserCheck className="w-3.5 h-3.5 mr-1" /> Grant Admin</>)}
+                          </Button>
+                        </div>
+                      )}
+
+                      {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                        <div className="border-t border-border/50 pt-4">
+                          {!userDetail.user?.isSuspended ? (
+                            <div className="space-y-2">
+                              <Input placeholder="Reason..." value={suspendReason} onChange={(e) => setSuspendReason(e.target.value)} className="text-sm" data-testid="admin-suspend-reason" />
+                              <Button variant="destructive" size="sm" className="w-full" onClick={() => suspendMutation.mutate({ userId: userDetail.user.id, suspend: true, reason: suspendReason || undefined })} disabled={suspendMutation.isPending} data-testid="admin-suspend-btn"><Ban className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Suspending..." : "Suspend"}</Button>
+                            </div>
+                          ) : (
+                            <Button size="sm" className="w-full" onClick={() => suspendMutation.mutate({ userId: userDetail.user.id, suspend: false })} disabled={suspendMutation.isPending} data-testid="admin-unsuspend-btn"><Undo2 className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Reinstating..." : "Reinstate"}</Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Transactions */}
+                    <div className="lg:col-span-2 bg-card border border-border/60 rounded-2xl p-6">
+                      <h3 className="font-bold mb-4">Transactions ({userDetail.transactions?.length || 0})</h3>
+                      {userDetail.transactions && userDetail.transactions.length > 0 ? (
+                        <div className="space-y-2 max-h-[500px] overflow-y-auto">
+                          {userDetail.transactions.map((tx: any) => {
+                            const Icon = getTxIcon(tx.type);
+                            return (
+                              <div key={tx.id} className="flex items-center gap-3 p-3 rounded-lg bg-muted/50 hover:bg-muted transition-colors">
+                                <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(tx.type)}`}><Icon className="w-5 h-5" /></div>
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-xs font-semibold capitalize">{tx.type}</p>
+                                  <p className="text-[10px] text-muted-foreground truncate">{tx.note}</p>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <p className="text-xs font-bold">₦{parseFloat(tx.amount).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
+                                  <StatusBadge status={tx.status} />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">No transactions</p>
+                      )}
+                    </div>
                   </div>
+                ) : (
+                  <p className="text-center text-muted-foreground">User not found</p>
+                )}
+              </div>
+            ) : usersLoading ? (
+              <div className="space-y-3">{Array(5).fill(null).map((_, i) => <Skeleton key={i} className="h-14" />)}</div>
+            ) : filteredUsers.length === 0 ? (
+              <div className="text-center py-12 text-muted-foreground"><Users className="w-12 h-12 mx-auto mb-3 opacity-30" /><p>No users found</p></div>
+            ) : (
+              <div className="space-y-2">
+                {filteredUsers.map((u: any) => (
+                  <button key={u.id} onClick={() => navigateToUser(u.id)} data-testid={`admin-user-${u.id}`} className="w-full flex items-center gap-4 p-4 bg-card border border-border/60 rounded-xl hover:border-primary/50 transition-all text-left">
+                    {u.profileImageUrl ? (
+                      <img src={u.profileImageUrl} className="w-10 h-10 rounded-full object-cover ring-2 ring-primary/10" alt="avatar" />
+                    ) : (
+                      <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold">
+                        {(u.firstName?.[0] || "U").toUpperCase()}
+                      </div>
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-semibold">{u.firstName} {u.lastName}</p>
+                      <p className="text-xs text-muted-foreground truncate">{u.email}</p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {u.isSuspended && <Ban className="w-4 h-4 text-red-500" />}
+                      {(u.isAdmin || u.id === SUPER_ADMIN_ID) && <ShieldCheck className="w-4 h-4 text-primary" />}
+                      <ChevronRight className="w-4 h-4 text-muted-foreground" />
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "transactions" && (
+          <div className="space-y-4">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+              <Input placeholder="Search..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" data-testid="admin-txs-search" />
+            </div>
+
+            {txsLoading ? (
+              <div className="space-y-3">{Array(5).fill(null).map((_, i) => <Skeleton key={i} className="h-16" />)}</div>
+            ) : filteredTxs.length === 0 ? (
+              <div className="text-center py-12 text-muted-foreground"><ArrowLeftRight className="w-12 h-12 mx-auto mb-3 opacity-30" /><p>No transactions found</p></div>
+            ) : (
+              <div className="space-y-2">
+                {filteredTxs.map((tx: any) => {
+                  const Icon = getTxIcon(tx.type);
+                  const isIncoming = tx.type === "topup" || tx.type === "credit";
+                  return (
+                    <div key={tx.id} className="flex items-center gap-3 p-4 bg-card border border-border/60 rounded-xl hover:border-primary/50 transition-all" data-testid={`admin-tx-${tx.id}`}>
+                      <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(tx.type)}`}><Icon className="w-5 h-5" /></div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-semibold capitalize">{tx.type}</p>
+                        <p className="text-xs text-muted-foreground">{tx.createdAt ? format(new Date(tx.createdAt), "MMM d, yyyy · h:mm a") : "—"}</p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className={`text-sm font-bold ${isIncoming ? "text-green-600 dark:text-green-400" : ""}`}>{isIncoming ? "+" : "−"}₦{Number(tx.amount).toLocaleString()}</p>
+                        <StatusBadge status={tx.status} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "support" && (
+          <div className="space-y-4">
+            <div className="flex gap-2 flex-wrap">
+              {(["all", "open", "resolved"] as const).map((f) => (
+                <Button key={f} variant={supportFilter === f ? "default" : "outline"} size="sm" onClick={() => setSupportFilter(f)} data-testid={`admin-support-filter-${f}`}>
+                  {f === "all" ? "All" : f === "open" ? `Open (${openCount})` : `Resolved (${resolvedCount})`}
+                </Button>
+              ))}
+            </div>
+
+            {supportLoading ? (
+              <div className="space-y-3">{Array(5).fill(null).map((_, i) => <Skeleton key={i} className="h-16" />)}</div>
+            ) : filteredMsgs.length === 0 ? (
+              <div className="text-center py-12 text-muted-foreground"><CheckCircle2 className="w-12 h-12 mx-auto mb-3 opacity-30" /><p>No support messages</p></div>
+            ) : (
+              <div className="space-y-2">
+                {filteredMsgs.map((m: any) => (
+                  <div key={m.id} className={`p-4 bg-card border rounded-xl cursor-pointer transition-all ${expandedMsg === m.id ? "border-primary/50 shadow-lg" : "border-border/60"}`} onClick={() => setExpandedMsg(expandedMsg === m.id ? null : m.id)} data-testid={`admin-support-${m.id}`}>
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 mb-1">
+                          <p className="text-sm font-semibold truncate">{m.subject}</p>
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold shrink-0 ${m.status === "open" ? "bg-yellow-100 text-yellow-700" : "bg-green-100 text-green-700"}`}>{m.status}</span>
+                        </div>
+                        <p className="text-xs text-muted-foreground">{m.email}</p>
+                      </div>
+                      {expandedMsg === m.id ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
+                    </div>
+                    {expandedMsg === m.id && (
+                      <div className="mt-4 space-y-4 border-t border-border/50 pt-4">
+                        <p className="text-sm whitespace-pre-wrap">{m.message}</p>
+                        <div className="flex gap-2">
+                          <Button size="sm" variant={m.status === "open" ? "default" : "outline"} onClick={(e) => { e.stopPropagation(); statusMutation.mutate({ id: m.id, status: "open" }); }} disabled={statusMutation.isPending} data-testid={`admin-support-status-open-${m.id}`}><Clock className="w-3.5 h-3.5 mr-1" /> Open</Button>
+                          <Button size="sm" variant={m.status === "resolved" ? "default" : "outline"} onClick={(e) => { e.stopPropagation(); statusMutation.mutate({ id: m.id, status: "resolved" }); }} disabled={statusMutation.isPending} data-testid={`admin-support-status-resolved-${m.id}`}><CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Resolved</Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "admin-members" && (
+          isSuperAdmin ? (
+            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+              <div className="p-5 border-b border-border/50">
+                <h2 className="font-bold text-base mb-3">Grant or Revoke Admin Access</h2>
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                  <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search..." className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" data-testid="input-admin-member-search" />
+                  {search && <button onClick={() => setSearch("")} className="absolute right-3 top-1/2 -translate-y-1/2"><X className="w-4 h-4 text-muted-foreground" /></button>}
+                </div>
+              </div>
+
+              <div className="divide-y divide-border/50 max-h-[600px] overflow-y-auto">
+                {usersLoading ? (
+                  [1,2,3,4].map(i => <div key={i} className="flex items-center gap-3 p-4"><Skeleton className="w-10 h-10 rounded-full" /><div className="flex-1 space-y-1.5"><Skeleton className="h-4 w-32" /><Skeleton className="h-3 w-48" /></div><Skeleton className="h-9 w-24 rounded-lg" /></div>)
+                ) : filteredUsers.length === 0 ? (
+                  <div className="py-12 text-center text-muted-foreground"><Users className="w-10 h-10 mx-auto mb-3 opacity-30" />{search ? "No users found" : "No users available"}</div>
+                ) : (
+                  filteredUsers.map((u: any) => {
+                    const isSA = u.id === SUPER_ADMIN_ID;
+                    const isUserAdmin = u.isAdmin || isSA;
+                    return (
+                      <div key={u.id} className="flex items-center gap-3 p-4 hover:bg-muted/30 transition-colors">
+                        <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm shrink-0">
+                          {(u.firstName?.[0] || u.email?.[0] || "?").toUpperCase()}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <p className="text-sm font-semibold truncate">{u.firstName || "—"} {u.lastName || ""}</p>
+                            {isSA && <Crown className="w-3.5 h-3.5 text-yellow-500 shrink-0" />}
+                            {isUserAdmin && !isSA && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
+                          </div>
+                          <p className="text-xs text-muted-foreground truncate">{u.email || "No email"}</p>
+                        </div>
+                        {!isSA && (
+                          <button
+                            onClick={() => { setSelectedUserForAdmin(u); setAdminAction(isUserAdmin ? "revoke" : "grant"); setShowAdminConfirm(true); }}
+                            disabled={roleMutation.isPending}
+                            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors shrink-0 ${isUserAdmin ? "bg-red-100 text-red-700 hover:bg-red-200" : "bg-primary/10 text-primary hover:bg-primary/20"}`}
+                            data-testid={`btn-admin-toggle-${u.id}`}
+                          >
+                            {isUserAdmin ? "Revoke" : "Grant"}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>
-          )}
-
-          {tab === "chat" && (
-            <div className="h-full flex gap-0">
-              {/* Rooms list */}
-              <div className={`${selectedRoom && showMobileChat ? "hidden" : ""} lg:flex flex-col w-full lg:w-80 bg-card border-r border-border/60 shrink-0`}>
-                <div className="p-4 border-b border-border/50 sticky top-0 bg-card/95 backdrop-blur-sm">
-                  <h2 className="text-lg font-bold">Live Chat</h2>
-                  <p className="text-xs text-muted-foreground">{totalUnread > 0 && `${totalUnread} unread`}</p>
+          ) : (
+            <div className="flex items-center justify-center py-16">
+              <div className="bg-card border border-border/60 rounded-2xl p-8 max-w-sm w-full text-center space-y-4">
+                <div className="w-14 h-14 rounded-full bg-red-100 flex items-center justify-center mx-auto">
+                  <X className="w-6 h-6 text-red-600" />
                 </div>
-                <div className="flex-1 overflow-y-auto space-y-1 p-2">
+                <h3 className="font-bold text-lg">Access Denied</h3>
+                <p className="text-sm text-muted-foreground">You do not have permission to access this section.</p>
+                <p className="text-xs text-muted-foreground">Only Super Admin can manage admin roles.</p>
+                <button onClick={() => navigateToTab("overview")} className="w-full px-4 py-2.5 rounded-lg bg-primary text-primary-foreground font-semibold text-sm hover:bg-primary/90" data-testid="button-admin-access-denied-back">Go back to Overview</button>
+              </div>
+            </div>
+          )
+        )}
+
+        {tab === "chat" && (
+          <div className="bg-card border border-border/60 rounded-2xl overflow-hidden flex flex-col h-[calc(100vh-200px)] lg:h-[600px]">
+            <div className="flex gap-0 flex-1 min-h-0">
+              {/* Rooms list */}
+              <div className={`${selectedRoom && showMobileChat ? "hidden" : "flex"} flex-col w-full lg:w-72 lg:shrink-0 border-r border-border/60 lg:border-r`}>
+                <div className="flex items-center justify-between px-4 py-3 border-b border-border/50 shrink-0">
+                  <div className="flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 text-primary" />
+                    <span className="font-bold text-sm">Conversations</span>
+                    {totalUnread > 0 && <span className="w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">{totalUnread}</span>}
+                  </div>
+                </div>
+                <div className="flex-1 overflow-y-auto divide-y divide-border/40">
                   {chatRoomsList.length === 0 ? (
-                    <p className="text-xs text-muted-foreground p-4 text-center">No conversations yet</p>
-                  ) : (
-                    chatRoomsList.map((room) => (
-                      <button
-                        key={room.id}
-                        onClick={() => openRoom(room)}
-                        className={`w-full text-left p-3 rounded-lg transition-all flex items-start gap-3 ${
-                          selectedRoom?.id === room.id
-                            ? "bg-primary text-primary-foreground shadow-lg"
-                            : "hover:bg-muted text-foreground"
-                        }`}
-                        data-testid={`admin-chat-room-${room.id}`}
-                      >
-                        <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0">
-                          {(room.userId?.[0] || "U").toUpperCase()}
+                    <div className="py-12 text-center text-sm text-muted-foreground"><MessageCircle className="w-8 h-8 mx-auto mb-2 opacity-30" />No conversations yet</div>
+                  ) : chatRoomsList.map(room => {
+                    const name = room.firstName ? `${room.firstName} ${room.lastName || ""}`.trim() : room.email || `User #${room.userId.slice(-4)}`;
+                    const isSelected = selectedRoom?.id === room.id;
+                    return (
+                      <button key={room.id} onClick={() => openRoom(room)} data-testid={`admin-chat-room-${room.id}`} className={`w-full flex items-start gap-3 px-4 py-3.5 text-left transition-colors ${isSelected ? "bg-primary/10 border-l-2 border-l-primary" : "hover:bg-muted/60"}`}>
+                        <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0 mt-0.5">
+                          {(name[0] || "?").toUpperCase()}
                         </div>
                         <div className="flex-1 min-w-0">
-                          <p className="text-sm font-semibold truncate">{room.userId}</p>
-                          <p className="text-[10px] opacity-75 truncate">{room.lastMessage || "No messages"}</p>
+                          <div className="flex items-center justify-between gap-1">
+                            <p className={`text-sm truncate font-semibold ${isSelected ? "text-primary" : "text-foreground"}`}>{name}</p>
+                            {room.unreadCount > 0 && <span className="w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center shrink-0">{room.unreadCount}</span>}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                            {room.lastMessage ? (typeof room.lastMessage === 'string' ? room.lastMessage : (room.lastMessage as any).message) : "No messages yet"}
+                          </p>
+                          {room.updatedAt && (
+                            <p className="text-[10px] text-muted-foreground/60 mt-0.5">
+                              {format(new Date(room.updatedAt), "MMM d · h:mm a")}
+                            </p>
+                          )}
                         </div>
-                        {room.unreadCount > 0 && (
-                          <span className="bg-red-500 text-white text-[10px] px-2 py-0.5 rounded-full font-bold shrink-0">
-                            {room.unreadCount}
-                          </span>
-                        )}
                       </button>
-                    ))
-                  )}
+                    );
+                  })}
                 </div>
               </div>
 
               {/* Chat window */}
-              {selectedRoom ? (
-                <div className={`${!showMobileChat ? "hidden" : ""} lg:flex flex-col flex-1 bg-background`}>
-                  <div className="flex items-center justify-between p-4 border-b border-border/60 bg-card/95 backdrop-blur-sm shrink-0">
-                    <div className="flex items-center gap-3 flex-1 min-w-0">
-                      <button onClick={() => setSelectedRoom(null)} className="lg:hidden p-1.5 hover:bg-muted rounded-lg" data-testid="admin-chat-back">
-                        <ChevronLeft className="w-5 h-5" />
-                      </button>
-                      <div className="min-w-0">
-                        <p className="font-semibold truncate">{selectedRoom.userId}</p>
-                        <p className="text-xs text-muted-foreground">{selectedRoom.status}</p>
-                      </div>
-                    </div>
+              <div className={`${selectedRoom && showMobileChat ? "flex" : "hidden lg:flex"} flex-1 flex-col min-w-0 border-l border-border/60`}>
+                {!selectedRoom ? (
+                  <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground">
+                    <MessageCircle className="w-12 h-12 mb-3 opacity-30" />
+                    <p>Select a conversation to start chatting</p>
                   </div>
-
-                  <div className="flex-1 overflow-y-auto p-4 space-y-3 flex flex-col-reverse">
-                    <div ref={chatBottomRef} />
-                    {userTyping && (
-                      <div className="flex items-end gap-2">
-                        <Circle className="w-2 h-2 animate-bounce text-muted-foreground" />
-                        <p className="text-xs text-muted-foreground italic">User is typing...</p>
-                      </div>
-                    )}
-                    {chatMessages.map((msg: any) => (
-                      <div
-                        key={msg.id}
-                        className={`flex gap-2 ${msg.isAdmin ? "flex-row-reverse" : ""}`}
-                        data-testid={`admin-chat-msg-${msg.id}`}
-                      >
-                        <div className={`px-3 py-2 rounded-lg max-w-xs lg:max-w-md break-words ${msg.isAdmin ? "bg-primary text-primary-foreground" : "bg-muted"}`}>
-                          <p className="text-sm">{msg.content}</p>
-                          <p className="text-xs opacity-70 mt-1">{format(new Date(msg.createdAt), "HH:mm")}</p>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between px-4 py-3 border-b border-border/50 shrink-0">
+                      <div className="flex items-center gap-3 flex-1 min-w-0">
+                        <button onClick={() => setSelectedRoom(null)} className="lg:hidden p-1.5 hover:bg-muted rounded-lg" data-testid="admin-chat-back">
+                          <ChevronLeft className="w-5 h-5" />
+                        </button>
+                        <div className="min-w-0">
+                          <p className="font-semibold truncate">{selectedRoom.userId}</p>
+                          <p className="text-xs text-muted-foreground">{selectedRoom.status}</p>
                         </div>
                       </div>
-                    ))}
-                  </div>
-
-                  <div className="p-4 border-t border-border/60 bg-card/95 backdrop-blur-sm shrink-0">
-                    <div className="flex gap-2">
-                      <Input
-                        placeholder="Type a message..."
-                        value={chatInput}
-                        onChange={(e) => {
-                          setChatInput(e.target.value);
-                          chatSendTyping(selectedRoom.id);
-                        }}
-                        onKeyPress={(e) => {
-                          if (e.key === "Enter" && !e.shiftKey) {
-                            e.preventDefault();
-                            handleAdminSend();
-                          }
-                        }}
-                        className="bg-muted border-border"
-                        data-testid="admin-chat-input"
-                      />
-                      <Button
-                        size="icon"
-                        onClick={handleAdminSend}
-                        disabled={!chatInput.trim()}
-                        data-testid="admin-chat-send"
-                      >
-                        <Send className="w-4 h-4" />
-                      </Button>
                     </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="hidden lg:flex flex-col items-center justify-center flex-1 text-muted-foreground">
-                  <MessageCircle className="w-12 h-12 mb-3 opacity-30" />
-                  <p>Select a conversation to start chatting</p>
-                </div>
-              )}
+
+                    <div className="flex-1 overflow-y-auto p-4 space-y-3 flex flex-col-reverse">
+                      <div ref={chatBottomRef} />
+                      {userTyping && (
+                        <div className="flex items-end gap-2">
+                          <Circle className="w-2 h-2 animate-bounce text-muted-foreground" />
+                          <p className="text-xs text-muted-foreground italic">User is typing...</p>
+                        </div>
+                      )}
+                      {chatMessages.map((msg: any) => (
+                        <div key={msg.id} className={`flex gap-2 ${msg.isAdmin ? "flex-row-reverse" : ""}`} data-testid={`admin-chat-msg-${msg.id}`}>
+                          <div className={`px-3 py-2 rounded-lg max-w-xs break-words ${msg.isAdmin ? "bg-primary text-primary-foreground" : "bg-muted"}`}>
+                            <p className="text-sm">{msg.message}</p>
+                            <p className="text-xs opacity-70 mt-1">{format(new Date(msg.createdAt), "HH:mm")}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="p-4 border-t border-border/50 flex gap-2 shrink-0">
+                      <Input placeholder="Type..." value={chatInput} onChange={(e) => { setChatInput(e.target.value); chatSendTyping(selectedRoom.id); }} onKeyPress={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleAdminSend(); } }} className="bg-muted" data-testid="admin-chat-input" />
+                      <Button size="icon" onClick={handleAdminSend} disabled={!chatInput.trim()} data-testid="admin-chat-send"><Send className="w-4 h-4" /></Button>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
-          )}
-        </main>
-      </div>
+          </div>
+        )}
+      </main>
 
       {/* Admin Role Confirmation Modal */}
       {showAdminConfirm && selectedUserForAdmin && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-card border border-border rounded-2xl p-6 max-w-sm w-full space-y-4">
-            <div className="space-y-2">
-              <h2 className="text-xl font-bold">
-                {adminAction === "grant" ? "Grant Admin Access?" : "Revoke Admin Access?"}
-              </h2>
-              <p className="text-sm text-muted-foreground">
-                {adminAction === "grant" 
-                  ? `Give admin access to ${selectedUserForAdmin.email}?` 
-                  : `Remove admin access from ${selectedUserForAdmin.email}?`}
-              </p>
+            <div>
+              <h3 className="font-bold text-lg">Confirm Admin Access Change</h3>
+              <p className="text-sm text-muted-foreground mt-1">Are you sure you want to <span className="font-semibold">{adminAction === "grant" ? "grant" : "revoke"}</span> admin access?</p>
             </div>
-            <div className="flex gap-3 pt-4">
-              <Button
-                variant="outline"
-                onClick={() => setShowAdminConfirm(false)}
-                className="flex-1"
-                data-testid="admin-role-cancel"
-              >
-                Cancel
-              </Button>
-              <Button
-                variant={adminAction === "grant" ? "default" : "destructive"}
-                onClick={() => {
-                  roleMutation.mutate({
-                    userId: selectedUserForAdmin.id,
-                    makeAdmin: adminAction === "grant"
-                  });
-                  setShowAdminConfirm(false);
-                }}
-                disabled={roleMutation.isPending}
-                className="flex-1"
-                data-testid="admin-role-confirm"
-              >
-                {roleMutation.isPending ? "Processing..." : "Confirm"}
-              </Button>
+            <div className="bg-muted/40 border border-border/50 rounded-xl p-4">
+              <p className="text-xs text-muted-foreground mb-2">User:</p>
+              <p className="font-semibold">{selectedUserForAdmin.firstName} {selectedUserForAdmin.lastName}</p>
+              <p className="text-xs text-muted-foreground mt-1">{selectedUserForAdmin.email}</p>
+            </div>
+            {adminAction === "grant" && (
+              <p className="text-xs text-orange-600 bg-orange-100 p-3 rounded-lg">
+                <span className="font-semibold">⚠ Warning:</span> This user will gain access to all admin functions.
+              </p>
+            )}
+            <div className="flex gap-3 pt-2">
+              <button onClick={() => setShowAdminConfirm(false)} className="flex-1 px-4 py-2.5 rounded-lg border border-border hover:bg-muted transition-colors text-sm font-semibold" data-testid="button-confirm-cancel">Cancel</button>
+              <button onClick={() => { roleMutation.mutate({ userId: selectedUserForAdmin.id, makeAdmin: adminAction === "grant" }); setShowAdminConfirm(false); }} disabled={roleMutation.isPending} className={`flex-1 px-4 py-2.5 rounded-lg text-white font-semibold transition-colors ${adminAction === "grant" ? "bg-primary hover:bg-primary/90 disabled:opacity-50" : "bg-red-500 hover:bg-red-600 disabled:opacity-50"}`} data-testid="button-confirm-action">{roleMutation.isPending ? "Processing..." : adminAction === "grant" ? "Grant Admin" : "Revoke Admin"}</button>
             </div>
           </div>
         </div>
