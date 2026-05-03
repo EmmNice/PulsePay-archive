@@ -148,11 +148,11 @@ export default function Support() {
                           </SelectTrigger>
                         </FormControl>
                         <SelectContent>
-                          <SelectItem value="Account">Account Issue</SelectItem>
-                          <SelectItem value="Wallet">Wallet Problem</SelectItem>
-                          <SelectItem value="Airtime">Airtime Problem</SelectItem>
-                          <SelectItem value="Data">Data Problem</SelectItem>
-                          <SelectItem value="Payment">Payment Issue</SelectItem>
+                          <SelectItem value="Account Issue">Account Issue</SelectItem>
+                          <SelectItem value="Wallet Problem">Wallet Problem</SelectItem>
+                          <SelectItem value="Airtime Problem">Airtime Problem</SelectItem>
+                          <SelectItem value="Data Problem">Data Problem</SelectItem>
+                          <SelectItem value="Payment Issue">Payment Issue</SelectItem>
                           <SelectItem value="Other">Other</SelectItem>
                         </SelectContent>
                       </Select>
