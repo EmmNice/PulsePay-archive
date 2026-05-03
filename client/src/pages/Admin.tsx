@@ -78,7 +78,7 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 export default function Admin() {
-  const { user, logout } = useAuth();
+  const { user, isLoading: userLoading, logout } = useAuth();
   const { toast } = useToast();
   const [tab, setTab] = useState<AdminTab>("overview");
   const [search, setSearch] = useState("");
@@ -87,7 +87,35 @@ export default function Admin() {
   const [selectedUserForAdmin, setSelectedUserForAdmin] = useState<any | null>(null);
   const [showAdminConfirm, setShowAdminConfirm] = useState(false);
   const [adminAction, setAdminAction] = useState<"grant" | "revoke">("grant");
-  const isSuperAdmin = user?.isSuperAdmin === true;
+  
+  // Safe check: default to false if user is null, loading, or doesn't have isSuperAdmin
+  const isSuperAdmin = !userLoading && user && user.isSuperAdmin === true;
+
+  // Show loading state while user data is being fetched
+  if (userLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+      </div>
+    );
+  }
+
+  // Fallback: if user is not loaded, show error
+  if (!user) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <div className="text-center">
+          <p className="text-muted-foreground mb-4">Unable to load admin panel</p>
+          <button
+            onClick={() => window.location.href = "/"}
+            className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90"
+          >
+            Return Home
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // ── In-admin navigation depth tracker ─────────────────────────
   const [historyDepth, setHistoryDepth] = useState(0);
