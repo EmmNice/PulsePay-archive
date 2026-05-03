@@ -23,6 +23,15 @@ import { apiRequest } from "@/lib/queryClient";
 import { useChat, type ChatMessage, type ChatRoom } from "@/hooks/use-chat";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members";
 type SupportFilter = "all" | "open" | "resolved";
@@ -139,6 +148,8 @@ export default function Admin() {
   const [balanceAmount, setBalanceAmount] = useState("");
   const [balanceNote, setBalanceNote] = useState("");
   const [balanceMode, setBalanceMode] = useState<"credit" | "debit">("credit");
+  const [showBalanceConfirm, setShowBalanceConfirm] = useState(false);
+  const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
 
   const { data: userDetail, isLoading: userDetailLoading, refetch: refetchUserDetail } = useQuery<{
     user: any; wallet: any; transactions: any[]; chatRoom: any;
@@ -216,11 +227,29 @@ export default function Admin() {
     if (!selectedUserId || !balanceAmount) return;
     const amt = parseFloat(balanceAmount);
     if (isNaN(amt) || amt <= 0) return;
+    setShowBalanceConfirm(true);
+  };
+
+  const confirmBalanceUpdate = () => {
+    if (!selectedUserId || !balanceAmount) return;
+    const amt = parseFloat(balanceAmount);
+    if (isNaN(amt) || amt <= 0) return;
+    setShowBalanceConfirm(false);
     balanceMutation.mutate({
       userId: selectedUserId,
       amount: balanceMode === "credit" ? amt : -amt,
       note: balanceNote.trim() || (balanceMode === "credit" ? "Admin credit" : "Admin debit"),
     });
+  };
+
+  const handleSuspendClick = () => {
+    if (!suspendReason.trim()) return;
+    setShowSuspendConfirm(true);
+  };
+
+  const confirmSuspend = () => {
+    setShowSuspendConfirm(false);
+    suspendMutation.mutate({ userId: userDetail.user.id, suspend: true, reason: suspendReason || undefined });
   };
 
   // ── Admin Live Chat state ────────────────────────────────────
@@ -630,18 +659,62 @@ export default function Admin() {
                         </div>
                       )}
 
+                      {/* Balance Confirmation Dialog */}
+                      <AlertDialog open={showBalanceConfirm} onOpenChange={setShowBalanceConfirm}>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>Confirm Wallet Update</AlertDialogTitle>
+                            <AlertDialogDescription>
+                              Are you sure you want to <span className="font-semibold text-foreground">{balanceMode} ₦{balanceAmount || "0"}</span> to this user's wallet?
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <div className="flex gap-3 justify-end">
+                            <AlertDialogCancel asChild>
+                              <Button variant="outline" size="sm">Cancel</Button>
+                            </AlertDialogCancel>
+                            <AlertDialogAction asChild>
+                              <Button size="sm" onClick={confirmBalanceUpdate}>Confirm</Button>
+                            </AlertDialogAction>
+                          </div>
+                        </AlertDialogContent>
+                      </AlertDialog>
+
                       {userDetail.user?.id !== SUPER_ADMIN_ID && (
                         <div className="border-t border-border/50 pt-4">
                           {!userDetail.user?.isSuspended ? (
                             <div className="space-y-2">
                               <Input placeholder="Reason..." value={suspendReason} onChange={(e) => setSuspendReason(e.target.value)} className="text-sm" data-testid="admin-suspend-reason" />
-                              <Button variant="destructive" size="sm" className="w-full" onClick={() => suspendMutation.mutate({ userId: userDetail.user.id, suspend: true, reason: suspendReason || undefined })} disabled={suspendMutation.isPending} data-testid="admin-suspend-btn"><Ban className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Suspending..." : "Suspend"}</Button>
+                              <Button variant="destructive" size="sm" className="w-full" onClick={handleSuspendClick} disabled={!suspendReason.trim() || suspendMutation.isPending} data-testid="admin-suspend-btn"><Ban className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Suspending..." : "Suspend"}</Button>
                             </div>
                           ) : (
                             <Button size="sm" className="w-full" onClick={() => suspendMutation.mutate({ userId: userDetail.user.id, suspend: false })} disabled={suspendMutation.isPending} data-testid="admin-unsuspend-btn"><Undo2 className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Reinstating..." : "Reinstate"}</Button>
                           )}
                         </div>
                       )}
+
+                      {/* Suspend Confirmation Dialog */}
+                      <AlertDialog open={showSuspendConfirm} onOpenChange={setShowSuspendConfirm}>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>Confirm Suspension</AlertDialogTitle>
+                            <AlertDialogDescription>
+                              Are you sure you want to suspend this user? They will be unable to log in.
+                              <div className="mt-3 p-3 bg-muted/50 rounded-lg">
+                                <p className="text-xs font-semibold text-foreground mb-1">Reason:</p>
+                                <p className="text-xs text-foreground">{suspendReason}</p>
+                              </div>
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <div className="flex gap-3 justify-end">
+                            <AlertDialogCancel asChild>
+                              <Button variant="outline" size="sm">Cancel</Button>
+                            </AlertDialogCancel>
+                            <AlertDialogAction asChild>
+                              <Button size="sm" variant="destructive" onClick={confirmSuspend}>Suspend</Button>
+                            </AlertDialogAction>
+                          </div>
+                        </AlertDialogContent>
+                      </AlertDialog>
                     </div>
 
                     {/* Transactions */}
@@ -651,12 +724,17 @@ export default function Admin() {
                         <div className="space-y-2 max-h-[500px] overflow-y-auto">
                           {userDetail.transactions.map((tx: any) => {
                             const Icon = getTxIcon(tx.type);
+                            const txDate = tx.createdAt ? format(new Date(tx.createdAt), "MMM d, HH:mm") : "—";
                             return (
                               <div key={tx.id} className="flex items-center gap-3 p-3 rounded-lg bg-muted/50 hover:bg-muted transition-colors">
                                 <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(tx.type)}`}><Icon className="w-5 h-5" /></div>
                                 <div className="flex-1 min-w-0">
-                                  <p className="text-xs font-semibold capitalize">{tx.type}</p>
+                                  <div className="flex items-center gap-2">
+                                    <p className="text-xs font-semibold capitalize">{tx.type}</p>
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-mono">#{tx.id}</span>
+                                  </div>
                                   <p className="text-[10px] text-muted-foreground truncate">{tx.note}</p>
+                                  <p className="text-[10px] text-muted-foreground mt-0.5">{txDate}</p>
                                 </div>
                                 <div className="text-right shrink-0">
                                   <p className="text-xs font-bold">₦{parseFloat(tx.amount).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
