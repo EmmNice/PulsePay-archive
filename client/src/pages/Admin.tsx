@@ -31,15 +31,13 @@ const SUPER_ADMIN_ID = "52560845";
 
 function StatCard({ icon: Icon, label, value, color, sub }: { icon: any; label: string; value: string | number; color: string; sub?: string }) {
   return (
-    <div className="bg-card border border-border/60 rounded-2xl p-5 flex items-start gap-4">
-      <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${color}`}>
-        <Icon className="w-6 h-6 text-white" />
+    <div className="bg-card border border-border/60 rounded-2xl p-4">
+      <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${color}`}>
+        <Icon className="w-5 h-5 text-white" />
       </div>
-      <div className="flex-1 min-w-0">
-        <div className="text-2xl font-bold text-foreground">{value}</div>
-        <div className="text-sm text-muted-foreground">{label}</div>
-        {sub && <div className="text-xs text-primary font-semibold mt-0.5">{sub}</div>}
-      </div>
+      <div className="text-lg font-bold text-foreground leading-tight break-all">{value}</div>
+      <div className="text-xs text-muted-foreground mt-0.5">{label}</div>
+      {sub && <div className="text-xs text-primary font-semibold mt-0.5">{sub}</div>}
     </div>
   );
 }
