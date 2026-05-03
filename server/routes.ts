@@ -463,9 +463,9 @@ export async function registerRoutes(
         fromWalletId: parsed < 0 ? wallet.id : null,
         toWalletId: parsed > 0 ? wallet.id : null,
         amount: Math.abs(parsed).toString(),
-        type: "topup",
+        type: parsed > 0 ? "credit" : "debit",
         status: "completed",
-        note: note || (parsed > 0 ? "Admin credit adjustment" : "Admin debit adjustment"),
+        note: note || (parsed > 0 ? "Admin credit" : "Admin debit"),
       });
       const updated = await storage.updateBalance(wallet.id, parsed);
       res.json({ wallet: updated, transaction: tx });

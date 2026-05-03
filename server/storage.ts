@@ -61,15 +61,21 @@ export class DatabaseStorage implements IStorage {
   }
 
   async updateBalance(walletId: number, amountChange: number): Promise<Wallet> {
-    // Note: Concurrency should be handled with transactions for real apps.
-    // For this MVP, using sql increment.
+    // DB-level guard: only update if resulting balance >= 0
     const [wallet] = await db
       .update(wallets)
       .set({
         balance: sql`${wallets.balance} + ${amountChange.toFixed(2)}`,
       })
-      .where(eq(wallets.id, walletId))
+      .where(
+        amountChange < 0
+          ? sql`${wallets.id} = ${walletId} AND (${wallets.balance} + ${amountChange.toFixed(2)}) >= 0`
+          : eq(wallets.id, walletId)
+      )
       .returning();
+    if (!wallet) {
+      throw new Error("Insufficient balance or wallet not found");
+    }
     return wallet;
   }
 

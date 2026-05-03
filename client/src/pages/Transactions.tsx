@@ -61,7 +61,7 @@ export default function Transactions() {
 
     const headers = ["Date", "Type", "From/To", "Amount", "Status", "Note"];
     const rows = filteredTransactions.map((t) => {
-      const isIncoming = t.toWalletId === wallet?.id;
+      const isIncoming = t.type === "topup" || t.type === "credit";
       return [
         format(new Date(t.createdAt!), "yyyy-MM-dd HH:mm:ss"),
         t.type,
@@ -129,6 +129,8 @@ export default function Transactions() {
                       <SelectContent>
                         <SelectItem value="all">All Types</SelectItem>
                         <SelectItem value="topup">Wallet Funding</SelectItem>
+                        <SelectItem value="credit">Admin Credit</SelectItem>
+                        <SelectItem value="debit">Admin Debit</SelectItem>
                         <SelectItem value="airtime">Airtime</SelectItem>
                         <SelectItem value="data">Data Bundles</SelectItem>
                         <SelectItem value="electricity">Electricity</SelectItem>
@@ -211,7 +213,7 @@ export default function Transactions() {
                 </div>
               ) : (
                 filteredTransactions.map((t) => {
-                  const isIncoming = t.toWalletId === wallet?.id;
+                  const isIncoming = t.type === "topup" || t.type === "credit";
                   
                   return (
                     <div key={t.id} className="grid grid-cols-12 items-center p-4 hover:bg-muted/30 transition-colors group">

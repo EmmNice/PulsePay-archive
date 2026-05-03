@@ -253,7 +253,7 @@ export default function Dashboard() {
             ) : (
               <div className="divide-y divide-border/50">
                 {recentTransactions.map((t: any) => {
-                  const isIncoming = t.type === "topup";
+                  const isIncoming = t.type === "topup" || t.type === "credit";
                   const TxIcon = isIncoming ? ArrowDownLeft : getTxIcon(t.type);
                   const colorClass = isIncoming
                     ? "bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400"

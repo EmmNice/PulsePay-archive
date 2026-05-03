@@ -48,7 +48,8 @@ function getTxIcon(type: string) {
   if (type === "electricity") return Zap;
   if (type === "cable") return Tv;
   if (type === "subscription") return CreditCard;
-  if (type === "topup") return ArrowDownLeft;
+  if (type === "topup" || type === "credit") return ArrowDownLeft;
+  if (type === "debit") return MinusCircle;
   return Receipt;
 }
 
@@ -58,7 +59,8 @@ function getTxColor(type: string) {
   if (type === "electricity") return "bg-yellow-100 text-yellow-600 dark:bg-yellow-900/20 dark:text-yellow-400";
   if (type === "cable") return "bg-purple-100 text-purple-600 dark:bg-purple-900/20 dark:text-purple-400";
   if (type === "subscription") return "bg-pink-100 text-pink-600 dark:bg-pink-900/20 dark:text-pink-400";
-  if (type === "topup") return "bg-green-100 text-green-600 dark:bg-green-900/20 dark:text-green-400";
+  if (type === "topup" || type === "credit") return "bg-green-100 text-green-600 dark:bg-green-900/20 dark:text-green-400";
+  if (type === "debit") return "bg-red-100 text-red-600 dark:bg-red-900/20 dark:text-red-400";
   return "bg-muted text-muted-foreground";
 }
 
@@ -935,7 +937,7 @@ export default function Admin() {
                               <div className="space-y-2">
                                 {txs.slice(0, 20).map((t: any) => {
                                   const TxIcon = getTxIcon(t.type);
-                                  const isDebit = !!t.fromWalletId && t.type !== "topup";
+                                  const isDebit = t.type === "debit" || (!!t.fromWalletId && t.type !== "topup" && t.type !== "credit");
                                   const alreadyRefunded = t.note?.includes("[Refunded]");
                                   return (
                                     <div key={t.id} className="p-2.5 rounded-xl bg-muted/30 border border-border/40 space-y-2">
@@ -1011,6 +1013,7 @@ export default function Admin() {
                 <div className="divide-y divide-border/50">
                   {filteredTxs.map((t: any) => {
                     const TxIcon = getTxIcon(t.type);
+                    const isIncomingTx = t.type === "topup" || t.type === "credit";
                     return (
                       <div key={t.id} className="flex items-center gap-3 p-4 hover:bg-muted/30 transition-colors" data-testid={`admin-tx-${t.id}`}>
                         <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${getTxColor(t.type)}`}>
@@ -1021,7 +1024,9 @@ export default function Admin() {
                           <p className="text-xs text-muted-foreground">{t.createdAt ? format(new Date(t.createdAt), "MMM d, yyyy · h:mm a") : "—"} · ID #{t.id}</p>
                         </div>
                         <div className="flex flex-col items-end gap-1.5 shrink-0">
-                          <p className="text-sm font-bold">₦{Number(t.amount).toLocaleString()}</p>
+                          <p className={`text-sm font-bold ${isIncomingTx ? "text-green-600 dark:text-green-400" : ""}`}>
+                            {isIncomingTx ? "+" : "−"}₦{Number(t.amount).toLocaleString()}
+                          </p>
                           <StatusBadge status={t.status} />
                         </div>
                       </div>
