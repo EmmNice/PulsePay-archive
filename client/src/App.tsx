@@ -79,12 +79,22 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
         <div className="w-16 h-16 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-500 text-3xl">!</div>
         <h1 className="text-2xl font-bold">Account Suspended</h1>
         <p className="text-muted-foreground max-w-sm">Your account has been suspended. Please contact support for assistance.</p>
-        <button
-          onClick={() => { navigate("/login"); }}
-          className="mt-4 px-6 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 transition-opacity"
-        >
-          Sign out
-        </button>
+        <div className="flex gap-3 mt-4">
+          <button
+            onClick={() => { navigate("/support"); }}
+            className="px-6 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 transition-opacity"
+            data-testid="button-contact-support-suspended"
+          >
+            Contact Support
+          </button>
+          <button
+            onClick={() => { navigate("/login"); }}
+            className="px-6 py-2.5 rounded-xl border border-border bg-card text-foreground text-sm font-semibold hover:bg-muted transition-colors"
+            data-testid="button-signout-suspended"
+          >
+            Sign out
+          </button>
+        </div>
       </div>
     );
   }

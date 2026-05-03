@@ -22,14 +22,7 @@ export default function Support() {
 
   // Support form
   const form = useForm({
-    resolver: zodResolver(
-      insertSupportMessageSchema.extend({
-        // Add email field for non-logged-in users
-        email: user?.email 
-          ? insertSupportMessageSchema.shape.email.optional() 
-          : insertSupportMessageSchema.shape.email,
-      })
-    ),
+    resolver: zodResolver(insertSupportMessageSchema),
     defaultValues: {
       subject: "",
       message: "",
