@@ -37,7 +37,7 @@ export interface IStorage {
   updateSupportMessageStatus(id: number, status: "open" | "resolved"): Promise<SupportMessage>;
 
   // Admin
-  getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean }[]>;
+  getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; phone: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean; isSuspended: boolean; suspendedReason: string | null }[]>;
   getAllTransactions(): Promise<Transaction[]>;
   getAllSupportMessages(): Promise<SupportMessage[]>;
   getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number }>;
@@ -197,7 +197,7 @@ export class DatabaseStorage implements IStorage {
     return msg;
   }
 
-  async getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean }[]> {
+  async getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; phone: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean; isSuspended: boolean; suspendedReason: string | null }[]> {
     // Get all users
     const allUsers = await db
       .select({
@@ -206,9 +206,12 @@ export class DatabaseStorage implements IStorage {
         firstName: users.firstName,
         lastName: users.lastName,
         profileImageUrl: users.profileImageUrl,
+        phone: users.phone,
         createdAt: users.createdAt,
         isAdmin: users.isAdmin,
         isSuperAdmin: users.isSuperAdmin,
+        isSuspended: users.isSuspended,
+        suspendedReason: users.suspendedReason,
       })
       .from(users)
       .orderBy(desc(users.createdAt));

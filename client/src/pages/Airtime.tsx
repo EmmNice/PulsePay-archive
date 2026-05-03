@@ -11,7 +11,7 @@ import { z } from "zod";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
-import { Smartphone } from "lucide-react";
+import { Smartphone, Wallet } from "lucide-react";
 
 const airtimeSchema = z.object({
   network: z.enum(['MTN', 'Glo', 'Airtel', '9mobile']),
@@ -36,6 +36,9 @@ export default function Airtime() {
 
   const amount = form.watch("amount");
   const discountedAmount = amount ? (parseFloat(amount) * 0.95).toFixed(2) : "0.00";
+  const balance = parseFloat(wallet?.balance ?? "0");
+  const costToPay = amount ? parseFloat((parseFloat(amount) * 0.95).toFixed(2)) : 0;
+  const isInsufficientFunds = costToPay > 0 && costToPay > balance;
 
   const mutation = useMutation({
     mutationFn: async (values: AirtimeForm) => {
@@ -67,6 +70,21 @@ export default function Airtime() {
           <h1 className="text-3xl font-display font-bold tracking-tight">Airtime Top-up</h1>
           <p className="text-muted-foreground">Recharge your phone instantly with a 5% discount.</p>
         </div>
+
+        {/* Wallet balance */}
+        <div className="flex items-center justify-between px-4 py-3 bg-muted/50 border border-border/50 rounded-xl">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Wallet className="w-4 h-4" />
+            <span>Wallet Balance</span>
+          </div>
+          <span className="font-bold text-sm">₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+        </div>
+
+        {isInsufficientFunds && (
+          <div className="px-4 py-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-700 dark:text-red-400 font-medium">
+            Insufficient balance. You need ₦{costToPay.toLocaleString()} but have ₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}.
+          </div>
+        )}
 
         <Card className="border-border/50 shadow-sm rounded-2xl">
           <CardHeader>
@@ -125,7 +143,8 @@ export default function Airtime() {
               <Button 
                 type="submit" 
                 className="w-full h-12 rounded-xl text-lg font-semibold"
-                disabled={mutation.isPending}
+                disabled={mutation.isPending || isInsufficientFunds}
+                data-testid="button-pay-airtime"
               >
                 {mutation.isPending ? "Processing..." : "Pay Now"}
               </Button>

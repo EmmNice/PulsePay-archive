@@ -75,10 +75,10 @@ export function setupChatWebSocket(httpServer: Server) {
             broadcastToRoom(msg.roomId, { type: "message", message: saved });
             // Notify admins not in this room
             const notif = { type: "new_message_notify", roomId: msg.roomId, senderName: client.userName, preview: msg.message.slice(0, 60) };
-            for (const adminWs of adminSockets) {
+            Array.from(adminSockets).forEach(adminWs => {
               const ac = clients.get(adminWs);
               if (ac && ac.roomId !== msg.roomId) sendToWs(adminWs, notif);
-            }
+            });
             // Refresh rooms list for all admins
             broadcastToAdmins({ type: "rooms_list", rooms: await getRoomsWithMeta() });
             break;
@@ -116,13 +116,13 @@ function sendToWs(ws: WebSocket, data: object) {
 }
 
 function broadcastToRoom(roomId: number, data: object, exclude?: WebSocket) {
-  for (const [ws, c] of clients) {
+  Array.from(clients.entries()).forEach(([ws, c]) => {
     if (c.roomId === roomId && ws !== exclude) sendToWs(ws, data);
-  }
+  });
 }
 
 function broadcastToAdmins(data: object) {
-  for (const ws of adminSockets) sendToWs(ws, data);
+  Array.from(adminSockets).forEach(ws => sendToWs(ws, data));
 }
 
 async function getRoomsWithMeta() {

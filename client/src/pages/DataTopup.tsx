@@ -11,7 +11,7 @@ import { z } from "zod";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
-import { Wifi } from "lucide-react";
+import { Wifi, Wallet } from "lucide-react";
 
 const dataPlans = {
   MTN: [
@@ -61,6 +61,8 @@ export default function DataTopup() {
   const plans = dataPlans[selectedNetwork] || [];
   const selectedPlanId = form.watch("planId");
   const selectedPlan = plans.find(p => p.id === selectedPlanId);
+  const balance = parseFloat(wallet?.balance ?? "0");
+  const isInsufficientFunds = selectedPlan ? selectedPlan.price > balance : false;
 
   const mutation = useMutation({
     mutationFn: async (values: DataForm) => {
@@ -96,6 +98,21 @@ export default function DataTopup() {
           <h1 className="text-3xl font-display font-bold tracking-tight">Data Bundles</h1>
           <p className="text-muted-foreground">Stay connected with our affordable data plans.</p>
         </div>
+
+        {/* Wallet balance */}
+        <div className="flex items-center justify-between px-4 py-3 bg-muted/50 border border-border/50 rounded-xl">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Wallet className="w-4 h-4" />
+            <span>Wallet Balance</span>
+          </div>
+          <span className="font-bold text-sm">₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+        </div>
+
+        {isInsufficientFunds && selectedPlan && (
+          <div className="px-4 py-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-700 dark:text-red-400 font-medium">
+            Insufficient balance. You need ₦{selectedPlan.price.toLocaleString()} but have ₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}.
+          </div>
+        )}
 
         <Card className="border-border/50 shadow-sm rounded-2xl">
           <CardHeader>
@@ -167,7 +184,8 @@ export default function DataTopup() {
               <Button 
                 type="submit" 
                 className="w-full h-12 rounded-xl text-lg font-semibold"
-                disabled={mutation.isPending}
+                disabled={mutation.isPending || isInsufficientFunds}
+                data-testid="button-pay-data"
               >
                 {mutation.isPending ? "Processing..." : "Buy Data"}
               </Button>

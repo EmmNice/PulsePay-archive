@@ -11,7 +11,7 @@ import { z } from "zod";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
-import { Zap } from "lucide-react";
+import { Zap, Wallet } from "lucide-react";
 import { useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 
@@ -50,6 +50,10 @@ export default function Electricity() {
       amount: '',
     }
   });
+
+  const balance = parseFloat(wallet?.balance ?? "0");
+  const watchedAmount = form.watch("amount");
+  const isInsufficientFunds = watchedAmount ? parseFloat(watchedAmount) > balance : false;
 
   const mutation = useMutation({
     mutationFn: async (values: ElectricityForm) => {
@@ -91,6 +95,21 @@ export default function Electricity() {
           <h1 className="text-3xl font-display font-bold tracking-tight">Electricity Bill</h1>
           <p className="text-muted-foreground">Pay your utility bills quickly and securely.</p>
         </div>
+
+        {/* Wallet balance */}
+        <div className="flex items-center justify-between px-4 py-3 bg-muted/50 border border-border/50 rounded-xl">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Wallet className="w-4 h-4" />
+            <span>Wallet Balance</span>
+          </div>
+          <span className="font-bold text-sm">₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+        </div>
+
+        {isInsufficientFunds && (
+          <div className="px-4 py-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-700 dark:text-red-400 font-medium">
+            Insufficient balance. You need ₦{parseFloat(watchedAmount).toLocaleString()} but have ₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}.
+          </div>
+        )}
 
         <Card className="border-border/50 shadow-sm rounded-2xl">
           <CardHeader>
@@ -160,7 +179,8 @@ export default function Electricity() {
               <Button 
                 type="submit" 
                 className="w-full h-12 rounded-xl text-lg font-semibold"
-                disabled={mutation.isPending}
+                disabled={mutation.isPending || isInsufficientFunds}
+                data-testid="button-pay-electricity"
               >
                 {mutation.isPending ? "Processing..." : "Pay Bill"}
               </Button>
