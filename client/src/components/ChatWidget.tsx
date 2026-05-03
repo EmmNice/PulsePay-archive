@@ -21,7 +21,7 @@ export function ChatWidget() {
   const userId = user?.id || "";
   const userName = user?.firstName || user?.email || "User";
 
-  const { connected, joinRoom, sendMessage, sendTyping, addHandler } = useChat(userId, userName, false);
+  const { connected, error, joinRoom, sendMessage, sendTyping, addHandler } = useChat(userId, userName, false);
 
   // Get or create room
   useEffect(() => {
@@ -93,9 +93,11 @@ export function ChatWidget() {
               <div>
                 <p className="text-sm font-bold">PayPulse Support</p>
                 <div className="flex items-center gap-1.5">
-                  {connected
+                  {error
+                    ? <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-[10px] opacity-60">Unavailable</span></>
+                    : connected
                     ? <><span className="w-1.5 h-1.5 rounded-full bg-green-300 animate-pulse" /><span className="text-[10px] opacity-80">Online</span></>
-                    : <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-[10px] opacity-60">Reconnecting...</span></>
+                    : <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-[10px] opacity-60">Connecting...</span></>
                   }
                 </div>
               </div>
@@ -112,7 +114,15 @@ export function ChatWidget() {
 
           {/* Messages */}
           <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-muted/20">
-            {messages.length === 0 && (
+            {error ? (
+              <div className="text-center py-8">
+                <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center mx-auto mb-3">
+                  <WifiOff className="w-6 h-6 text-red-500" />
+                </div>
+                <p className="text-sm font-semibold text-foreground">Unable to connect</p>
+                <p className="text-xs text-muted-foreground mt-1">{error}</p>
+              </div>
+            ) : messages.length === 0 && (
               <div className="text-center py-8">
                 <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-3">
                   <MessageCircle className="w-6 h-6 text-primary" />
@@ -154,14 +164,15 @@ export function ChatWidget() {
               value={input}
               onChange={e => { setInput(e.target.value); handleTyping(); }}
               onKeyDown={e => e.key === "Enter" && !e.shiftKey && handleSend()}
-              placeholder="Type a message..."
+              placeholder={error ? "Chat unavailable" : "Type a message..."}
+              disabled={!!error}
               className="rounded-xl text-sm h-10 flex-1"
               data-testid="input-chat-message"
             />
             <Button
               size="icon"
               onClick={handleSend}
-              disabled={!input.trim() || !connected}
+              disabled={!input.trim() || !connected || !!error}
               className="rounded-xl h-10 w-10 shrink-0"
               data-testid="button-chat-send"
             >

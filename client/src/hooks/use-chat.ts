@@ -33,8 +33,11 @@ function getWsUrl() {
 export function useChat(userId: string, userName: string, isAdmin: boolean) {
   const wsRef = useRef<WebSocket | null>(null);
   const [connected, setConnected] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const handlersRef = useRef<MsgHandler[]>([]);
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryCountRef = useRef(0);
+  const maxRetriesRef = useRef(10);
 
   const addHandler = useCallback((fn: MsgHandler) => {
     handlersRef.current.push(fn);
@@ -51,27 +54,51 @@ export function useChat(userId: string, userName: string, isAdmin: boolean) {
     if (!userId) return;
 
     function connect() {
-      const ws = new WebSocket(getWsUrl());
-      wsRef.current = ws;
+      try {
+        const ws = new WebSocket(getWsUrl());
+        wsRef.current = ws;
 
-      ws.onopen = () => {
-        setConnected(true);
-        ws.send(JSON.stringify({ type: "auth", userId, userName, isAdmin }));
-      };
+        ws.onopen = () => {
+          console.log("[Chat] Connected to WebSocket");
+          setConnected(true);
+          setError(null);
+          retryCountRef.current = 0;
+          ws.send(JSON.stringify({ type: "auth", userId, userName, isAdmin }));
+        };
 
-      ws.onmessage = (e) => {
-        try {
-          const msg = JSON.parse(e.data);
-          handlersRef.current.forEach(h => h(msg));
-        } catch {}
-      };
+        ws.onmessage = (e) => {
+          try {
+            const msg = JSON.parse(e.data);
+            handlersRef.current.forEach(h => h(msg));
+          } catch (err) {
+            console.error("[Chat] Failed to parse message:", err);
+          }
+        };
 
-      ws.onclose = () => {
-        setConnected(false);
-        reconnectRef.current = setTimeout(connect, 3000);
-      };
+        ws.onclose = () => {
+          console.log("[Chat] WebSocket closed");
+          setConnected(false);
+          retryCountRef.current++;
+          
+          if (retryCountRef.current <= maxRetriesRef.current) {
+            const delay = Math.min(3000 * retryCountRef.current, 30000);
+            console.log(`[Chat] Reconnecting in ${delay}ms (attempt ${retryCountRef.current}/${maxRetriesRef.current})`);
+            reconnectRef.current = setTimeout(connect, delay);
+          } else {
+            console.error("[Chat] Max reconnection attempts reached");
+            setError("Support chat is currently unavailable. Please try again later.");
+          }
+        };
 
-      ws.onerror = () => ws.close();
+        ws.onerror = (event) => {
+          console.error("[Chat] WebSocket error:", event);
+          setError("Support chat is currently unavailable. Please try again later.");
+          ws.close();
+        };
+      } catch (err) {
+        console.error("[Chat] Failed to create WebSocket:", err);
+        setError("Support chat is currently unavailable. Please try again later.");
+      }
     }
 
     connect();
@@ -86,5 +113,5 @@ export function useChat(userId: string, userName: string, isAdmin: boolean) {
   const sendTyping = useCallback((roomId: number) => send({ type: "typing", roomId }), [send]);
   const getRooms = useCallback(() => send({ type: "get_rooms" }), [send]);
 
-  return { connected, joinRoom, sendMessage, sendTyping, getRooms, addHandler };
+  return { connected, error, joinRoom, sendMessage, sendTyping, getRooms, addHandler };
 }
