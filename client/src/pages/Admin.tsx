@@ -385,7 +385,7 @@ export default function Admin() {
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
-    ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: allUsers ? (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID).length : 0 }] : []),
+    ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: adminUsers.length }] : []),
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
     { key: "support", label: "Support", icon: HeadphonesIcon, count: stats?.totalSupportMessages },
     { key: "chat", label: "Live Chat", icon: MessageCircle, count: totalUnread || undefined },
@@ -405,7 +405,6 @@ export default function Admin() {
   });
   const openCount = (supportMsgs ?? []).filter(m => m.status === "open").length;
   const resolvedCount = (supportMsgs ?? []).filter(m => m.status === "resolved").length;
-
   const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
 
   return (
