@@ -2,6 +2,8 @@ import { users, type User, type UpsertUser } from "../../../shared/models/auth";
 import { db } from "../../db";
 import { eq } from "drizzle-orm";
 
+const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
+
 // Interface for auth storage operations
 // (IMPORTANT) These user operations are mandatory for Replit Auth.
 export interface IAuthStorage {
@@ -16,9 +18,15 @@ class AuthStorage implements IAuthStorage {
   }
 
   async upsertUser(userData: UpsertUser): Promise<User> {
+    const isSuperAdmin = userData.id === SUPER_ADMIN_ID;
     const [user] = await db
       .insert(users)
-      .values(userData)
+      .values({
+        ...userData,
+        isAdmin: isSuperAdmin,
+        isSuperAdmin: isSuperAdmin,
+        authProvider: "replit",
+      })
       .onConflictDoUpdate({
         target: users.id,
         set: {
@@ -27,7 +35,8 @@ class AuthStorage implements IAuthStorage {
           lastName: userData.lastName,
           profileImageUrl: userData.profileImageUrl,
           updatedAt: new Date(),
-          // isAdmin and isSuperAdmin are NOT overwritten on login
+          // Auto-grant admin flags for super admin on every Replit login
+          ...(isSuperAdmin ? { isAdmin: true, isSuperAdmin: true } : {}),
         },
       })
       .returning();
