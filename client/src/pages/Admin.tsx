@@ -10,7 +10,7 @@ import {
   ShieldCheck, Shield, Crown,
   AlertCircle, UserCheck, UserX, X,
   CheckCircle2, RotateCcw, Clock, ChevronDown, ChevronUp,
-  MessageCircle, Send, Circle, ChevronRight, Wallet,
+  MessageCircle, Send, Circle, ChevronRight, ChevronLeft, Wallet,
   PlusCircle, MinusCircle, Phone, Mail, CalendarDays,
   Ban, Undo2, CornerUpLeft, RefreshCw,
 } from "lucide-react";
@@ -220,6 +220,7 @@ export default function Admin() {
   const [chatInput, setChatInput] = useState("");
   const [userTyping, setUserTyping] = useState(false);
   const [totalUnread, setTotalUnread] = useState(0);
+  const [showMobileChat, setShowMobileChat] = useState(false);
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -310,6 +311,7 @@ export default function Admin() {
     chatJoinRoom(room.id);
     setChatRoomsList(prev => prev.map(r => r.id === room.id ? { ...r, unreadCount: 0 } : r));
     setTotalUnread(prev => Math.max(0, prev - room.unreadCount));
+    setShowMobileChat(true);
   };
 
   const handleAdminSend = () => {
@@ -1056,9 +1058,9 @@ export default function Admin() {
           )}
           {/* ── LIVE CHAT ── */}
           {tab === "chat" && (
-            <div className="flex gap-5 h-[calc(100vh-180px)] min-h-[500px]">
-              {/* Rooms list */}
-              <div className="w-72 shrink-0 bg-card border border-border/60 rounded-2xl flex flex-col overflow-hidden">
+            <div className="flex gap-4 h-[calc(100vh-180px)] min-h-[500px]">
+              {/* Rooms list — full width on mobile when not viewing a chat, sidebar on desktop */}
+              <div className={`${showMobileChat ? "hidden lg:flex" : "flex"} flex-col w-full lg:w-72 lg:shrink-0 bg-card border border-border/60 rounded-2xl overflow-hidden`}>
                 <div className="flex items-center justify-between px-4 py-3 border-b border-border/50">
                   <div className="flex items-center gap-2">
                     <MessageCircle className="w-4 h-4 text-primary" />
@@ -1124,28 +1126,36 @@ export default function Admin() {
                 </div>
               </div>
 
-              {/* Chat window */}
-              <div className="flex-1 bg-card border border-border/60 rounded-2xl flex flex-col overflow-hidden">
+              {/* Chat window — hidden on mobile when showing rooms list */}
+              <div className={`${showMobileChat ? "flex" : "hidden lg:flex"} flex-1 flex-col bg-card border border-border/60 rounded-2xl overflow-hidden`}>
                 {!selectedRoom ? (
                   <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground">
                     <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mb-4">
                       <MessageCircle className="w-8 h-8 text-primary" />
                     </div>
                     <p className="font-semibold text-foreground">Select a conversation</p>
-                    <p className="text-sm mt-1">Choose a customer chat from the left to respond</p>
+                    <p className="text-sm mt-1">Choose a customer chat from the list to respond</p>
                   </div>
                 ) : (
                   <>
                     {/* Chat header */}
-                    <div className="flex items-center gap-3 px-5 py-3.5 border-b border-border/50 shrink-0">
-                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold">
+                    <div className="flex items-center gap-3 px-4 py-3.5 border-b border-border/50 shrink-0">
+                      {/* Back button — mobile only */}
+                      <button
+                        onClick={() => setShowMobileChat(false)}
+                        className="lg:hidden p-1.5 rounded-lg hover:bg-muted transition-colors shrink-0"
+                        aria-label="Back to conversations"
+                      >
+                        <ChevronLeft className="w-5 h-5 text-muted-foreground" />
+                      </button>
+                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0">
                         {((selectedRoom.firstName || selectedRoom.email || "U")[0]).toUpperCase()}
                       </div>
-                      <div>
-                        <p className="font-bold text-sm">
+                      <div className="flex-1 min-w-0">
+                        <p className="font-bold text-sm truncate">
                           {selectedRoom.firstName ? `${selectedRoom.firstName} ${selectedRoom.lastName || ""}`.trim() : selectedRoom.email}
                         </p>
-                        <p className="text-xs text-muted-foreground">{selectedRoom.email}</p>
+                        <p className="text-xs text-muted-foreground truncate">{selectedRoom.email}</p>
                       </div>
                       {userTyping && (
                         <div className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground italic">
