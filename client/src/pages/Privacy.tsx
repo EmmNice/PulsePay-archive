@@ -1,13 +1,19 @@
-import { Layout } from "@/components/Layout";
+import { Link } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 
 export default function Privacy() {
   return (
-    <Layout>
-      <div className="max-w-3xl mx-auto space-y-6">
-        <div>
-          <h1 className="text-3xl font-bold">Privacy Policy</h1>
-          <p className="text-muted-foreground">How PayPulse handles your personal information.</p>
+    <div className="min-h-screen bg-background">
+      <div className="max-w-3xl mx-auto space-y-6 px-4 py-8">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-bold">Privacy Policy</h1>
+            <p className="text-muted-foreground">How PayPulse handles your personal information.</p>
+          </div>
+          <Link href="/">
+            <Button variant="outline" data-testid="button-home-privacy">Home</Button>
+          </Link>
         </div>
         <Card className="border-none shadow-lg">
           <CardHeader>
@@ -23,6 +29,6 @@ export default function Privacy() {
           </CardContent>
         </Card>
       </div>
-    </Layout>
+    </div>
   );
 }
