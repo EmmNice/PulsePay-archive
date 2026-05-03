@@ -61,6 +61,22 @@ app.use((req, res, next) => {
   next();
 });
 
+async function healMissingWallets() {
+  try {
+    await db.execute(sql.raw(`
+      INSERT INTO wallets (user_id, balance, currency)
+      SELECT u.id, 0.00, 'NGN'
+      FROM users u
+      LEFT JOIN wallets w ON w.user_id = u.id
+      WHERE w.id IS NULL
+      ON CONFLICT (user_id) DO NOTHING;
+    `));
+    log("Wallet heal complete", "startup");
+  } catch (err) {
+    log(`Wallet heal error (non-fatal): ${err}`, "startup");
+  }
+}
+
 async function removeDemoData() {
   try {
     const fakeUserIds = ["user_1", "user_2", "user_3"];
@@ -112,6 +128,9 @@ async function removeDemoData() {
 (async () => {
   // Remove fake/demo seed users and their data on every startup
   await removeDemoData();
+
+  // Ensure every user has exactly one wallet
+  await healMissingWallets();
 
   await registerRoutes(httpServer, app);
 

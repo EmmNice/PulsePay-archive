@@ -6,10 +6,10 @@ import { relations } from "drizzle-orm";
 
 export * from "./models/auth";
 
-// Wallets table - one per user
+// Wallets table - one per user (UNIQUE on user_id enforced at DB level)
 export const wallets = pgTable("wallets", {
   id: serial("id").primaryKey(),
-  userId: text("user_id").notNull().references(() => users.id),
+  userId: text("user_id").notNull().unique().references(() => users.id),
   balance: numeric("balance", { precision: 10, scale: 2 }).default("0.00").notNull(),
   currency: text("currency").default("NGN").notNull(),
 });

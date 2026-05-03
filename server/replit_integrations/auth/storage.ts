@@ -1,4 +1,5 @@
 import { users, type User, type UpsertUser } from "../../../shared/models/auth";
+import { wallets } from "../../../shared/schema";
 import { db } from "../../db";
 import { eq } from "drizzle-orm";
 
@@ -40,6 +41,13 @@ class AuthStorage implements IAuthStorage {
         },
       })
       .returning();
+
+    // Ensure this OIDC user has a wallet (idempotent — ON CONFLICT DO NOTHING)
+    await db
+      .insert(wallets)
+      .values({ userId: user.id, balance: "0.00", currency: "NGN" })
+      .onConflictDoNothing();
+
     return user;
   }
 }

@@ -204,8 +204,8 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; phone: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean; isSuspended: boolean; suspendedReason: string | null }[]> {
-    // Get all users
-    const allUsers = await db
+    // One wallet per user (UNIQUE constraint enforced at DB level) — simple LEFT JOIN
+    const rows = await db
       .select({
         id: users.id,
         email: users.email,
@@ -218,29 +218,13 @@ export class DatabaseStorage implements IStorage {
         isSuperAdmin: users.isSuperAdmin,
         isSuspended: users.isSuspended,
         suspendedReason: users.suspendedReason,
+        balance: sql<string>`coalesce(${wallets.balance}::text, '0.00')`,
       })
       .from(users)
+      .leftJoin(wallets, eq(wallets.userId, users.id))
       .orderBy(desc(users.createdAt));
 
-    // Get wallet balances separately and pick the highest balance per user
-    const allWallets = await db.select().from(wallets);
-    const walletByUser = new Map<string, string>();
-    for (const w of allWallets) {
-      const existing = walletByUser.get(w.userId);
-      if (!existing || parseFloat(w.balance) > parseFloat(existing)) {
-        walletByUser.set(w.userId, w.balance);
-      }
-    }
-
-    // Deduplicate by id (keep first occurrence = most recently created)
-    const seen = new Set<string>();
-    const deduped = allUsers.filter(u => {
-      if (seen.has(u.id)) return false;
-      seen.add(u.id);
-      return true;
-    });
-
-    return deduped.map(r => ({ ...r, balance: walletByUser.get(r.id) ?? "0.00" }));
+    return rows;
   }
 
   async setAdminRole(userId: string, isAdmin: boolean): Promise<void> {
