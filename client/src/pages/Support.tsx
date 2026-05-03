@@ -24,9 +24,10 @@ export default function Support() {
   const form = useForm({
     resolver: zodResolver(insertSupportMessageSchema),
     defaultValues: {
+      name: user?.firstName || "",
+      email: user?.email || "",
       subject: "",
       message: "",
-      email: user?.email || "",
       userId: user?.id,
     },
   });
@@ -34,10 +35,11 @@ export default function Support() {
   const ticketMutation = useMutation({
     mutationFn: async (data: any) => {
       const payload = {
+        name: data.name,
+        email: data.email || user?.email || "",
         subject: data.subject,
         message: data.message,
-        email: data.email || user?.email || "",
-        userId: user?.id,
+        userId: user?.id || null,
       };
       const res = await apiRequest("POST", "/api/support", payload);
       return res.json();
@@ -97,6 +99,24 @@ export default function Support() {
             ) : (
               <Form {...form}>
                 <form onSubmit={form.handleSubmit((d) => ticketMutation.mutate(d))} className="space-y-4">
+                  {/* Name field — only shown for non-logged-in users */}
+                  {!user && (
+                    <FormField control={form.control} name="name" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Full Name</FormLabel>
+                        <FormControl>
+                          <Input
+                            type="text"
+                            placeholder="Your full name"
+                            data-testid="input-support-name"
+                            {...field}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                  )}
+
                   {/* Email field — only shown for non-logged-in users */}
                   {!user && (
                     <FormField control={form.control} name="email" render={({ field }) => (

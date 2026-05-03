@@ -912,7 +912,7 @@ export default function Admin() {
                           <p className="text-sm font-semibold truncate">{m.subject}</p>
                           <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold shrink-0 ${m.status === "open" ? "bg-yellow-100 text-yellow-700" : "bg-green-100 text-green-700"}`}>{m.status}</span>
                         </div>
-                        <p className="text-xs text-muted-foreground">{m.email}</p>
+                        <p className="text-xs text-muted-foreground">{m.name || "—"} · {m.email}</p>
                       </div>
                       {expandedMsg === m.id ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
                     </div>

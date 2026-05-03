@@ -641,16 +641,17 @@ export async function registerRoutes(
       const userId = req.session?.userId || req.user?.claims?.sub || req.body.userId || null;
       const oidcEmail = req.user?.claims?.email;
       const localEmail = req.localUser?.email;
-      const email = req.body.email || localEmail || oidcEmail || "";
+      const oidcName = req.user?.claims?.name;
+      const localName = req.localUser?.firstName;
 
-      if (!email) {
-        return res.status(400).json({ message: "Email is required" });
-      }
+      const email = req.body.email || localEmail || oidcEmail || "";
+      const name = req.body.name || localName || oidcName || "";
 
       const data = insertSupportMessageSchema.parse({
+        name,
+        email,
         subject: req.body.subject,
         message: req.body.message,
-        email,
         userId,
       });
       const message = await storage.createSupportMessage(data);

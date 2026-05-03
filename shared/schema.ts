@@ -88,6 +88,7 @@ export type PasswordResetToken = typeof passwordResetTokens.$inferSelect;
 export const supportMessages = pgTable("support_messages", {
   id: serial("id").primaryKey(),
   userId: text("user_id").references(() => users.id), // optional — non-logged-in users can submit
+  name: text("name").notNull(),
   email: text("email").notNull(),
   subject: text("subject").notNull(),
   message: text("message").notNull(),
@@ -100,7 +101,10 @@ export const insertSupportMessageSchema = createInsertSchema(supportMessages)
   .omit({ id: true, createdAt: true, status: true, resolvedAt: true })
   .extend({
     userId: z.string().optional(),
+    name: z.string().min(1, "Name is required"),
     email: z.string().email("Valid email required"),
+    subject: z.string().min(1, "Subject is required"),
+    message: z.string().min(1, "Message is required"),
   });
 export type SupportMessage = typeof supportMessages.$inferSelect;
 export type InsertSupportMessage = z.infer<typeof insertSupportMessageSchema>;
