@@ -116,9 +116,7 @@ function Router() {
       <Route path="/subscriptions">
         <ProtectedRoute component={Subscriptions} />
       </Route>
-      <Route path="/support">
-        <ProtectedRoute component={Support} />
-      </Route>
+      <Route path="/support" component={Support} />
       <Route path="/add-funds">
         <ProtectedRoute component={AddFunds} />
       </Route>
