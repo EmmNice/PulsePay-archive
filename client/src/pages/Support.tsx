@@ -115,10 +115,9 @@ export default function Support() {
     { key: "livechat" as SupportTab, label: "Live Chat", icon: MessageCircle },
   ];
   const policyItems = [
-    { icon: Wallet, title: "Wallet usage", text: "Funds in your wallet can be used for in-app services and cannot be withdrawn externally at this time." },
-    { icon: ArrowRightLeft, title: "Transfers", text: "You can transfer money to other PayPulse users. Always verify recipient details before sending." },
+    { icon: Wallet, title: "Wallet usage", text: "Funds in your wallet are for in-app services only: airtime, data, electricity, and bills." },
     { icon: ShieldAlert, title: "Security notice", text: "Never share your password or OTP. PayPulse will never ask for your password." },
-    { icon: CircleHelp, title: "Common issues", text: "If your wallet is not updating, refresh the app or check transaction history. For failed transfers, confirm balance and recipient details." },
+    { icon: CircleHelp, title: "Common issues", text: "If your wallet is not updating, refresh the app or check transaction history." },
   ];
 
   return (

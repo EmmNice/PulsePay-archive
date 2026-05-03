@@ -22,7 +22,7 @@ export default function Terms() {
           </CardHeader>
           <CardContent className="space-y-4 text-sm text-muted-foreground">
             <p>Your wallet stores value for use within the PayPulse platform only.</p>
-            <p>You may transfer wallet funds to other PayPulse users within the app.</p>
+            <p>Wallet funds can only be used for in-app services such as airtime, data, electricity, and bill payments.</p>
             <p>Funds deposited into PayPulse cannot be withdrawn externally at this time.</p>
             <p>You cannot spend more than your available balance. Transactions exceeding your balance will be rejected.</p>
             <p>All transactions are recorded and may be irreversible once completed.</p>
