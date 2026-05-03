@@ -43,6 +43,23 @@ const getUserId = (req: any): string => {
   return req.user?.claims?.sub;
 };
 
+// Check if user is suspended — blocks protected actions
+const checkSuspension = async (req: any, res: any, next: any) => {
+  try {
+    const userId = getUserId(req);
+    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    if (user?.isSuspended) {
+      return res.status(403).json({
+        message: "Your account has been suspended. Please contact support.",
+      });
+    }
+    next();
+  } catch (error) {
+    console.error("Error checking suspension:", error);
+    res.status(500).json({ message: "Internal server error" });
+  }
+};
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express
@@ -81,13 +98,13 @@ export async function registerRoutes(
 
   // --- Wallet Routes ---
 
-  app.get(api.wallet.get.path, isAuthenticated, async (req: any, res) => {
+  app.get(api.wallet.get.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     const userId = getUserId(req);
     const wallet = await getOrCreateWallet(userId);
     res.json({ ...wallet, user: req.user });
   });
 
-  app.get(api.wallet.searchUsers.path, isAuthenticated, async (req, res) => {
+  app.get(api.wallet.searchUsers.path, isAuthenticated, checkSuspension, async (req, res) => {
     const { q } = req.query;
     if (typeof q !== 'string' || !q) return res.json([]);
     const usersResult = await storage.searchUsers(q);
@@ -96,14 +113,14 @@ export async function registerRoutes(
 
   // --- Transaction Routes ---
 
-  app.get(api.transactions.list.path, isAuthenticated, async (req: any, res) => {
+  app.get(api.transactions.list.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     const userId = getUserId(req);
     const wallet = await getOrCreateWallet(userId);
     const txs = await storage.getTransactions(wallet.id);
     res.json(txs);
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -124,7 +141,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
@@ -144,7 +161,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -169,7 +186,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/wallet/fund", isAuthenticated, async (req: any, res) => {
+  app.post("/api/wallet/fund", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { amount } = req.body;
@@ -197,14 +214,14 @@ export async function registerRoutes(
   storage.processRecurringPayments();
   setInterval(() => storage.processRecurringPayments(), 1000 * 60 * 60);
 
-  app.get(api.subscriptions.list.path, isAuthenticated, async (req: any, res) => {
+  app.get(api.subscriptions.list.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     const userId = getUserId(req);
     const wallet = await getOrCreateWallet(userId);
     const subs = await storage.getSubscriptions(wallet.id);
     res.json(subs);
   });
 
-  app.post(api.subscriptions.create.path, isAuthenticated, async (req: any, res) => {
+  app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
@@ -257,7 +274,7 @@ export async function registerRoutes(
     }
   });
 
-  app.delete(api.subscriptions.cancel.path, isAuthenticated, async (req, res) => {
+  app.delete(api.subscriptions.cancel.path, isAuthenticated, checkSuspension, async (req, res) => {
     const id = parseInt(req.params.id);
     await storage.cancelSubscription(id);
     res.status(200).send();
@@ -350,7 +367,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -492,7 +509,7 @@ export async function registerRoutes(
   });
 
   // --- Profile Update Route ---
-  app.patch("/api/auth/profile", isAuthenticated, async (req: any, res) => {
+  app.patch("/api/auth/profile", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { firstName, lastName, phone } = req.body;
@@ -520,7 +537,7 @@ export async function registerRoutes(
   });
 
   // --- Change Password Route ---
-  app.patch("/api/auth/password", isAuthenticated, async (req: any, res) => {
+  app.patch("/api/auth/password", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { currentPassword, newPassword } = req.body;
@@ -550,7 +567,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/support", isAuthenticated, async (req: any, res) => {
+  app.post("/api/support", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const oidcEmail = req.user?.claims?.email;
@@ -573,7 +590,7 @@ export async function registerRoutes(
 
   // ── Live Chat REST ──────────────────────────────────────────
   // Get or create chat room for logged-in user
-  app.post("/api/chat/room", isAuthenticated, async (req: any, res) => {
+  app.post("/api/chat/room", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const existing = await db.select().from(chatRooms).where(eq(chatRooms.userId, userId)).limit(1);
@@ -586,7 +603,7 @@ export async function registerRoutes(
   });
 
   // User: get their own chat messages
-  app.get("/api/chat/messages", isAuthenticated, async (req: any, res) => {
+  app.get("/api/chat/messages", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [room] = await db.select().from(chatRooms).where(eq(chatRooms.userId, userId)).limit(1);

@@ -56,7 +56,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 }
 
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, user } = useAuth();
   const [, navigate] = useLocation();
 
   useEffect(() => {
@@ -69,6 +69,22 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
     return (
       <div className="flex items-center justify-center min-h-screen">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+      </div>
+    );
+  }
+
+  if (user?.isSuspended) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen gap-4 p-6 text-center">
+        <div className="w-16 h-16 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-500 text-3xl">!</div>
+        <h1 className="text-2xl font-bold">Account Suspended</h1>
+        <p className="text-muted-foreground max-w-sm">Your account has been suspended. Please contact support for assistance.</p>
+        <button
+          onClick={() => { navigate("/login"); }}
+          className="mt-4 px-6 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 transition-opacity"
+        >
+          Sign out
+        </button>
       </div>
     );
   }
