@@ -84,6 +84,9 @@ export default function Admin() {
   const [expandedMsg, setExpandedMsg] = useState<number | null>(null);
   const isSuperAdmin = user?.id === SUPER_ADMIN_ID;
 
+  // ── In-admin navigation depth tracker ─────────────────────────
+  const [historyDepth, setHistoryDepth] = useState(0);
+
   const { data: stats, isLoading: statsLoading } = useQuery<{
     totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number;
   }>({ queryKey: ["/api/admin/stats"] });
@@ -164,8 +167,7 @@ export default function Admin() {
 
   const openUserChat = (chatRoom: any) => {
     if (!chatRoom) return;
-    setSelectedUserId(null);
-    setTab("chat");
+    navigateToTab("chat");
     // Find and open this room once chat tab loads
     setTimeout(() => {
       const room = chatRoomsList.find(r => r.id === chatRoom.id);
@@ -223,6 +225,50 @@ export default function Admin() {
   const [showMobileChat, setShowMobileChat] = useState(false);
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // ── In-admin navigation (history stack) ──────────────────────────
+  // Seed the browser history so popstate can restore the overview entry
+  useEffect(() => {
+    window.history.replaceState({ adminNav: true, tab: "overview", userId: null, mobileChat: false }, "");
+  }, []);
+
+  // Handle browser / device back button — navigate within admin instead of leaving
+  useEffect(() => {
+    const handlePopState = (e: PopStateEvent) => {
+      if (e.state?.adminNav) {
+        setTab(e.state.tab ?? "overview");
+        setSelectedUserId(e.state.userId ?? null);
+        setShowMobileChat(e.state.mobileChat ?? false);
+        setHistoryDepth(d => Math.max(0, d - 1));
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  // Navigate to a top-level tab, resetting sub-views
+  const navigateToTab = (newTab: AdminTab) => {
+    window.history.pushState({ adminNav: true, tab: newTab, userId: null, mobileChat: false }, "");
+    setHistoryDepth(d => d + 1);
+    setTab(newTab);
+    setSelectedUserId(null);
+    setShowMobileChat(false);
+    setSearch("");
+  };
+
+  // Open a user detail page
+  const navigateToUser = (userId: string) => {
+    window.history.pushState({ adminNav: true, tab: "users", userId, mobileChat: false }, "");
+    setHistoryDepth(d => d + 1);
+    setSelectedUserId(userId);
+  };
+
+  // Go back one step in in-admin history
+  const navigateBack = () => {
+    if (historyDepth > 0) window.history.back();
+  };
+
+  const canGoBack = historyDepth > 0;
 
   // Keep ref in sync so WS handler always has the latest value (no stale closure)
   useEffect(() => { selectedRoomRef.current = selectedRoom; }, [selectedRoom]);
@@ -311,6 +357,11 @@ export default function Admin() {
     chatJoinRoom(room.id);
     setChatRoomsList(prev => prev.map(r => r.id === room.id ? { ...r, unreadCount: 0 } : r));
     setTotalUnread(prev => Math.max(0, prev - room.unreadCount));
+    if (!showMobileChat) {
+      // Push history so mobile back button returns to rooms list
+      window.history.pushState({ adminNav: true, tab: "chat", userId: null, mobileChat: true }, "");
+      setHistoryDepth(d => d + 1);
+    }
     setShowMobileChat(true);
   };
 
@@ -364,7 +415,7 @@ export default function Admin() {
           {tabs.map((t) => (
             <button
               key={t.key}
-              onClick={() => setTab(t.key)}
+              onClick={() => navigateToTab(t.key)}
               data-testid={`admin-tab-${t.key}`}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all ${
                 tab === t.key
@@ -416,44 +467,72 @@ export default function Admin() {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Top bar */}
-        <header className="sticky top-0 z-40 bg-card/80 backdrop-blur-md border-b border-border/60 px-4 lg:px-8 h-16 flex items-center gap-2 shrink-0">
-          {/* Desktop: section title */}
-          <div className="hidden lg:flex items-center gap-3 flex-1">
-            <Shield className="w-5 h-5 text-primary" />
-            <h1 className="text-lg font-bold">{tabs.find(t => t.key === tab)?.label}</h1>
+        {/* Top bar — two rows on mobile (branding + tabs), single row on desktop */}
+        <header className="sticky top-0 z-40 bg-card/80 backdrop-blur-md border-b border-border/60 shrink-0">
+          {/* Row 1: back button / logo / theme toggle */}
+          <div className="flex items-center gap-2 px-4 lg:px-8 h-14 lg:h-16">
+            {/* Desktop: optional back + section title */}
+            <div className="hidden lg:flex items-center gap-2 flex-1">
+              {canGoBack && (
+                <button
+                  onClick={navigateBack}
+                  className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground shrink-0"
+                  aria-label="Go back"
+                  data-testid="btn-admin-back-desktop"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+              <Shield className="w-5 h-5 text-primary" />
+              <h1 className="text-lg font-bold">{tabs.find(t => t.key === tab)?.label}</h1>
+            </div>
+
+            {/* Mobile: optional back + logo + ADMIN badge */}
+            <div className="lg:hidden flex items-center gap-1.5 flex-1 min-w-0">
+              {canGoBack && (
+                <button
+                  onClick={navigateBack}
+                  className="p-1.5 -ml-1 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground shrink-0"
+                  aria-label="Go back"
+                  data-testid="btn-admin-back"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+              <Logo />
+              <span className="text-[11px] px-2 py-0.5 bg-primary/10 text-primary rounded-lg font-bold shrink-0">ADMIN</span>
+            </div>
+
+            {/* Theme toggle — always right, both mobile and desktop */}
+            <div className="shrink-0">
+              <ThemeToggle />
+            </div>
           </div>
 
-          {/* Mobile: logo — fixed left, never shrinks */}
-          <div className="lg:hidden flex items-center gap-1.5 shrink-0">
-            <Logo />
-            <span className="text-xs px-2 py-1 bg-primary/10 text-primary rounded-lg font-bold">ADMIN</span>
-          </div>
-
-          {/* Mobile: tab bar — takes all remaining space, scrolls horizontally */}
+          {/* Row 2 (mobile only): full-width scrollable tab strip */}
           <div
-            className="lg:hidden flex-1 min-w-0 overflow-x-auto"
+            className="lg:hidden overflow-x-auto border-t border-border/30 bg-card/40 px-3 py-2"
             style={{ scrollbarWidth: "none", WebkitOverflowScrolling: "touch" } as React.CSSProperties}
           >
-            <div className="flex gap-1 pr-3" style={{ width: "max-content" }}>
+            <div className="flex gap-1.5" style={{ width: "max-content" }}>
               {tabs.map(t => (
                 <button
                   key={t.key}
-                  onClick={() => setTab(t.key)}
+                  onClick={() => navigateToTab(t.key)}
                   data-testid={`mobile-tab-${t.key}`}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
+                  className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
                     tab === t.key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
                   }`}
                 >
                   {t.label}
+                  {t.count !== undefined && t.count > 0 && (
+                    <span className={`text-[10px] font-bold px-1 rounded-full ${
+                      tab === t.key ? "bg-white/25 text-white" : "bg-background/60 text-muted-foreground"
+                    }`}>{t.count}</span>
+                  )}
                 </button>
               ))}
             </div>
-          </div>
-
-          {/* Theme toggle — fixed right, never shrinks */}
-          <div className="shrink-0">
-            <ThemeToggle />
           </div>
         </header>
 
@@ -502,7 +581,7 @@ export default function Admin() {
                     <span className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold">{adminUsers.length}</span>
                   </div>
                   {isSuperAdmin && (
-                    <button onClick={() => setTab("users")} className="text-xs text-primary font-semibold hover:underline">
+                    <button onClick={() => navigateToTab("users")} className="text-xs text-primary font-semibold hover:underline">
                       Manage →
                     </button>
                   )}
@@ -538,7 +617,7 @@ export default function Admin() {
                 <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
                   <div className="flex items-center justify-between p-5 border-b border-border/50">
                     <h2 className="font-bold text-sm">Recent Users</h2>
-                    <button onClick={() => setTab("users")} className="text-xs text-primary font-semibold hover:underline">View all</button>
+                    <button onClick={() => navigateToTab("users")} className="text-xs text-primary font-semibold hover:underline">View all</button>
                   </div>
                   <div className="divide-y divide-border/50">
                     {usersLoading ? [1,2,3].map(i => (
@@ -562,7 +641,7 @@ export default function Admin() {
                 <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
                   <div className="flex items-center justify-between p-5 border-b border-border/50">
                     <h2 className="font-bold text-sm">Recent Transactions</h2>
-                    <button onClick={() => setTab("transactions")} className="text-xs text-primary font-semibold hover:underline">View all</button>
+                    <button onClick={() => navigateToTab("transactions")} className="text-xs text-primary font-semibold hover:underline">View all</button>
                   </div>
                   <div className="divide-y divide-border/50">
                     {txsLoading ? [1,2,3].map(i => (
@@ -617,7 +696,7 @@ export default function Admin() {
                         <div
                           key={u.id}
                           className={`flex items-center gap-3 p-4 cursor-pointer transition-colors ${isSelected ? "bg-primary/8 border-l-2 border-l-primary" : "hover:bg-muted/30"}`}
-                          onClick={() => setSelectedUserId(isSelected ? null : u.id)}
+                          onClick={() => { if (isSelected) navigateBack(); else navigateToUser(u.id); }}
                           data-testid={`admin-user-${u.id}`}
                         >
                           <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm shrink-0">
@@ -669,7 +748,7 @@ export default function Admin() {
                         <div className="flex items-center justify-between px-5 py-3.5 border-b border-border/50 shrink-0">
                           <div className="flex items-center gap-2">
                             <button
-                              onClick={() => setSelectedUserId(null)}
+                              onClick={() => navigateBack()}
                               className="lg:hidden p-1 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
                               aria-label="Back to users"
                             >
@@ -677,7 +756,7 @@ export default function Admin() {
                             </button>
                             <p className="font-bold text-sm">User Profile</p>
                           </div>
-                          <button onClick={() => setSelectedUserId(null)} className="text-muted-foreground hover:text-foreground transition-colors">
+                          <button onClick={() => navigateBack()} className="text-muted-foreground hover:text-foreground transition-colors">
                             <X className="w-4 h-4" />
                           </button>
                         </div>
@@ -1083,7 +1162,7 @@ export default function Admin() {
           )}
           {/* ── LIVE CHAT ── */}
           {tab === "chat" && (
-            <div className="flex gap-4 h-[calc(100vh-9rem)] lg:h-[calc(100vh-180px)] min-h-[400px]">
+            <div className="flex gap-4 h-[calc(100vh-11.5rem)] lg:h-[calc(100vh-180px)] min-h-[400px]">
               {/* Rooms list — full width on mobile when not viewing a chat, sidebar on desktop */}
               <div className={`${showMobileChat ? "hidden lg:flex" : "flex"} flex-col w-full lg:w-72 lg:shrink-0 bg-card border border-border/60 rounded-2xl overflow-hidden`}>
                 <div className="flex items-center justify-between px-4 py-3 border-b border-border/50">
@@ -1167,7 +1246,7 @@ export default function Admin() {
                     <div className="flex items-center gap-3 px-4 py-3.5 border-b border-border/50 shrink-0">
                       {/* Back button — mobile only */}
                       <button
-                        onClick={() => setShowMobileChat(false)}
+                        onClick={() => navigateBack()}
                         className="lg:hidden p-1.5 rounded-lg hover:bg-muted transition-colors shrink-0"
                         aria-label="Back to conversations"
                       >
