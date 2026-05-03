@@ -139,7 +139,11 @@ export default function Admin() {
     user: any; wallet: any; transactions: any[]; chatRoom: any;
   }>({
     queryKey: ["/api/admin/users", selectedUserId, "details"],
-    queryFn: () => fetch(`/api/admin/users/${selectedUserId}/details`).then(r => r.json()),
+    queryFn: async () => {
+      const r = await fetch(`/api/admin/users/${selectedUserId}/details`, { credentials: "include" });
+      if (!r.ok) throw new Error(`Failed to load user details (${r.status})`);
+      return r.json();
+    },
     enabled: !!selectedUserId,
   });
 
@@ -149,6 +153,8 @@ export default function Admin() {
     onSuccess: () => {
       refetchUserDetail();
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
       setBalanceAmount("");
       setBalanceNote("");
       toast({ title: "Balance updated", description: "Wallet balance adjusted successfully." });
@@ -737,7 +743,7 @@ export default function Admin() {
                       <Skeleton className="h-20 w-full rounded-xl" />
                       <Skeleton className="h-32 w-full rounded-xl" />
                     </div>
-                  ) : userDetail ? (() => {
+                  ) : (userDetail && userDetail.user) ? (() => {
                     const u = userDetail.user;
                     const wallet = userDetail.wallet;
                     const txs = userDetail.transactions ?? [];
