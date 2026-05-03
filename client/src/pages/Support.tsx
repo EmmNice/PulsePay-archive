@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef } from "react";
 import { Link } from "wouter";
-import { Layout } from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -121,12 +120,17 @@ export default function Support() {
   ];
 
   return (
-    <Layout>
-      <div className="max-w-2xl mx-auto space-y-6">
+    <div className="min-h-screen bg-background">
+      <div className="max-w-2xl mx-auto space-y-6 px-4 py-8">
         {/* Header */}
-        <div>
-          <h1 className="text-3xl font-bold">Customer Support</h1>
-          <p className="text-muted-foreground">Need help? We're here for you. Email support@paypulse.ng for assistance.</p>
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-bold">Customer Support</h1>
+            <p className="text-muted-foreground">Need help? We're here for you. Email support@paypulse.ng for assistance.</p>
+          </div>
+          <Link href="/">
+            <Button variant="outline" data-testid="button-home-support">Home</Button>
+          </Link>
         </div>
 
         {/* Tab switcher */}
@@ -348,6 +352,6 @@ export default function Support() {
           </Card>
         )}
       </div>
-    </Layout>
+    </div>
   );
 }
