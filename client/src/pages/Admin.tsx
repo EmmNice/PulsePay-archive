@@ -24,7 +24,7 @@ import { useChat, type ChatMessage, type ChatRoom } from "@/hooks/use-chat";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "chat";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members";
 type SupportFilter = "all" | "open" | "resolved";
 
 const SUPER_ADMIN_ID = "52560845";
@@ -84,6 +84,9 @@ export default function Admin() {
   const [search, setSearch] = useState("");
   const [supportFilter, setSupportFilter] = useState<SupportFilter>("all");
   const [expandedMsg, setExpandedMsg] = useState<number | null>(null);
+  const [selectedUserForAdmin, setSelectedUserForAdmin] = useState<any | null>(null);
+  const [showAdminConfirm, setShowAdminConfirm] = useState(false);
+  const [adminAction, setAdminAction] = useState<"grant" | "revoke">("grant");
   const isSuperAdmin = user?.id === SUPER_ADMIN_ID;
 
   // ── In-admin navigation depth tracker ─────────────────────────
@@ -95,7 +98,7 @@ export default function Admin() {
 
   const { data: allUsers, isLoading: usersLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/users"],
-    enabled: tab === "users" || tab === "overview",
+    enabled: tab === "users" || tab === "overview" || tab === "admin-members",
   });
 
   const { data: allTxs, isLoading: txsLoading } = useQuery<any[]>({
@@ -382,6 +385,7 @@ export default function Admin() {
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
+    ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: adminUsers.length }] : []),
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
     { key: "support", label: "Support", icon: HeadphonesIcon, count: stats?.totalSupportMessages },
     { key: "chat", label: "Live Chat", icon: MessageCircle, count: totalUnread || undefined },
@@ -833,20 +837,6 @@ export default function Admin() {
                                 Open Chat
                               </button>
                             )}
-                            {isSuperAdmin && !isSA && (
-                              <button
-                                onClick={(e) => { e.stopPropagation(); roleMutation.mutate({ userId: u.id, makeAdmin: !isUserAdmin }); }}
-                                disabled={roleMutation.isPending}
-                                className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors ${
-                                  isUserAdmin
-                                    ? "bg-red-100 text-red-700 hover:bg-red-200 dark:bg-red-900/20 dark:text-red-400"
-                                    : "bg-muted text-muted-foreground hover:bg-primary/10 hover:text-primary"
-                                }`}
-                                data-testid={`btn-role-panel-${u.id}`}
-                              >
-                                {isUserAdmin ? <><UserX className="w-4 h-4" /> Revoke Admin</> : <><UserCheck className="w-4 h-4" /> Grant Admin</>}
-                              </button>
-                            )}
                           </div>
 
                           {/* Suspend / Unsuspend section */}
@@ -1171,6 +1161,141 @@ export default function Admin() {
               </div>
             </div>
           )}
+
+          {/* ── ADMIN MEMBERS ── */}
+          {tab === "admin-members" && (
+            <div className="space-y-6">
+              <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+                <div className="flex items-center gap-3 p-5 border-b border-border/50">
+                  <div className="flex-1">
+                    <h2 className="font-bold text-base mb-3">Grant or Revoke Admin Access</h2>
+                    <div className="relative">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                      <input
+                        value={search}
+                        onChange={e => setSearch(e.target.value)}
+                        placeholder="Search by name or email..."
+                        className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                        data-testid="input-admin-member-search"
+                      />
+                      {search && (
+                        <button onClick={() => setSearch("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-border/50 max-h-[600px] overflow-y-auto">
+                  {usersLoading ? (
+                    [1,2,3,4].map(i => (
+                      <div key={i} className="flex items-center gap-3 p-4">
+                        <Skeleton className="w-10 h-10 rounded-full" />
+                        <div className="flex-1 space-y-1.5">
+                          <Skeleton className="h-4 w-32" />
+                          <Skeleton className="h-3 w-48" />
+                        </div>
+                        <Skeleton className="h-9 w-24 rounded-lg" />
+                      </div>
+                    ))
+                  ) : filteredUsers.length === 0 ? (
+                    <div className="py-12 text-center text-muted-foreground">
+                      <Users className="w-10 h-10 mx-auto mb-3 opacity-30" />
+                      {search ? "No users found" : "No users available"}
+                    </div>
+                  ) : (
+                    filteredUsers.map((u: any) => {
+                      const isSA = u.id === SUPER_ADMIN_ID;
+                      const isUserAdmin = u.isAdmin || isSA;
+                      return (
+                        <div key={u.id} className="flex items-center gap-3 p-4 hover:bg-muted/30 transition-colors">
+                          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm shrink-0">
+                            {(u.firstName?.[0] || u.email?.[0] || "?").toUpperCase()}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <p className="text-sm font-semibold truncate">{u.firstName || "—"} {u.lastName || ""}</p>
+                              {isSA && <Crown className="w-3.5 h-3.5 text-yellow-500 shrink-0" />}
+                              {isUserAdmin && !isSA && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
+                            </div>
+                            <p className="text-xs text-muted-foreground truncate">{u.email || "No email"}</p>
+                          </div>
+                          {!isSA && (
+                            <button
+                              onClick={() => {
+                                setSelectedUserForAdmin(u);
+                                setAdminAction(isUserAdmin ? "revoke" : "grant");
+                                setShowAdminConfirm(true);
+                              }}
+                              disabled={roleMutation.isPending}
+                              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors shrink-0 ${
+                                isUserAdmin
+                                  ? "bg-red-100 text-red-700 hover:bg-red-200 dark:bg-red-900/20 dark:text-red-400"
+                                  : "bg-primary/10 text-primary hover:bg-primary/20"
+                              }`}
+                              data-testid={`btn-admin-toggle-${u.id}`}
+                            >
+                              {isUserAdmin ? "Revoke" : "Grant"}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Confirmation Modal */}
+              {showAdminConfirm && selectedUserForAdmin && (
+                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+                  <div className="bg-card border border-border rounded-2xl max-w-sm w-full p-6 space-y-4">
+                    <div>
+                      <h3 className="font-bold text-lg text-foreground">Confirm Admin Access Change</h3>
+                      <p className="text-sm text-muted-foreground mt-1">
+                        Are you sure you want to <span className="font-semibold">{adminAction === "grant" ? "grant" : "revoke"}</span> admin access to this user?
+                      </p>
+                    </div>
+                    <div className="bg-muted/40 border border-border/50 rounded-xl p-4">
+                      <p className="text-xs text-muted-foreground mb-2">User:</p>
+                      <p className="font-semibold text-base">{selectedUserForAdmin.firstName || "—"} {selectedUserForAdmin.lastName || ""}</p>
+                      <p className="text-xs text-muted-foreground mt-1">{selectedUserForAdmin.email}</p>
+                    </div>
+                    {adminAction === "grant" && (
+                      <p className="text-xs text-orange-600 dark:text-orange-400 bg-orange-100 dark:bg-orange-900/20 p-3 rounded-lg">
+                        <span className="font-semibold">⚠ Warning:</span> This user will gain access to all admin functions. Ensure you trust this user.
+                      </p>
+                    )}
+                    <div className="flex gap-3 pt-2">
+                      <button
+                        onClick={() => setShowAdminConfirm(false)}
+                        className="flex-1 px-4 py-2.5 rounded-lg border border-border hover:bg-muted transition-colors text-sm font-semibold"
+                        data-testid="button-confirm-cancel"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        onClick={() => {
+                          roleMutation.mutate({ userId: selectedUserForAdmin.id, makeAdmin: adminAction === "grant" });
+                          setShowAdminConfirm(false);
+                        }}
+                        disabled={roleMutation.isPending}
+                        className={`flex-1 px-4 py-2.5 rounded-lg text-white font-semibold transition-colors ${
+                          adminAction === "grant"
+                            ? "bg-primary hover:bg-primary/90 disabled:opacity-50"
+                            : "bg-red-500 hover:bg-red-600 disabled:opacity-50"
+                        }`}
+                        data-testid="button-confirm-action"
+                      >
+                        {roleMutation.isPending ? "Processing..." : adminAction === "grant" ? "Grant Admin" : "Revoke Admin"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* ── LIVE CHAT ── */}
           {tab === "chat" && (
             <div className="flex gap-4 h-[calc(100vh-11.5rem)] lg:h-[calc(100vh-180px)] min-h-[400px]">
