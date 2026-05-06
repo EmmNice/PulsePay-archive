@@ -131,6 +131,35 @@ export const subscriptionsRelations = relations(subscriptions, ({ one }) => ({
   }),
 }));
 
+// Paystack virtual accounts — one per user
+export const virtualAccounts = pgTable("virtual_accounts", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull().unique().references(() => users.id),
+  paystackCustomerCode: text("paystack_customer_code").notNull(),
+  paystackCustomerId: text("paystack_customer_id"),
+  accountNumber: text("account_number").notNull(),
+  accountName: text("account_name").notNull(),
+  bankName: text("bank_name").notNull(),
+  bankCode: text("bank_code").default("").notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export type VirtualAccount = typeof virtualAccounts.$inferSelect;
+export const insertVirtualAccountSchema = createInsertSchema(virtualAccounts).omit({ id: true, createdAt: true });
+export type InsertVirtualAccount = z.infer<typeof insertVirtualAccountSchema>;
+
+// Paystack webhook events — for idempotency (prevent double-crediting)
+export const paystackEvents = pgTable("paystack_events", {
+  id: serial("id").primaryKey(),
+  reference: text("reference").notNull().unique(),
+  event: text("event").notNull(),
+  amount: numeric("amount", { precision: 10, scale: 2 }),
+  processed: boolean("processed").default(true).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export type PaystackEvent = typeof paystackEvents.$inferSelect;
+
 // Schemas
 export const insertWalletSchema = createInsertSchema(wallets).omit({ id: true });
 export const insertTransactionSchema = createInsertSchema(transactions).omit({ id: true, createdAt: true });

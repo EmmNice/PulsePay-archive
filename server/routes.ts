@@ -12,6 +12,12 @@ import { registerLocalAuthRoutes } from "./localAuth";
 import { users } from "@shared/models/auth";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "./chat";
+import {
+  createOrGetCustomer,
+  createDedicatedAccount,
+  fetchExistingDVA,
+  verifyWebhookSignature,
+} from "./paystack";
 
 // Unified auth middleware — works for both local session and Replit OIDC
 const isAuthenticated = async (req: any, res: any, next: any) => {
@@ -217,27 +223,128 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/wallet/fund", isAuthenticated, checkSuspension, checkPermission("canFundWallet"), async (req: any, res) => {
+  // --- Paystack Virtual Account Routes ---
+
+  // GET /api/virtual-account — returns the user's DVA, creating it on first call
+  app.get("/api/virtual-account", isAuthenticated, checkSuspension, checkPermission("canFundWallet"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const { amount } = req.body;
 
-      if (!amount || isNaN(parseFloat(amount)) || parseFloat(amount) <= 0) {
-        return res.status(400).json({ message: "Invalid amount" });
+      // Return cached virtual account if it exists
+      const existing = await storage.getVirtualAccount(userId);
+      if (existing) return res.json(existing);
+
+      // Look up user details needed for Paystack customer creation
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) return res.status(404).json({ message: "User not found" });
+
+      const email = user.email ?? `${userId}@pulsepay.app`;
+      const firstName = user.firstName ?? "PulsePay";
+      const lastName = user.lastName ?? "User";
+
+      // 1. Create (or retrieve) a Paystack customer
+      const { customerCode, customerId } = await createOrGetCustomer(email, firstName, lastName);
+
+      // 2. Try to create a new dedicated virtual account; fall back to fetching an existing one
+      let dva;
+      try {
+        dva = await createDedicatedAccount(customerCode);
+      } catch (dvaErr: any) {
+        // DVA already exists for this customer — fetch it instead
+        dva = await fetchExistingDVA(customerCode);
+        if (!dva) throw dvaErr;
       }
 
-      const wallet = await getOrCreateWallet(userId);
-      const { transaction } = await storage.creditWallet(
-        wallet.id,
-        parseFloat(amount),
-        "Wallet funding via Card Payment",
-        "topup",
-      );
-      res.status(200).json(transaction);
-    } catch (error: any) {
-      console.error("Error funding wallet:", error);
-      res.status(500).json({ message: error.message || "Internal server error" });
+      // 3. Persist to DB
+      const virtualAccount = await storage.createVirtualAccount({
+        userId,
+        paystackCustomerCode: customerCode,
+        paystackCustomerId: customerId,
+        accountNumber: dva.accountNumber,
+        accountName: dva.accountName,
+        bankName: dva.bankName,
+        bankCode: dva.bankCode,
+      });
+
+      res.json(virtualAccount);
+    } catch (err: any) {
+      console.error("Virtual account creation error:", err);
+      res.status(500).json({ message: err.message || "Failed to set up virtual account" });
     }
+  });
+
+  // POST /api/webhooks/paystack — Paystack sends payment notifications here
+  // No auth middleware — Paystack calls this directly; we verify via HMAC signature
+  app.post("/api/webhooks/paystack", async (req: any, res) => {
+    const signature = req.headers["x-paystack-signature"] as string | undefined;
+    const rawBody = req.rawBody as Buffer | undefined;
+
+    if (!signature || !rawBody) {
+      return res.status(400).json({ message: "Missing signature or body" });
+    }
+
+    if (!verifyWebhookSignature(rawBody, signature)) {
+      console.warn("Paystack webhook: invalid signature");
+      return res.status(400).json({ message: "Invalid signature" });
+    }
+
+    // Respond 200 immediately — Paystack requires a fast acknowledgement
+    res.status(200).json({ message: "OK" });
+
+    // Process asynchronously so we don't block the response
+    setImmediate(async () => {
+      try {
+        const event = req.body;
+        if (event.event !== "charge.success") return;
+
+        const data = event.data;
+        if (data?.channel !== "dedicated_nuban") return;
+
+        const reference: string = data.reference;
+        const amountKobo: number = data.amount; // Paystack sends amount in kobo
+        const amountNaira = amountKobo / 100;
+        const customerCode: string = data.customer?.customer_code;
+
+        if (!reference || !customerCode || amountNaira <= 0) {
+          console.warn("Paystack webhook: missing required fields", { reference, customerCode, amountNaira });
+          return;
+        }
+
+        // Idempotency — skip if this reference was already processed
+        const alreadyProcessed = await storage.isPaystackEventProcessed(reference);
+        if (alreadyProcessed) {
+          console.log(`Paystack webhook: duplicate reference ${reference}, skipping`);
+          return;
+        }
+
+        // Record first to prevent race conditions (UNIQUE constraint on reference)
+        await storage.recordPaystackEvent(reference, event.event, amountNaira);
+
+        // Find the user via their stored virtual account
+        const virtualAccount = await storage.getVirtualAccountByCustomerCode(customerCode);
+        if (!virtualAccount) {
+          console.error(`Paystack webhook: no virtual account found for customer ${customerCode}`);
+          return;
+        }
+
+        const wallet = await storage.getWallet(virtualAccount.userId);
+        if (!wallet) {
+          console.error(`Paystack webhook: no wallet found for user ${virtualAccount.userId}`);
+          return;
+        }
+
+        await storage.creditWallet(
+          wallet.id,
+          amountNaira,
+          `Wallet funded via bank transfer (Ref: ${reference})`,
+          "topup",
+        );
+
+        console.log(`✅ Paystack DVA: ₦${amountNaira.toLocaleString()} credited to user ${virtualAccount.userId} (ref: ${reference})`);
+      } catch (err) {
+        console.error("Paystack webhook processing error:", err);
+      }
+    });
   });
 
   // --- Subscription Routes ---
