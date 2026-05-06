@@ -159,7 +159,7 @@ function Router() {
 
 function App() {
   return (
-    <ThemeProvider defaultTheme="system" storageKey="paypulse-ui-theme">
+    <ThemeProvider defaultTheme="system" storageKey="pulsepay-ui-theme">
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <Toaster />

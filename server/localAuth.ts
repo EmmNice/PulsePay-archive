@@ -131,14 +131,14 @@ export function registerLocalAuthRoutes(app: Express) {
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${resendKey}` },
             body: JSON.stringify({
-              from: "PayPulse <noreply@paypulse.app>",
+              from: "PulsePay <noreply@pulsepay.app>",
               to: [user.email!],
-              subject: "Reset your PayPulse password",
+              subject: "Reset your PulsePay password",
               html: `
                 <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:32px;">
                   <h2 style="color:#1d4ed8;">Reset your password</h2>
                   <p>Hi ${user.firstName || "there"},</p>
-                  <p>We received a request to reset your PayPulse password. Click the button below to set a new one. This link expires in <strong>1 hour</strong>.</p>
+                  <p>We received a request to reset your PulsePay password. Click the button below to set a new one. This link expires in <strong>1 hour</strong>.</p>
                   <a href="${resetLink}" style="display:inline-block;margin:24px 0;padding:12px 28px;background:#1d4ed8;color:#fff;border-radius:8px;text-decoration:none;font-weight:600;">Reset Password</a>
                   <p style="color:#6b7280;font-size:13px;">If you didn't request this, you can safely ignore this email.</p>
                 </div>

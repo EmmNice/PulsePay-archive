@@ -424,7 +424,7 @@ export default function Home() {
 
             <div className="grid md:grid-cols-3 gap-6 max-w-6xl mx-auto">
               {[
-                { name: "Adaeze O.", role: "Lagos", quote: "PayPulse saved my night when NEPA took light. Bought a token in 10 seconds and we got light back. Magic!" },
+                { name: "Adaeze O.", role: "Lagos", quote: "PulsePay saved my night when NEPA took light. Bought a token in 10 seconds and we got light back. Magic!" },
                 { name: "Tunde A.", role: "Abuja", quote: "I love the discount on data. Buying my MTN bundle here is cheaper than the USSD code. No cap." },
                 { name: "Chinaza E.", role: "Port Harcourt", quote: "Renewed my DSTV from bed. Clean app, easy to use. My go-to for everything bills." },
               ].map((t) => (
@@ -463,7 +463,7 @@ export default function Home() {
                   Ready to ditch the queues?
                 </h2>
                 <p className="text-white/80 text-lg mb-8">
-                  Join thousands of Nigerians paying smarter, faster and cheaper with PayPulse.
+                  Join thousands of Nigerians paying smarter, faster and cheaper with PulsePay.
                 </p>
                 <Link href="/signup">
                   <Button
@@ -489,7 +489,7 @@ export default function Home() {
               <Logo />
             </div>
             <p className="text-sm text-muted-foreground text-center">
-              &copy; 2026 PayPulse. Built for Nigeria. All rights reserved.
+              &copy; 2026 PulsePay. Built for Nigeria. All rights reserved.
             </p>
             <div className="flex items-center gap-4 text-sm text-muted-foreground">
               <a href="/privacy" data-testid="link-footer-privacy" className="hover:text-foreground transition-colors">Privacy</a>

@@ -117,7 +117,7 @@ export default function AddFunds() {
 
         <h1 className="text-2xl font-bold mb-1">Add Funds</h1>
         <p className="text-muted-foreground text-sm mb-6">
-          Top up your PayPulse wallet to pay for services.
+          Top up your PulsePay wallet to pay for services.
         </p>
 
         {/* Current balance card */}

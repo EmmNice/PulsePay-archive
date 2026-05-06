@@ -1,8 +1,8 @@
-# PayPulse - Digital Wallet Application
+# PulsePay - Digital Wallet Application
 
 ## Overview
 
-PayPulse is a fintech-inspired digital wallet application that enables users to manage money, send/receive payments, view transaction history, and manage recurring subscriptions. The application features a modern React frontend with a polished UI and an Express backend with PostgreSQL database storage.
+PulsePay is a fintech-inspired digital wallet application that enables users to manage money, send/receive payments, view transaction history, and manage recurring subscriptions. The application features a modern React frontend with a polished UI and an Express backend with PostgreSQL database storage.
 
 ## User Preferences
 
@@ -114,4 +114,4 @@ Real-time WebSocket chat between users and admins.
 - The signup flow (`server/localAuth.ts`) creates the user account and wallet but does not send a welcome email.
 - To add this: connect **Resend** (resend.com, free tier) or **SendGrid** via the Replit integrations panel.
 - The send logic should go in `server/localAuth.ts` right after `await storage.createWallet(user.id)`.
-- Email should greet the user by first name and confirm their PayPulse account is ready.
+- Email should greet the user by first name and confirm their PulsePay account is ready.

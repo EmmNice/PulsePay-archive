@@ -86,7 +86,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
             Welcome, {firstName}! 🎉
           </h1>
           <p className="text-muted-foreground text-lg mb-8">
-            Your PayPulse wallet is ready. Here's what you can do right away:
+            Your PulsePay wallet is ready. Here's what you can do right away:
           </p>
 
           <div className="glass-card p-5 mb-8 text-left space-y-3">
@@ -186,7 +186,7 @@ export default function Signup() {
         <div className="w-full max-w-md">
           <div className="text-center mb-8">
             <h1 className="text-3xl font-display font-bold text-foreground">Create your account</h1>
-            <p className="text-muted-foreground mt-2">Get started with PayPulse for free</p>
+            <p className="text-muted-foreground mt-2">Get started with PulsePay for free</p>
           </div>
 
           <div className="glass-card p-8">

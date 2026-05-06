@@ -91,7 +91,7 @@ export function ChatWidget() {
                 <MessageCircle className="w-4 h-4" />
               </div>
               <div>
-                <p className="text-sm font-bold">PayPulse Support</p>
+                <p className="text-sm font-bold">PulsePay Support</p>
                 <div className="flex items-center gap-1.5">
                   {error
                     ? <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-[10px] opacity-60">Unavailable</span></>
@@ -189,7 +189,7 @@ export function ChatWidget() {
           className="bg-primary text-primary-foreground px-4 py-2.5 rounded-full shadow-lg flex items-center gap-2 font-semibold text-sm hover:bg-primary/90 transition-colors"
         >
           <MessageCircle className="w-4 h-4" />
-          PayPulse Support
+          PulsePay Support
           {unread > 0 && <span className="bg-white text-primary text-xs font-bold px-1.5 py-0.5 rounded-full">{unread}</span>}
         </button>
       )}

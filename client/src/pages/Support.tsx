@@ -56,7 +56,7 @@ export default function Support() {
 
   const policyItems = [
     { icon: Wallet, title: "Wallet usage", text: "Funds in your wallet are for in-app services only: airtime, data, electricity, and bills." },
-    { icon: ShieldAlert, title: "Security notice", text: "Never share your password or OTP. PayPulse will never ask for your password." },
+    { icon: ShieldAlert, title: "Security notice", text: "Never share your password or OTP. PulsePay will never ask for your password." },
     { icon: CircleHelp, title: "Common issues", text: "If your wallet is not updating, refresh the app or check transaction history." },
   ];
 
@@ -198,7 +198,7 @@ export default function Support() {
             <CardDescription>Other ways to reach us</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3 md:grid-cols-2">
-            <a href="mailto:support@paypulse.ng" className="block">
+            <a href="mailto:support@pulsepay.ng" className="block">
               <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-email-support">
                 <div className="flex items-center gap-3">
                   <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
@@ -206,7 +206,7 @@ export default function Support() {
                   </div>
                   <div>
                     <p className="font-semibold text-sm">Email</p>
-                    <p className="text-xs text-muted-foreground">support@paypulse.ng</p>
+                    <p className="text-xs text-muted-foreground">support@pulsepay.ng</p>
                   </div>
                 </div>
                 <ExternalLink className="w-4 h-4 text-muted-foreground" />

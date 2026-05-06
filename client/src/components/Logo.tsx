@@ -9,14 +9,14 @@ export function Logo({ className = "" }: { className?: string }) {
           <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center shadow-lg shadow-primary/30 transition-transform group-hover:scale-105 overflow-hidden">
             <img 
               src={generatedLogo} 
-              alt="PayPulse Logo" 
+              alt="PulsePay Logo" 
               className="w-full h-full object-cover" 
             />
           </div>
           <div className="absolute -top-1 -right-1 w-3 h-3 bg-accent rounded-full border-2 border-background animate-bounce" />
         </div>
         <span className="text-xl font-display font-bold text-foreground tracking-tight">
-          Pay<span className="text-primary">Pulse</span>
+          Pulse<span className="text-primary">Pay</span>
         </span>
       </div>
     </Link>

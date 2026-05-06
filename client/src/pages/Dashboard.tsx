@@ -19,7 +19,6 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Card, CardContent } from "@/components/ui/card";
 import { format } from "date-fns";
 import { motion } from "framer-motion";
 import { useAuth } from "@/hooks/use-auth";
@@ -59,12 +58,12 @@ export default function Dashboard() {
   const { data: transactions, isLoading: isTransactionsLoading, error: transactionsError } = useTransactions();
 
   const [showBalance, setShowBalance] = useState(() => {
-    const saved = localStorage.getItem("paypulse_show_balance");
+    const saved = localStorage.getItem("pulsepay_show_balance");
     return saved === null ? true : saved === "true";
   });
 
   useEffect(() => {
-    localStorage.setItem("paypulse_show_balance", showBalance.toString());
+    localStorage.setItem("pulsepay_show_balance", showBalance.toString());
   }, [showBalance]);
 
   if (walletError || transactionsError) {
@@ -91,9 +90,9 @@ export default function Dashboard() {
 
   return (
     <Layout>
-      <div className="max-w-5xl mx-auto space-y-6 pb-8">
+      <div className="max-w-4xl mx-auto space-y-5 pb-8">
 
-        {/* Greeting row */}
+        {/* ── Greeting row ── */}
         <div className="flex items-center justify-between pt-1">
           <div>
             <p className="text-sm text-muted-foreground font-medium">{getGreeting()},</p>
@@ -107,120 +106,126 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Balance card + promo */}
-        <div className="grid lg:grid-cols-3 gap-4">
-          {/* Main balance */}
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4 }}
-            className="lg:col-span-2"
-          >
-            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-primary via-primary to-accent p-6 sm:p-8 text-white shadow-xl shadow-primary/25">
-              {/* Decorative circles */}
-              <div className="absolute top-0 right-0 w-48 h-48 bg-white/10 rounded-full -mr-20 -mt-20 blur-3xl" />
-              <div className="absolute bottom-0 left-0 w-32 h-32 bg-white/10 rounded-full -ml-12 -mb-12 blur-2xl" />
+        {/* ── 1. Balance Card (full width) ── */}
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4 }}
+        >
+          <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-primary via-primary to-accent p-6 sm:p-8 text-white shadow-xl shadow-primary/20">
+            <div className="absolute top-0 right-0 w-56 h-56 bg-white/10 rounded-full -mr-24 -mt-24 blur-3xl pointer-events-none" />
+            <div className="absolute bottom-0 left-0 w-36 h-36 bg-white/10 rounded-full -ml-14 -mb-14 blur-2xl pointer-events-none" />
 
-              <div className="relative z-10">
-                <div className="flex items-center justify-between mb-6">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center backdrop-blur-sm">
-                      <TrendingUp className="w-4 h-4 text-white" />
-                    </div>
-                    <span className="text-sm font-semibold text-white/80 uppercase tracking-wider">Spending Balance</span>
+            <div className="relative z-10 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-6">
+              <div className="flex-1">
+                <div className="flex items-center gap-2 mb-4">
+                  <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center backdrop-blur-sm">
+                    <TrendingUp className="w-4 h-4 text-white" />
                   </div>
+                  <span className="text-sm font-semibold text-white/80 uppercase tracking-wider">Spending Balance</span>
                   <button
                     onClick={() => setShowBalance(!showBalance)}
-                    className="p-2 rounded-full hover:bg-white/10 transition-colors"
+                    className="ml-auto sm:ml-2 p-1.5 rounded-full hover:bg-white/10 transition-colors"
                     data-testid="button-toggle-balance"
                   >
                     {showBalance ? <EyeOff className="w-4 h-4 text-white/70" /> : <Eye className="w-4 h-4 text-white/70" />}
                   </button>
                 </div>
 
-                <div className="mb-6">
+                <div className="mb-1">
                   {isWalletLoading ? (
-                    <Skeleton className="h-12 w-40 bg-white/20" />
+                    <Skeleton className="h-12 w-44 bg-white/20" />
                   ) : (
                     <div className="text-4xl sm:text-5xl font-bold tracking-tight" data-testid="text-balance">
                       {showBalance ? `₦${balance.toLocaleString()}` : "₦ ••••••"}
                     </div>
                   )}
-                  <p className="text-white/60 text-sm mt-1">Available to spend</p>
+                  <p className="text-white/60 text-sm mt-1.5">Available to spend</p>
                 </div>
-
-                <Link href="/add-funds">
-                  <button
-                    className="flex items-center gap-2 px-5 py-2.5 bg-white/15 hover:bg-white/25 backdrop-blur-sm border border-white/20 rounded-full text-sm font-semibold text-white transition-all active:scale-95"
-                    data-testid="button-add-funds"
-                  >
-                    <PlusCircle className="w-4 h-4" />
-                    Add Funds
-                  </button>
-                </Link>
               </div>
-            </div>
-          </motion.div>
 
-          {/* Promo / tip card */}
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4, delay: 0.1 }}
-          >
-            <div className="h-full rounded-2xl border border-border/60 bg-card p-6 flex flex-col justify-between">
-              <div>
-                <div className="w-10 h-10 rounded-xl bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center mb-4">
-                  <Smartphone className="w-5 h-5 text-orange-500" />
-                </div>
-                <h3 className="font-bold text-base mb-1">Save on Airtime!</h3>
-                <p className="text-sm text-muted-foreground leading-relaxed">
-                  Get <span className="text-primary font-bold">5% discount</span> on every airtime top-up for MTN, Glo, Airtel & 9mobile.
-                </p>
-              </div>
-              <Link href="/airtime">
-                <button className="mt-4 flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline" data-testid="link-promo-airtime">
-                  Buy Airtime <ArrowUpRight className="w-4 h-4" />
+              <Link href="/add-funds">
+                <button
+                  className="flex items-center gap-2 px-5 py-2.5 bg-white/15 hover:bg-white/25 backdrop-blur-sm border border-white/20 rounded-full text-sm font-semibold text-white transition-all active:scale-95 shrink-0"
+                  data-testid="button-add-funds"
+                >
+                  <PlusCircle className="w-4 h-4" />
+                  Add Funds
                 </button>
               </Link>
             </div>
-          </motion.div>
-        </div>
+          </div>
+        </motion.div>
 
-        {/* Quick Actions */}
-        <div>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-bold text-foreground">Quick Services</h2>
+        {/* ── 2. Quick Services ── */}
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, delay: 0.08 }}
+        >
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-base font-bold text-foreground">Quick Services</h2>
           </div>
 
           <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
             {quickActions.map((action, i) => (
               <motion.div
                 key={action.href}
-                initial={{ opacity: 0, scale: 0.9 }}
+                initial={{ opacity: 0, scale: 0.92 }}
                 animate={{ opacity: 1, scale: 1 }}
-                transition={{ duration: 0.3, delay: i * 0.05 }}
+                transition={{ duration: 0.25, delay: 0.1 + i * 0.04 }}
               >
                 <Link href={action.href}>
                   <div
-                    className="flex flex-col items-center gap-2.5 p-4 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:shadow-md hover:shadow-primary/5 cursor-pointer transition-all active:scale-95 group"
+                    className="flex flex-col items-center gap-2.5 p-3.5 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:shadow-md hover:shadow-primary/5 cursor-pointer transition-all active:scale-95 group"
                     data-testid={`action-${action.label.toLowerCase().replace(/\s/g, "-")}`}
                   >
-                    <div className={`w-12 h-12 rounded-2xl ${action.color} flex items-center justify-center shadow-lg ${action.shadow} group-hover:scale-110 transition-transform`}>
-                      <action.icon className="w-6 h-6 text-white" />
+                    <div className={`w-11 h-11 rounded-2xl ${action.color} flex items-center justify-center shadow-md ${action.shadow} group-hover:scale-110 transition-transform`}>
+                      <action.icon className="w-5 h-5 text-white" />
                     </div>
-                    <span className="text-xs font-semibold text-foreground text-center leading-tight">{action.label}</span>
+                    <span className="text-[11px] font-semibold text-foreground text-center leading-tight">{action.label}</span>
                   </div>
                 </Link>
               </motion.div>
             ))}
           </div>
-        </div>
+        </motion.div>
 
-        {/* Transactions */}
-        <div>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-bold text-foreground">Recent Activity</h2>
+        {/* ── 3. Promo Card (compact, below Quick Services) ── */}
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, delay: 0.18 }}
+        >
+          <div className="rounded-2xl border border-border/60 bg-card px-5 py-4 flex items-center gap-4">
+            <div className="w-9 h-9 rounded-xl bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center shrink-0">
+              <Smartphone className="w-4.5 h-4.5 text-orange-500" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-bold text-foreground leading-tight">Save on Airtime!</p>
+              <p className="text-xs text-muted-foreground mt-0.5 leading-snug">
+                Get <span className="text-primary font-semibold">5% discount</span> on every top-up for MTN, Glo, Airtel & 9mobile.
+              </p>
+            </div>
+            <Link href="/airtime">
+              <button
+                className="flex items-center gap-1 text-xs font-semibold text-primary hover:underline shrink-0"
+                data-testid="link-promo-airtime"
+              >
+                Buy Airtime <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </Link>
+          </div>
+        </motion.div>
+
+        {/* ── 4. Recent Activity ── */}
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, delay: 0.24 }}
+        >
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-base font-bold text-foreground">Recent Activity</h2>
             <Link href="/transactions">
               <Button variant="ghost" size="sm" className="text-primary font-semibold hover:bg-primary/10 gap-1 text-sm" data-testid="link-view-history">
                 See all <ChevronRight className="w-4 h-4" />
@@ -243,12 +248,12 @@ export default function Dashboard() {
                 ))}
               </div>
             ) : recentTransactions.length === 0 ? (
-              <div className="py-16 text-center text-muted-foreground">
-                <div className="w-16 h-16 rounded-2xl bg-muted flex items-center justify-center mx-auto mb-4">
-                  <Receipt className="w-8 h-8 opacity-40" />
+              <div className="py-14 text-center text-muted-foreground">
+                <div className="w-14 h-14 rounded-2xl bg-muted flex items-center justify-center mx-auto mb-3">
+                  <Receipt className="w-7 h-7 opacity-40" />
                 </div>
-                <p className="font-semibold mb-1">No transactions yet</p>
-                <p className="text-sm">Start by buying airtime or data</p>
+                <p className="font-semibold mb-1 text-sm">No transactions yet</p>
+                <p className="text-xs">Start by buying airtime or data</p>
               </div>
             ) : (
               <div className="divide-y divide-border/50">
@@ -266,8 +271,8 @@ export default function Dashboard() {
                       data-testid={`tx-row-${t.id}`}
                     >
                       <div className="flex items-center gap-3">
-                        <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${colorClass}`}>
-                          <TxIcon className="w-5 h-5" />
+                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${colorClass}`}>
+                          <TxIcon className="w-4.5 h-4.5" />
                         </div>
                         <div>
                           <p className="font-semibold text-sm text-foreground">
@@ -292,7 +297,8 @@ export default function Dashboard() {
               </div>
             )}
           </div>
-        </div>
+        </motion.div>
+
       </div>
     </Layout>
   );
