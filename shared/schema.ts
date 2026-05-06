@@ -90,6 +90,7 @@ export const supportMessages = pgTable("support_messages", {
   userId: text("user_id").references(() => users.id), // optional — non-logged-in users can submit
   name: text("name").notNull(),
   email: text("email").notNull(),
+  phone: text("phone"),
   subject: text("subject").notNull(),
   message: text("message").notNull(),
   status: text("status").default("open").notNull(), // 'open' | 'resolved'
@@ -103,6 +104,7 @@ export const insertSupportMessageSchema = createInsertSchema(supportMessages)
     userId: z.string().nullable().optional(),
     name: z.string().min(1, "Name is required"),
     email: z.string().email("Valid email required"),
+    phone: z.string().optional(),
     subject: z.string().min(1, "Subject is required"),
     message: z.string().min(1, "Message is required"),
   });

@@ -661,6 +661,7 @@ export async function registerRoutes(
       const data = insertSupportMessageSchema.parse({
         name,
         email,
+        phone: req.body.phone || null,
         subject: req.body.subject,
         message: req.body.message,
         userId,
@@ -673,6 +674,25 @@ export async function registerRoutes(
       } else {
         res.status(500).json({ message: "Internal server error" });
       }
+    }
+  });
+
+  // Admin: update chat room status (open | pending | resolved)
+  app.patch("/api/admin/chat/rooms/:roomId/status", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      const { status } = req.body;
+      if (!["open", "pending", "resolved"].includes(status)) {
+        return res.status(400).json({ message: "Invalid status. Use: open, pending, resolved" });
+      }
+      const [updated] = await db
+        .update(chatRooms)
+        .set({ status, updatedAt: new Date() })
+        .where(eq(chatRooms.id, Number(req.params.roomId)))
+        .returning();
+      if (!updated) return res.status(404).json({ message: "Chat room not found" });
+      res.json(updated);
+    } catch (e) {
+      res.status(500).json({ message: "Failed to update ticket status" });
     }
   });
 

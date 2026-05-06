@@ -97,16 +97,31 @@ Preferred communication style: Simple, everyday language.
 - **TSX**: TypeScript execution for development
 - **Drizzle Kit**: Database migration tooling
 
-## Live Chat System
+## Support System
 
-Real-time WebSocket chat between users and admins.
+Dual-mode support: public form for guests, live chat for logged-in users.
 
-- **WebSocket server**: `server/chat.ts` — attached to the HTTP server at `/ws/chat`
-- **DB tables**: `chat_rooms` (one per user), `chat_messages` (all messages with `isAdmin`, `isRead`)
-- **REST**: `POST /api/chat/room` (get/create room), `GET /api/admin/chat/rooms`, `GET /api/admin/chat/rooms/:id/messages`
-- **User side**: Floating `ChatWidget` in `Layout.tsx` (hidden for admin accounts) — opens a polished chat panel, shows typing indicator, unread badge
-- **Admin side**: "Live Chat" tab in `Admin.tsx` — left panel lists all conversations with unread count badges; right panel is the full chat window with real-time send/receive
-- **Hook**: `client/src/hooks/use-chat.ts` — manages WS lifecycle, reconnects, message dispatch
+### Public (unauthenticated) users — `/support`
+- Full form: Full Name, Email, Phone (optional), Subject, Message
+- Stored in `support_messages` table; admin can mark Open/Resolved
+- Endpoint: `POST /api/support`
+
+### Logged-in users — `/support`
+- Full embedded live chat using WebSocket (`server/chat.ts`)
+- Shows message history, typing indicator, ticket status badge (Open/Pending/Resolved)
+- Ticket persists across sessions — never auto-closed
+- Hook: `client/src/hooks/use-chat.ts`
+
+### Admin Support tab — `/admin` → Support
+- **Sub-tab "Public Messages"**: form submissions with phone field, filterable by Open/Resolved
+- **Sub-tab "Live Chat Tickets"**: all chat rooms as tickets, each labeled "Live Chat Ticket", filterable by Open/Pending/Resolved, with status update buttons inline
+- `PATCH /api/admin/chat/rooms/:id/status` — admin sets Open/Pending/Resolved
+- `PATCH /api/admin/support/:id/status` — admin sets Open/Resolved on form messages
+
+### Admin Chat tab — `/admin` → Live Chat
+- Left panel: conversation list with unread badges
+- Right panel: full chat window with Open/Pending/Resolve status buttons in header
+- Real-time via WebSocket + REST polling fallback
 
 ## Pending Features
 
