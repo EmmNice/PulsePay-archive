@@ -241,15 +241,19 @@ export async function registerRoutes(
       const email = user.email ?? `${userId}@pulsepay.app`;
       const firstName = user.firstName ?? "PulsePay";
       const lastName = user.lastName ?? "User";
+      const phone = user.phone ?? null;
 
-      // 1. Create (or retrieve) a Paystack customer
-      const { customerCode, customerId } = await createOrGetCustomer(email, firstName, lastName);
+      console.log(`[DVA] Setting up virtual account for user ${userId} — phone: ${phone ?? "MISSING"}`);
+
+      // 1. Create (or retrieve + update) a Paystack customer with name, email AND phone
+      const { customerCode, customerId } = await createOrGetCustomer(email, firstName, lastName, phone);
 
       // 2. Try to create a new dedicated virtual account; fall back to fetching an existing one
       let dva;
       try {
         dva = await createDedicatedAccount(customerCode);
       } catch (dvaErr: any) {
+        console.log(`[DVA] createDedicatedAccount failed (${(dvaErr as Error).message}), trying fetchExistingDVA…`);
         // DVA already exists for this customer — fetch it instead
         dva = await fetchExistingDVA(customerCode);
         if (!dva) throw dvaErr;
