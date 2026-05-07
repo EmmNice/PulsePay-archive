@@ -99,28 +99,37 @@ Preferred communication style: Simple, everyday language.
 
 ## Support System
 
-Dual-mode support: public form for guests, live chat for logged-in users.
+Fintech-style support hub for all users.
 
 ### Public (unauthenticated) users — `/support`
 - Full form: Full Name, Email, Phone (optional), Subject, Message
 - Stored in `support_messages` table; admin can mark Open/Resolved
 - Endpoint: `POST /api/support`
+- Quick links: Email + WhatsApp
 
 ### Logged-in users — `/support`
-- Full embedded live chat using WebSocket (`server/chat.ts`)
-- Shows message history, typing indicator, ticket status badge (Open/Pending/Resolved)
-- Ticket persists across sessions — never auto-closed
-- Hook: `client/src/hooks/use-chat.ts`
+- **Hub view**: 4 option cards (Live Chat, Email Support, WhatsApp, Previous Tickets)
+- **Live Chat**: opens active ticket (open/pending/reopened) or creates a new one
+- **Ticket history**: list of all tickets with status badges, click to view any
+- **Per-ticket view**: live chat for active tickets; read-only + action buttons for resolved
+- **Resolved ticket actions**: Reopen Ticket | Start New Chat | Email Support | WhatsApp
+- **Reopen**: sets status → "reopened", inserts system message in thread, admin notified
+- Ticket lifecycle: `open → pending → resolved → reopened → pending → resolved`
+- Endpoints: `GET/POST /api/chat/rooms`, `GET /api/chat/rooms/:id/messages`, `POST /api/chat/rooms/:id/reopen`
 
 ### Admin Support tab — `/admin` → Support
-- **Sub-tab "Public Messages"**: form submissions with phone field, filterable by Open/Resolved
-- **Sub-tab "Live Chat Tickets"**: all chat rooms as tickets, each labeled "Live Chat Ticket", filterable by Open/Pending/Resolved, with status update buttons inline
-- `PATCH /api/admin/chat/rooms/:id/status` — admin sets Open/Pending/Resolved
-- `PATCH /api/admin/support/:id/status` — admin sets Open/Resolved on form messages
+- **Sub-tab "Public Messages"**: form submissions, filterable by Open/Resolved
+- **Sub-tab "Live Chat Tickets"**: all tickets filterable by Open/Pending/Reopened/Resolved
+  - Status buttons per ticket: Open | Pending | Reopened | Resolved
+  - Reopened badge shown in orange (urgent signal)
+  - User "Profile →" link navigates to user detail
+- `PATCH /api/admin/chat/rooms/:id/status` — admin sets Open/Pending/Resolved/Reopened
 
 ### Admin Chat tab — `/admin` → Live Chat
-- Left panel: conversation list with unread badges
-- Right panel: full chat window with Open/Pending/Resolve status buttons in header
+- Left panel: **only active rooms** (open/pending/reopened), resolved filtered out
+- Reopened tickets highlighted with orange badge
+- Chat header: "View profile →" link to user detail
+- Right panel: full chat window with status buttons in header
 - Real-time via WebSocket + REST polling fallback
 
 ## Pending Features

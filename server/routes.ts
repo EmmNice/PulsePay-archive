@@ -3,7 +3,7 @@ import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { db } from "./db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions } from "@shared/schema";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, and } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth } from "./replit_integrations/auth";
@@ -784,12 +784,12 @@ export async function registerRoutes(
     }
   });
 
-  // Admin: update chat room status (open | pending | resolved)
+  // Admin: update chat room status (open | pending | resolved | reopened)
   app.patch("/api/admin/chat/rooms/:roomId/status", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const { status } = req.body;
-      if (!["open", "pending", "resolved"].includes(status)) {
-        return res.status(400).json({ message: "Invalid status. Use: open, pending, resolved" });
+      if (!["open", "pending", "resolved", "reopened"].includes(status)) {
+        return res.status(400).json({ message: "Invalid status. Use: open, pending, resolved, reopened" });
       }
       const [updated] = await db
         .update(chatRooms)
@@ -804,12 +804,87 @@ export async function registerRoutes(
   });
 
   // ── Live Chat REST ──────────────────────────────────────────
-  // Get or create chat room for logged-in user
+
+  // GET /api/chat/rooms — all rooms for logged-in user (newest first)
+  app.get("/api/chat/rooms", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const rooms = await db.select().from(chatRooms)
+        .where(eq(chatRooms.userId, userId))
+        .orderBy(desc(chatRooms.updatedAt));
+      res.json(rooms);
+    } catch (e) {
+      res.status(500).json({ message: "Failed to fetch rooms" });
+    }
+  });
+
+  // POST /api/chat/rooms — always create a fresh room (new ticket)
+  app.post("/api/chat/rooms", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [room] = await db.insert(chatRooms).values({ userId, status: "open" }).returning();
+      res.json(room);
+    } catch (e) {
+      res.status(500).json({ message: "Failed to create chat room" });
+    }
+  });
+
+  // GET /api/chat/rooms/:id/messages — messages for a specific room (ownership enforced)
+  app.get("/api/chat/rooms/:id/messages", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const roomId = parseInt(req.params.id);
+      const [room] = await db.select().from(chatRooms)
+        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
+      if (!room) return res.status(403).json({ message: "Not found" });
+      const msgs = await db.select().from(chatMessages)
+        .where(eq(chatMessages.roomId, roomId))
+        .orderBy(chatMessages.createdAt)
+        .limit(200);
+      res.json(msgs);
+    } catch (e) {
+      res.status(500).json({ message: "Failed to fetch messages" });
+    }
+  });
+
+  // POST /api/chat/rooms/:id/reopen — user reopens a resolved ticket
+  app.post("/api/chat/rooms/:id/reopen", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const roomId = parseInt(req.params.id);
+      const [room] = await db.select().from(chatRooms)
+        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
+      if (!room) return res.status(403).json({ message: "Not found" });
+      if (room.status !== "resolved") return res.status(400).json({ message: "Ticket is not resolved" });
+      const [updated] = await db.update(chatRooms)
+        .set({ status: "reopened", updatedAt: new Date() })
+        .where(eq(chatRooms.id, roomId))
+        .returning();
+      // Insert system message so admin sees the reopen notification in the thread
+      await db.insert(chatMessages).values({
+        roomId,
+        senderId: userId,
+        senderName: "System",
+        isAdmin: false,
+        message: "⚠️ This ticket was reopened by the user. They still need help with this issue.",
+        isRead: false,
+      });
+      res.json(updated);
+    } catch (e) {
+      res.status(500).json({ message: "Failed to reopen ticket" });
+    }
+  });
+
+  // Legacy alias kept for backward compatibility
   app.post("/api/chat/room", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const existing = await db.select().from(chatRooms).where(eq(chatRooms.userId, userId)).limit(1);
-      if (existing.length > 0) return res.json(existing[0]);
+      const existing = await db.select().from(chatRooms)
+        .where(and(eq(chatRooms.userId, userId)))
+        .orderBy(desc(chatRooms.updatedAt))
+        .limit(1);
+      const active = existing.find(r => ["open", "pending", "reopened"].includes(r.status));
+      if (active) return res.json(active);
       const [room] = await db.insert(chatRooms).values({ userId, status: "open" }).returning();
       res.json(room);
     } catch (e) {
@@ -817,26 +892,9 @@ export async function registerRoutes(
     }
   });
 
-  // User: get their own chat messages
-  app.get("/api/chat/messages", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const [room] = await db.select().from(chatRooms).where(eq(chatRooms.userId, userId)).limit(1);
-      if (!room) return res.json([]);
-      const msgs = await db.select().from(chatMessages)
-        .where(eq(chatMessages.roomId, room.id))
-        .orderBy(desc(chatMessages.createdAt))
-        .limit(50);
-      res.json(msgs.reverse());
-    } catch (e) {
-      res.status(500).json({ message: "Failed to fetch messages" });
-    }
-  });
-
   // Admin: list all rooms with meta (lastMessage + unreadCount)
   app.get("/api/admin/chat/rooms", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try {
-      const { and: dbAnd } = await import("drizzle-orm");
       const baseRooms = await db.select({
         id: chatRooms.id,
         userId: chatRooms.userId,
@@ -853,7 +911,7 @@ export async function registerRoutes(
         const [lastMsg] = await db.select().from(chatMessages)
           .where(eq(chatMessages.roomId, r.id)).orderBy(desc(chatMessages.createdAt)).limit(1);
         const unread = await db.select().from(chatMessages)
-          .where(dbAnd(eq(chatMessages.roomId, r.id), eq(chatMessages.isAdmin, false), eq(chatMessages.isRead, false)));
+          .where(and(eq(chatMessages.roomId, r.id), eq(chatMessages.isAdmin, false), eq(chatMessages.isRead, false)));
         result.push({ ...r, lastMessage: lastMsg || null, unreadCount: unread.length });
       }
       res.json(result);

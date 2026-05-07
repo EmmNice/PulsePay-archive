@@ -9,43 +9,39 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { insertSupportMessageSchema } from "@shared/schema";
-import { useMutation } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { useChat, type ChatMessage } from "@/hooks/use-chat";
 import { format } from "date-fns";
+import { Layout } from "@/components/Layout";
 import {
   HeadphonesIcon, Send, Wallet, ShieldAlert, CircleHelp,
   ExternalLink, Mail, MessageSquare, CheckCircle2,
-  Wifi, WifiOff, Clock, Phone,
+  Wifi, WifiOff, Clock, Phone, ChevronLeft, History,
+  RotateCcw, PlusCircle, AlertCircle, MessageCircle,
+  ArrowRight, List, XCircle,
 } from "lucide-react";
-import { Layout } from "@/components/Layout";
 
-// ── Status badge for chat ticket ──────────────────────────
+// ── Helpers ──────────────────────────────────────────────────
+function statusConfig(status: string) {
+  if (status === "resolved") return { label: "Resolved", className: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" };
+  if (status === "pending")  return { label: "Pending",  className: "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400" };
+  if (status === "reopened") return { label: "Reopened", className: "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400" };
+  return { label: "Open", className: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" };
+}
+
 function TicketStatusBadge({ status }: { status: string }) {
-  if (status === "resolved") {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">
-        <CheckCircle2 className="w-3 h-3" /> Resolved
-      </span>
-    );
-  }
-  if (status === "pending") {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400">
-        <Clock className="w-3 h-3" /> Pending
-      </span>
-    );
-  }
+  const cfg = statusConfig(status);
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
-      <Wifi className="w-3 h-3" /> Open
+    <span className={`inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full ${cfg.className}`}>
+      {cfg.label}
     </span>
   );
 }
 
-// ── Shared info cards shown to all users ──────────────────
+// ── Info cards shown at the bottom ────────────────────────────
 function InfoCards() {
   const policyItems = [
     { icon: Wallet, title: "Wallet usage", text: "Funds in your wallet are for in-app services only: airtime, data, electricity, and bills." },
@@ -54,45 +50,10 @@ function InfoCards() {
   ];
   return (
     <>
-      {/* Quick contact */}
-      <Card className="border-none shadow-lg">
-        <CardHeader>
-          <CardTitle>Get in Touch</CardTitle>
-          <CardDescription>Other ways to reach us</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-3 md:grid-cols-2">
-          <a href="mailto:support@pulsepay.ng" className="block">
-            <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-email-support">
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center"><Mail className="w-4 h-4" /></div>
-                <div>
-                  <p className="font-semibold text-sm">Email</p>
-                  <p className="text-xs text-muted-foreground">support@pulsepay.ng</p>
-                </div>
-              </div>
-              <ExternalLink className="w-4 h-4 text-muted-foreground" />
-            </button>
-          </a>
-          <a href="https://wa.me/2348100000000" target="_blank" rel="noopener noreferrer" className="block">
-            <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-whatsapp-support">
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-green-500/10 text-green-600 dark:text-green-400 flex items-center justify-center"><MessageSquare className="w-4 h-4" /></div>
-                <div>
-                  <p className="font-semibold text-sm">WhatsApp</p>
-                  <p className="text-xs text-muted-foreground">Chat with us</p>
-                </div>
-              </div>
-              <ExternalLink className="w-4 h-4 text-muted-foreground" />
-            </button>
-          </a>
-        </CardContent>
-      </Card>
-
-      {/* Important info */}
       <Card className="border-none shadow-lg">
         <CardHeader>
           <CardTitle>Important Information</CardTitle>
-          <CardDescription>Important wallet and account details</CardDescription>
+          <CardDescription>Wallet and account details</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2">
           {policyItems.map((item) => (
@@ -106,29 +67,18 @@ function InfoCards() {
           ))}
         </CardContent>
       </Card>
-
-      {/* Legal */}
       <Card className="border-none shadow-lg">
-        <CardHeader>
-          <CardTitle>Legal</CardTitle>
-          <CardDescription>Review our policies</CardDescription>
-        </CardHeader>
+        <CardHeader><CardTitle>Legal</CardTitle></CardHeader>
         <CardContent className="grid gap-3 md:grid-cols-2">
           <Link href="/terms" className="block">
             <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-open-terms">
-              <div>
-                <p className="font-semibold text-sm">Terms of Service</p>
-                <p className="text-xs text-muted-foreground">Wallet use and restrictions</p>
-              </div>
+              <div><p className="font-semibold text-sm">Terms of Service</p><p className="text-xs text-muted-foreground">Wallet use and restrictions</p></div>
               <ExternalLink className="w-4 h-4 text-muted-foreground" />
             </button>
           </Link>
           <Link href="/privacy" className="block">
             <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-open-privacy">
-              <div>
-                <p className="font-semibold text-sm">Privacy Policy</p>
-                <p className="text-xs text-muted-foreground">What we collect and how we use it</p>
-              </div>
+              <div><p className="font-semibold text-sm">Privacy Policy</p><p className="text-xs text-muted-foreground">What we collect and how we use it</p></div>
               <ExternalLink className="w-4 h-4 text-muted-foreground" />
             </button>
           </Link>
@@ -138,7 +88,7 @@ function InfoCards() {
   );
 }
 
-// ── PUBLIC view: support form for non-logged-in users ─────
+// ── Public support form (unauthenticated) ──────────────────────
 function PublicSupportForm() {
   const { toast } = useToast();
   const [submitted, setSubmitted] = useState(false);
@@ -151,46 +101,50 @@ function PublicSupportForm() {
   const ticketMutation = useMutation({
     mutationFn: async (data: any) => {
       const res = await apiRequest("POST", "/api/support", {
-        name: data.name,
-        email: data.email,
+        name: data.name, email: data.email,
         phone: data.phone || undefined,
-        subject: data.subject,
-        message: data.message,
+        subject: data.subject, message: data.message,
       });
       return res.json();
     },
-    onSuccess: () => {
-      setSubmitted(true);
-      form.reset();
-    },
+    onSuccess: () => { setSubmitted(true); form.reset(); },
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
   return (
     <div className="min-h-screen bg-background">
       <div className="max-w-2xl mx-auto space-y-6 px-4 py-8">
-        {/* Header */}
         <div className="flex items-center justify-between gap-4">
           <div>
             <h1 className="text-3xl font-bold">Customer Support</h1>
-            <p className="text-muted-foreground">We're here to help. Reach out and we'll respond within 24–48 hours.</p>
+            <p className="text-muted-foreground">We're here to help. Sign in for live chat or send a message below.</p>
           </div>
           <Link href="/login">
             <Button variant="outline" data-testid="button-login-support">Sign In</Button>
           </Link>
         </div>
 
-        {/* Contact form */}
+        {/* Contact options */}
+        <div className="grid grid-cols-2 gap-3">
+          <a href="mailto:support@pulsepay.ng">
+            <button className="w-full flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-email-support">
+              <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0"><Mail className="w-4 h-4" /></div>
+              <div><p className="font-semibold text-sm">Email</p><p className="text-xs text-muted-foreground">support@pulsepay.ng</p></div>
+            </button>
+          </a>
+          <a href="https://wa.me/2348100000000" target="_blank" rel="noopener noreferrer">
+            <button className="w-full flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-whatsapp-support">
+              <div className="w-8 h-8 rounded-lg bg-green-500/10 text-green-600 dark:text-green-400 flex items-center justify-center shrink-0"><MessageSquare className="w-4 h-4" /></div>
+              <div><p className="font-semibold text-sm">WhatsApp</p><p className="text-xs text-muted-foreground">Chat with us</p></div>
+            </button>
+          </a>
+        </div>
+
         <Card className="border-none shadow-lg">
           <CardHeader>
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center">
-                <MessageSquare className="w-5 h-5" />
-              </div>
-              <div>
-                <CardTitle>Send a Message</CardTitle>
-                <CardDescription>Tell us how we can help</CardDescription>
-              </div>
+              <div className="w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center"><MessageSquare className="w-5 h-5" /></div>
+              <div><CardTitle>Send a Message</CardTitle><CardDescription>Tell us how we can help</CardDescription></div>
             </div>
           </CardHeader>
           <CardContent>
@@ -200,58 +154,32 @@ function PublicSupportForm() {
                   <CheckCircle2 className="w-8 h-8 text-green-600 dark:text-green-400" />
                 </div>
                 <h3 className="text-lg font-bold mb-2">Message Sent!</h3>
-                <p className="text-muted-foreground text-sm max-w-sm">
-                  Your message has been received. We'll review it and respond within 24–48 hours.
-                </p>
+                <p className="text-muted-foreground text-sm max-w-sm">Your message has been received. We'll review it and respond within 24–48 hours.</p>
                 <Button variant="outline" className="mt-6" onClick={() => setSubmitted(false)}>Send another message</Button>
               </div>
             ) : (
               <Form {...form}>
                 <form onSubmit={form.handleSubmit((d) => ticketMutation.mutate(d))} className="space-y-4">
                   <FormField control={form.control} name="name" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Full Name</FormLabel>
-                      <FormControl>
-                        <Input placeholder="Your full name" data-testid="input-support-name" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
+                    <FormItem><FormLabel>Full Name</FormLabel><FormControl><Input placeholder="Your full name" data-testid="input-support-name" {...field} /></FormControl><FormMessage /></FormItem>
                   )} />
-
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <FormField control={form.control} name="email" render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Email Address</FormLabel>
-                        <FormControl>
-                          <Input type="email" placeholder="your@email.com" data-testid="input-support-email" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
+                      <FormItem><FormLabel>Email Address</FormLabel><FormControl><Input type="email" placeholder="your@email.com" data-testid="input-support-email" {...field} /></FormControl><FormMessage /></FormItem>
                     )} />
-
                     <FormField control={form.control} name="phone" render={({ field }) => (
                       <FormItem>
-                        <FormLabel>Phone Number <span className="text-muted-foreground text-xs">(optional)</span></FormLabel>
+                        <FormLabel>Phone <span className="text-muted-foreground text-xs">(optional)</span></FormLabel>
                         <FormControl>
-                          <div className="relative">
-                            <Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                            <Input placeholder="+234 800 000 0000" className="pl-9" data-testid="input-support-phone" {...field} />
-                          </div>
-                        </FormControl>
-                        <FormMessage />
+                          <div className="relative"><Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" /><Input placeholder="+234 800 000 0000" className="pl-9" data-testid="input-support-phone" {...field} /></div>
+                        </FormControl><FormMessage />
                       </FormItem>
                     )} />
                   </div>
-
                   <FormField control={form.control} name="subject" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Subject</FormLabel>
+                    <FormItem><FormLabel>Subject</FormLabel>
                       <Select onValueChange={field.onChange} defaultValue={field.value}>
-                        <FormControl>
-                          <SelectTrigger data-testid="select-support-subject">
-                            <SelectValue placeholder="Select a subject" />
-                          </SelectTrigger>
-                        </FormControl>
+                        <FormControl><SelectTrigger data-testid="select-support-subject"><SelectValue placeholder="Select a subject" /></SelectTrigger></FormControl>
                         <SelectContent>
                           <SelectItem value="Account Issue">Account Issue</SelectItem>
                           <SelectItem value="Wallet Problem">Wallet Problem</SelectItem>
@@ -260,32 +188,13 @@ function PublicSupportForm() {
                           <SelectItem value="Payment Issue">Payment Issue</SelectItem>
                           <SelectItem value="Other">Other</SelectItem>
                         </SelectContent>
-                      </Select>
-                      <FormMessage />
+                      </Select><FormMessage />
                     </FormItem>
                   )} />
-
                   <FormField control={form.control} name="message" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Message</FormLabel>
-                      <FormControl>
-                        <Textarea
-                          placeholder="Describe your issue in detail..."
-                          className="min-h-[130px] resize-none"
-                          data-testid="textarea-support-message"
-                          {...field}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
+                    <FormItem><FormLabel>Message</FormLabel><FormControl><Textarea placeholder="Describe your issue in detail..." className="min-h-[130px] resize-none" data-testid="textarea-support-message" {...field} /></FormControl><FormMessage /></FormItem>
                   )} />
-
-                  <Button
-                    type="submit"
-                    className="w-full h-12 text-base font-semibold"
-                    disabled={ticketMutation.isPending}
-                    data-testid="button-support-submit"
-                  >
+                  <Button type="submit" className="w-full h-12 text-base font-semibold" disabled={ticketMutation.isPending} data-testid="button-support-submit">
                     {ticketMutation.isPending ? "Sending..." : <><Send className="w-4 h-4 mr-2" />Send Message</>}
                   </Button>
                 </form>
@@ -293,22 +202,188 @@ function PublicSupportForm() {
             )}
           </CardContent>
         </Card>
-
         <InfoCards />
       </div>
     </div>
   );
 }
 
-// ── LOGGED-IN view: full embedded live chat ────────────────
-function LiveChatSupport({ user }: { user: any }) {
+// ── Support Hub (4 options) ────────────────────────────────────
+function SupportHubView({
+  onLiveChat, onHistory, hasActive, activeRoomStatus, ticketCount, isCreating,
+}: {
+  onLiveChat: () => void;
+  onHistory: () => void;
+  hasActive: boolean;
+  activeRoomStatus?: string;
+  ticketCount: number;
+  isCreating: boolean;
+}) {
+  return (
+    <Layout>
+      <div className="max-w-2xl mx-auto space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold">Customer Support</h1>
+          <p className="text-muted-foreground text-sm">How can we help you today?</p>
+        </div>
+
+        {/* Primary options */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Live Chat */}
+          <button
+            onClick={onLiveChat}
+            disabled={isCreating}
+            className="flex items-center gap-4 rounded-2xl border border-border/60 bg-card p-5 text-left hover:border-primary/50 hover:bg-primary/5 hover:shadow-md transition-all group disabled:opacity-60"
+            data-testid="btn-live-chat"
+          >
+            <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center shrink-0 group-hover:bg-primary group-hover:text-primary-foreground transition-colors">
+              <HeadphonesIcon className="w-6 h-6" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <p className="font-semibold">Live Chat</p>
+                {hasActive && <TicketStatusBadge status={activeRoomStatus || "open"} />}
+              </div>
+              <p className="text-sm text-muted-foreground mt-0.5">
+                {isCreating ? "Starting…" : hasActive ? "Continue your active chat" : "Start a new support chat"}
+              </p>
+            </div>
+            <ArrowRight className="w-4 h-4 text-muted-foreground shrink-0" />
+          </button>
+
+          {/* Email */}
+          <a href="mailto:support@pulsepay.ng">
+            <button className="w-full flex items-center gap-4 rounded-2xl border border-border/60 bg-card p-5 text-left hover:border-primary/50 hover:bg-primary/5 hover:shadow-md transition-all group" data-testid="btn-email-support">
+              <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center shrink-0 group-hover:bg-primary group-hover:text-primary-foreground transition-colors">
+                <Mail className="w-6 h-6" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="font-semibold">Email Support</p>
+                <p className="text-sm text-muted-foreground mt-0.5">support@pulsepay.ng</p>
+              </div>
+              <ExternalLink className="w-4 h-4 text-muted-foreground shrink-0" />
+            </button>
+          </a>
+
+          {/* WhatsApp */}
+          <a href="https://wa.me/2348100000000" target="_blank" rel="noopener noreferrer">
+            <button className="w-full flex items-center gap-4 rounded-2xl border border-border/60 bg-card p-5 text-left hover:border-green-500/50 hover:bg-green-500/5 hover:shadow-md transition-all group" data-testid="btn-whatsapp-support">
+              <div className="w-12 h-12 rounded-2xl bg-green-500/10 text-green-600 dark:text-green-400 flex items-center justify-center shrink-0 group-hover:bg-green-500 group-hover:text-white transition-colors">
+                <MessageSquare className="w-6 h-6" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="font-semibold">WhatsApp Support</p>
+                <p className="text-sm text-muted-foreground mt-0.5">Chat via WhatsApp</p>
+              </div>
+              <ExternalLink className="w-4 h-4 text-muted-foreground shrink-0" />
+            </button>
+          </a>
+
+          {/* Previous tickets */}
+          <button
+            onClick={onHistory}
+            className="flex items-center gap-4 rounded-2xl border border-border/60 bg-card p-5 text-left hover:border-primary/50 hover:bg-primary/5 hover:shadow-md transition-all group"
+            data-testid="btn-view-tickets"
+          >
+            <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center shrink-0 group-hover:bg-primary group-hover:text-primary-foreground transition-colors">
+              <History className="w-6 h-6" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="font-semibold">Previous Tickets</p>
+              <p className="text-sm text-muted-foreground mt-0.5">
+                {ticketCount > 0 ? `${ticketCount} ticket${ticketCount > 1 ? "s" : ""}` : "View your support history"}
+              </p>
+            </div>
+            <ArrowRight className="w-4 h-4 text-muted-foreground shrink-0" />
+          </button>
+        </div>
+
+        <InfoCards />
+      </div>
+    </Layout>
+  );
+}
+
+// ── Ticket History List ────────────────────────────────────────
+function TicketHistoryView({
+  rooms, onBack, onOpenTicket,
+}: {
+  rooms: any[];
+  onBack: () => void;
+  onOpenTicket: (id: number) => void;
+}) {
+  return (
+    <Layout>
+      <div className="max-w-2xl mx-auto space-y-4">
+        <button onClick={onBack} className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors" data-testid="btn-back-hub">
+          <ChevronLeft className="w-4 h-4" /> Back to Support
+        </button>
+        <div>
+          <h1 className="text-2xl font-bold">Your Tickets</h1>
+          <p className="text-muted-foreground text-sm">All your support conversations</p>
+        </div>
+
+        {rooms.length === 0 ? (
+          <div className="bg-card border border-border/60 rounded-2xl p-12 text-center">
+            <List className="w-12 h-12 mx-auto mb-3 opacity-30" />
+            <p className="font-semibold">No tickets yet</p>
+            <p className="text-sm text-muted-foreground mt-1">Start a live chat to create your first support ticket.</p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {rooms.map((room) => {
+              const cfg = statusConfig(room.status || "open");
+              return (
+                <button
+                  key={room.id}
+                  onClick={() => onOpenTicket(room.id)}
+                  className="w-full flex items-center gap-4 bg-card border border-border/60 rounded-2xl p-4 text-left hover:border-primary/40 hover:bg-primary/5 transition-all"
+                  data-testid={`btn-ticket-${room.id}`}
+                >
+                  <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+                    <MessageCircle className="w-5 h-5 text-primary" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 mb-0.5">
+                      <span className="text-sm font-semibold">Ticket #{room.id}</span>
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wide ${cfg.className}`}>{cfg.label}</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {room.updatedAt ? format(new Date(room.updatedAt), "MMM d, yyyy · h:mm a") : ""}
+                    </p>
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-muted-foreground shrink-0" />
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </Layout>
+  );
+}
+
+// ── Chat View (live + read-only for resolved) ──────────────────
+function ChatView({
+  user, roomId, rooms, onBack, onStartNewChat, onReopen, onRoomsRefresh,
+}: {
+  user: any;
+  roomId: number;
+  rooms: any[];
+  onBack: () => void;
+  onStartNewChat: () => void;
+  onReopen: (id: number) => void;
+  onRoomsRefresh: () => void;
+}) {
   const { toast } = useToast();
-  const [roomId, setRoomId] = useState<number | null>(null);
-  const [roomStatus, setRoomStatus] = useState<string>("open");
+  const room = rooms.find(r => r.id === roomId);
+  const isResolved = room?.status === "resolved";
+  const isActive = !isResolved;
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [adminTyping, setAdminTyping] = useState(false);
-  const [roomLoading, setRoomLoading] = useState(true);
+  const [msgsLoaded, setMsgsLoaded] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -317,35 +392,34 @@ function LiveChatSupport({ user }: { user: any }) {
 
   const { connected, joinRoom, sendMessage, sendTyping, addHandler } = useChat(userId, userName, false);
 
-  // Get or create room on mount
-  useEffect(() => {
-    if (!userId) return;
-    setRoomLoading(true);
-    apiRequest("POST", "/api/chat/room")
-      .then(r => r.json())
-      .then(room => {
-        setRoomId(room.id);
-        setRoomStatus(room.status || "open");
-      })
-      .catch(() => toast({ title: "Error", description: "Could not connect to support.", variant: "destructive" }))
-      .finally(() => setRoomLoading(false));
-  }, [userId]);
+  // Load message history via REST (works for both active and resolved tickets)
+  const { data: restMessages } = useQuery<ChatMessage[]>({
+    queryKey: ["/api/chat/rooms", roomId, "messages"],
+    queryFn: () => fetch(`/api/chat/rooms/${roomId}/messages`).then(r => r.json()),
+    refetchInterval: isActive ? 5000 : false,
+  });
 
-  // Join room when WS connects and we have a room
   useEffect(() => {
-    if (connected && roomId) joinRoom(roomId);
-  }, [connected, roomId, joinRoom]);
+    if (restMessages) {
+      setMessages(restMessages);
+      setMsgsLoaded(true);
+    }
+  }, [restMessages]);
 
-  // Handle incoming WebSocket events
+  // Join room via WS for live chat
+  useEffect(() => {
+    if (connected && roomId && isActive) joinRoom(roomId);
+  }, [connected, roomId, isActive, joinRoom]);
+
+  // Handle WS events
   useEffect(() => {
     return addHandler((msg) => {
       if (msg.type === "history" && msg.roomId === roomId) {
         setMessages(msg.messages);
+        setMsgsLoaded(true);
       }
       if (msg.type === "message" && msg.message.roomId === roomId) {
-        setMessages(prev =>
-          prev.find(m => m.id === msg.message.id) ? prev : [...prev, msg.message]
-        );
+        setMessages(prev => prev.find(m => m.id === msg.message.id) ? prev : [...prev, msg.message]);
       }
       if (msg.type === "typing" && msg.isAdmin) {
         setAdminTyping(true);
@@ -355,7 +429,6 @@ function LiveChatSupport({ user }: { user: any }) {
     });
   }, [addHandler, roomId]);
 
-  // Auto-scroll to latest message
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, adminTyping]);
@@ -371,41 +444,52 @@ function LiveChatSupport({ user }: { user: any }) {
     if (roomId && connected) sendTyping(roomId);
   };
 
+  const cfg = statusConfig(room?.status || "open");
+
   return (
     <Layout>
-      <div className="max-w-2xl mx-auto space-y-6">
-        {/* Page header */}
-        <div>
-          <h1 className="text-2xl font-bold">Customer Support</h1>
-          <p className="text-muted-foreground text-sm">Chat directly with our support team. Your conversation is saved.</p>
+      <div className="max-w-2xl mx-auto flex flex-col space-y-4">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3">
+          <button onClick={onBack} className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0" data-testid="btn-back-hub">
+            <ChevronLeft className="w-4 h-4" /> Support
+          </button>
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-medium text-muted-foreground">Ticket #{roomId}</span>
+            <span className={`text-[10px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wide ${cfg.className}`}>{cfg.label}</span>
+          </div>
         </div>
 
         {/* Chat panel */}
-        <div className="bg-card border border-border/60 rounded-2xl overflow-hidden flex flex-col" style={{ height: "calc(100vh - 220px)", minHeight: "460px" }}>
+        <div
+          className="bg-card border border-border/60 rounded-2xl overflow-hidden flex flex-col"
+          style={{ height: "calc(100vh - 260px)", minHeight: "420px" }}
+        >
           {/* Chat header */}
-          <div className="flex items-center justify-between px-4 py-3 border-b border-border/50 bg-muted/30 shrink-0">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white shrink-0">
-                <HeadphonesIcon className="w-4 h-4" />
-              </div>
-              <div>
-                <p className="font-semibold text-sm">PulsePay Support</p>
+          <div className="flex items-center gap-3 px-4 py-3 border-b border-border/50 bg-muted/30 shrink-0">
+            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white shrink-0">
+              <HeadphonesIcon className="w-4 h-4" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="font-semibold text-sm">PulsePay Support</p>
+              {isActive ? (
                 <div className="flex items-center gap-1.5 mt-0.5">
                   {connected
                     ? <><Wifi className="w-3 h-3 text-green-500" /><span className="text-[11px] text-green-600 dark:text-green-400">Online</span></>
-                    : <><WifiOff className="w-3 h-3 text-muted-foreground" /><span className="text-[11px] text-muted-foreground">Connecting...</span></>
+                    : <><WifiOff className="w-3 h-3 text-muted-foreground" /><span className="text-[11px] text-muted-foreground">Connecting…</span></>
                   }
                 </div>
-              </div>
+              ) : (
+                <span className="text-[11px] text-muted-foreground">This ticket is closed</span>
+              )}
             </div>
-            <TicketStatusBadge status={roomStatus} />
           </div>
 
           {/* Messages area */}
           <div className="flex-1 overflow-y-auto p-4 space-y-3 flex flex-col">
-            {roomLoading ? (
+            {!msgsLoaded ? (
               <div className="flex-1 flex items-center justify-center text-muted-foreground">
-                <p className="text-sm">Connecting to support...</p>
+                <p className="text-sm">Loading conversation…</p>
               </div>
             ) : messages.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center text-muted-foreground py-12">
@@ -417,31 +501,32 @@ function LiveChatSupport({ user }: { user: any }) {
               </div>
             ) : (
               <>
-                {messages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`flex gap-2 ${msg.isAdmin ? "" : "flex-row-reverse"}`}
-                    data-testid={`support-chat-msg-${msg.id}`}
-                  >
-                    {msg.isAdmin && (
-                      <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0 mt-auto">
-                        S
+                {messages.map((msg) => {
+                  const isSystem = msg.senderName === "System";
+                  if (isSystem) {
+                    return (
+                      <div key={msg.id} className="flex justify-center" data-testid={`msg-system-${msg.id}`}>
+                        <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-orange-50 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-800/50 max-w-[85%]">
+                          <AlertCircle className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                          <p className="text-xs text-orange-700 dark:text-orange-300">{msg.message}</p>
+                        </div>
                       </div>
-                    )}
-                    <div
-                      className={`px-3.5 py-2.5 rounded-2xl max-w-[75%] break-words ${
-                        msg.isAdmin
-                          ? "bg-muted rounded-tl-sm"
-                          : "bg-primary text-primary-foreground rounded-tr-sm"
-                      }`}
-                    >
-                      <p className="text-sm leading-relaxed">{msg.message}</p>
-                      <p className={`text-[10px] mt-1 ${msg.isAdmin ? "text-muted-foreground" : "text-primary-foreground/70"}`}>
-                        {msg.createdAt ? format(new Date(msg.createdAt), "MMM d · h:mm a") : ""}
-                      </p>
+                    );
+                  }
+                  return (
+                    <div key={msg.id} className={`flex gap-2 ${msg.isAdmin ? "" : "flex-row-reverse"}`} data-testid={`msg-${msg.id}`}>
+                      {msg.isAdmin && (
+                        <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0 mt-auto">S</div>
+                      )}
+                      <div className={`px-3.5 py-2.5 rounded-2xl max-w-[75%] break-words ${msg.isAdmin ? "bg-muted rounded-tl-sm" : "bg-primary text-primary-foreground rounded-tr-sm"}`}>
+                        <p className="text-sm leading-relaxed">{msg.message}</p>
+                        <p className={`text-[10px] mt-1 ${msg.isAdmin ? "text-muted-foreground" : "text-primary-foreground/70"}`}>
+                          {msg.createdAt ? format(new Date(msg.createdAt), "MMM d · h:mm a") : ""}
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
                 {adminTyping && (
                   <div className="flex items-center gap-2">
                     <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0">S</div>
@@ -457,49 +542,159 @@ function LiveChatSupport({ user }: { user: any }) {
             )}
           </div>
 
-          {/* Input bar */}
-          {roomStatus === "resolved" ? (
-            <div className="px-4 py-3 border-t border-border/50 bg-muted/30 text-center shrink-0">
-              <p className="text-sm text-muted-foreground">This ticket has been resolved.</p>
-              <p className="text-xs text-muted-foreground/70 mt-0.5">Contact us again via email if you need further help.</p>
+          {/* Input bar or resolved actions */}
+          {isResolved ? (
+            <div className="px-4 py-4 border-t border-border/50 bg-muted/20 shrink-0">
+              <div className="flex items-center gap-2 mb-3">
+                <XCircle className="w-4 h-4 text-green-600" />
+                <p className="text-sm font-semibold text-foreground">This ticket has been resolved</p>
+              </div>
+              <p className="text-xs text-muted-foreground mb-4">Need more help? Choose an option below:</p>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="outline" className="h-10 text-xs rounded-xl" onClick={() => onReopen(roomId)} data-testid="btn-reopen-ticket">
+                  <RotateCcw className="w-3.5 h-3.5 mr-1.5" />Reopen Ticket
+                </Button>
+                <Button className="h-10 text-xs rounded-xl" onClick={onStartNewChat} data-testid="btn-new-chat">
+                  <PlusCircle className="w-3.5 h-3.5 mr-1.5" />Start New Chat
+                </Button>
+                <a href="mailto:support@pulsepay.ng" className="block">
+                  <button className="w-full h-10 flex items-center justify-center gap-1.5 text-xs font-medium rounded-xl border border-border hover:bg-muted transition-colors" data-testid="btn-email-resolved">
+                    <Mail className="w-3.5 h-3.5" />Email Support
+                  </button>
+                </a>
+                <a href="https://wa.me/2348100000000" target="_blank" rel="noopener noreferrer" className="block">
+                  <button className="w-full h-10 flex items-center justify-center gap-1.5 text-xs font-medium rounded-xl border border-border hover:bg-muted transition-colors" data-testid="btn-whatsapp-resolved">
+                    <MessageSquare className="w-3.5 h-3.5" />WhatsApp
+                  </button>
+                </a>
+              </div>
             </div>
           ) : (
             <div className="px-4 py-3 border-t border-border/50 flex gap-2 shrink-0">
               <Input
-                placeholder="Type your message..."
+                placeholder="Type your message…"
                 value={input}
                 onChange={(e) => handleTyping(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
-                disabled={!connected || roomLoading}
+                disabled={!connected}
                 className="bg-background"
                 data-testid="input-support-chat"
               />
-              <Button
-                size="icon"
-                onClick={handleSend}
-                disabled={!input.trim() || !connected || roomLoading}
-                data-testid="button-support-chat-send"
-              >
+              <Button size="icon" onClick={handleSend} disabled={!input.trim() || !connected} data-testid="btn-chat-send">
                 <Send className="w-4 h-4" />
               </Button>
             </div>
           )}
         </div>
-
-        {/* Info cards */}
-        <InfoCards />
       </div>
     </Layout>
   );
 }
 
-// ── Main export ───────────────────────────────────────────
-export default function Support() {
-  const { user } = useAuth();
+// ── Authenticated hub (manages view state) ─────────────────────
+function AuthenticatedSupport({ user }: { user: any }) {
+  const { toast } = useToast();
+  const [view, setView] = useState<"hub" | "chat" | "history">("hub");
+  const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
+  const [isCreating, setIsCreating] = useState(false);
 
-  if (user) {
-    return <LiveChatSupport user={user} />;
+  const { data: rooms = [], refetch: refetchRooms } = useQuery<any[]>({
+    queryKey: ["/api/chat/rooms"],
+    refetchInterval: 15000,
+  });
+
+  const activeRoom = rooms.find((r: any) => ["open", "pending", "reopened"].includes(r.status));
+
+  const handleLiveChat = async () => {
+    if (activeRoom) {
+      setActiveRoomId(activeRoom.id);
+      setView("chat");
+      return;
+    }
+    setIsCreating(true);
+    try {
+      const res = await apiRequest("POST", "/api/chat/rooms");
+      const newRoom = await res.json();
+      await refetchRooms();
+      setActiveRoomId(newRoom.id);
+      setView("chat");
+    } catch {
+      toast({ title: "Error", description: "Could not start chat. Please try again.", variant: "destructive" });
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
+  const handleStartNewChat = async () => {
+    setIsCreating(true);
+    try {
+      const res = await apiRequest("POST", "/api/chat/rooms");
+      const newRoom = await res.json();
+      await refetchRooms();
+      setActiveRoomId(newRoom.id);
+      setView("chat");
+    } catch {
+      toast({ title: "Error", description: "Could not start new chat.", variant: "destructive" });
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
+  const handleReopen = async (roomId: number) => {
+    try {
+      const res = await apiRequest("POST", `/api/chat/rooms/${roomId}/reopen`);
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.message);
+      }
+      const updated = await res.json();
+      await refetchRooms();
+      setActiveRoomId(updated.id);
+      setView("chat");
+    } catch (e: any) {
+      toast({ title: "Error", description: e.message || "Could not reopen ticket.", variant: "destructive" });
+    }
+  };
+
+  if (view === "history") {
+    return (
+      <TicketHistoryView
+        rooms={rooms}
+        onBack={() => setView("hub")}
+        onOpenTicket={(id) => { setActiveRoomId(id); setView("chat"); }}
+      />
+    );
   }
 
+  if (view === "chat" && activeRoomId !== null) {
+    return (
+      <ChatView
+        user={user}
+        roomId={activeRoomId}
+        rooms={rooms}
+        onBack={() => setView("hub")}
+        onStartNewChat={handleStartNewChat}
+        onReopen={handleReopen}
+        onRoomsRefresh={refetchRooms}
+      />
+    );
+  }
+
+  return (
+    <SupportHubView
+      onLiveChat={handleLiveChat}
+      onHistory={() => setView("history")}
+      hasActive={!!activeRoom}
+      activeRoomStatus={activeRoom?.status}
+      ticketCount={rooms.length}
+      isCreating={isCreating}
+    />
+  );
+}
+
+// ── Main export ────────────────────────────────────────────────
+export default function Support() {
+  const { user } = useAuth();
+  if (user) return <AuthenticatedSupport user={user} />;
   return <PublicSupportForm />;
 }

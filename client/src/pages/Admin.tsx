@@ -36,7 +36,7 @@ import {
 type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members";
 type SupportFilter = "all" | "open" | "resolved";
 type SupportSubTab = "public" | "live-chat";
-type ChatTicketFilter = "all" | "open" | "pending" | "resolved";
+type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
 
 const SUPER_ADMIN_ID = "52560845";
 
@@ -1044,14 +1044,18 @@ export default function Admin() {
               const openLive = chatRoomsList.filter(r => r.status === "open" || !r.status).length;
               const pendingLive = chatRoomsList.filter(r => r.status === "pending").length;
               const resolvedLive = chatRoomsList.filter(r => r.status === "resolved").length;
+              const reopenedLive = chatRoomsList.filter(r => r.status === "reopened").length;
               return (
                 <div className="space-y-4">
                   <div className="flex gap-2 flex-wrap">
-                    {(["all", "open", "pending", "resolved"] as const).map((f) => (
-                      <Button key={f} variant={liveChatFilter === f ? "default" : "outline"} size="sm" onClick={() => setLiveChatFilter(f)} data-testid={`admin-chat-filter-${f}`}>
+                    {(["all", "open", "pending", "reopened", "resolved"] as const).map((f) => (
+                      <Button key={f} variant={liveChatFilter === f ? "default" : "outline"} size="sm" onClick={() => setLiveChatFilter(f)} data-testid={`admin-chat-filter-${f}`}
+                        className={f === "reopened" && reopenedLive > 0 ? "border-orange-400 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-600" : ""}
+                      >
                         {f === "all" ? `All (${chatRoomsList.length})`
                           : f === "open" ? `Open (${openLive})`
                           : f === "pending" ? `Pending (${pendingLive})`
+                          : f === "reopened" ? `Reopened (${reopenedLive})`
                           : `Resolved (${resolvedLive})`}
                       </Button>
                     ))}
@@ -1081,13 +1085,19 @@ export default function Admin() {
                                     <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wide ${
                                       ticketStatus === "resolved" ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
                                       : ticketStatus === "pending" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400"
+                                      : ticketStatus === "reopened" ? "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400"
                                       : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
                                     }`}>{ticketStatus}</span>
                                     {room.unreadCount > 0 && (
                                       <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400">{room.unreadCount} unread</span>
                                     )}
                                   </div>
-                                  <p className="text-sm font-semibold truncate">{name}</p>
+                                  <div className="flex items-center gap-2">
+                                    <p className="text-sm font-semibold truncate">{name}</p>
+                                    {room.userId && (
+                                      <button onClick={(e) => { e.stopPropagation(); navigateToUser(room.userId); }} className="text-[10px] text-primary hover:underline shrink-0" data-testid={`admin-ticket-profile-${room.id}`}>Profile →</button>
+                                    )}
+                                  </div>
                                   {room.email && <p className="text-xs text-muted-foreground truncate">{room.email}</p>}
                                   {lastMsg && <p className="text-xs text-muted-foreground truncate mt-1 italic">"{lastMsg}"</p>}
                                   {room.updatedAt && <p className="text-[10px] text-muted-foreground/60 mt-0.5">{format(new Date(room.updatedAt), "MMM d, yyyy · h:mm a")}</p>}
@@ -1100,19 +1110,22 @@ export default function Admin() {
                               </div>
                             </div>
                             {/* Status update row */}
-                            <div className="flex gap-1.5 mt-3 pt-3 border-t border-border/40">
+                            <div className="flex gap-1.5 mt-3 pt-3 border-t border-border/40 flex-wrap">
                               <span className="text-xs text-muted-foreground self-center mr-1">Set status:</span>
-                              {(["open", "pending", "resolved"] as const).map(s => (
+                              {(["open", "pending", "reopened", "resolved"] as const).map(s => (
                                 <Button
                                   key={s}
                                   size="sm"
                                   variant={ticketStatus === s ? "default" : "outline"}
-                                  className="h-6 px-2.5 text-[11px]"
+                                  className={`h-6 px-2.5 text-[11px] ${s === "reopened" && ticketStatus !== "reopened" ? "border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400" : ""}`}
                                   onClick={() => chatRoomStatusMutation.mutate({ roomId: room.id, status: s })}
                                   disabled={chatRoomStatusMutation.isPending}
                                   data-testid={`admin-chat-status-${s}-${room.id}`}
                                 >
-                                  {s === "open" ? <><Clock className="w-3 h-3 mr-1" />Open</> : s === "pending" ? <><RotateCcw className="w-3 h-3 mr-1" />Pending</> : <><CheckCircle2 className="w-3 h-3 mr-1" />Resolved</>}
+                                  {s === "open" ? <><Clock className="w-3 h-3 mr-1" />Open</>
+                                   : s === "pending" ? <><RotateCcw className="w-3 h-3 mr-1" />Pending</>
+                                   : s === "reopened" ? <><AlertCircle className="w-3 h-3 mr-1" />Reopened</>
+                                   : <><CheckCircle2 className="w-3 h-3 mr-1" />Resolved</>}
                                 </Button>
                               ))}
                             </div>
@@ -1251,9 +1264,9 @@ export default function Admin() {
                   </div>
                 </div>
                 <div className="flex-1 overflow-y-auto divide-y divide-border/40">
-                  {chatRoomsList.length === 0 ? (
-                    <div className="py-12 text-center text-sm text-muted-foreground"><MessageCircle className="w-8 h-8 mx-auto mb-2 opacity-30" />No conversations yet</div>
-                  ) : chatRoomsList.map(room => {
+                  {chatRoomsList.filter(r => ["open", "pending", "reopened"].includes(r.status || "open")).length === 0 ? (
+                    <div className="py-12 text-center text-sm text-muted-foreground"><MessageCircle className="w-8 h-8 mx-auto mb-2 opacity-30" />No active conversations</div>
+                  ) : chatRoomsList.filter(r => ["open", "pending", "reopened"].includes(r.status || "open")).map(room => {
                     const name = room.firstName ? `${room.firstName} ${room.lastName || ""}`.trim() : room.email || `User #${room.userId.slice(-4)}`;
                     const isSelected = selectedRoom?.id === room.id;
                     return (
@@ -1264,7 +1277,10 @@ export default function Admin() {
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-1">
                             <p className={`text-sm truncate font-semibold ${isSelected ? "text-primary" : "text-foreground"}`}>{name}</p>
-                            {room.unreadCount > 0 && <span className="w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center shrink-0">{room.unreadCount}</span>}
+                            <div className="flex items-center gap-1 shrink-0">
+                              {room.status === "reopened" && <span className="text-[9px] px-1.5 py-0.5 rounded-full font-bold bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400">REOPENED</span>}
+                              {room.unreadCount > 0 && <span className="w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">{room.unreadCount}</span>}
+                            </div>
                           </div>
                           <p className="text-[11px] text-muted-foreground truncate mt-0.5">
                             {room.lastMessage ? (typeof room.lastMessage === 'string' ? room.lastMessage : (room.lastMessage as any).message) : "No messages yet"}
@@ -1296,21 +1312,33 @@ export default function Admin() {
                           <ChevronLeft className="w-5 h-5" />
                         </button>
                         <div className="min-w-0">
-                          <p className="font-semibold truncate">
-                            {selectedRoom.firstName
-                              ? `${selectedRoom.firstName} ${selectedRoom.lastName || ""}`.trim()
-                              : selectedRoom.email || `User #${selectedRoom.userId?.slice(-4)}`}
-                          </p>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-semibold truncate text-sm">
+                              {selectedRoom.firstName
+                                ? `${selectedRoom.firstName} ${selectedRoom.lastName || ""}`.trim()
+                                : selectedRoom.email || `User #${selectedRoom.userId?.slice(-4)}`}
+                            </p>
+                            {selectedRoom.userId && (
+                              <button
+                                onClick={() => navigateToUser(selectedRoom.userId)}
+                                className="text-[10px] text-primary hover:underline shrink-0"
+                                data-testid={`admin-chat-view-profile-${selectedRoom.id}`}
+                              >
+                                View profile →
+                              </button>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1.5 mt-0.5">
                             <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wide ${
                               selectedRoom.status === "resolved" ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
                               : selectedRoom.status === "pending" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400"
+                              : selectedRoom.status === "reopened" ? "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400"
                               : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
                             }`}>{selectedRoom.status || "open"}</span>
                           </div>
                         </div>
                       </div>
-                      <div className="flex gap-1 shrink-0">
+                      <div className="flex gap-1 shrink-0 flex-wrap justify-end">
                         {(["open", "pending", "resolved"] as const).map(s => (
                           <Button
                             key={s}
