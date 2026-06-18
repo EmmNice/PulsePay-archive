@@ -16,6 +16,8 @@ import {
   TrendingUp,
   Sparkles,
   ArrowUpRight,
+  ArrowLeftRight,
+  PiggyBank,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -27,10 +29,12 @@ import { useState, useEffect } from "react";
 const quickActions = [
   { href: "/airtime", label: "Airtime", desc: "Buy airtime", icon: Smartphone, color: "bg-orange-500", light: "bg-orange-50 dark:bg-orange-950/30", text: "text-orange-500", shadow: "shadow-orange-500/20" },
   { href: "/data", label: "Data", desc: "Data bundles", icon: Wifi, color: "bg-blue-500", light: "bg-blue-50 dark:bg-blue-950/30", text: "text-blue-500", shadow: "shadow-blue-500/20" },
+  { href: "/transfer", label: "Transfer", desc: "Send money", icon: ArrowLeftRight, color: "bg-indigo-500", light: "bg-indigo-50 dark:bg-indigo-950/30", text: "text-indigo-500", shadow: "shadow-indigo-500/20" },
+  { href: "/add-funds", label: "Add Funds", desc: "Top up wallet", icon: PlusCircle, color: "bg-green-500", light: "bg-green-50 dark:bg-green-950/30", text: "text-green-500", shadow: "shadow-green-500/20" },
+  { href: "/vault", label: "Vault", desc: "Save & earn", icon: PiggyBank, color: "bg-teal-500", light: "bg-teal-50 dark:bg-teal-950/30", text: "text-teal-500", shadow: "shadow-teal-500/20" },
   { href: "/electricity", label: "Electricity", desc: "Pay light bill", icon: Zap, color: "bg-yellow-500", light: "bg-yellow-50 dark:bg-yellow-950/30", text: "text-yellow-500", shadow: "shadow-yellow-500/20" },
   { href: "/cable", label: "Cable TV", desc: "DSTV, GOTV", icon: Tv, color: "bg-purple-500", light: "bg-purple-50 dark:bg-purple-950/30", text: "text-purple-500", shadow: "shadow-purple-500/20" },
   { href: "/subscriptions", label: "Subscriptions", desc: "Auto-renew", icon: CreditCard, color: "bg-pink-500", light: "bg-pink-50 dark:bg-pink-950/30", text: "text-pink-500", shadow: "shadow-pink-500/20" },
-  { href: "/add-funds", label: "Add Funds", desc: "Top up wallet", icon: PlusCircle, color: "bg-green-500", light: "bg-green-50 dark:bg-green-950/30", text: "text-green-500", shadow: "shadow-green-500/20" },
 ];
 
 function getTxIcon(type: string) {

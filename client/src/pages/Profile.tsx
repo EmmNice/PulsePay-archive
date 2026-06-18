@@ -11,8 +11,9 @@ import { apiRequest } from "@/lib/queryClient";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { UserCircle, Lock, Phone, Mail, User } from "lucide-react";
+import { UserCircle, Lock, Phone, Mail, User, ShieldCheck, ChevronRight } from "lucide-react";
 import { useState } from "react";
+import { Link } from "wouter";
 
 const profileSchema = z.object({
   firstName: z.string().min(1, "First name is required"),
@@ -133,6 +134,24 @@ export default function Profile() {
             </div>
           </CardContent>
         </Card>
+
+        {/* KYC / Identity */}
+        <Link href="/kyc">
+          <Card className="border-border/50 shadow-sm rounded-2xl cursor-pointer hover:border-primary/40 hover:shadow-md transition-all" data-testid="card-kyc-link">
+            <CardContent className="flex items-center gap-4 py-4">
+              <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5 text-primary" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="font-semibold text-sm">Identity Verification</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Tier {(user as any)?.kycTier ?? 0} — {(user as any)?.bvnVerified ? "BVN verified ✓" : "Complete KYC to unlock transfers & cards"}
+                </p>
+              </div>
+              <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
+            </CardContent>
+          </Card>
+        </Link>
 
         {/* Edit profile */}
         <Card className="border-border/50 shadow-sm rounded-2xl">

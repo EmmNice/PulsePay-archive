@@ -1,8 +1,6 @@
 import { sql } from "drizzle-orm";
-import { boolean, index, jsonb, pgTable, text, timestamp, varchar } from "drizzle-orm/pg-core";
+import { boolean, index, integer, jsonb, pgTable, text, timestamp, varchar } from "drizzle-orm/pg-core";
 
-// Session storage table.
-// (IMPORTANT) This table is mandatory for Replit Auth, don't drop it.
 export const sessions = pgTable(
   "sessions",
   {
@@ -13,8 +11,6 @@ export const sessions = pgTable(
   (table) => [index("IDX_session_expire").on(table.expire)]
 );
 
-// User storage table.
-// (IMPORTANT) This table is mandatory for Replit Auth, don't drop it.
 export const users = pgTable("users", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   email: varchar("email").unique(),
@@ -23,12 +19,11 @@ export const users = pgTable("users", {
   profileImageUrl: varchar("profile_image_url"),
   phone: varchar("phone"),
   passwordHash: varchar("password_hash"),
-  authProvider: varchar("auth_provider").default("local").notNull(), // 'local' | 'replit'
+  authProvider: varchar("auth_provider").default("local").notNull(),
   isAdmin: boolean("is_admin").default(false).notNull(),
   isSuperAdmin: boolean("is_super_admin").default(false).notNull(),
   isSuspended: boolean("is_suspended").default(false).notNull(),
   suspendedReason: text("suspended_reason"),
-  // Partial restrictions — allow granular permission control
   canBuyAirtime: boolean("can_buy_airtime").default(true).notNull(),
   canBuyData: boolean("can_buy_data").default(true).notNull(),
   canPayElectricity: boolean("can_pay_electricity").default(true).notNull(),
@@ -36,6 +31,13 @@ export const users = pgTable("users", {
   canFundWallet: boolean("can_fund_wallet").default(true).notNull(),
   canUseWallet: boolean("can_use_wallet").default(true).notNull(),
   restrictionReason: text("restriction_reason"),
+  // KYC / identity verification
+  kycTier: integer("kyc_tier").default(0).notNull(), // 0=unverified, 1=BVN verified, 2=full KYC
+  bvnVerified: boolean("bvn_verified").default(false).notNull(),
+  dateOfBirth: varchar("date_of_birth"), // YYYY-MM-DD, used for BVN matching
+  address: text("address"),
+  // Monnify virtual account reference (one per user)
+  monnifyAccountReference: varchar("monnify_account_reference"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

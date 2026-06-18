@@ -22,6 +22,11 @@ import ForgotPassword from "@/pages/ForgotPassword";
 import ResetPassword from "@/pages/ResetPassword";
 import Privacy from "@/pages/Privacy";
 import Terms from "@/pages/Terms";
+import Transfer from "@/pages/Transfer";
+import VirtualCards from "@/pages/VirtualCards";
+import Vault from "@/pages/Vault";
+import FundWallet from "@/pages/FundWallet";
+import KYC from "@/pages/KYC";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect, Component } from "react";
 import type { ReactNode } from "react";
@@ -121,37 +126,21 @@ function Router() {
       <Route path="/reset-password" component={ResetPassword} />
       <Route path="/privacy" component={Privacy} />
       <Route path="/terms" component={Terms} />
-      <Route path="/dashboard">
-        <ProtectedRoute component={Dashboard} />
-      </Route>
-      <Route path="/airtime">
-        <ProtectedRoute component={Airtime} />
-      </Route>
-      <Route path="/data">
-        <ProtectedRoute component={DataTopup} />
-      </Route>
-      <Route path="/electricity">
-        <ProtectedRoute component={Electricity} />
-      </Route>
-      <Route path="/cable">
-        <ProtectedRoute component={CableTV} />
-      </Route>
-      <Route path="/transactions">
-        <ProtectedRoute component={Transactions} />
-      </Route>
-      <Route path="/subscriptions">
-        <ProtectedRoute component={Subscriptions} />
-      </Route>
+      <Route path="/dashboard"><ProtectedRoute component={Dashboard} /></Route>
+      <Route path="/airtime"><ProtectedRoute component={Airtime} /></Route>
+      <Route path="/data"><ProtectedRoute component={DataTopup} /></Route>
+      <Route path="/electricity"><ProtectedRoute component={Electricity} /></Route>
+      <Route path="/cable"><ProtectedRoute component={CableTV} /></Route>
+      <Route path="/transactions"><ProtectedRoute component={Transactions} /></Route>
+      <Route path="/subscriptions"><ProtectedRoute component={Subscriptions} /></Route>
       <Route path="/support" component={Support} />
-      <Route path="/add-funds">
-        <ProtectedRoute component={AddFunds} />
-      </Route>
-      <Route path="/admin">
-        <ProtectedRoute component={Admin} />
-      </Route>
-      <Route path="/profile">
-        <ProtectedRoute component={Profile} />
-      </Route>
+      <Route path="/add-funds"><ProtectedRoute component={FundWallet} /></Route>
+      <Route path="/transfer"><ProtectedRoute component={Transfer} /></Route>
+      <Route path="/cards"><ProtectedRoute component={VirtualCards} /></Route>
+      <Route path="/vault"><ProtectedRoute component={Vault} /></Route>
+      <Route path="/kyc"><ProtectedRoute component={KYC} /></Route>
+      <Route path="/admin"><ProtectedRoute component={Admin} /></Route>
+      <Route path="/profile"><ProtectedRoute component={Profile} /></Route>
       <Route component={NotFound} />
     </Switch>
   );

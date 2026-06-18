@@ -1,0 +1,4 @@
+- [Monnify/Allawee dev mode](monnify-allawee-devmode.md) — both clients auto-degrade gracefully when API keys absent; set env vars to go live.
+- [DB migration approach](db-migration-approach.md) — db:push blocked by interactive prompts on conflicts; use scripts/migrate.ts with raw SQL IF NOT EXISTS instead.
+- [apiRequest JSON pattern](apirequest-json.md) — apiRequest returns Response not JSON; mutations needing response data must call .json() explicitly.
+- [Search users query](search-users-query.md) — /api/users/search must use custom queryFn (not default fetcher) since query params don't work with key-join pattern.

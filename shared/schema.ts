@@ -6,7 +6,7 @@ import { relations } from "drizzle-orm";
 
 export * from "./models/auth";
 
-// Wallets table - one per user (UNIQUE on user_id enforced at DB level)
+// ── Wallets ─────────────────────────────────────────────────────────────────
 export const wallets = pgTable("wallets", {
   id: serial("id").primaryKey(),
   userId: text("user_id").notNull().unique().references(() => users.id),
@@ -14,19 +14,19 @@ export const wallets = pgTable("wallets", {
   currency: text("currency").default("NGN").notNull(),
 });
 
-// Transactions table
+// ── Transactions ─────────────────────────────────────────────────────────────
 export const transactions = pgTable("transactions", {
   id: serial("id").primaryKey(),
   fromWalletId: integer("from_wallet_id").references(() => wallets.id),
   toWalletId: integer("to_wallet_id").references(() => wallets.id),
   amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
-  type: text("type").notNull(), // 'subscription', 'topup', 'airtime', 'data', 'electricity', 'cable'
-  status: text("status").default("completed").notNull(), // 'completed', 'pending', 'failed'
+  type: text("type").notNull(),
+  status: text("status").default("completed").notNull(),
   note: text("note"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
-// Subscriptions table
+// ── Subscriptions ─────────────────────────────────────────────────────────────
 export const subscriptions = pgTable("subscriptions", {
   id: serial("id").primaryKey(),
   walletId: integer("wallet_id").notNull().references(() => wallets.id),
@@ -38,22 +38,88 @@ export const subscriptions = pgTable("subscriptions", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
-// Relations
-export const walletsRelations = relations(wallets, ({ one, many }) => ({
-  user: one(users, {
-    fields: [wallets.userId],
-    references: [users.id],
-  }),
-  outgoingTransactions: many(transactions, { relationName: "fromWallet" }),
-  incomingTransactions: many(transactions, { relationName: "toWallet" }),
-  subscriptions: many(subscriptions),
-}));
+// ── Virtual Accounts (Monnify dedicated NUBAN per user) ─────────────────────
+export const virtualAccounts = pgTable("virtual_accounts", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  accountReference: text("account_reference").notNull().unique(),
+  accountName: text("account_name").notNull(),
+  // Monnify can return multiple bank accounts; store primary one
+  accountNumber: text("account_number").notNull(),
+  bankName: text("bank_name").notNull(),
+  bankCode: text("bank_code"),
+  // All accounts JSON (for showing all bank options)
+  allAccounts: text("all_accounts"), // JSON string
+  contractCode: text("contract_code"),
+  currencyCode: text("currency_code").default("NGN"),
+  isActive: boolean("is_active").default(true).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
 
-// Live Chat
+// ── Bank Transfers (external Monnify disbursements) ─────────────────────────
+export const bankTransfers = pgTable("bank_transfers", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  walletId: integer("wallet_id").notNull().references(() => wallets.id),
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  fee: numeric("fee", { precision: 10, scale: 2 }).default("10.00").notNull(),
+  recipientBankCode: text("recipient_bank_code").notNull(),
+  recipientBankName: text("recipient_bank_name").notNull(),
+  recipientAccountNumber: text("recipient_account_number").notNull(),
+  recipientAccountName: text("recipient_account_name").notNull(),
+  narration: text("narration"),
+  status: text("status").default("pending").notNull(), // pending | completed | failed
+  monnifyReference: text("monnify_reference"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Virtual Cards (Allawee) ──────────────────────────────────────────────────
+export const virtualCards = pgTable("virtual_cards", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  cardId: text("card_id").notNull().unique(), // Allawee card ID
+  maskedNumber: text("masked_number"), // e.g. •••• •••• •••• 1234
+  expiryMonth: text("expiry_month"),
+  expiryYear: text("expiry_year"),
+  cardType: text("card_type").default("VISA"),
+  currency: text("currency").default("USD"),
+  balance: numeric("balance", { precision: 10, scale: 2 }).default("0.00").notNull(),
+  nameOnCard: text("name_on_card"),
+  status: text("status").default("active").notNull(), // active | frozen | terminated
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Pulse Vault (savings pots) ───────────────────────────────────────────────
+export const vaultSavings = pgTable("vault_savings", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  walletId: integer("wallet_id").notNull().references(() => wallets.id),
+  name: text("name").notNull(),
+  targetAmount: numeric("target_amount", { precision: 10, scale: 2 }).notNull(),
+  savedAmount: numeric("saved_amount", { precision: 10, scale: 2 }).default("0.00").notNull(),
+  interestRate: numeric("interest_rate", { precision: 5, scale: 2 }).default("7.00").notNull(), // 7% p.a.
+  lockUntil: timestamp("lock_until"),
+  isLocked: boolean("is_locked").default(false).notNull(),
+  isBroken: boolean("is_broken").default(false).notNull(),    // withdrawn early
+  isCompleted: boolean("is_completed").default(false).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Platform Revenue (internal tracking) ────────────────────────────────────
+export const platformRevenue = pgTable("platform_revenue", {
+  id: serial("id").primaryKey(),
+  type: text("type").notNull(), // transfer_margin | fx_spread | vtu_margin | vault_break_penalty
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  referenceId: text("reference_id"),
+  description: text("description"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Live Chat ────────────────────────────────────────────────────────────────
 export const chatRooms = pgTable("chat_rooms", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull().references(() => users.id),
-  status: text("status").default("open").notNull(), // 'open' | 'closed'
+  status: text("status").default("open").notNull(),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
@@ -69,10 +135,7 @@ export const chatMessages = pgTable("chat_messages", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
-export type ChatRoom = typeof chatRooms.$inferSelect;
-export type ChatMessage = typeof chatMessages.$inferSelect;
-
-// Password Reset Tokens
+// ── Password Reset Tokens ─────────────────────────────────────────────────────
 export const passwordResetTokens = pgTable("password_reset_tokens", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull().references(() => users.id),
@@ -82,21 +145,43 @@ export const passwordResetTokens = pgTable("password_reset_tokens", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
-export type PasswordResetToken = typeof passwordResetTokens.$inferSelect;
-
-// Support Messages
+// ── Support Messages ──────────────────────────────────────────────────────────
 export const supportMessages = pgTable("support_messages", {
   id: serial("id").primaryKey(),
-  userId: text("user_id").references(() => users.id), // optional — non-logged-in users can submit
+  userId: text("user_id").references(() => users.id),
   name: text("name").notNull(),
   email: text("email").notNull(),
   phone: text("phone"),
   subject: text("subject").notNull(),
   message: text("message").notNull(),
-  status: text("status").default("open").notNull(), // 'open' | 'resolved'
+  status: text("status").default("open").notNull(),
   resolvedAt: timestamp("resolved_at"),
   createdAt: timestamp("created_at").defaultNow(),
 });
+
+// ── Relations ─────────────────────────────────────────────────────────────────
+export const walletsRelations = relations(wallets, ({ one, many }) => ({
+  user: one(users, { fields: [wallets.userId], references: [users.id] }),
+  outgoingTransactions: many(transactions, { relationName: "fromWallet" }),
+  incomingTransactions: many(transactions, { relationName: "toWallet" }),
+  subscriptions: many(subscriptions),
+}));
+
+export const transactionsRelations = relations(transactions, ({ one }) => ({
+  fromWallet: one(wallets, { fields: [transactions.fromWalletId], references: [wallets.id], relationName: "fromWallet" }),
+  toWallet: one(wallets, { fields: [transactions.toWalletId], references: [wallets.id], relationName: "toWallet" }),
+}));
+
+export const subscriptionsRelations = relations(subscriptions, ({ one }) => ({
+  wallet: one(wallets, { fields: [subscriptions.walletId], references: [wallets.id] }),
+}));
+
+// ── Insert Schemas ─────────────────────────────────────────────────────────────
+export const insertWalletSchema = createInsertSchema(wallets).omit({ id: true });
+export const insertTransactionSchema = createInsertSchema(transactions).omit({ id: true, createdAt: true });
+export const insertSubscriptionSchema = createInsertSchema(subscriptions, {
+  nextPaymentDate: z.string().or(z.date()),
+}).omit({ id: true, createdAt: true });
 
 export const insertSupportMessageSchema = createInsertSchema(supportMessages)
   .omit({ id: true, createdAt: true, status: true, resolvedAt: true })
@@ -108,42 +193,24 @@ export const insertSupportMessageSchema = createInsertSchema(supportMessages)
     subject: z.string().min(1, "Subject is required"),
     message: z.string().min(1, "Message is required"),
   });
-export type SupportMessage = typeof supportMessages.$inferSelect;
-export type InsertSupportMessage = z.infer<typeof insertSupportMessageSchema>;
 
-export const transactionsRelations = relations(transactions, ({ one }) => ({
-  fromWallet: one(wallets, {
-    fields: [transactions.fromWalletId],
-    references: [wallets.id],
-    relationName: "fromWallet",
-  }),
-  toWallet: one(wallets, {
-    fields: [transactions.toWalletId],
-    references: [wallets.id],
-    relationName: "toWallet",
-  }),
-}));
+export const insertVaultSchema = createInsertSchema(vaultSavings).omit({ id: true, createdAt: true });
 
-export const subscriptionsRelations = relations(subscriptions, ({ one }) => ({
-  wallet: one(wallets, {
-    fields: [subscriptions.walletId],
-    references: [wallets.id],
-  }),
-}));
-
-// Schemas
-export const insertWalletSchema = createInsertSchema(wallets).omit({ id: true });
-export const insertTransactionSchema = createInsertSchema(transactions).omit({ id: true, createdAt: true });
-
-// Custom Insert Schema for Subscriptions to handle string dates from client
-export const insertSubscriptionSchema = createInsertSchema(subscriptions, {
-  nextPaymentDate: z.string().or(z.date()),
-}).omit({ id: true, createdAt: true });
-
-// Types
+// ── Types ─────────────────────────────────────────────────────────────────────
 export type Wallet = typeof wallets.$inferSelect;
 export type Transaction = typeof transactions.$inferSelect;
 export type Subscription = typeof subscriptions.$inferSelect;
+export type VirtualAccount = typeof virtualAccounts.$inferSelect;
+export type BankTransfer = typeof bankTransfers.$inferSelect;
+export type VirtualCard = typeof virtualCards.$inferSelect;
+export type VaultSaving = typeof vaultSavings.$inferSelect;
+export type PlatformRevenue = typeof platformRevenue.$inferSelect;
+export type SupportMessage = typeof supportMessages.$inferSelect;
+export type ChatRoom = typeof chatRooms.$inferSelect;
+export type ChatMessage = typeof chatMessages.$inferSelect;
+export type PasswordResetToken = typeof passwordResetTokens.$inferSelect;
 
 export type InsertTransaction = z.infer<typeof insertTransactionSchema>;
 export type InsertSubscription = z.infer<typeof insertSubscriptionSchema>;
+export type InsertSupportMessage = z.infer<typeof insertSupportMessageSchema>;
+export type InsertVault = z.infer<typeof insertVaultSchema>;

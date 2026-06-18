@@ -2,8 +2,8 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { db } from "./db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions } from "@shared/schema";
-import { eq, desc, and } from "drizzle-orm";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue } from "@shared/schema";
+import { eq, desc, and, sql } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth } from "./replit_integrations/auth";
@@ -12,6 +12,8 @@ import { registerLocalAuthRoutes } from "./localAuth";
 import { users } from "@shared/models/auth";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "./chat";
+import * as monnify from "./monnify";
+import * as allawee from "./allawee";
 
 // Unified auth middleware — works for both local session and Replit OIDC
 const isAuthenticated = async (req: any, res: any, next: any) => {
@@ -800,6 +802,620 @@ export async function registerRoutes(
       res.json(msgs);
     } catch (e) {
       res.status(500).json({ message: "Failed to fetch messages" });
+    }
+  });
+
+  // ── KYC Routes ─────────────────────────────────────────────────────────────
+
+  app.post("/api/kyc/verify-bvn", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) return res.status(404).json({ message: "User not found" });
+      if (user.bvnVerified) return res.status(400).json({ message: "BVN already verified" });
+
+      const { bvn, dateOfBirth, phone } = req.body;
+      if (!bvn || bvn.length !== 11) return res.status(400).json({ message: "BVN must be 11 digits" });
+      if (!dateOfBirth) return res.status(400).json({ message: "Date of birth is required" });
+      if (!phone) return res.status(400).json({ message: "Phone number is required" });
+
+      let verificationPassed = false;
+      let verificationMessage = "";
+
+      if (monnify.monnifyEnabled) {
+        try {
+          const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
+          const result = await monnify.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
+          verificationPassed = ["FULL_MATCH", "PARTIAL_MATCH"].includes(result.matchStatus);
+          if (!verificationPassed) {
+            return res.status(400).json({ message: `BVN verification failed: ${result.matchStatus}. Ensure name and date of birth match your BVN.` });
+          }
+          verificationMessage = "BVN verified successfully via NIBSS.";
+        } catch (e: any) {
+          console.error("[KYC] Monnify BVN verify error:", e.message);
+          return res.status(400).json({ message: e.message || "BVN verification failed" });
+        }
+      } else {
+        // Dev mode: auto-approve if BVN looks valid
+        console.warn("[KYC] Dev mode — auto-approving BVN verification (Monnify not configured)");
+        verificationPassed = true;
+        verificationMessage = "BVN verified (dev mode — Monnify not configured).";
+      }
+
+      // Update user KYC tier
+      await db.update(users).set({
+        bvnVerified: true,
+        kycTier: 1,
+        dateOfBirth,
+        updatedAt: new Date(),
+      }).where(eq(users.id, userId));
+
+      console.log(`[KYC] BVN verified for user ${userId}`);
+      res.json({ success: true, message: verificationMessage, kycTier: 1 });
+    } catch (e: any) {
+      console.error("[KYC] Error:", e);
+      res.status(500).json({ message: e.message || "Verification failed" });
+    }
+  });
+
+  app.get("/api/kyc/status", isAuthenticated, async (req: any, res) => {
+    const userId = getUserId(req);
+    const [user] = await db.select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified }).from(users).where(eq(users.id, userId));
+    res.json(user || { kycTier: 0, bvnVerified: false });
+  });
+
+  // ── Virtual Account Routes (Monnify) ────────────────────────────────────────
+
+  app.get("/api/virtual-account", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const va = await storage.getVirtualAccount(userId);
+      if (!va) return res.status(404).json({ message: "No virtual account found" });
+      res.json(va);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/virtual-account/create", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const existing = await storage.getVirtualAccount(userId);
+      if (existing) return res.json(existing);
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) return res.status(404).json({ message: "User not found" });
+
+      const accountReference = `PP-${userId.slice(0, 8)}-${Date.now()}`;
+      const accountName = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "PulsePay User";
+      const customerEmail = user.email || `${userId}@pulsepay.app`;
+
+      if (monnify.monnifyEnabled) {
+        const result = await monnify.createVirtualAccount({
+          accountReference,
+          accountName,
+          customerEmail,
+          customerName: accountName,
+        });
+
+        // Store primary account + all accounts
+        const primaryAcct = result.accounts?.[0];
+        if (!primaryAcct) return res.status(500).json({ message: "Monnify returned no accounts" });
+
+        const va = await storage.createVirtualAccount({
+          userId,
+          accountReference,
+          accountName,
+          accountNumber: primaryAcct.accountNumber,
+          bankName: primaryAcct.bankName,
+          bankCode: primaryAcct.bankCode,
+          allAccounts: JSON.stringify(result.accounts),
+          contractCode: result.contractCode,
+        });
+
+        // Save reference to user
+        await db.update(users).set({ monnifyAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
+        return res.json(va);
+      }
+
+      // Dev mode: create a fake account
+      console.warn("[VirtualAccount] Dev mode — creating mock virtual account");
+      const va = await storage.createVirtualAccount({
+        userId,
+        accountReference,
+        accountName,
+        accountNumber: `909${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`,
+        bankName: "Wema Bank (Dev)",
+        allAccounts: JSON.stringify([
+          { bankName: "Wema Bank (Dev)", bankCode: "035", accountNumber: `909${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`, accountName },
+          { bankName: "GTBank (Dev)", bankCode: "058", accountNumber: `057${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`, accountName },
+        ]),
+      });
+      await db.update(users).set({ monnifyAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
+      res.json(va);
+    } catch (e: any) {
+      console.error("[VirtualAccount] Error:", e);
+      res.status(500).json({ message: e.message || "Failed to create virtual account" });
+    }
+  });
+
+  // Monnify webhook — credit wallet on successful transfer
+  app.post("/api/webhooks/monnify", async (req, res) => {
+    try {
+      const { eventType, eventData } = req.body;
+      if (eventType === "SUCCESSFUL_TRANSACTION" && eventData?.paymentMethod === "ACCOUNT_TRANSFER") {
+        const { accountReference, amountPaid, customer } = eventData;
+        // Find user by account reference
+        const [va] = await db.select().from(virtualAccounts).where(eq(virtualAccounts.accountReference, accountReference));
+        if (va) {
+          const wallet = await storage.getWallet(va.userId);
+          if (wallet) {
+            const amount = parseFloat(amountPaid || "0");
+            if (amount > 0) {
+              await storage.creditWallet(wallet.id, amount, `Bank transfer credited (${customer?.name || "transfer"})`, "funding");
+              console.log(`[Monnify Webhook] Credited ₦${amount} to wallet for user ${va.userId}`);
+            }
+          }
+        }
+      }
+      res.status(200).json({ success: true });
+    } catch (e: any) {
+      console.error("[Monnify Webhook] Error:", e);
+      res.status(200).json({ success: true }); // always 200 to prevent retries
+    }
+  });
+
+  // ── Transfer Routes ─────────────────────────────────────────────────────────
+
+  // Internal transfer (wallet-to-wallet)
+  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const senderId = getUserId(req);
+      const { toUserId, amount, note } = req.body;
+
+      if (!toUserId || !amount) return res.status(400).json({ message: "Recipient and amount required" });
+      if (senderId === toUserId) return res.status(400).json({ message: "Cannot transfer to yourself" });
+
+      const parsed = parseFloat(amount);
+      if (isNaN(parsed) || parsed <= 0) return res.status(400).json({ message: "Invalid amount" });
+      if (parsed < 10) return res.status(400).json({ message: "Minimum transfer is ₦10" });
+
+      const senderWallet = await getOrCreateWallet(senderId);
+      const recipientWallet = await storage.getWallet(toUserId);
+      if (!recipientWallet) return res.status(404).json({ message: "Recipient wallet not found" });
+
+      // Atomic: debit sender, credit recipient
+      await db.transaction(async (tx) => {
+        const [senderUpdated] = await tx
+          .update(wallets)
+          .set({ balance: sql`${wallets.balance} - ${parsed.toFixed(2)}::numeric` })
+          .where(sql`${wallets.id} = ${senderWallet.id} AND ${wallets.balance} >= ${parsed.toFixed(2)}::numeric`)
+          .returning();
+        if (!senderUpdated) {
+          const [existing] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.id, senderWallet.id));
+          throw new Error(`Insufficient balance. Available: ₦${parseFloat(existing?.balance || "0").toLocaleString()}`);
+        }
+        await tx.update(wallets).set({ balance: sql`${wallets.balance} + ${parsed.toFixed(2)}::numeric` }).where(eq(wallets.id, recipientWallet.id));
+        // Two transaction records
+        await tx.insert(transactions).values([
+          { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_out", status: "completed", note: note || `Transfer to user` },
+          { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_in", status: "completed", note: note || `Transfer received` },
+        ]);
+      });
+
+      res.json({ success: true, message: `₦${parsed.toLocaleString()} sent successfully` });
+    } catch (e: any) {
+      const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      res.status(status).json({ message: e.message || "Transfer failed" });
+    }
+  });
+
+  // Bank list
+  app.get("/api/transfers/banks", isAuthenticated, async (_req, res) => {
+    try {
+      if (monnify.monnifyEnabled) {
+        const banks = await monnify.getBanks();
+        return res.json(banks);
+      }
+      // Dev mode: return common Nigerian banks
+      res.json([
+        { name: "Access Bank", code: "044" },
+        { name: "GTBank", code: "058" },
+        { name: "First Bank", code: "011" },
+        { name: "Zenith Bank", code: "057" },
+        { name: "UBA", code: "033" },
+        { name: "Sterling Bank", code: "232" },
+        { name: "Wema Bank", code: "035" },
+        { name: "Stanbic IBTC", code: "221" },
+        { name: "Fidelity Bank", code: "070" },
+        { name: "FCMB", code: "214" },
+        { name: "Polaris Bank", code: "076" },
+        { name: "Kuda Bank", code: "090267" },
+        { name: "OPay", code: "100004" },
+        { name: "Palmpay", code: "100033" },
+        { name: "Moniepoint", code: "50515" },
+      ]);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // Account name lookup
+  app.post("/api/transfers/verify-account", isAuthenticated, async (req, res) => {
+    try {
+      const { accountNumber, bankCode } = req.body;
+      if (!accountNumber || !bankCode) return res.status(400).json({ message: "Account number and bank code required" });
+
+      if (monnify.monnifyEnabled) {
+        const result = await monnify.verifyBankAccount(accountNumber, bankCode);
+        return res.json({ accountName: result.accountName, accountNumber: result.accountNumber });
+      }
+
+      // Dev mode: return a mock name
+      res.json({ accountName: "JOHN DOE (Dev Mode)", accountNumber });
+    } catch (e: any) {
+      res.status(400).json({ message: e.message || "Could not verify account" });
+    }
+  });
+
+  // External transfer
+  app.post("/api/transfers/external", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+
+      // Require Tier 1 KYC for external transfers
+      if ((user?.kycTier ?? 0) < 1) {
+        return res.status(403).json({ message: "Please complete BVN verification (KYC Tier 1) before making bank transfers." });
+      }
+
+      const { bankCode, accountNumber, accountName, amount, narration } = req.body;
+      if (!bankCode || !accountNumber || !accountName || !amount) {
+        return res.status(400).json({ message: "Bank code, account number, account name, and amount are required" });
+      }
+
+      const parsed = parseFloat(amount);
+      if (isNaN(parsed) || parsed < 100) return res.status(400).json({ message: "Minimum transfer amount is ₦100" });
+
+      const TRANSFER_FEE = 10;
+      const total = parsed + TRANSFER_FEE;
+      const wallet = await getOrCreateWallet(userId);
+
+      // Get bank name from bank code
+      const bankName = req.body.bankName || accountNumber;
+
+      // Create transfer record + debit wallet atomically
+      const transfer = await db.transaction(async (tx) => {
+        // Debit wallet (amount + fee)
+        const [updated] = await tx
+          .update(wallets)
+          .set({ balance: sql`${wallets.balance} - ${total.toFixed(2)}::numeric` })
+          .where(sql`${wallets.id} = ${wallet.id} AND ${wallets.balance} >= ${total.toFixed(2)}::numeric`)
+          .returning();
+        if (!updated) throw new Error(`Insufficient balance. You need ₦${total.toLocaleString()} (amount + ₦${TRANSFER_FEE} fee)`);
+
+        // Record transfer
+        const [t] = await tx.insert(bankTransfers).values({
+          userId,
+          walletId: wallet.id,
+          amount: parsed.toFixed(2),
+          fee: TRANSFER_FEE.toFixed(2),
+          recipientBankCode: bankCode,
+          recipientBankName: bankName,
+          recipientAccountNumber: accountNumber,
+          recipientAccountName: accountName,
+          narration: narration || "PulsePay Transfer",
+          status: "pending",
+        }).returning();
+
+        // Record fee as platform revenue
+        await tx.insert(platformRevenue).values({ type: "transfer_margin", amount: TRANSFER_FEE.toFixed(2), referenceId: String(t.id), description: `Transfer fee from user ${userId}` });
+        return t;
+      });
+
+      // Attempt to send via Monnify
+      if (monnify.monnifyEnabled) {
+        try {
+          const vaRef = user?.monnifyAccountReference;
+          const va = vaRef ? await storage.getVirtualAccount(userId) : null;
+          const sourceAccount = va?.accountNumber;
+
+          if (sourceAccount) {
+            const result = await monnify.sendMoney({
+              amount: parsed,
+              reference: `PP-XFER-${transfer.id}-${Date.now()}`,
+              narration: narration || "PulsePay Transfer",
+              destinationBankCode: bankCode,
+              destinationAccountNumber: accountNumber,
+              sourceAccountNumber: sourceAccount,
+            });
+            await storage.updateBankTransferStatus(transfer.id, result.status === "SUCCESS" ? "completed" : "pending", result.transactionReference);
+          }
+        } catch (mErr: any) {
+          console.error("[Transfer] Monnify disbursement error:", mErr.message);
+          // Don't fail — mark as pending for manual processing
+        }
+      } else {
+        // Dev mode: auto-complete
+        await storage.updateBankTransferStatus(transfer.id, "completed");
+      }
+
+      // Record transaction in wallet history
+      await storage.createTransaction({
+        fromWalletId: wallet.id,
+        toWalletId: null,
+        amount: total.toFixed(2),
+        type: "bank_transfer",
+        status: "completed",
+        note: `Bank transfer to ${accountName} (${accountNumber}) — ${narration || ""}`,
+      });
+
+      res.json({ success: true, transferId: transfer.id, message: "Transfer initiated successfully" });
+    } catch (e: any) {
+      const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      res.status(status).json({ message: e.message || "Transfer failed" });
+    }
+  });
+
+  // Transfer history
+  app.get("/api/transfers/history", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const userId = getUserId(req);
+    const transfers = await storage.getBankTransfers(userId);
+    res.json(transfers);
+  });
+
+  // ── Virtual Card Routes (Allawee) ───────────────────────────────────────────
+
+  app.get("/api/cards", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const userId = getUserId(req);
+    const cards = await storage.getVirtualCards(userId);
+    res.json(cards);
+  });
+
+  app.post("/api/cards/create", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+
+      if ((user?.kycTier ?? 0) < 1) {
+        return res.status(403).json({ message: "BVN verification required to create virtual cards." });
+      }
+
+      const { currency = "USD" } = req.body;
+      const nameOnCard = `${user?.firstName || ""} ${user?.lastName || ""}`.trim().toUpperCase() || "PULSEPAY USER";
+
+      if (allawee.allaweeEnabled) {
+        const card = await allawee.createCard({ userId, currency, nameOnCard });
+        const dbCard = await storage.createVirtualCard({
+          userId,
+          cardId: card.id,
+          maskedNumber: card.cardNumber,
+          expiryMonth: card.expiryMonth,
+          expiryYear: card.expiryYear,
+          cardType: card.cardType,
+          currency: card.currency,
+          balance: card.balance,
+          nameOnCard,
+          status: card.status,
+        });
+        return res.json(dbCard);
+      }
+
+      // Dev mode: create mock card
+      console.warn("[Cards] Dev mode — creating mock virtual card");
+      const mockCardId = `MOCK-${Date.now()}`;
+      const dbCard = await storage.createVirtualCard({
+        userId,
+        cardId: mockCardId,
+        maskedNumber: `•••• •••• •••• ${Math.floor(1000 + Math.random() * 9000)}`,
+        expiryMonth: "12",
+        expiryYear: "2027",
+        cardType: "VISA",
+        currency,
+        balance: 0,
+        nameOnCard,
+        status: "active",
+      });
+      res.json(dbCard);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to create card" });
+    }
+  });
+
+  app.post("/api/cards/:cardId/freeze", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) return res.status(404).json({ message: "Card not found" });
+
+      if (allawee.allaweeEnabled) await allawee.freezeCard(cardId);
+      const updated = await storage.updateVirtualCard(cardId, { status: "frozen" });
+      res.json(updated);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/cards/:cardId/unfreeze", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) return res.status(404).json({ message: "Card not found" });
+
+      if (allawee.allaweeEnabled) await allawee.unfreezeCard(cardId);
+      const updated = await storage.updateVirtualCard(cardId, { status: "active" });
+      res.json(updated);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.delete("/api/cards/:cardId", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) return res.status(404).json({ message: "Card not found" });
+
+      if (allawee.allaweeEnabled) await allawee.terminateCard(cardId);
+      const updated = await storage.updateVirtualCard(cardId, { status: "terminated" });
+      res.json(updated);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const { amountNgn } = req.body;
+      if (!amountNgn || parseFloat(amountNgn) <= 0) return res.status(400).json({ message: "Valid amount required" });
+
+      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (card.status === "terminated") return res.status(400).json({ message: "Card is terminated" });
+
+      // FX: naira → USD at ~1700 NGN/USD (configurable via env)
+      const FX_RATE = parseFloat(process.env.NGN_USD_RATE || "1700");
+      const FX_SPREAD = 0.015; // 1.5% spread = our revenue
+      const effectiveRate = FX_RATE * (1 + FX_SPREAD);
+      const amountUsd = parseFloat((parseFloat(amountNgn) / effectiveRate).toFixed(2));
+      const profit = parseFloat(amountNgn) * FX_SPREAD / effectiveRate;
+
+      const wallet = await getOrCreateWallet(userId);
+      await storage.debitWallet(wallet.id, parseFloat(amountNgn), `Fund virtual card ${cardId}`, "card_funding");
+
+      if (allawee.allaweeEnabled) {
+        await allawee.fundCard(cardId, amountUsd);
+        const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + amountUsd).toFixed(2) as any });
+        await storage.recordRevenue("fx_spread", profit, cardId, `FX spread on card funding`);
+        return res.json(updated);
+      }
+
+      // Dev mode
+      const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + amountUsd).toFixed(2) as any });
+      await storage.recordRevenue("fx_spread", profit, cardId, `FX spread on card funding`);
+      res.json(updated);
+    } catch (e: any) {
+      const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      res.status(status).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/cards/:cardId/withdraw", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const { amountUsd } = req.body;
+      if (!amountUsd || parseFloat(amountUsd) <= 0) return res.status(400).json({ message: "Valid amount required" });
+
+      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (parseFloat(card.balance) < parseFloat(amountUsd)) return res.status(400).json({ message: "Insufficient card balance" });
+
+      const FX_RATE = parseFloat(process.env.NGN_USD_RATE || "1700");
+      const amountNgn = parseFloat((parseFloat(amountUsd) * FX_RATE).toFixed(2));
+
+      if (allawee.allaweeEnabled) await allawee.withdrawFromCard(cardId, parseFloat(amountUsd));
+
+      const wallet = await getOrCreateWallet(userId);
+      await storage.creditWallet(wallet.id, amountNgn, `Withdraw from virtual card ${cardId}`, "card_withdrawal");
+      const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) - parseFloat(amountUsd)).toFixed(2) as any });
+      res.json({ card: updated, amountNgn });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── Vault Routes ────────────────────────────────────────────────────────────
+
+  app.get("/api/vault", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const userId = getUserId(req);
+    const vaults = await storage.getVaultSavings(userId);
+    res.json(vaults);
+  });
+
+  app.post("/api/vault/create", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { name, targetAmount, lockDays } = req.body;
+      if (!name || !targetAmount) return res.status(400).json({ message: "Name and target amount required" });
+
+      const wallet = await getOrCreateWallet(userId);
+      const lockUntil = lockDays > 0 ? new Date(Date.now() + lockDays * 86400000) : undefined;
+
+      const vault = await storage.createVaultSaving({
+        userId,
+        walletId: wallet.id,
+        name,
+        targetAmount: parseFloat(targetAmount),
+        lockUntil,
+        isLocked: !!lockDays && lockDays > 0,
+      });
+      res.status(201).json(vault);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/vault/:id/deposit", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const vaultId = parseInt(req.params.id);
+      const { amount } = req.body;
+      const parsed = parseFloat(amount);
+      if (!parsed || parsed <= 0) return res.status(400).json({ message: "Valid amount required" });
+
+      // Verify vault belongs to user
+      const [vault] = await db.select().from(vaultSavings).where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId)));
+      if (!vault) return res.status(404).json({ message: "Vault not found" });
+
+      const wallet = await getOrCreateWallet(userId);
+      await storage.debitWallet(wallet.id, parsed, `Deposit to vault: ${vault.name}`, "vault_deposit");
+      const updated = await storage.depositToVault(vaultId, parsed);
+      res.json(updated);
+    } catch (e: any) {
+      const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      res.status(status).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/vault/:id/withdraw", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const vaultId = parseInt(req.params.id);
+
+      const [vault] = await db.select().from(vaultSavings).where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId)));
+      if (!vault) return res.status(404).json({ message: "Vault not found" });
+
+      const { vault: updated, penalty, payout } = await storage.withdrawFromVault(vaultId);
+
+      if (payout > 0) {
+        const wallet = await getOrCreateWallet(userId);
+        await storage.creditWallet(wallet.id, payout, `Vault withdrawal: ${vault.name}`, "vault_withdrawal");
+        if (penalty > 0) {
+          await storage.recordRevenue("vault_break_penalty", penalty, String(vaultId), `Early break penalty for vault ${vaultId}`);
+        }
+      }
+
+      res.json({ vault: updated, penalty, payout });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── Admin Revenue ───────────────────────────────────────────────────────────
+
+  app.get("/api/admin/revenue", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const rows = await db.select().from(platformRevenue).orderBy(desc(platformRevenue.createdAt)).limit(200);
+      const total = rows.reduce((sum, r) => sum + parseFloat(r.amount), 0);
+      res.json({ rows, total: total.toFixed(2) });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
     }
   });
 

@@ -1,0 +1,97 @@
+/**
+ * Allawee Virtual Card API client.
+ * Gracefully degrades when ALLAWEE_API_KEY is not set.
+ */
+
+const ALLAWEE_API_KEY = process.env.ALLAWEE_API_KEY;
+const ALLAWEE_BASE_URL = process.env.ALLAWEE_BASE_URL || "https://api.allawee.com";
+
+export const allaweeEnabled = !!ALLAWEE_API_KEY;
+
+if (!allaweeEnabled) {
+  console.warn("[Allawee] ALLAWEE_API_KEY not set — virtual card features disabled in dev mode.");
+}
+
+async function allaweeRequest<T = any>(method: string, path: string, body?: object): Promise<T> {
+  if (!ALLAWEE_API_KEY) throw new Error("Allawee API key not configured");
+
+  const res = await fetch(`${ALLAWEE_BASE_URL}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${ALLAWEE_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  const text = await res.text();
+  let data: any;
+  try { data = JSON.parse(text); } catch { throw new Error(`Allawee non-JSON: ${text.slice(0, 200)}`); }
+
+  if (!res.ok || data.status === "error") {
+    throw new Error(data.message || `Allawee ${method} ${path} failed: ${res.status}`);
+  }
+
+  return data.data ?? data;
+}
+
+export interface AllaweeCard {
+  id: string;
+  cardNumber: string;      // masked: •••• •••• •••• 1234
+  expiryMonth: string;
+  expiryYear: string;
+  cvv?: string;
+  currency: string;        // USD | EUR | GBP
+  balance: number;
+  status: "active" | "frozen" | "terminated";
+  cardType: string;        // VISA | MASTERCARD
+  createdAt: string;
+}
+
+export async function createCard(params: {
+  userId: string;
+  currency?: string;
+  nameOnCard: string;
+  fundingAmount?: number;
+}): Promise<AllaweeCard> {
+  return allaweeRequest("POST", "/v1/cards", {
+    currency: params.currency ?? "USD",
+    nameOnCard: params.nameOnCard,
+    fundingAmount: params.fundingAmount ?? 0,
+    userId: params.userId,
+  });
+}
+
+export async function getCard(cardId: string): Promise<AllaweeCard> {
+  return allaweeRequest("GET", `/v1/cards/${cardId}`);
+}
+
+export async function listCards(userId: string): Promise<AllaweeCard[]> {
+  const data = await allaweeRequest("GET", `/v1/cards?userId=${userId}`);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function freezeCard(cardId: string): Promise<AllaweeCard> {
+  return allaweeRequest("POST", `/v1/cards/${cardId}/freeze`);
+}
+
+export async function unfreezeCard(cardId: string): Promise<AllaweeCard> {
+  return allaweeRequest("POST", `/v1/cards/${cardId}/unfreeze`);
+}
+
+export async function terminateCard(cardId: string): Promise<void> {
+  await allaweeRequest("DELETE", `/v1/cards/${cardId}`);
+}
+
+export async function fundCard(cardId: string, amountUsd: number): Promise<AllaweeCard> {
+  return allaweeRequest("POST", `/v1/cards/${cardId}/fund`, { amount: amountUsd });
+}
+
+export async function withdrawFromCard(cardId: string, amountUsd: number): Promise<AllaweeCard> {
+  return allaweeRequest("POST", `/v1/cards/${cardId}/withdraw`, { amount: amountUsd });
+}
+
+export async function getCardTransactions(cardId: string): Promise<any[]> {
+  const data = await allaweeRequest("GET", `/v1/cards/${cardId}/transactions`);
+  return Array.isArray(data) ? data : [];
+}
