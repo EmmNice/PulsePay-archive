@@ -4,8 +4,6 @@ import {
   transactions,
   subscriptions,
   supportMessages,
-  virtualAccounts,
-  paystackEvents,
   type Wallet,
   type Transaction,
   type Subscription,
@@ -13,8 +11,6 @@ import {
   type InsertSubscription,
   type SupportMessage,
   type InsertSupportMessage,
-  type VirtualAccount,
-  type InsertVirtualAccount,
 } from "@shared/schema";
 import { eq, desc, sql, or, and, lte } from "drizzle-orm";
 import { users } from "@shared/models/auth";
@@ -37,15 +33,6 @@ export interface IStorage {
   getSubscriptions(walletId: number): Promise<Subscription[]>;
   cancelSubscription(id: number): Promise<void>;
   processRecurringPayments(): Promise<void>;
-
-  // Virtual Accounts (Paystack DVA)
-  getVirtualAccount(userId: string): Promise<VirtualAccount | undefined>;
-  getVirtualAccountByCustomerCode(customerCode: string): Promise<VirtualAccount | undefined>;
-  createVirtualAccount(data: InsertVirtualAccount): Promise<VirtualAccount>;
-
-  // Paystack Webhook Events (idempotency)
-  isPaystackEventProcessed(reference: string): Promise<boolean>;
-  recordPaystackEvent(reference: string, event: string, amount: number): Promise<void>;
 
   // Support
   createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage>;
@@ -282,35 +269,6 @@ export class DatabaseStorage implements IStorage {
           .where(eq(subscriptions.id, sub.id));
       }
     }
-  }
-
-  async getVirtualAccount(userId: string): Promise<VirtualAccount | undefined> {
-    const [va] = await db.select().from(virtualAccounts).where(eq(virtualAccounts.userId, userId));
-    return va;
-  }
-
-  async getVirtualAccountByCustomerCode(customerCode: string): Promise<VirtualAccount | undefined> {
-    const [va] = await db.select().from(virtualAccounts).where(eq(virtualAccounts.paystackCustomerCode, customerCode));
-    return va;
-  }
-
-  async createVirtualAccount(data: InsertVirtualAccount): Promise<VirtualAccount> {
-    const [va] = await db.insert(virtualAccounts).values(data).returning();
-    return va;
-  }
-
-  async isPaystackEventProcessed(reference: string): Promise<boolean> {
-    const [row] = await db.select({ id: paystackEvents.id }).from(paystackEvents).where(eq(paystackEvents.reference, reference));
-    return !!row;
-  }
-
-  async recordPaystackEvent(reference: string, event: string, amount: number): Promise<void> {
-    await db.insert(paystackEvents).values({
-      reference,
-      event,
-      amount: amount.toFixed(2),
-      processed: true,
-    }).onConflictDoNothing();
   }
 
   async createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage> {
