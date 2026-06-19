@@ -9,6 +9,9 @@ import {
   virtualCards,
   vaultSavings,
   platformRevenue,
+  bankControls,
+  appBanners,
+  adminAuditTrails,
   type Wallet,
   type Transaction,
   type Subscription,
@@ -17,6 +20,9 @@ import {
   type VirtualCard,
   type VaultSaving,
   type SupportMessage,
+  type BankControl,
+  type AppBanner,
+  type AdminAuditTrail,
   type InsertTransaction,
   type InsertSubscription,
   type InsertSupportMessage,
@@ -117,7 +123,23 @@ export interface IStorage {
   getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number; totalRevenue: string }>;
   setAdminRole(userId: string, isAdmin: boolean): Promise<void>;
   setSuperAdminRole(userId: string, isSuperAdmin: boolean): Promise<void>;
-  getUserById(userId: string): Promise<{ isAdmin: boolean; isSuperAdmin: boolean } | undefined>;
+  getUserById(userId: string): Promise<{ isAdmin: boolean; isSuperAdmin: boolean; email: string | null } | undefined>;
+
+  // Bank Controls
+  getAllControls(): Promise<BankControl[]>;
+  upsertControl(key: string, value: string, description?: string, updatedBy?: string): Promise<BankControl>;
+
+  // App Banners
+  getAllBanners(): Promise<AppBanner[]>;
+  getActiveBanner(): Promise<AppBanner | undefined>;
+  createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string }): Promise<AppBanner>;
+  updateBanner(id: number, data: Partial<AppBanner>): Promise<AppBanner>;
+  deleteBanner(id: number): Promise<void>;
+  setActiveBanner(id: number): Promise<void>;
+
+  // Audit Trails
+  createAuditTrail(data: { adminId: string; adminEmail?: string; action: string; targetType?: string; targetId?: string; details?: string; ipAddress?: string }): Promise<AdminAuditTrail>;
+  getAuditTrails(limit?: number): Promise<AdminAuditTrail[]>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -486,13 +508,77 @@ export class DatabaseStorage implements IStorage {
     await db.update(users).set({ isSuperAdmin, isAdmin: isSuperAdmin ? true : undefined }).where(eq(users.id, userId));
   }
 
-  async getUserById(userId: string): Promise<{ isAdmin: boolean; isSuperAdmin: boolean } | undefined> {
-    const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
+  async getUserById(userId: string): Promise<{ isAdmin: boolean; isSuperAdmin: boolean; email: string | null } | undefined> {
+    const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin, email: users.email }).from(users).where(eq(users.id, userId));
     return user;
   }
 
   async getAllTransactions(): Promise<Transaction[]> {
     return await db.select().from(transactions).orderBy(desc(transactions.createdAt)).limit(500);
+  }
+
+  async getAllControls(): Promise<BankControl[]> {
+    return db.select().from(bankControls).orderBy(bankControls.key);
+  }
+
+  async upsertControl(key: string, value: string, description?: string, updatedBy?: string): Promise<BankControl> {
+    const [existing] = await db.select().from(bankControls).where(eq(bankControls.key, key));
+    if (existing) {
+      const [updated] = await db.update(bankControls)
+        .set({ value, description: description ?? existing.description, updatedAt: new Date(), updatedBy })
+        .where(eq(bankControls.key, key)).returning();
+      return updated;
+    }
+    const [created] = await db.insert(bankControls).values({ key, value, description, updatedBy }).returning();
+    return created;
+  }
+
+  async getAllBanners(): Promise<AppBanner[]> {
+    return db.select().from(appBanners).orderBy(desc(appBanners.createdAt));
+  }
+
+  async getActiveBanner(): Promise<AppBanner | undefined> {
+    const [banner] = await db.select().from(appBanners).where(eq(appBanners.isActive, true)).limit(1);
+    return banner;
+  }
+
+  async createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string }): Promise<AppBanner> {
+    const [banner] = await db.insert(appBanners).values({
+      title: data.title,
+      message: data.message,
+      bgColor: data.bgColor ?? "#6366f1",
+      textColor: data.textColor ?? "#ffffff",
+      imageUrl: data.imageUrl,
+      ctaText: data.ctaText,
+      ctaUrl: data.ctaUrl,
+      createdBy: data.createdBy,
+      isActive: false,
+    }).returning();
+    return banner;
+  }
+
+  async updateBanner(id: number, data: Partial<AppBanner>): Promise<AppBanner> {
+    const [updated] = await db.update(appBanners).set(data).where(eq(appBanners.id, id)).returning();
+    if (!updated) throw new Error("Banner not found");
+    return updated;
+  }
+
+  async deleteBanner(id: number): Promise<void> {
+    await db.delete(appBanners).where(eq(appBanners.id, id));
+  }
+
+  async setActiveBanner(id: number): Promise<void> {
+    await db.update(appBanners).set({ isActive: false });
+    if (id > 0) await db.update(appBanners).set({ isActive: true }).where(eq(appBanners.id, id));
+  }
+
+  async createAuditTrail(data: { adminId: string; adminEmail?: string; action: string; targetType?: string; targetId?: string; details?: string; ipAddress?: string }): Promise<AdminAuditTrail> {
+    const [trail] = await db.insert(adminAuditTrails).values(data).returning();
+    return trail;
+  }
+
+  async getAuditTrails(limit = 200): Promise<AdminAuditTrail[]> {
+    return db.select().from(adminAuditTrails).orderBy(desc(adminAuditTrails.createdAt)).limit(limit);
   }
 
   async getAllSupportMessages(): Promise<SupportMessage[]> {

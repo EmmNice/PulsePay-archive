@@ -15,6 +15,8 @@ import { setupChatWebSocket } from "./chat";
 import * as monnify from "./monnify";
 import * as allawee from "./allawee";
 import { registerChatRoutes } from "./replit_integrations/chat";
+import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
+import { bankControls, appBanners, adminAuditTrails } from "@shared/schema";
 
 // Unified auth middleware — works for both local session and Replit OIDC
 const isAuthenticated = async (req: any, res: any, next: any) => {
@@ -94,6 +96,40 @@ export async function registerRoutes(
 
   // Register AI assistant routes
   registerChatRoutes(app);
+
+  // Seed default bank controls (no-op if already seeded)
+  seedDefaultControls().catch(e => console.error("[Controls] Seed error:", e));
+
+  // ── Audit log helper ─────────────────────────────────────────────────────────
+  const auditLog = async (req: any, action: string, targetType?: string, targetId?: string, details?: any) => {
+    try {
+      const adminId = getUserId(req);
+      const [adminUser] = await db.select({ email: users.email }).from(users).where(eq(users.id, adminId));
+      await storage.createAuditTrail({
+        adminId,
+        adminEmail: adminUser?.email ?? undefined,
+        action,
+        targetType,
+        targetId: targetId ? String(targetId) : undefined,
+        details: details ? JSON.stringify(details) : undefined,
+        ipAddress: req.ip || req.headers["x-forwarded-for"] as string,
+      });
+    } catch (e) {
+      console.error("[Audit] Failed to write audit trail:", e);
+    }
+  };
+
+  // ── Kill-switch middleware helper ─────────────────────────────────────────────
+  const requireService = (controlKey: string) => async (req: any, res: any, next: any) => {
+    const maintenanceOn = await getControlBool("maintenance_mode" as any);
+    if (maintenanceOn) {
+      const msg = await storage.upsertControl("maintenance_message", "PulsePay is under maintenance. Please check back soon.").then(() => "PulsePay is under maintenance. Please check back soon.").catch(() => "PulsePay is under maintenance.");
+      return res.status(503).json({ message: msg, code: "MAINTENANCE" });
+    }
+    const enabled = await getControlBool(controlKey as any);
+    if (!enabled) return res.status(503).json({ message: `This service is currently unavailable.`, code: "SERVICE_DISABLED" });
+    next();
+  };
 
   // Unified /api/auth/user endpoint — works for both auth systems
   app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
@@ -380,11 +416,9 @@ export async function registerRoutes(
         }
       }
       
-      // Log the admin action
-      const action = makeAdmin ? "GRANT_ADMIN" : "REVOKE_ADMIN";
-      console.log(`[AUDIT] Admin action: ${action} | Target: ${id} | Requester: ${requesterId} | Timestamp: ${new Date().toISOString()}`);
-      
       await storage.setAdminRole(id, !!makeAdmin);
+      const action = makeAdmin ? "GRANT_ADMIN" : "REVOKE_ADMIN";
+      await auditLog(req, action, "user", id, { targetEmail: targetUser.email });
       res.json({ success: true, action: makeAdmin ? "granted" : "revoked" });
     } catch (err: any) {
       console.error("Error updating admin role:", err);
@@ -427,13 +461,7 @@ export async function registerRoutes(
         .returning();
       if (!updated) return res.status(404).json({ message: "User not found" });
       
-      // Audit log
-      console.log(`[AUDIT] SUSPENSION | Action: ${suspend ? "SUSPEND" : "UNSUSPEND"} | Target: ${userId} | Reason: ${reason || "N/A"} | Admin: ${adminId} | Timestamp: ${new Date().toISOString()}`);
-      
-      // If suspending, invalidate all sessions for this user
-      // Note: In a production system with distributed sessions, you'd delete from a sessions table
-      // For now, the next /api/auth/user call will force them out
-      
+      await auditLog(req, suspend ? "SUSPEND_USER" : "UNSUSPEND_USER", "user", userId, { reason: reason || null });
       const { passwordHash: _, ...safeUser } = updated as any;
       res.json(safeUser);
     } catch (e: any) {
@@ -466,8 +494,7 @@ export async function registerRoutes(
 
       if (!updated) return res.status(404).json({ message: "User not found" });
       const { passwordHash: _, ...safeUser } = updated as any;
-      const adminId = getUserId(req);
-      console.log(`[AUDIT] PERMISSIONS | Action: UPDATE_PERMISSIONS | Target: ${userId} | Permissions: ${JSON.stringify(req.body).slice(0, 100)} | Admin: ${adminId} | Timestamp: ${new Date().toISOString()}`);
+      await auditLog(req, "UPDATE_PERMISSIONS", "user", userId, req.body);
       res.json(safeUser);
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to update permissions" });
@@ -496,6 +523,7 @@ export async function registerRoutes(
         .set({ status: "failed", note: (tx.note || "") + " [Refunded]" })
         .where(eq(transactions.id, txId));
 
+      await auditLog(req, "REFUND_TRANSACTION", "transaction", String(txId), { amount: tx.amount });
       res.json({ refundTransaction: refundTx });
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to process refund" });
@@ -559,7 +587,7 @@ export async function registerRoutes(
           note?.trim() || "Admin credit",
           "credit",
         );
-        console.log(`[AUDIT] BALANCE_ADJUSTMENT | Action: CREDIT | User: ${userId} | Amount: ₦${parsed.toFixed(2)} | Note: ${note?.trim() || "N/A"} | Admin: ${adminId} | Timestamp: ${new Date().toISOString()}`);
+        await auditLog(req, "BALANCE_CREDIT", "user", userId, { amount: parsed, note: note?.trim() || "Admin credit" });
         return res.json({ wallet: updated, transaction: tx });
       } else {
         // Debit: remove funds atomically — throws "Insufficient balance" if not enough
@@ -569,7 +597,7 @@ export async function registerRoutes(
           note?.trim() || "Admin debit",
           "debit",
         );
-        console.log(`[AUDIT] BALANCE_ADJUSTMENT | Action: DEBIT | User: ${userId} | Amount: ₦${Math.abs(parsed).toFixed(2)} | Note: ${note?.trim() || "N/A"} | Admin: ${adminId} | Timestamp: ${new Date().toISOString()}`);
+        await auditLog(req, "BALANCE_DEBIT", "user", userId, { amount: Math.abs(parsed), note: note?.trim() || "Admin debit" });
         return res.json({ wallet: updated, transaction: tx });
       }
     } catch (e: any) {
@@ -1537,6 +1565,135 @@ export async function registerRoutes(
       res.json({ rows, total: total.toFixed(2) });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── Bank Controls (Kill Switches & Dynamic Config) ───────────────────────────
+
+  app.get("/api/admin/controls", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const controls = await storage.getAllControls();
+      res.json(controls);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.patch("/api/admin/controls/:key", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { key } = req.params;
+      const { value, description } = req.body;
+      if (value === undefined || value === null) return res.status(400).json({ message: "value is required" });
+      const adminId = getUserId(req);
+      const updated = await storage.upsertControl(key, String(value), description, adminId);
+      await auditLog(req, "CONTROL_UPDATE", "control", key, { key, value, description });
+      res.json(updated);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // Public: active banner endpoint
+  app.get("/api/marketing/active-banner", async (_req, res) => {
+    try {
+      const banner = await storage.getActiveBanner();
+      res.json(banner ?? null);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── App Banners ──────────────────────────────────────────────────────────────
+
+  app.get("/api/admin/banners", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      res.json(await storage.getAllBanners());
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/admin/banners", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl } = req.body;
+      if (!title || !message) return res.status(400).json({ message: "title and message are required" });
+      const adminId = getUserId(req);
+      const banner = await storage.createBanner({ title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, createdBy: adminId });
+      await auditLog(req, "BANNER_CREATE", "banner", String(banner.id), { title });
+      res.status(201).json(banner);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.patch("/api/admin/banners/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive } = req.body;
+      const updated = await storage.updateBanner(id, { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive });
+      await auditLog(req, "BANNER_UPDATE", "banner", String(id), req.body);
+      res.json(updated);
+    } catch (e: any) {
+      res.status(e.message === "Banner not found" ? 404 : 500).json({ message: e.message });
+    }
+  });
+
+  app.delete("/api/admin/banners/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      await storage.deleteBanner(id);
+      await auditLog(req, "BANNER_DELETE", "banner", String(id));
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.patch("/api/admin/banners/:id/activate", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      await storage.setActiveBanner(id);
+      await auditLog(req, "BANNER_ACTIVATE", "banner", String(id));
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.patch("/api/admin/banners/deactivate/all", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      await storage.setActiveBanner(0);
+      await auditLog(req, "BANNER_DEACTIVATE_ALL", "banner");
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── Admin Audit Trails ───────────────────────────────────────────────────────
+
+  app.get("/api/admin/audit-trails", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      const limit = Math.min(Number(req.query.limit) || 200, 500);
+      const trails = await storage.getAuditTrails(limit);
+      res.json(trails);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── Maintenance mode check (public) ─────────────────────────────────────────
+
+  app.get("/api/system/status", async (_req, res) => {
+    try {
+      const maintenance = await getControlBool("maintenance_mode" as any);
+      if (maintenance) {
+        const [msgRow] = await db.select({ value: bankControls.value }).from(bankControls).where(eq(bankControls.key, "maintenance_message"));
+        return res.json({ maintenance: true, message: msgRow?.value ?? "PulsePay is under maintenance." });
+      }
+      res.json({ maintenance: false });
+    } catch {
+      res.json({ maintenance: false });
     }
   });
 

@@ -61,6 +61,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   const { data: walletData, isLoading: walletLoading } = useWallet();
   const { data: transactions, isLoading: txLoading } = useTransactions();
+  const { data: activeBanner } = useQuery<any>({ queryKey: ["/api/marketing/active-banner"], staleTime: 60_000 });
   const [showBalance, setShowBalance] = useState(true);
 
   const { data: virtualAccount } = useQuery<any>({
@@ -92,6 +93,27 @@ export default function Dashboard() {
             {(user as any)?.firstName || "there"} 👋
           </h1>
         </motion.div>
+
+        {/* ── Active Banner ── */}
+        {activeBanner && (
+          <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
+            <div
+              className="rounded-2xl p-4 flex items-start gap-3 shadow-sm"
+              style={{ backgroundColor: activeBanner.bgColor || "#6366f1", color: activeBanner.textColor || "#fff" }}
+              data-testid="active-banner"
+            >
+              <div className="flex-1 min-w-0">
+                <p className="font-bold text-sm">{activeBanner.title}</p>
+                <p className="text-xs mt-0.5 opacity-90">{activeBanner.message}</p>
+                {activeBanner.ctaText && activeBanner.ctaUrl && (
+                  <a href={activeBanner.ctaUrl} target="_blank" rel="noopener noreferrer" className="inline-block mt-2 text-xs font-semibold underline opacity-90">
+                    {activeBanner.ctaText} →
+                  </a>
+                )}
+              </div>
+            </div>
+          </motion.div>
+        )}
 
         {/* ── Balance Card ── */}
         <motion.div

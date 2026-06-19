@@ -160,6 +160,44 @@ export const supportMessages = pgTable("support_messages", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+// ── Bank Controls (dynamic kill-switches and config) ─────────────────────────
+export const bankControls = pgTable("bank_controls", {
+  id: serial("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  value: text("value").notNull(),
+  description: text("description"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  updatedBy: text("updated_by"),
+});
+
+// ── App Banners (marketing banners shown in user app) ─────────────────────────
+export const appBanners = pgTable("app_banners", {
+  id: serial("id").primaryKey(),
+  title: text("title").notNull(),
+  message: text("message").notNull(),
+  bgColor: text("bg_color").default("#6366f1").notNull(),
+  textColor: text("text_color").default("#ffffff").notNull(),
+  imageUrl: text("image_url"),
+  ctaText: text("cta_text"),
+  ctaUrl: text("cta_url"),
+  isActive: boolean("is_active").default(false).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+  createdBy: text("created_by"),
+});
+
+// ── Admin Audit Trails ────────────────────────────────────────────────────────
+export const adminAuditTrails = pgTable("admin_audit_trails", {
+  id: serial("id").primaryKey(),
+  adminId: text("admin_id").notNull(),
+  adminEmail: text("admin_email"),
+  action: text("action").notNull(),
+  targetType: text("target_type"),
+  targetId: text("target_id"),
+  details: text("details"),
+  ipAddress: text("ip_address"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
 // ── Relations ─────────────────────────────────────────────────────────────────
 export const walletsRelations = relations(wallets, ({ one, many }) => ({
   user: one(users, { fields: [wallets.userId], references: [users.id] }),
@@ -197,6 +235,11 @@ export const insertSupportMessageSchema = createInsertSchema(supportMessages)
 
 export const insertVaultSchema = createInsertSchema(vaultSavings).omit({ id: true, createdAt: true });
 
+// ── Insert schemas for new tables ─────────────────────────────────────────────
+export const insertBankControlSchema = createInsertSchema(bankControls).omit({ id: true, updatedAt: true });
+export const insertAppBannerSchema = createInsertSchema(appBanners).omit({ id: true, createdAt: true });
+export const insertAuditTrailSchema = createInsertSchema(adminAuditTrails).omit({ id: true, createdAt: true });
+
 // ── Types ─────────────────────────────────────────────────────────────────────
 export type Wallet = typeof wallets.$inferSelect;
 export type Transaction = typeof transactions.$inferSelect;
@@ -210,6 +253,9 @@ export type SupportMessage = typeof supportMessages.$inferSelect;
 export type ChatRoom = typeof chatRooms.$inferSelect;
 export type ChatMessage = typeof chatMessages.$inferSelect;
 export type PasswordResetToken = typeof passwordResetTokens.$inferSelect;
+export type BankControl = typeof bankControls.$inferSelect;
+export type AppBanner = typeof appBanners.$inferSelect;
+export type AdminAuditTrail = typeof adminAuditTrails.$inferSelect;
 
 export type InsertTransaction = z.infer<typeof insertTransactionSchema>;
 export type InsertSubscription = z.infer<typeof insertSubscriptionSchema>;

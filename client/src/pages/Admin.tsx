@@ -13,6 +13,7 @@ import {
   MessageCircle, Send, Circle, ChevronRight, ChevronLeft, Wallet,
   PlusCircle, MinusCircle, Phone, Mail, CalendarDays,
   Ban, Undo2, CornerUpLeft, RefreshCw,
+  SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
@@ -33,12 +34,10 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "banners" | "audit";
 type SupportFilter = "all" | "open" | "resolved";
 type SupportSubTab = "public" | "live-chat";
 type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
-
-const SUPER_ADMIN_ID = "52560845";
 
 function StatCard({ icon: Icon, label, value, color, sub }: { icon: any; label: string; value: string | number; color: string; sub?: string }) {
   return (
@@ -116,6 +115,7 @@ export default function Admin() {
   const [adminAction, setAdminAction] = useState<"grant" | "revoke">("grant");
   const [searchResultUser, setSearchResultUser] = useState<any | null>(null);
   const isSuperAdmin = user?.isSuperAdmin === true;
+  const SUPER_ADMIN_ID = "61070832";
 
   // ── In-admin navigation depth tracker ─────────────────────────
   const [historyDepth, setHistoryDepth] = useState(0);
@@ -137,6 +137,54 @@ export default function Admin() {
   const { data: supportMsgs, isLoading: supportLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/support"],
     enabled: tab === "support",
+  });
+
+  const { data: controls, isLoading: controlsLoading, refetch: refetchControls } = useQuery<any[]>({
+    queryKey: ["/api/admin/controls"],
+    enabled: tab === "controls",
+  });
+
+  const { data: banners, isLoading: bannersLoading, refetch: refetchBanners } = useQuery<any[]>({
+    queryKey: ["/api/admin/banners"],
+    enabled: tab === "banners",
+  });
+
+  const { data: auditTrails, isLoading: auditLoading } = useQuery<any[]>({
+    queryKey: ["/api/admin/audit-trails"],
+    enabled: tab === "audit",
+  });
+
+  const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", ctaText: "", ctaUrl: "" });
+
+  const controlMutation = useMutation({
+    mutationFn: ({ key, value }: { key: string; value: string }) =>
+      apiRequest("PATCH", `/api/admin/controls/${key}`, { value }),
+    onSuccess: () => { refetchControls(); toast({ title: "Updated", description: "Control updated." }); },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
+  });
+
+  const createBannerMutation = useMutation({
+    mutationFn: (data: any) => apiRequest("POST", "/api/admin/banners", data),
+    onSuccess: () => { refetchBanners(); setNewBanner({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", ctaText: "", ctaUrl: "" }); toast({ title: "Banner created" }); },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
+  });
+
+  const activateBannerMutation = useMutation({
+    mutationFn: (id: number) => apiRequest("PATCH", `/api/admin/banners/${id}/activate`, {}),
+    onSuccess: () => { refetchBanners(); toast({ title: "Banner activated" }); },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
+  });
+
+  const deactivateBannersMutation = useMutation({
+    mutationFn: () => apiRequest("PATCH", "/api/admin/banners/deactivate/all", {}),
+    onSuccess: () => { refetchBanners(); toast({ title: "All banners deactivated" }); },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
+  });
+
+  const deleteBannerMutation = useMutation({
+    mutationFn: (id: number) => apiRequest("DELETE", `/api/admin/banners/${id}`, {}),
+    onSuccess: () => { refetchBanners(); toast({ title: "Banner deleted" }); },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 
   const statusMutation = useMutation({
@@ -477,6 +525,9 @@ export default function Admin() {
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
     { key: "support", label: "Support", icon: HeadphonesIcon, count: stats?.totalSupportMessages },
     { key: "chat", label: "Live Chat", icon: MessageCircle, count: totalUnread || undefined },
+    ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
+    { key: "banners", label: "Banners", icon: Megaphone },
+    { key: "audit", label: "Audit Log", icon: ClipboardList },
   ];
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -1383,6 +1434,196 @@ export default function Admin() {
                 )}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* ── Kill Switches / Controls Tab ── */}
+        {tab === "controls" && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-xl font-bold">Kill Switches & Controls</h2>
+                <p className="text-sm text-muted-foreground">Toggle services and configure system parameters.</p>
+              </div>
+            </div>
+            {controlsLoading ? (
+              <div className="space-y-3">{[...Array(6)].map((_, i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
+            ) : (
+              <div className="grid gap-3">
+                {(controls ?? []).map((ctrl: any) => {
+                  const isBool = ctrl.value === "true" || ctrl.value === "false";
+                  const boolVal = ctrl.value === "true";
+                  return (
+                    <div key={ctrl.key} className="bg-card border border-border/60 rounded-2xl p-4 flex items-center gap-4" data-testid={`control-row-${ctrl.key}`}>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-semibold text-sm font-mono">{ctrl.key}</p>
+                        <p className="text-xs text-muted-foreground mt-0.5">{ctrl.description || "No description"}</p>
+                        {ctrl.updatedAt && <p className="text-[10px] text-muted-foreground mt-1">Updated {format(new Date(ctrl.updatedAt), "MMM d, yyyy HH:mm")}</p>}
+                      </div>
+                      {isBool ? (
+                        <button
+                          onClick={() => controlMutation.mutate({ key: ctrl.key, value: String(!boolVal) })}
+                          disabled={controlMutation.isPending}
+                          className="shrink-0"
+                          data-testid={`toggle-${ctrl.key}`}
+                        >
+                          {boolVal
+                            ? <ToggleRight className="w-10 h-10 text-green-500" />
+                            : <ToggleLeft className="w-10 h-10 text-muted-foreground" />}
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <input
+                            type="number"
+                            defaultValue={ctrl.value}
+                            onBlur={(e) => { if (e.target.value !== ctrl.value) controlMutation.mutate({ key: ctrl.key, value: e.target.value }); }}
+                            className="w-24 border border-border rounded-lg px-2 py-1 text-sm bg-muted text-center"
+                            data-testid={`input-${ctrl.key}`}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ── Marketing Banners Tab ── */}
+        {tab === "banners" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">Marketing Banners</h2>
+              <p className="text-sm text-muted-foreground">Create banners shown to all users on the dashboard.</p>
+            </div>
+
+            {/* Create banner form */}
+            <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
+              <h3 className="font-semibold">Create New Banner</h3>
+              <div className="grid gap-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">Title *</label>
+                    <input value={newBanner.title} onChange={e => setNewBanner(b => ({ ...b, title: e.target.value }))} placeholder="Banner title" className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-muted" data-testid="input-banner-title" />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">CTA Text</label>
+                    <input value={newBanner.ctaText} onChange={e => setNewBanner(b => ({ ...b, ctaText: e.target.value }))} placeholder="e.g. Learn More" className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-muted" data-testid="input-banner-cta" />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground mb-1 block">Message *</label>
+                  <textarea value={newBanner.message} onChange={e => setNewBanner(b => ({ ...b, message: e.target.value }))} placeholder="Banner message" rows={2} className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-muted resize-none" data-testid="input-banner-message" />
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">Background</label>
+                    <div className="flex items-center gap-2">
+                      <input type="color" value={newBanner.bgColor} onChange={e => setNewBanner(b => ({ ...b, bgColor: e.target.value }))} className="w-8 h-8 rounded cursor-pointer border-0" />
+                      <span className="text-xs text-muted-foreground">{newBanner.bgColor}</span>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">Text Color</label>
+                    <div className="flex items-center gap-2">
+                      <input type="color" value={newBanner.textColor} onChange={e => setNewBanner(b => ({ ...b, textColor: e.target.value }))} className="w-8 h-8 rounded cursor-pointer border-0" />
+                      <span className="text-xs text-muted-foreground">{newBanner.textColor}</span>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">CTA URL</label>
+                    <input value={newBanner.ctaUrl} onChange={e => setNewBanner(b => ({ ...b, ctaUrl: e.target.value }))} placeholder="https://..." className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-muted" />
+                  </div>
+                </div>
+                {/* Preview */}
+                {newBanner.title && (
+                  <div className="rounded-xl p-4" style={{ backgroundColor: newBanner.bgColor, color: newBanner.textColor }}>
+                    <p className="font-bold text-sm">{newBanner.title}</p>
+                    <p className="text-xs mt-1 opacity-90">{newBanner.message}</p>
+                    {newBanner.ctaText && <span className="inline-block mt-2 text-xs font-semibold underline opacity-90">{newBanner.ctaText} →</span>}
+                  </div>
+                )}
+                <Button onClick={() => createBannerMutation.mutate(newBanner)} disabled={!newBanner.title || !newBanner.message || createBannerMutation.isPending} data-testid="button-create-banner">
+                  {createBannerMutation.isPending ? "Creating..." : "Create Banner"}
+                </Button>
+              </div>
+            </div>
+
+            {/* Existing banners list */}
+            {bannersLoading ? (
+              <div className="space-y-3">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-24 rounded-2xl" />)}</div>
+            ) : (banners ?? []).length === 0 ? (
+              <div className="text-center py-12 text-muted-foreground"><Megaphone className="w-10 h-10 mx-auto mb-2 opacity-30" /><p className="text-sm">No banners created yet.</p></div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-semibold text-sm text-muted-foreground">{banners!.length} banner(s)</h3>
+                  <Button variant="outline" size="sm" onClick={() => deactivateBannersMutation.mutate()} disabled={deactivateBannersMutation.isPending} data-testid="button-deactivate-all">Deactivate All</Button>
+                </div>
+                {banners!.map((banner: any) => (
+                  <div key={banner.id} className={`bg-card border rounded-2xl overflow-hidden ${banner.isActive ? "border-green-400" : "border-border/60"}`} data-testid={`banner-row-${banner.id}`}>
+                    <div className="p-3 h-20 flex flex-col justify-center" style={{ backgroundColor: banner.bgColor || "#6366f1", color: banner.textColor || "#fff" }}>
+                      <p className="font-bold text-sm">{banner.title}</p>
+                      <p className="text-xs opacity-90 line-clamp-1">{banner.message}</p>
+                    </div>
+                    <div className="px-4 py-3 flex items-center justify-between bg-muted/30">
+                      <div className="flex items-center gap-2">
+                        {banner.isActive && <span className="text-xs font-bold text-green-600 bg-green-100 px-2 py-0.5 rounded-full">ACTIVE</span>}
+                        <span className="text-xs text-muted-foreground">{format(new Date(banner.createdAt), "MMM d, yyyy")}</span>
+                      </div>
+                      <div className="flex gap-2">
+                        {!banner.isActive && (
+                          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => activateBannerMutation.mutate(banner.id)} disabled={activateBannerMutation.isPending} data-testid={`button-activate-${banner.id}`}>
+                            <Eye className="w-3 h-3 mr-1" /> Activate
+                          </Button>
+                        )}
+                        <Button size="sm" variant="outline" className="h-7 text-xs text-destructive border-destructive/30 hover:bg-destructive/10" onClick={() => deleteBannerMutation.mutate(banner.id)} disabled={deleteBannerMutation.isPending} data-testid={`button-delete-banner-${banner.id}`}>
+                          <Trash2 className="w-3 h-3" />
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ── Audit Trails Tab ── */}
+        {tab === "audit" && (
+          <div className="space-y-4">
+            <div>
+              <h2 className="text-xl font-bold">Audit Log</h2>
+              <p className="text-sm text-muted-foreground">Complete record of all admin actions.</p>
+            </div>
+            {auditLoading ? (
+              <div className="space-y-2">{[...Array(10)].map((_, i) => <Skeleton key={i} className="h-14 rounded-xl" />)}</div>
+            ) : (auditTrails ?? []).length === 0 ? (
+              <div className="text-center py-12 text-muted-foreground"><ClipboardList className="w-10 h-10 mx-auto mb-2 opacity-30" /><p className="text-sm">No audit records yet.</p></div>
+            ) : (
+              <div className="space-y-1.5">
+                {(auditTrails ?? []).map((trail: any) => (
+                  <div key={trail.id} className="bg-card border border-border/50 rounded-xl px-4 py-3 flex items-start gap-3" data-testid={`audit-row-${trail.id}`}>
+                    <div className="w-2 h-2 rounded-full bg-primary mt-1.5 shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-bold font-mono bg-muted px-2 py-0.5 rounded">{trail.action}</span>
+                        {trail.entityType && <span className="text-xs text-muted-foreground">{trail.entityType}{trail.entityId ? ` #${trail.entityId}` : ""}</span>}
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        by <span className="font-medium text-foreground">{trail.adminId || "system"}</span>
+                        {trail.ipAddress && <> · {trail.ipAddress}</>}
+                      </p>
+                      {trail.metadata && Object.keys(trail.metadata).length > 0 && (
+                        <p className="text-[10px] text-muted-foreground mt-0.5 font-mono truncate">{JSON.stringify(trail.metadata)}</p>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-muted-foreground shrink-0 whitespace-nowrap">{format(new Date(trail.createdAt), "MMM d HH:mm")}</p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </main>
