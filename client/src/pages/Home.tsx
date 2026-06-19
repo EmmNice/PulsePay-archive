@@ -1,4 +1,5 @@
 import { useAuth } from "@/hooks/use-auth";
+import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import {
   ArrowRight,
@@ -23,6 +24,17 @@ import { Link } from "wouter";
 
 export default function Home() {
   const { isAuthenticated, isLoading } = useAuth();
+
+  useEffect(() => {
+    const root = window.document.documentElement;
+    const previous = root.classList.contains("dark") ? "dark" : "light";
+    root.classList.remove("dark");
+    root.classList.add("light");
+    return () => {
+      root.classList.remove("light");
+      root.classList.add(previous);
+    };
+  }, []);
 
   if (isLoading)
     return (
