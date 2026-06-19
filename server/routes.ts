@@ -940,24 +940,70 @@ export async function registerRoutes(
   });
 
   // Monnify webhook — credit wallet on successful transfer
-  app.post("/api/webhooks/monnify", async (req, res) => {
+  app.post("/api/webhooks/monnify", async (req: any, res) => {
     try {
+      // HMAC-SHA512 signature verification (Monnify sends monnify-signature header)
+      const monnifySecret = process.env.MONNIFY_SECRET_KEY;
+      if (monnify.monnifyEnabled && monnifySecret) {
+        const signature = req.headers["monnify-signature"] as string | undefined;
+        if (signature && req.rawBody) {
+          const crypto = await import("crypto");
+          const computed = crypto
+            .createHmac("sha512", monnifySecret)
+            .update(req.rawBody as Buffer)
+            .digest("hex");
+          if (computed !== signature) {
+            console.warn("[Monnify Webhook] Signature mismatch — request ignored");
+            return res.status(200).json({ success: false, message: "Invalid signature" });
+          }
+        }
+      }
+
       const { eventType, eventData } = req.body;
-      if (eventType === "SUCCESSFUL_TRANSACTION" && eventData?.paymentMethod === "ACCOUNT_TRANSFER") {
-        const { accountReference, amountPaid, customer } = eventData;
-        // Find user by account reference
-        const [va] = await db.select().from(virtualAccounts).where(eq(virtualAccounts.accountReference, accountReference));
-        if (va) {
-          const wallet = await storage.getWallet(va.userId);
-          if (wallet) {
-            const amount = parseFloat(amountPaid || "0");
-            if (amount > 0) {
-              await storage.creditWallet(wallet.id, amount, `Bank transfer credited (${customer?.name || "transfer"})`, "funding");
-              console.log(`[Monnify Webhook] Credited ₦${amount} to wallet for user ${va.userId}`);
+
+      if (eventType === "SUCCESSFUL_TRANSACTION") {
+        const paymentMethod: string = eventData?.paymentMethod ?? "";
+        const productType: string = eventData?.product?.type ?? "";
+        const isReservedAccountCredit =
+          paymentMethod === "ACCOUNT_TRANSFER" || productType === "RESERVED_ACCOUNT";
+
+        if (isReservedAccountCredit) {
+          // Monnify puts accountReference in eventData.product.reference for reserved accounts
+          const accountReference: string =
+            eventData?.product?.reference ?? eventData?.accountReference ?? "";
+          const amountPaid: number =
+            parseFloat(eventData?.amountPaid ?? eventData?.settledAmount ?? "0");
+          const customerName: string =
+            eventData?.customer?.name ??
+            eventData?.paymentSourceInformation?.[0]?.accountName ??
+            "transfer";
+
+          console.log(`[Monnify Webhook] SUCCESSFUL_TRANSACTION | ref=${accountReference} | amount=${amountPaid}`);
+
+          if (accountReference && amountPaid > 0) {
+            const [va] = await db
+              .select()
+              .from(virtualAccounts)
+              .where(eq(virtualAccounts.accountReference, accountReference));
+
+            if (va) {
+              const wallet = await storage.getWallet(va.userId);
+              if (wallet) {
+                await storage.creditWallet(
+                  wallet.id,
+                  amountPaid,
+                  `Bank transfer credited (${customerName})`,
+                  "funding",
+                );
+                console.log(`[Monnify Webhook] Credited ₦${amountPaid} to wallet for user ${va.userId}`);
+              }
+            } else {
+              console.warn(`[Monnify Webhook] No virtual account for reference: ${accountReference}`);
             }
           }
         }
       }
+
       res.status(200).json({ success: true });
     } catch (e: any) {
       console.error("[Monnify Webhook] Error:", e);
@@ -1058,6 +1104,20 @@ export async function registerRoutes(
     }
   });
 
+  // KYC tier daily outflow limits (₦/day) and max wallet balance (₦)
+  const TIER_DAILY_LIMITS: Record<number, number> = {
+    0: 0,        // No bank transfers for unverified users
+    1: 100_000,  // ₦100k/day for Tier 1 (BVN verified)
+    2: 500_000,
+    3: 2_000_000,
+  };
+  const TIER_BALANCE_LIMITS: Record<number, number> = {
+    0: 50_000,
+    1: 150_000,
+    2: 800_000,
+    3: 2_000_000,
+  };
+
   // External transfer
   app.post("/api/transfers/external", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
@@ -1065,7 +1125,8 @@ export async function registerRoutes(
       const [user] = await db.select().from(users).where(eq(users.id, userId));
 
       // Require Tier 1 KYC for external transfers
-      if ((user?.kycTier ?? 0) < 1) {
+      const kycTier = user?.kycTier ?? 0;
+      if (kycTier < 1) {
         return res.status(403).json({ message: "Please complete BVN verification (KYC Tier 1) before making bank transfers." });
       }
 
@@ -1080,6 +1141,16 @@ export async function registerRoutes(
       const TRANSFER_FEE = 10;
       const total = parsed + TRANSFER_FEE;
       const wallet = await getOrCreateWallet(userId);
+
+      // Enforce KYC tier daily limit
+      const dailyLimit = TIER_DAILY_LIMITS[kycTier] ?? TIER_DAILY_LIMITS[1];
+      const todaySpent = await storage.getDailySpending(wallet.id);
+      if (todaySpent + total > dailyLimit) {
+        const remaining = Math.max(0, dailyLimit - todaySpent);
+        return res.status(403).json({
+          message: `Daily transfer limit of ₦${dailyLimit.toLocaleString()} reached. You have ₦${remaining.toLocaleString()} left today. Complete NIN verification to increase limits.`,
+        });
+      }
 
       // Get bank name from bank code
       const bankName = req.body.bankName || accountNumber;

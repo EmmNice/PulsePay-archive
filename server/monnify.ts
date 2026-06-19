@@ -6,7 +6,10 @@
 const MONNIFY_API_KEY = process.env.MONNIFY_API_KEY;
 const MONNIFY_SECRET_KEY = process.env.MONNIFY_SECRET_KEY;
 export const MONNIFY_CONTRACT_CODE = process.env.MONNIFY_CONTRACT_CODE || "";
-const MONNIFY_BASE_URL = process.env.MONNIFY_BASE_URL || "https://sandbox.monnify.com";
+const MONNIFY_BASE_URL = process.env.MONNIFY_BASE_URL ||
+  (MONNIFY_API_KEY && MONNIFY_SECRET_KEY && MONNIFY_CONTRACT_CODE
+    ? "https://api.monnify.com"
+    : "https://sandbox.monnify.com");
 
 export const monnifyEnabled = !!(MONNIFY_API_KEY && MONNIFY_SECRET_KEY && MONNIFY_CONTRACT_CODE);
 

@@ -31,6 +31,7 @@ export interface IStorage {
   updateBalance(walletId: number, amountChange: number): Promise<Wallet>;
   debitWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
   creditWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
+  getDailySpending(walletId: number): Promise<number>;
   searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]>;
 
   // Transactions
@@ -147,6 +148,8 @@ export class DatabaseStorage implements IStorage {
   async debitWallet(walletId: number, amount: number, note: string, type = "debit"): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Debit amount must be greater than zero");
     return await db.transaction(async (tx) => {
+      // Lock the row to prevent race conditions / double-spend
+      await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
       const [updated] = await tx
         .update(wallets)
         .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
@@ -173,6 +176,8 @@ export class DatabaseStorage implements IStorage {
   async creditWallet(walletId: number, amount: number, note: string, type = "credit"): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Credit amount must be greater than zero");
     return await db.transaction(async (tx) => {
+      // Lock the row to prevent concurrent credit races
+      await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
       const [updated] = await tx
         .update(wallets)
         .set({ balance: sql`${wallets.balance} + ${amount.toFixed(2)}::numeric` })
@@ -189,6 +194,22 @@ export class DatabaseStorage implements IStorage {
       }).returning();
       return { wallet: updated, transaction: record };
     });
+  }
+
+  async getDailySpending(walletId: number): Promise<number> {
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const [result] = await db
+      .select({ total: sql<string>`coalesce(sum(${transactions.amount}), '0')` })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.fromWalletId, walletId),
+          sql`${transactions.createdAt} >= ${todayStart}`,
+          sql`${transactions.status} = 'completed'`,
+        )
+      );
+    return parseFloat(result?.total ?? "0");
   }
 
   async searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]> {

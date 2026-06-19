@@ -92,8 +92,8 @@ export default function Admin() {
   const { user, logout } = useAuth();
   const { toast } = useToast();
   
-  // Protect admin page - only admins can access
-  if (!user?.isAdmin) {
+  // Protect admin page - only admins (including super admin) can access
+  if (!user?.isAdmin && !user?.isSuperAdmin) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen gap-4 p-6 text-center">
         <div className="w-16 h-16 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-500 text-3xl">!</div>

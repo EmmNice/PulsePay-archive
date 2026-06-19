@@ -3,7 +3,8 @@ import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
 import { createServer } from "http";
 import { db } from "./db";
-import { sql } from "drizzle-orm";
+import { sql, eq } from "drizzle-orm";
+import { users } from "@shared/models/auth";
 
 const app = express();
 const httpServer = createServer(app);
@@ -125,12 +126,28 @@ async function removeDemoData() {
   }
 }
 
+async function ensureSuperAdmin() {
+  try {
+    const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
+    const [adminUser] = await db.select().from(users).where(eq(users.id, SUPER_ADMIN_ID));
+    if (adminUser && (!adminUser.isAdmin || !adminUser.isSuperAdmin)) {
+      await db.update(users).set({ isAdmin: true, isSuperAdmin: true }).where(eq(users.id, SUPER_ADMIN_ID));
+      log(`Super admin flags set for user ${SUPER_ADMIN_ID}`, "startup");
+    }
+  } catch (err) {
+    log(`Super admin init (non-fatal): ${err}`, "startup");
+  }
+}
+
 (async () => {
   // Remove fake/demo seed users and their data on every startup
   await removeDemoData();
 
   // Ensure every user has exactly one wallet
   await healMissingWallets();
+
+  // Ensure super admin has correct DB flags set
+  await ensureSuperAdmin();
 
   await registerRoutes(httpServer, app);
 

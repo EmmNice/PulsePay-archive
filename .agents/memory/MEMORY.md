@@ -1,4 +1,5 @@
-- [Monnify/Allawee dev mode](monnify-allawee-devmode.md) — both clients auto-degrade gracefully when API keys absent; set env vars to go live.
-- [DB migration approach](db-migration-approach.md) — db:push blocked by interactive prompts on conflicts; use scripts/migrate.ts with raw SQL IF NOT EXISTS instead.
-- [apiRequest JSON pattern](apirequest-json.md) — apiRequest returns Response not JSON; mutations needing response data must call .json() explicitly.
-- [Search users query](search-users-query.md) — /api/users/search must use custom queryFn (not default fetcher) since query params don't work with key-join pattern.
+- [Admin gate fix](admin-gate.md) — frontend must check `isSuperAdmin` OR `isAdmin`; backend middleware already handles by userId
+- [Wallet atomicity](wallet-engine.md) — debitWallet and creditWallet use SELECT FOR UPDATE inside db.transaction to prevent double-spend
+- [Monnify webhook payload](monnify-webhook.md) — accountReference lives at eventData.product.reference (not eventData.accountReference) for reserved accounts
+- [Monnify base URL](monnify-env.md) — defaults to api.monnify.com (production) when keys are set; sandbox only when keys absent
+- [KYC tier limits](kyc-limits.md) — TIER_DAILY_LIMITS in routes.ts enforces daily outflow per tier before external transfers
