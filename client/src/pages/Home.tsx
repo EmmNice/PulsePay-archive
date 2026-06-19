@@ -18,7 +18,6 @@ import {
 } from "lucide-react";
 import Dashboard from "./Dashboard";
 import { Logo } from "@/components/Logo";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { motion } from "framer-motion";
 import { Link } from "wouter";
 
@@ -54,7 +53,6 @@ export default function Home() {
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
           <Logo />
           <div className="flex items-center gap-2 sm:gap-3">
-            <ThemeToggle />
             <Link href="/login" className="hidden sm:block">
               <Button variant="ghost" className="font-medium" data-testid="link-login-nav">Login</Button>
             </Link>
