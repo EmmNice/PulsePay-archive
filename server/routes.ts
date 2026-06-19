@@ -95,12 +95,23 @@ export async function registerRoutes(
   app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
+      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
+
+      // If this is the super-admin account, always ensure DB flags are correct.
+      // This handles the case where the OIDC user logs in AFTER server startup,
+      // so ensureSuperAdmin() (which runs at boot) found no user record.
+      if (userId === SUPER_ADMIN_ID) {
+        await db
+          .update(users)
+          .set({ isAdmin: true, isSuperAdmin: true })
+          .where(eq(users.id, SUPER_ADMIN_ID));
+      }
+
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) return res.status(404).json({ message: "User not found" });
       
       // Force logout if user is suspended
       if (user.isSuspended) {
-        // Destroy the local session if it exists
         if (req.session?.userId) {
           req.session.destroy((err: any) => {
             if (err) console.error("Session destroy error:", err);
@@ -521,6 +532,22 @@ export async function registerRoutes(
       if (!wallet) wallet = await storage.createWallet(userId);
 
       if (parsed > 0) {
+        // KYC balance cap — admin cannot credit beyond tier limit
+        const [userRecord] = await db.select().from(users).where(eq(users.id, userId));
+        const kycTier: number = userRecord?.kycTier ?? 0;
+        const ADMIN_BALANCE_CAPS: Record<number, number> = {
+          0: 50_000, 1: 150_000, 2: 800_000, 3: 5_000_000,
+        };
+        const balanceCap = ADMIN_BALANCE_CAPS[kycTier] ?? 50_000;
+        const currentBalance = Number(wallet.balance);
+        if (currentBalance + parsed > balanceCap) {
+          const maxCredit = Math.max(0, balanceCap - currentBalance);
+          return res.status(400).json({
+            message: `Credit would exceed user's KYC Tier ${kycTier} balance limit of ₦${balanceCap.toLocaleString("en-NG")}. ` +
+              `Current balance: ₦${currentBalance.toLocaleString("en-NG")}. Maximum credit allowed: ₦${maxCredit.toLocaleString("en-NG")}.`,
+          });
+        }
+
         // Credit: add funds atomically
         const { wallet: updated, transaction: tx } = await storage.creditWallet(
           wallet.id,
@@ -989,13 +1016,32 @@ export async function registerRoutes(
             if (va) {
               const wallet = await storage.getWallet(va.userId);
               if (wallet) {
-                await storage.creditWallet(
-                  wallet.id,
-                  amountPaid,
-                  `Bank transfer credited (${customerName})`,
-                  "funding",
-                );
-                console.log(`[Monnify Webhook] Credited ₦${amountPaid} to wallet for user ${va.userId}`);
+                // ── KYC balance cap enforcement ──────────────────────────
+                const [userRecord] = await db.select().from(users).where(eq(users.id, va.userId));
+                const kycTier: number = userRecord?.kycTier ?? 0;
+                const MONNIFY_BALANCE_CAPS: Record<number, number> = {
+                  0: 50_000, 1: 150_000, 2: 800_000, 3: 5_000_000,
+                };
+                const balanceCap = MONNIFY_BALANCE_CAPS[kycTier] ?? 50_000;
+                const currentBalance = Number(wallet.balance);
+                const allowedCredit = Math.max(0, Math.min(amountPaid, balanceCap - currentBalance));
+                const heldAmount = amountPaid - allowedCredit;
+
+                if (allowedCredit <= 0) {
+                  console.warn(
+                    `[Monnify Webhook] Balance cap (Tier ${kycTier}, ₦${balanceCap}) already hit for user ${va.userId}. ` +
+                    `Incoming ₦${amountPaid} fully held — user must upgrade KYC.`,
+                  );
+                } else {
+                  const note = heldAmount > 0
+                    ? `Bank transfer credited (${customerName}) [₦${heldAmount.toLocaleString("en-NG")} held — upgrade KYC to receive full amount]`
+                    : `Bank transfer credited (${customerName})`;
+                  await storage.creditWallet(wallet.id, allowedCredit, note, "funding");
+                  console.log(
+                    `[Monnify Webhook] Credited ₦${allowedCredit} to wallet for user ${va.userId} (Tier ${kycTier}, cap ₦${balanceCap}). ` +
+                    (heldAmount > 0 ? `₦${heldAmount} held due to KYC cap.` : "Full amount credited."),
+                  );
+                }
               }
             } else {
               console.warn(`[Monnify Webhook] No virtual account for reference: ${accountReference}`);

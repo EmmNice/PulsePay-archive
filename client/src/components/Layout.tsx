@@ -1,297 +1,307 @@
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
 import {
-  LayoutDashboard,
+  Home,
   Receipt,
+  ArrowLeftRight,
   CreditCard,
+  MoreHorizontal,
+  Bell,
+  ChevronLeft,
+  ChevronRight,
   LogOut,
   UserCircle,
-  Menu,
+  ShieldCheck,
+  Settings,
+  HeadphonesIcon,
+  PiggyBank,
   Smartphone,
   Wifi,
   Zap,
   Tv,
-  PlusCircle,
-  HeadphonesIcon,
-  Bell,
-  ShieldCheck,
-  Settings,
-  Home,
-  ArrowLeftRight,
-  PiggyBank,
   Wallet,
-  ChevronDown,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { useState } from "react";
-import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
-import { Logo } from "./Logo";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ThemeToggle } from "./ThemeToggle";
-import { Badge } from "@/components/ui/badge";
+import { useState } from "react";
 
-interface NavItem {
-  href: string;
-  label: string;
+const BOTTOM_TABS = [
+  { href: "/dashboard", label: "Home", icon: Home },
+  { href: "/transactions", label: "History", icon: Receipt },
+  { href: "/transfer", label: "Transfer", icon: ArrowLeftRight },
+  { href: "/cards", label: "Cards", icon: CreditCard },
+];
+
+const MORE_ITEMS = [
+  { href: "/airtime", label: "Airtime", icon: Smartphone, color: "bg-orange-100 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400" },
+  { href: "/data", label: "Data", icon: Wifi, color: "bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400" },
+  { href: "/electricity", label: "Electricity", icon: Zap, color: "bg-yellow-100 dark:bg-yellow-900/30 text-yellow-600 dark:text-yellow-400" },
+  { href: "/cable", label: "Cable TV", icon: Tv, color: "bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400" },
+  { href: "/vault", label: "Pulse Vault", icon: PiggyBank, color: "bg-teal-100 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400" },
+  { href: "/subscriptions", label: "Subscriptions", icon: CreditCard, color: "bg-pink-100 dark:bg-pink-900/30 text-pink-600 dark:text-pink-400" },
+  { href: "/add-funds", label: "Fund Wallet", icon: Wallet, color: "bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400" },
+  { href: "/support", label: "Support", icon: HeadphonesIcon, color: "bg-indigo-100 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400" },
+];
+
+const PAGE_TITLES: Record<string, string> = {
+  "/transactions": "Transaction History",
+  "/transfer": "Transfer Money",
+  "/cards": "Virtual Cards",
+  "/airtime": "Buy Airtime",
+  "/data": "Buy Data",
+  "/electricity": "Pay Electricity",
+  "/cable": "Cable TV",
+  "/vault": "Pulse Vault",
+  "/subscriptions": "Subscriptions",
+  "/add-funds": "Fund Wallet",
+  "/support": "Support",
+  "/profile": "My Profile",
+  "/kyc": "KYC Verification",
+};
+
+function ProfileMenuItem({
+  icon: Icon,
+  label,
+  subtitle,
+  onClick,
+  danger,
+}: {
   icon: React.ElementType;
-  badge?: string;
-}
-
-interface NavGroup {
-  title: string;
-  items: NavItem[];
-}
-
-const getNavGroups = (kycTier: number): NavGroup[] => [
-  {
-    title: "Overview",
-    items: [
-      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-      { href: "/transactions", label: "Transactions", icon: Receipt },
-    ],
-  },
-  {
-    title: "Money",
-    items: [
-      { href: "/add-funds", label: "Fund Wallet", icon: Wallet },
-      { href: "/transfer", label: "Transfer", icon: ArrowLeftRight },
-      { href: "/vault", label: "Pulse Vault", icon: PiggyBank },
-      { href: "/cards", label: "Virtual Cards", icon: CreditCard },
-    ],
-  },
-  {
-    title: "Services",
-    items: [
-      { href: "/airtime", label: "Airtime", icon: Smartphone },
-      { href: "/data", label: "Data Bundles", icon: Wifi },
-      { href: "/electricity", label: "Electricity", icon: Zap },
-      { href: "/cable", label: "Cable TV", icon: Tv },
-      { href: "/subscriptions", label: "Subscriptions", icon: CreditCard },
-    ],
-  },
-  {
-    title: "Account",
-    items: [
-      { href: "/profile", label: "Profile & KYC", icon: Settings },
-      { href: "/support", label: "Support", icon: HeadphonesIcon },
-    ],
-  },
-];
-
-const publicNavItems: NavItem[] = [
-  { href: "/", label: "Home", icon: Home },
-  { href: "/login", label: "Login", icon: UserCircle },
-  { href: "/signup", label: "Create Account", icon: PlusCircle },
-  { href: "/support", label: "Support", icon: HeadphonesIcon },
-];
-
-function NavContent({ onClose }: { onClose?: () => void }) {
-  const { user, logout } = useAuth();
-  const [location] = useLocation();
-  const isAuthed = !!user;
-  const kycTier = (user as any)?.kycTier ?? 0;
-
-  if (!isAuthed) {
-    return (
-      <div className="flex flex-col h-full bg-card">
-        <div className="px-6 pt-6 pb-4 border-b border-border/50">
-          <Logo />
-        </div>
-        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-          {publicNavItems.map((item) => {
-            const isActive = location === item.href;
-            return (
-              <Link key={item.href} href={item.href}>
-                <div
-                  onClick={onClose}
-                  data-testid={`nav-${item.label.toLowerCase().replace(/\s/g, "-")}`}
-                  className={`flex items-center gap-3 px-4 py-3 rounded-xl cursor-pointer transition-all duration-200 group ${isActive ? "bg-primary text-primary-foreground shadow-lg shadow-primary/20" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
-                >
-                  <item.icon className={`w-5 h-5 flex-shrink-0 ${isActive ? "text-primary-foreground" : "text-muted-foreground group-hover:text-foreground"}`} />
-                  <span className="font-medium text-sm">{item.label}</span>
-                </div>
-              </Link>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
-
-  const navGroups = getNavGroups(kycTier);
-
+  label: string;
+  subtitle?: string;
+  onClick: () => void;
+  danger?: boolean;
+}) {
   return (
-    <div className="flex flex-col h-full bg-card">
-      {/* Logo area */}
-      <div className="px-6 pt-6 pb-4 border-b border-border/50">
-        <Logo />
+    <button
+      onClick={onClick}
+      className={`w-full flex items-center gap-3 px-3 py-3 rounded-2xl hover:bg-muted transition-colors text-left ${danger ? "text-destructive" : ""}`}
+    >
+      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${danger ? "bg-destructive/10" : "bg-primary/10"}`}>
+        <Icon className={`w-5 h-5 ${danger ? "text-destructive" : "text-primary"}`} />
       </div>
-
-      {/* KYC tier badge */}
-      {kycTier === 0 && (
-        <div className="mx-3 mt-3 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
-          <p className="text-xs text-amber-700 dark:text-amber-400 font-medium">⚠️ Unverified account</p>
-          <Link href="/kyc">
-            <span className="text-xs text-amber-600 dark:text-amber-500 underline cursor-pointer">Verify BVN to unlock transfers →</span>
-          </Link>
-        </div>
-      )}
-
-      {/* Nav groups */}
-      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-        {navGroups.map((group) => (
-          <div key={group.title}>
-            <p className="px-4 mb-1.5 text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/60">{group.title}</p>
-            <div className="space-y-0.5">
-              {group.items.map((item) => {
-                const isActive = location === item.href;
-                return (
-                  <Link key={item.href} href={item.href}>
-                    <div
-                      onClick={onClose}
-                      data-testid={`nav-${item.label.toLowerCase().replace(/\s/g, "-")}`}
-                      className={`flex items-center gap-3 px-4 py-2.5 rounded-xl cursor-pointer transition-all duration-200 group ${isActive ? "bg-primary text-primary-foreground shadow-lg shadow-primary/20" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
-                    >
-                      <item.icon className={`w-4 h-4 flex-shrink-0 ${isActive ? "text-primary-foreground" : "text-muted-foreground group-hover:text-foreground"}`} />
-                      <span className="font-medium text-sm">{item.label}</span>
-                      {item.badge && (
-                        <Badge variant="secondary" className="ml-auto text-[10px] px-1.5 py-0">{item.badge}</Badge>
-                      )}
-                      {isActive && <div className="ml-auto w-1.5 h-1.5 rounded-full bg-primary-foreground/60" />}
-                    </div>
-                  </Link>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-
-        {/* Admin link */}
-        {(user?.isAdmin || user?.isSuperAdmin) && (
-          <div>
-            <p className="px-4 mb-1.5 text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/60">Admin</p>
-            <Link href="/admin">
-              <div
-                onClick={onClose}
-                data-testid="nav-admin"
-                className={`flex items-center gap-3 px-4 py-2.5 rounded-xl cursor-pointer transition-all duration-200 group border border-dashed ${location === "/admin" ? "bg-primary text-primary-foreground shadow-lg shadow-primary/20 border-transparent" : "text-primary border-primary/30 hover:bg-primary/10"}`}
-              >
-                <ShieldCheck className="w-4 h-4 flex-shrink-0" />
-                <span className="font-semibold text-sm">Admin Panel</span>
-              </div>
-            </Link>
-          </div>
-        )}
+      <div className="flex-1 min-w-0">
+        <p className={`font-semibold text-sm ${danger ? "text-destructive" : "text-foreground"}`}>{label}</p>
+        {subtitle && <p className="text-xs text-muted-foreground mt-0.5">{subtitle}</p>}
       </div>
-
-      {/* User profile + logout */}
-      <div className="px-3 py-4 border-t border-border/50 space-y-3">
-        <div className="flex items-center justify-between px-2">
-          <ThemeToggle />
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 gap-2 text-xs"
-            onClick={() => logout()}
-            data-testid="button-logout"
-          >
-            <LogOut className="w-4 h-4" />
-            Sign out
-          </Button>
-        </div>
-
-        <div className="flex items-center gap-3 p-3 rounded-xl bg-muted/50 border border-border/50">
-          {user?.profileImageUrl ? (
-            <img src={user.profileImageUrl} alt="Profile" className="w-9 h-9 rounded-full object-cover ring-2 ring-primary/20" />
-          ) : (
-            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm">
-              {(user?.firstName?.[0] || "U").toUpperCase()}
-            </div>
-          )}
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <p className="font-semibold text-sm truncate">{user?.firstName || "User"}</p>
-              {kycTier >= 1 && (
-                <ShieldCheck className="w-3 h-3 text-primary flex-shrink-0" />
-              )}
-            </div>
-            <p className="text-xs text-muted-foreground truncate">{user?.email || "account"}</p>
-          </div>
-        </div>
-      </div>
-    </div>
+      {!danger && <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />}
+    </button>
   );
 }
 
-export function Layout({ children }: { children: React.ReactNode }) {
-  const { user } = useAuth();
-  const [location] = useLocation();
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+export function Layout({ children, title }: { children: React.ReactNode; title?: string }) {
+  const { user, logout } = useAuth();
+  const [location, navigate] = useLocation();
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
+  const isHome = location === "/dashboard" || location === "/";
   const kycTier = (user as any)?.kycTier ?? 0;
-  const navGroups = getNavGroups(kycTier);
-  const allNavItems = navGroups.flatMap((g) => g.items);
-  const currentPage = allNavItems.find((n) => n.href === location)?.label || publicNavItems.find((n) => n.href === location)?.label || "PulsePay";
-  const isAuthed = !!user;
+  const pageTitle = title || PAGE_TITLES[location] || "PulsePay";
+
+  const moreActive = MORE_ITEMS.some((item) => location === item.href);
 
   return (
-    <div className="min-h-screen bg-muted/20 flex">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex flex-col w-64 bg-card border-r border-border h-screen sticky top-0 shrink-0">
-        <NavContent />
-      </aside>
-
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top bar */}
-        <header className="sticky top-0 z-40 bg-card/80 backdrop-blur-md border-b border-border/60 px-4 lg:px-8 h-16 flex items-center justify-between">
-          {/* Mobile: logo + hamburger */}
-          <div className="flex items-center gap-3 lg:hidden">
-            <Sheet open={isMobileMenuOpen} onOpenChange={setIsMobileMenuOpen}>
-              <SheetTrigger asChild>
-                <Button variant="ghost" size="icon" className="rounded-xl" data-testid="button-mobile-menu">
-                  <Menu className="w-5 h-5" />
-                </Button>
-              </SheetTrigger>
-              <SheetContent side="left" className="p-0 w-72 border-r border-border">
-                <NavContent onClose={() => setIsMobileMenuOpen(false)} />
-              </SheetContent>
-            </Sheet>
-            <Logo />
-          </div>
-
-          {/* Desktop: page title */}
-          <div className="hidden lg:block">
-            <h2 className="font-bold text-lg text-foreground">{currentPage}</h2>
-          </div>
-
-          {/* Right: actions */}
+    <div className="min-h-screen bg-background flex flex-col">
+      {/* ── Top Header ── */}
+      <header className="sticky top-0 z-40 bg-background/95 backdrop-blur-sm border-b border-border/40 h-14 flex items-center px-4">
+        {isHome ? (
           <div className="flex items-center gap-2">
-            <ThemeToggle />
-            <Button variant="ghost" size="icon" className="rounded-xl" data-testid="button-notifications">
-              <Bell className="w-5 h-5" />
-            </Button>
-            {isAuthed && (
-              <div className="hidden lg:flex items-center gap-2 pl-2 border-l border-border/60">
-                {user?.profileImageUrl ? (
-                  <img src={user.profileImageUrl} alt="Profile" className="w-8 h-8 rounded-full object-cover ring-2 ring-primary/20" />
-                ) : (
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-xs">
-                    {(user?.firstName?.[0] || "U").toUpperCase()}
-                  </div>
-                )}
-                <div>
-                  <p className="text-sm font-medium">{user?.firstName || "User"}</p>
-                  {kycTier >= 1 && <p className="text-[10px] text-primary flex items-center gap-1"><ShieldCheck className="w-2.5 h-2.5" />Verified</p>}
+            <div className="w-7 h-7 rounded-lg bg-primary flex items-center justify-center shadow-sm">
+              <Zap className="w-4 h-4 text-white" />
+            </div>
+            <span className="text-base font-bold text-foreground tracking-tight">PulsePay</span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => window.history.back()}
+              className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors -ml-1"
+              data-testid="button-back"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+            <h1 className="font-bold text-base text-foreground truncate">{pageTitle}</h1>
+          </div>
+        )}
+
+        <div className="flex items-center gap-1 ml-auto">
+          <button
+            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors"
+            data-testid="button-notifications"
+            aria-label="Notifications"
+          >
+            <Bell className="w-5 h-5 text-muted-foreground" />
+          </button>
+
+          {user && (
+            <button
+              onClick={() => setProfileOpen(true)}
+              className="w-9 h-9 rounded-full overflow-hidden ring-2 ring-primary/20 hover:ring-primary/40 transition-all ml-1"
+              data-testid="button-profile-avatar"
+              aria-label="Open profile"
+            >
+              {user.profileImageUrl ? (
+                <img src={user.profileImageUrl} alt="Profile" className="w-full h-full object-cover" />
+              ) : (
+                <div className="w-full h-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm">
+                  {((user as any).firstName?.[0] || "U").toUpperCase()}
                 </div>
+              )}
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* ── Page Content ── */}
+      <main className="flex-1 p-4 pb-24">
+        {children}
+      </main>
+
+      {/* ── Bottom Navigation ── */}
+      <nav className="fixed bottom-0 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-1 h-16 safe-area-pb">
+        <div className="h-full max-w-lg mx-auto flex items-center justify-around">
+          {BOTTOM_TABS.map((tab) => {
+            const isActive =
+              location === tab.href ||
+              (tab.href === "/dashboard" && location === "/");
+            return (
+              <Link key={tab.href} href={tab.href}>
+                <button
+                  className={`relative flex flex-col items-center gap-0.5 px-5 py-1.5 rounded-xl transition-all ${
+                    isActive ? "text-primary" : "text-muted-foreground hover:text-foreground"
+                  }`}
+                  data-testid={`nav-tab-${tab.label.toLowerCase()}`}
+                >
+                  {isActive && (
+                    <span className="absolute -top-px left-1/2 -translate-x-1/2 w-6 h-0.5 bg-primary rounded-b-full" />
+                  )}
+                  <tab.icon className={`w-5 h-5 transition-transform ${isActive ? "scale-110" : ""}`} />
+                  <span className="text-[10px] font-semibold">{tab.label}</span>
+                </button>
+              </Link>
+            );
+          })}
+
+          {/* More */}
+          <button
+            onClick={() => setMoreOpen(true)}
+            className={`relative flex flex-col items-center gap-0.5 px-5 py-1.5 rounded-xl transition-all ${
+              moreActive ? "text-primary" : "text-muted-foreground hover:text-foreground"
+            }`}
+            data-testid="nav-tab-more"
+          >
+            {moreActive && (
+              <span className="absolute -top-px left-1/2 -translate-x-1/2 w-6 h-0.5 bg-primary rounded-b-full" />
+            )}
+            <MoreHorizontal className="w-5 h-5" />
+            <span className="text-[10px] font-semibold">More</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* ── Profile Sheet ── */}
+      <Sheet open={profileOpen} onOpenChange={setProfileOpen}>
+        <SheetContent side="bottom" className="rounded-t-3xl pb-8 px-5 border-t border-border/50 max-h-[90vh] overflow-y-auto" aria-describedby={undefined}>
+          <SheetTitle className="sr-only">Profile Menu</SheetTitle>
+          {/* Drag handle */}
+          <div className="mx-auto w-12 h-1.5 bg-muted rounded-full mb-6 mt-1" />
+
+          {/* Avatar + info */}
+          <div className="flex items-center gap-4 mb-6">
+            <div className="w-16 h-16 rounded-2xl overflow-hidden ring-2 ring-primary/20 shrink-0">
+              {user?.profileImageUrl ? (
+                <img src={user.profileImageUrl} alt="Profile" className="w-full h-full object-cover" />
+              ) : (
+                <div className="w-full h-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-2xl">
+                  {((user as any)?.firstName?.[0] || "U").toUpperCase()}
+                </div>
+              )}
+            </div>
+            <div className="flex-1 min-w-0">
+              <h3 className="font-bold text-lg text-foreground truncate">
+                {(user as any)?.firstName
+                  ? `${(user as any).firstName} ${(user as any).lastName || ""}`.trim()
+                  : "User"}
+              </h3>
+              <p className="text-sm text-muted-foreground truncate">{user?.email || "—"}</p>
+              <div className="mt-1.5">
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                    kycTier >= 1
+                      ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
+                      : "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+                  }`}
+                >
+                  <ShieldCheck className="w-3 h-3" />
+                  {kycTier >= 1 ? "Tier 1 — Verified" : "Unverified — Tap to verify"}
+                </span>
               </div>
+            </div>
+          </div>
+
+          {/* Menu items */}
+          <div className="space-y-0.5">
+            <ProfileMenuItem
+              icon={UserCircle}
+              label="Edit Profile"
+              onClick={() => { setProfileOpen(false); navigate("/profile"); }}
+            />
+            <ProfileMenuItem
+              icon={ShieldCheck}
+              label="KYC Verification"
+              subtitle={kycTier >= 1 ? "BVN verified — upgrade to NIN" : "Verify BVN to unlock transfers"}
+              onClick={() => { setProfileOpen(false); navigate("/kyc"); }}
+            />
+            {((user as any)?.isAdmin || (user as any)?.isSuperAdmin) && (
+              <ProfileMenuItem
+                icon={Settings}
+                label="Admin Panel"
+                subtitle="Manage users & transactions"
+                onClick={() => { setProfileOpen(false); navigate("/admin"); }}
+              />
             )}
           </div>
-        </header>
 
-        {/* Page content */}
-        <main className="flex-1 p-4 lg:p-8">
-          {children}
-        </main>
-      </div>
+          {/* Theme + Sign out */}
+          <div className="mt-5 pt-4 border-t border-border/50 flex items-center justify-between">
+            <ThemeToggle />
+            <button
+              onClick={() => { setProfileOpen(false); logout(); }}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-destructive hover:bg-destructive/10 font-semibold text-sm transition-colors"
+              data-testid="button-logout"
+            >
+              <LogOut className="w-4 h-4" />
+              Sign Out
+            </button>
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      {/* ── More Sheet ── */}
+      <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
+        <SheetContent side="bottom" className="rounded-t-3xl pb-8 px-5 border-t border-border/50" aria-describedby={undefined}>
+          <SheetTitle className="sr-only">More Services</SheetTitle>
+          <div className="mx-auto w-12 h-1.5 bg-muted rounded-full mb-5 mt-1" />
+          <h2 className="text-base font-bold text-foreground mb-4">More Services</h2>
+          <div className="grid grid-cols-4 gap-3">
+            {MORE_ITEMS.map((item) => (
+              <Link key={item.href} href={item.href}>
+                <button
+                  onClick={() => setMoreOpen(false)}
+                  className="flex flex-col items-center gap-2 p-3 rounded-2xl hover:bg-muted transition-colors w-full"
+                  data-testid={`more-${item.label.toLowerCase().replace(/\s/g, "-")}`}
+                >
+                  <div className={`w-11 h-11 rounded-xl ${item.color} flex items-center justify-center`}>
+                    <item.icon className="w-5 h-5" />
+                  </div>
+                  <span className="text-[10px] font-semibold text-foreground text-center leading-tight">{item.label}</span>
+                </button>
+              </Link>
+            ))}
+          </div>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }

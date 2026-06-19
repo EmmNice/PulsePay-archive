@@ -1,5 +1,8 @@
 - [Admin gate fix](admin-gate.md) — frontend must check `isSuperAdmin` OR `isAdmin`; backend middleware already handles by userId
+- [Admin auth race fix](admin-auth-race.md) — OIDC user created AFTER boot; /api/auth/user endpoint re-sets admin flags on every call for ADMIN_USER_ID match; env var set to 61037570.
 - [Wallet atomicity](wallet-engine.md) — debitWallet and creditWallet use SELECT FOR UPDATE inside db.transaction to prevent double-spend
 - [Monnify webhook payload](monnify-webhook.md) — accountReference lives at eventData.product.reference (not eventData.accountReference) for reserved accounts
 - [Monnify base URL](monnify-env.md) — defaults to api.monnify.com (production) when keys are set; sandbox only when keys absent
-- [KYC tier limits](kyc-limits.md) — TIER_DAILY_LIMITS in routes.ts enforces daily outflow per tier before external transfers
+- [KYC tier limits](kyc-limits.md) — TIER_DAILY_LIMITS enforces daily outflow; TIER_BALANCE_LIMITS (T0:50k T1:150k T2:800k T3:5M) enforced in Monnify webhook + admin credit route
+- [Virtual accounts schema](virtual-accounts-schema.md) — column is account_reference (snake_case); db:push needs interactive input for renames; use tsx ALTER TABLE ADD COLUMN IF NOT EXISTS instead
+- [Layout redesign](layout-redesign.md) — Sidebar removed; bottom nav 5 tabs (Home/History/Transfer/Cards/More) + profile bottom sheet. Sheet needs SheetTitle (sr-only) for Radix a11y.
