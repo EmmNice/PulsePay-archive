@@ -10,7 +10,6 @@ import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi } from "lucide-react";
 import { Logo } from "@/components/Logo";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { motion, AnimatePresence } from "framer-motion";
 
 const signupSchema = z.object({
@@ -174,7 +173,6 @@ export default function Signup() {
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
           <Logo />
           <div className="flex items-center gap-2 sm:gap-3">
-            <ThemeToggle />
             <Link href="/login">
               <Button variant="ghost" className="font-medium" data-testid="link-login-nav">Sign in</Button>
             </Link>

@@ -14,6 +14,7 @@ import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "./chat";
 import * as monnify from "./monnify";
 import * as allawee from "./allawee";
+import { registerChatRoutes } from "./replit_integrations/chat";
 
 // Unified auth middleware — works for both local session and Replit OIDC
 const isAuthenticated = async (req: any, res: any, next: any) => {
@@ -90,6 +91,9 @@ export async function registerRoutes(
 
   // Register local email/password auth routes
   registerLocalAuthRoutes(app);
+
+  // Register AI assistant routes
+  registerChatRoutes(app);
 
   // Unified /api/auth/user endpoint — works for both auth systems
   app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {

@@ -11,7 +11,6 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { useToast } from "@/hooks/use-toast";
 import { Eye, EyeOff } from "lucide-react";
 import { Logo } from "@/components/Logo";
-import { ThemeToggle } from "@/components/ThemeToggle";
 
 const loginSchema = z.object({
   email: z.string().email("Enter a valid email address"),
@@ -82,7 +81,6 @@ export default function Login() {
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
           <Logo />
           <div className="flex items-center gap-2 sm:gap-3">
-            <ThemeToggle />
             <Link href="/signup">
               <Button className="rounded-full px-5 sm:px-6 font-semibold" data-testid="link-signup-nav">
                 Sign up
