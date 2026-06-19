@@ -5,6 +5,7 @@ import { users } from "./models/auth";
 import { relations } from "drizzle-orm";
 
 export * from "./models/auth";
+export * from "./models/chat";
 
 // ── Wallets ─────────────────────────────────────────────────────────────────
 export const wallets = pgTable("wallets", {
