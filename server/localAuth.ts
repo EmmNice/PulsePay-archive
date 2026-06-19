@@ -6,6 +6,7 @@ import { users } from "@shared/models/auth";
 import { passwordResetTokens } from "@shared/schema";
 import { eq, and, gt } from "drizzle-orm";
 import { storage } from "./storage";
+import { sendEmail, welcomeEmailHtml, passwordResetEmailHtml } from "./email";
 
 function generateId() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -46,6 +47,15 @@ export function registerLocalAuthRoutes(app: Express) {
 
       // Create wallet for new user
       await storage.createWallet(user.id);
+
+      // Send welcome email (non-blocking — don't fail signup if email fails)
+      if (user.email) {
+        sendEmail({
+          to: user.email,
+          subject: "Welcome to PulsePay! 🎉",
+          html: welcomeEmailHtml(user.firstName || "there"),
+        }).catch(() => {});
+      }
 
       // Log them in immediately
       req.session.userId = user.id;
@@ -118,36 +128,19 @@ export function registerLocalAuthRoutes(app: Express) {
 
       await db.insert(passwordResetTokens).values({ userId: user.id, token, expiresAt, used: false });
 
-      const baseUrl = process.env.REPL_SLUG
+      const baseUrl = process.env.REPLIT_DEV_DOMAIN
+        ? `https://${process.env.REPLIT_DEV_DOMAIN}`
+        : process.env.REPL_SLUG
         ? `https://${process.env.REPL_SLUG}.${process.env.REPL_OWNER}.repl.co`
         : `http://localhost:5000`;
       const resetLink = `${baseUrl}/reset-password?token=${token}`;
 
-      // Send email via Resend if API key is configured
-      const resendKey = process.env.RESEND_API_KEY;
-      if (resendKey) {
-        try {
-          await fetch("https://api.resend.com/emails", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${resendKey}` },
-            body: JSON.stringify({
-              from: "PulsePay <noreply@pulsepay.app>",
-              to: [user.email!],
-              subject: "Reset your PulsePay password",
-              html: `
-                <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:32px;">
-                  <h2 style="color:#1d4ed8;">Reset your password</h2>
-                  <p>Hi ${user.firstName || "there"},</p>
-                  <p>We received a request to reset your PulsePay password. Click the button below to set a new one. This link expires in <strong>1 hour</strong>.</p>
-                  <a href="${resetLink}" style="display:inline-block;margin:24px 0;padding:12px 28px;background:#1d4ed8;color:#fff;border-radius:8px;text-decoration:none;font-weight:600;">Reset Password</a>
-                  <p style="color:#6b7280;font-size:13px;">If you didn't request this, you can safely ignore this email.</p>
-                </div>
-              `,
-            }),
-          });
-        } catch (emailErr) {
-          console.error("Email send error:", emailErr);
-        }
+      if (process.env.RESEND_API_KEY) {
+        await sendEmail({
+          to: user.email!,
+          subject: "Reset your PulsePay password",
+          html: passwordResetEmailHtml(user.firstName || "there", resetLink),
+        });
         return res.json({ message: "If that email exists, a reset link has been sent." });
       }
 

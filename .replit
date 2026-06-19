@@ -47,3 +47,4 @@ expertMode = true
 
 [userenv.shared]
 ADMIN_USER_ID = "52560845"
+MONNIFY_API_KEY = "MK_TEST_3RFHTF3PX0"
