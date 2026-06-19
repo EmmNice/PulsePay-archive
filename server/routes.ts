@@ -99,7 +99,7 @@ export async function registerRoutes(
   app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
+      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
 
       // If this is the super-admin account, always ensure DB flags are correct.
       // This handles the case where the OIDC user logs in AFTER server startup,
@@ -306,7 +306,7 @@ export async function registerRoutes(
   });
 
   // --- Admin Routes ---
-  const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
+  const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
 
   const isAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
@@ -418,7 +418,7 @@ export async function registerRoutes(
       const { userId } = req.params;
       const { suspend, reason } = req.body;
       const adminId = getUserId(req);
-      const SUPER_ADMIN_ID = "52560845";
+      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
       if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot suspend super admin" });
       const [updated] = await db
         .update(users)
@@ -446,7 +446,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const { canBuyAirtime, canBuyData, canPayElectricity, canPayCableTV, canFundWallet, canUseWallet, restrictionReason } = req.body;
-      const SUPER_ADMIN_ID = "52560845";
+      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
       if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot restrict super admin" });
 
       const updateData: any = { updatedAt: new Date() };
