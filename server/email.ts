@@ -1,6 +1,5 @@
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
-// Use onboarding@resend.dev until a custom domain is verified in Resend dashboard
-const FROM = process.env.EMAIL_FROM || "PulsePay <onboarding@resend.dev>";
+const FROM = process.env.EMAIL_FROM || "PulsePay <info@pulsepay.com.ng>";
 
 interface EmailPayload {
   to: string;
@@ -33,83 +32,33 @@ export async function sendEmail({ to, subject, html }: EmailPayload): Promise<vo
   }
 }
 
-export function welcomeEmailHtml(firstName: string): string {
-  return `
-<!DOCTYPE html>
+// ─── Shared layout helpers ────────────────────────────────────────────────────
+
+function emailWrapper(content: string): string {
+  return `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:0;background:#f4f6fb;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fb;padding:40px 0;">
     <tr><td align="center">
       <table width="540" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.07);">
-
-        <!-- Header -->
         <tr>
-          <td style="background:linear-gradient(135deg,#1d4ed8 0%,#3b82f6 100%);padding:40px 48px 32px;text-align:center;">
+          <td style="background:linear-gradient(135deg,#1d4ed8 0%,#3b82f6 100%);padding:32px 48px;text-align:center;">
             <div style="display:inline-flex;align-items:center;gap:10px;background:rgba(255,255,255,0.15);border-radius:12px;padding:10px 20px;">
               <span style="font-size:22px;">⚡</span>
               <span style="color:#ffffff;font-size:22px;font-weight:700;letter-spacing:-0.5px;">PulsePay</span>
             </div>
           </td>
         </tr>
-
-        <!-- Body -->
-        <tr>
-          <td style="padding:48px 48px 32px;">
-            <h1 style="margin:0 0 8px;font-size:26px;font-weight:700;color:#111827;">Welcome aboard, ${firstName}! 🎉</h1>
-            <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-              Your PulsePay account is ready. You now have access to Nigeria's smartest digital wallet — pay bills, buy airtime, send money, and save towards your goals.
-            </p>
-
-            <!-- Feature list -->
-            <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 32px;">
-              ${[
-                ["⚡", "Airtime & Data", "Instant top-up with up to 5% discount"],
-                ["💡", "Pay Utility Bills", "Electricity, cable TV and more"],
-                ["💸", "Send Money", "Free transfers to other PulsePay users"],
-                ["🐷", "Pulse Vault", "Save towards goals and earn 7% p.a."],
-              ].map(([icon, title, desc]) => `
-              <tr>
-                <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;">
-                  <table cellpadding="0" cellspacing="0">
-                    <tr>
-                      <td style="width:40px;font-size:20px;vertical-align:middle;">${icon}</td>
-                      <td style="vertical-align:middle;">
-                        <div style="font-size:14px;font-weight:600;color:#111827;">${title}</div>
-                        <div style="font-size:13px;color:#9ca3af;">${desc}</div>
-                      </td>
-                    </tr>
-                  </table>
-                </td>
-              </tr>`).join("")}
-            </table>
-
-            <!-- CTA -->
-            <div style="text-align:center;margin-bottom:32px;">
-              <a href="https://pulsepay.app/dashboard" style="display:inline-block;padding:14px 36px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;letter-spacing:0.2px;">
-                Go to my Dashboard →
-              </a>
-            </div>
-
-            <!-- KYC nudge -->
-            <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:16px 20px;margin-bottom:8px;">
-              <p style="margin:0;font-size:13px;color:#92400e;line-height:1.5;">
-                🔐 <strong>Verify your BVN</strong> to unlock transfers, bank withdrawals, and virtual USD cards. It only takes 2 minutes.
-              </p>
-            </div>
-          </td>
-        </tr>
-
-        <!-- Footer -->
+        ${content}
         <tr>
           <td style="background:#f9fafb;padding:24px 48px;border-top:1px solid #f3f4f6;text-align:center;">
             <p style="margin:0;font-size:12px;color:#9ca3af;line-height:1.6;">
-              You're receiving this because you signed up for PulsePay.<br>
-              Questions? Reply to this email or visit <a href="https://pulsepay.app/support" style="color:#1d4ed8;text-decoration:none;">our support page</a>.
+              Questions? <a href="mailto:info@pulsepay.com.ng" style="color:#1d4ed8;text-decoration:none;">Email us</a> or visit <a href="https://pulsepay.com.ng/support" style="color:#1d4ed8;text-decoration:none;">Support</a>.<br>
+              This is an automated notification from PulsePay.
             </p>
           </td>
         </tr>
-
       </table>
     </td></tr>
   </table>
@@ -117,49 +66,190 @@ export function welcomeEmailHtml(firstName: string): string {
 </html>`;
 }
 
+function amountBadge(label: string, amount: string, color: string): string {
+  return `<div style="background:${color};border-radius:12px;padding:20px 24px;text-align:center;margin:24px 0;">
+    <div style="font-size:13px;color:rgba(255,255,255,0.85);margin-bottom:4px;">${label}</div>
+    <div style="font-size:32px;font-weight:800;color:#ffffff;">${amount}</div>
+  </div>`;
+}
+
+function detailRow(label: string, value: string): string {
+  return `<tr>
+    <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;color:#6b7280;">${label}</td>
+    <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;font-weight:600;color:#111827;text-align:right;">${value}</td>
+  </tr>`;
+}
+
+function formatNaira(amount: number | string): string {
+  return `₦${parseFloat(String(amount)).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function formatDate(): string {
+  return new Date().toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
+}
+
+// ─── Email Templates ──────────────────────────────────────────────────────────
+
+export function welcomeEmailHtml(firstName: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 32px;">
+    <h1 style="margin:0 0 8px;font-size:26px;font-weight:700;color:#111827;">Welcome aboard, ${firstName}! 🎉</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Your PulsePay account is ready. You now have access to Nigeria's smartest digital wallet — pay bills, buy airtime, send money, and save towards your goals.
+    </p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 32px;">
+      ${[
+        ["⚡", "Airtime & Data", "Instant top-up with up to 5% discount"],
+        ["💡", "Pay Utility Bills", "Electricity, cable TV and more"],
+        ["💸", "Send Money", "Free transfers to other PulsePay users"],
+        ["🐷", "Pulse Vault", "Save towards goals and earn 7% p.a."],
+      ].map(([icon, title, desc]) => `
+      <tr><td style="padding:10px 0;border-bottom:1px solid #f3f4f6;">
+        <table cellpadding="0" cellspacing="0"><tr>
+          <td style="width:40px;font-size:20px;vertical-align:middle;">${icon}</td>
+          <td style="vertical-align:middle;">
+            <div style="font-size:14px;font-weight:600;color:#111827;">${title}</div>
+            <div style="font-size:13px;color:#9ca3af;">${desc}</div>
+          </td>
+        </tr></table>
+      </td></tr>`).join("")}
+    </table>
+    <div style="text-align:center;margin-bottom:32px;">
+      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        Go to my Dashboard →
+      </a>
+    </div>
+    <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:16px 20px;">
+      <p style="margin:0;font-size:13px;color:#92400e;line-height:1.5;">
+        🔐 <strong>Verify your BVN</strong> to unlock transfers, bank withdrawals, and virtual USD cards. It only takes 2 minutes.
+      </p>
+    </div>
+  </td></tr>`);
+}
+
 export function passwordResetEmailHtml(firstName: string, resetLink: string): string {
-  return `
-<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:#f4f6fb;font-family:'Segoe UI',Arial,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fb;padding:40px 0;">
-    <tr><td align="center">
-      <table width="540" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.07);">
-        <tr>
-          <td style="background:linear-gradient(135deg,#1d4ed8 0%,#3b82f6 100%);padding:40px 48px 32px;text-align:center;">
-            <div style="display:inline-flex;align-items:center;gap:10px;background:rgba(255,255,255,0.15);border-radius:12px;padding:10px 20px;">
-              <span style="font-size:22px;">⚡</span>
-              <span style="color:#ffffff;font-size:22px;font-weight:700;">PulsePay</span>
-            </div>
-          </td>
-        </tr>
-        <tr>
-          <td style="padding:48px 48px 40px;">
-            <h1 style="margin:0 0 8px;font-size:24px;font-weight:700;color:#111827;">Reset your password</h1>
-            <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-              Hi ${firstName || "there"}, we received a request to reset your PulsePay password. Click the button below — this link expires in <strong>1 hour</strong>.
-            </p>
-            <div style="text-align:center;margin:32px 0;">
-              <a href="${resetLink}" style="display:inline-block;padding:14px 36px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-                Reset Password →
-              </a>
-            </div>
-            <p style="margin:0;font-size:13px;color:#9ca3af;line-height:1.6;">
-              If you didn't request this, you can safely ignore this email. Your password won't change.
-            </p>
-          </td>
-        </tr>
-        <tr>
-          <td style="background:#f9fafb;padding:24px 48px;border-top:1px solid #f3f4f6;text-align:center;">
-            <p style="margin:0;font-size:12px;color:#9ca3af;">
-              Questions? Visit <a href="https://pulsepay.app/support" style="color:#1d4ed8;text-decoration:none;">our support page</a>.
-            </p>
-          </td>
-        </tr>
-      </table>
-    </td></tr>
-  </table>
-</body>
-</html>`;
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 40px;">
+    <h1 style="margin:0 0 8px;font-size:24px;font-weight:700;color:#111827;">Reset your password</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Hi ${firstName || "there"}, we received a request to reset your PulsePay password. Click the button below — this link expires in <strong>1 hour</strong>.
+    </p>
+    <div style="text-align:center;margin:32px 0;">
+      <a href="${resetLink}" style="display:inline-block;padding:14px 36px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        Reset Password →
+      </a>
+    </div>
+    <p style="margin:0;font-size:13px;color:#9ca3af;line-height:1.6;">
+      If you didn't request this, you can safely ignore this email. Your password won't change.
+    </p>
+  </td></tr>`);
+}
+
+export function billPaidEmailHtml(opts: {
+  firstName: string;
+  icon: string;
+  type: string;
+  amount: number;
+  description: string;
+  newBalance: number;
+}): string {
+  const { firstName, icon, type, amount, description, newBalance } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">${icon} ${type} Payment Successful</h1>
+    ${amountBadge("Amount Paid", formatNaira(amount), "#1d4ed8")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Description", description)}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", "✅ Successful")}
+      ${detailRow("Wallet Balance", formatNaira(newBalance))}
+    </table>
+    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
+      If you did not authorise this transaction, please contact support immediately.
+    </p>
+  </td></tr>`);
+}
+
+export function transferSentEmailHtml(opts: {
+  firstName: string;
+  amount: number;
+  recipientName: string;
+  note: string;
+  newBalance: number;
+}): string {
+  const { firstName, amount, recipientName, note, newBalance } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">💸 Transfer Sent</h1>
+    ${amountBadge("Amount Sent", formatNaira(amount), "#dc2626")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Recipient", recipientName)}
+      ${note ? detailRow("Note", note) : ""}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", "✅ Completed")}
+      ${detailRow("Wallet Balance", formatNaira(newBalance))}
+    </table>
+    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
+      If you did not authorise this transaction, please contact support immediately.
+    </p>
+  </td></tr>`);
+}
+
+export function transferReceivedEmailHtml(opts: {
+  firstName: string;
+  amount: number;
+  senderName: string;
+  note: string;
+  newBalance: number;
+}): string {
+  const { firstName, amount, senderName, note, newBalance } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">🎉 You received money!</h1>
+    ${amountBadge("Amount Received", formatNaira(amount), "#16a34a")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("From", senderName)}
+      ${note ? detailRow("Note", note) : ""}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", "✅ Credited")}
+      ${detailRow("New Wallet Balance", formatNaira(newBalance))}
+    </table>
+  </td></tr>`);
+}
+
+export function bankTransferEmailHtml(opts: {
+  firstName: string;
+  amount: number;
+  fee: number;
+  accountName: string;
+  bankName: string;
+  accountNumber: string;
+  narration: string;
+  newBalance: number;
+}): string {
+  const { firstName, amount, fee, accountName, bankName, accountNumber, narration, newBalance } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">🏦 Bank Transfer Initiated</h1>
+    ${amountBadge("Amount Sent", formatNaira(amount), "#7c3aed")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Recipient Name", accountName)}
+      ${detailRow("Bank", bankName)}
+      ${detailRow("Account Number", accountNumber)}
+      ${narration ? detailRow("Narration", narration) : ""}
+      ${detailRow("Transfer Fee", formatNaira(fee))}
+      ${detailRow("Total Debited", formatNaira(amount + fee))}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Wallet Balance", formatNaira(newBalance))}
+    </table>
+    <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:14px 18px;margin-top:24px;">
+      <p style="margin:0;font-size:13px;color:#92400e;">
+        ⏳ Bank transfers typically arrive within <strong>5–10 minutes</strong>. Contact support if funds haven't arrived after 24 hours.
+      </p>
+    </div>
+  </td></tr>`);
 }

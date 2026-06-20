@@ -17,6 +17,20 @@ import * as allawee from "./allawee";
 import { registerChatRoutes } from "./replit_integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
 import { bankControls, appBanners, adminAuditTrails } from "@shared/schema";
+import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml } from "./email";
+
+// Helper: fetch user email+name for notifications (non-blocking)
+async function notifyUser(userId: string, subject: string, html: string) {
+  try {
+    const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+    if (u?.email) sendEmail({ to: u.email, subject, html }).catch(() => {});
+  } catch (_) {}
+}
+
+// Format naira amount for email subjects
+function formatAmount(amount: number): string {
+  return `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
 // Unified auth middleware — works for both local session and Replit OIDC
 const isAuthenticated = async (req: any, res: any, next: any) => {
@@ -212,12 +226,21 @@ export async function registerRoutes(
       const discountedAmount = parseFloat((amount * 0.95).toFixed(2));
 
       const wallet = await getOrCreateWallet(userId);
-      const { transaction } = await storage.debitWallet(
+      const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
         discountedAmount,
         `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
         "airtime",
       );
+      // Email notification
+      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      if (u?.email) {
+        sendEmail({
+          to: u.email,
+          subject: `⚡ Airtime Top-up of ${formatAmount(discountedAmount)} Successful`,
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "⚡", type: "Airtime", amount: discountedAmount, description: `${input.network} airtime for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
+        }).catch(() => {});
+      }
       res.status(201).json(transaction);
     } catch (err: any) {
       const status = err.message?.startsWith("Insufficient") ? 400 : 500;
@@ -232,12 +255,20 @@ export async function registerRoutes(
       const amount = parseFloat(input.amount);
 
       const wallet = await getOrCreateWallet(userId);
-      const { transaction } = await storage.debitWallet(
+      const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
         amount,
         `Data bundle (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
         "data",
       );
+      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      if (u?.email) {
+        sendEmail({
+          to: u.email,
+          subject: `📶 Data Purchase of ${formatAmount(amount)} Successful`,
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📶", type: "Data", amount, description: `${input.network} data for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
+        }).catch(() => {});
+      }
       res.status(201).json(transaction);
     } catch (err: any) {
       const status = err.message?.startsWith("Insufficient") ? 400 : 500;
@@ -257,12 +288,16 @@ export async function registerRoutes(
                     Math.floor(1000 + Math.random() * 9000);
 
       const wallet = await getOrCreateWallet(userId);
-      const { transaction } = await storage.debitWallet(
-        wallet.id,
-        amount,
-        `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`,
-        "electricity",
-      );
+      const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`;
+      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, amount, desc, "electricity");
+      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      if (u?.email) {
+        sendEmail({
+          to: u.email,
+          subject: `💡 Electricity Payment of ${formatAmount(amount)} Successful`,
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💡", type: "Electricity", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
+        }).catch(() => {});
+      }
       res.status(201).json(transaction);
     } catch (err: any) {
       const status = err.message?.startsWith("Insufficient") ? 400 : 500;
@@ -433,12 +468,16 @@ export async function registerRoutes(
       const amount = parseFloat(input.amount);
 
       const wallet = await getOrCreateWallet(userId);
-      const { transaction } = await storage.debitWallet(
-        wallet.id,
-        amount,
-        `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`,
-        "cable",
-      );
+      const desc = `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`;
+      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, amount, desc, "cable");
+      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      if (u?.email) {
+        sendEmail({
+          to: u.email,
+          subject: `📺 Cable TV Payment of ${formatAmount(amount)} Successful`,
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📺", type: "Cable TV", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
+        }).catch(() => {});
+      }
       res.status(201).json(transaction);
     } catch (err: any) {
       const status = err.message?.startsWith("Insufficient") ? 400 : 500;
@@ -1109,6 +1148,8 @@ export async function registerRoutes(
       if (!recipientWallet) return res.status(404).json({ message: "Recipient wallet not found" });
 
       // Atomic: debit sender, credit recipient
+      let senderNewBalance = 0;
+      let recipientNewBalance = 0;
       await db.transaction(async (tx) => {
         const [senderUpdated] = await tx
           .update(wallets)
@@ -1119,13 +1160,37 @@ export async function registerRoutes(
           const [existing] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.id, senderWallet.id));
           throw new Error(`Insufficient balance. Available: ₦${parseFloat(existing?.balance || "0").toLocaleString()}`);
         }
-        await tx.update(wallets).set({ balance: sql`${wallets.balance} + ${parsed.toFixed(2)}::numeric` }).where(eq(wallets.id, recipientWallet.id));
+        senderNewBalance = parseFloat(senderUpdated.balance);
+        const [recipientUpdated] = await tx.update(wallets).set({ balance: sql`${wallets.balance} + ${parsed.toFixed(2)}::numeric` }).where(eq(wallets.id, recipientWallet.id)).returning();
+        recipientNewBalance = parseFloat(recipientUpdated?.balance || "0");
         // Two transaction records
         await tx.insert(transactions).values([
           { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_out", status: "completed", note: note || `Transfer to user` },
           { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_in", status: "completed", note: note || `Transfer received` },
         ]);
       });
+
+      // Email sender and recipient (non-blocking)
+      const [senderUser, recipientUser] = await Promise.all([
+        db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, senderId)).then(r => r[0]),
+        db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, toUserId)).then(r => r[0]),
+      ]);
+      const senderName = senderUser?.firstName || "PulsePay User";
+      const recipientName = recipientUser?.firstName || "PulsePay User";
+      if (senderUser?.email) {
+        sendEmail({
+          to: senderUser.email,
+          subject: `💸 Transfer of ${formatAmount(parsed)} Sent to ${recipientName}`,
+          html: transferSentEmailHtml({ firstName: senderName, amount: parsed, recipientName, note: note || "", newBalance: senderNewBalance }),
+        }).catch(() => {});
+      }
+      if (recipientUser?.email) {
+        sendEmail({
+          to: recipientUser.email,
+          subject: `🎉 You received ${formatAmount(parsed)} from ${senderName}`,
+          html: transferReceivedEmailHtml({ firstName: recipientName, amount: parsed, senderName, note: note || "", newBalance: recipientNewBalance }),
+        }).catch(() => {});
+      }
 
       res.json({ success: true, message: `₦${parsed.toLocaleString()} sent successfully` });
     } catch (e: any) {
@@ -1298,6 +1363,27 @@ export async function registerRoutes(
         status: "completed",
         note: `Bank transfer to ${accountName} (${accountNumber}) — ${narration || ""}`,
       });
+
+      // Get updated wallet balance for email
+      const updatedWallet = await storage.getWallet(userId);
+      const newBalance = parseFloat(updatedWallet?.balance || "0");
+      // Email sender (non-blocking)
+      if (user?.email) {
+        sendEmail({
+          to: user.email,
+          subject: `🏦 Bank Transfer of ${formatAmount(parsed)} to ${accountName} Initiated`,
+          html: bankTransferEmailHtml({
+            firstName: user.firstName || "there",
+            amount: parsed,
+            fee: TRANSFER_FEE,
+            accountName,
+            bankName: bankName || accountNumber,
+            accountNumber,
+            narration: narration || "PulsePay Transfer",
+            newBalance,
+          }),
+        }).catch(() => {});
+      }
 
       res.json({ success: true, transferId: transfer.id, message: "Transfer initiated successfully" });
     } catch (e: any) {
