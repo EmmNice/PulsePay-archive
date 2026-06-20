@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,11 +7,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
-import { ArrowRight, Search, Loader2, CheckCircle, Users, Building2 } from "lucide-react";
+import { ArrowRight, Loader2, CheckCircle, Users, Building2, X } from "lucide-react";
 import { format } from "date-fns";
 
 interface Bank { name: string; code: string; }
@@ -20,18 +19,27 @@ interface BankTransfer {
   recipientAccountNumber: string; recipientAccountName: string;
   narration?: string; status: string; createdAt: string;
 }
+interface ResolvedUser {
+  userId: string;
+  firstName: string | null;
+  lastName: string | null;
+  email: string | null;
+  accountName: string;
+  accountNumber: string;
+  bankName: string;
+}
 
 export default function Transfer() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  // Internal transfer state
-  const [internalQuery, setInternalQuery] = useState("");
-  const [selectedUser, setSelectedUser] = useState<any>(null);
+  // ── Internal transfer state ──────────────────────────────────────────────
+  const [internalAccountNumber, setInternalAccountNumber] = useState("");
+  const [resolvedUser, setResolvedUser] = useState<ResolvedUser | null>(null);
   const [internalAmount, setInternalAmount] = useState("");
   const [internalNote, setInternalNote] = useState("");
 
-  // External transfer state
+  // ── External transfer state ──────────────────────────────────────────────
   const [selectedBank, setSelectedBank] = useState("");
   const [selectedBankName, setSelectedBankName] = useState("");
   const [accountNumber, setAccountNumber] = useState("");
@@ -39,16 +47,33 @@ export default function Transfer() {
   const [externalAmount, setExternalAmount] = useState("");
   const [narration, setNarration] = useState("");
 
-  const { data: searchResults = [], isLoading: searchLoading } = useQuery<any[]>({
-    queryKey: ["/api/users/search", internalQuery],
-    queryFn: async () => {
-      if (!internalQuery || internalQuery.length < 2) return [];
-      const res = await fetch(`/api/users/search?q=${encodeURIComponent(internalQuery)}`, { credentials: "include" });
-      if (!res.ok) return [];
-      return res.json();
+  // ── Lookup PulsePay user by account number ───────────────────────────────
+  const lookupMutation = useMutation({
+    mutationFn: async (acctNum: string) => {
+      const res = await fetch(`/api/users/by-account?accountNumber=${encodeURIComponent(acctNum)}`, { credentials: "include" });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.message || "User not found");
+      }
+      return res.json() as Promise<ResolvedUser>;
     },
-    enabled: internalQuery.length >= 2,
+    onSuccess: (data) => {
+      setResolvedUser(data);
+    },
+    onError: (e: any) => {
+      setResolvedUser(null);
+      toast({ title: "Account not found", description: e.message, variant: "destructive" });
+    },
   });
+
+  // Auto-lookup when 10 digits entered
+  useEffect(() => {
+    if (internalAccountNumber.length === 10) {
+      lookupMutation.mutate(internalAccountNumber);
+    } else {
+      setResolvedUser(null);
+    }
+  }, [internalAccountNumber]);
 
   const { data: banks = [], isLoading: banksLoading } = useQuery<Bank[]>({
     queryKey: ["/api/transfers/banks"],
@@ -58,6 +83,7 @@ export default function Transfer() {
     queryKey: ["/api/transfers/history"],
   });
 
+  // ── External account auto-verify ─────────────────────────────────────────
   const verifyMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/transfers/verify-account", { accountNumber, bankCode: selectedBank });
@@ -65,13 +91,21 @@ export default function Transfer() {
     },
     onSuccess: (data: any) => {
       setVerifiedAccount({ accountName: data.accountName });
-      toast({ title: "Account verified", description: `${data.accountName}` });
     },
     onError: (e: any) => {
       setVerifiedAccount(null);
       toast({ title: "Verification failed", description: e.message, variant: "destructive" });
     },
   });
+
+  // Auto-verify external when 10 digits + bank selected
+  useEffect(() => {
+    if (accountNumber.length === 10 && selectedBank) {
+      verifyMutation.mutate();
+    } else {
+      setVerifiedAccount(null);
+    }
+  }, [accountNumber, selectedBank]);
 
   const internalTransferMutation = useMutation({
     mutationFn: async (data: any) => {
@@ -82,10 +116,10 @@ export default function Transfer() {
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       toast({ title: "Transfer successful!", description: `₦${internalAmount} sent successfully.` });
-      setSelectedUser(null);
+      setResolvedUser(null);
       setInternalAmount("");
       setInternalNote("");
-      setInternalQuery("");
+      setInternalAccountNumber("");
     },
     onError: (e: any) => {
       toast({ title: "Transfer failed", description: e.message, variant: "destructive" });
@@ -140,61 +174,57 @@ export default function Transfer() {
             </TabsTrigger>
           </TabsList>
 
-          {/* Internal Transfer */}
+          {/* ── Internal Transfer ── */}
           <TabsContent value="internal" className="space-y-4 mt-4">
             <Card>
               <CardHeader><CardTitle className="text-base">Send to PulsePay User</CardTitle></CardHeader>
               <CardContent className="space-y-4">
-                {!selectedUser ? (
+
+                {!resolvedUser ? (
                   <div className="space-y-3">
-                    <div className="relative">
-                      <Search className="absolute left-3 top-3 w-4 h-4 text-muted-foreground" />
-                      <Input
-                        className="pl-9"
-                        placeholder="Search by name or email..."
-                        value={internalQuery}
-                        onChange={(e) => setInternalQuery(e.target.value)}
-                        data-testid="input-search-user"
-                      />
+                    <div className="space-y-1">
+                      <Label>PulsePay Account Number</Label>
+                      <div className="relative">
+                        <Input
+                          placeholder="Enter 10-digit account number"
+                          maxLength={10}
+                          value={internalAccountNumber}
+                          onChange={(e) => setInternalAccountNumber(e.target.value.replace(/\D/g, ""))}
+                          data-testid="input-internal-account-number"
+                        />
+                        {lookupMutation.isPending && (
+                          <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                            <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
+                          </div>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {internalAccountNumber.length}/10 digits — enter the recipient's PulsePay account number
+                      </p>
                     </div>
-                    {searchLoading && internalQuery.length >= 2 && (
-                      <div className="flex justify-center py-4">
-                        <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
-                      </div>
-                    )}
-                    {Array.isArray(searchResults) && searchResults.length > 0 && (
-                      <div className="border rounded-xl divide-y">
-                        {searchResults.map((u: any) => (
-                          <button
-                            key={u.id}
-                            className="w-full flex items-center gap-3 p-3 hover:bg-muted/50 transition-colors text-left"
-                            onClick={() => { setSelectedUser(u); setInternalQuery(""); }}
-                            data-testid={`button-select-user-${u.id}`}
-                          >
-                            <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold text-sm shrink-0">
-                              {(u.firstName?.[0] || u.email?.[0] || "U").toUpperCase()}
-                            </div>
-                            <div>
-                              <p className="font-medium text-sm">{u.firstName} {u.lastName}</p>
-                              <p className="text-xs text-muted-foreground">{u.email}</p>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 ) : (
                   <div className="flex items-center justify-between p-3 rounded-xl bg-primary/5 border border-primary/20">
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold text-sm">
-                        {(selectedUser.firstName?.[0] || selectedUser.email?.[0] || "U").toUpperCase()}
+                      <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold text-sm">
+                        {(resolvedUser.firstName?.[0] || resolvedUser.accountName?.[0] || "U").toUpperCase()}
                       </div>
                       <div>
-                        <p className="font-medium text-sm">{selectedUser.firstName} {selectedUser.lastName}</p>
-                        <p className="text-xs text-muted-foreground">{selectedUser.email}</p>
+                        <p className="font-semibold text-sm">
+                          {resolvedUser.firstName && resolvedUser.lastName
+                            ? `${resolvedUser.firstName} ${resolvedUser.lastName}`
+                            : resolvedUser.accountName}
+                        </p>
+                        <p className="text-xs text-muted-foreground">{resolvedUser.accountNumber} · {resolvedUser.bankName}</p>
                       </div>
                     </div>
-                    <Button variant="ghost" size="sm" onClick={() => setSelectedUser(null)}>Change</Button>
+                    <button
+                      onClick={() => { setResolvedUser(null); setInternalAccountNumber(""); }}
+                      className="p-1.5 rounded-lg hover:bg-muted transition-colors"
+                      data-testid="button-clear-recipient"
+                    >
+                      <X className="w-4 h-4 text-muted-foreground" />
+                    </button>
                   </div>
                 )}
 
@@ -220,18 +250,24 @@ export default function Transfer() {
                 </div>
                 <Button
                   className="w-full"
-                  disabled={!selectedUser || !internalAmount || parseFloat(internalAmount) <= 0 || internalTransferMutation.isPending}
-                  onClick={() => internalTransferMutation.mutate({ toUserId: selectedUser.id, amount: parseFloat(internalAmount), note: internalNote })}
+                  disabled={!resolvedUser || !internalAmount || parseFloat(internalAmount) <= 0 || internalTransferMutation.isPending}
+                  onClick={() => internalTransferMutation.mutate({
+                    toUserId: resolvedUser!.userId,
+                    amount: parseFloat(internalAmount),
+                    note: internalNote,
+                  })}
                   data-testid="button-send-internal"
                 >
-                  {internalTransferMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ArrowRight className="w-4 h-4 mr-2" />}
+                  {internalTransferMutation.isPending
+                    ? <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    : <ArrowRight className="w-4 h-4 mr-2" />}
                   Send ₦{internalAmount || "0"}
                 </Button>
               </CardContent>
             </Card>
           </TabsContent>
 
-          {/* External Transfer */}
+          {/* ── External Transfer ── */}
           <TabsContent value="external" className="space-y-4 mt-4">
             <Card>
               <CardHeader><CardTitle className="text-base">Send to Bank Account</CardTitle></CardHeader>
@@ -263,23 +299,23 @@ export default function Transfer() {
 
                 <div className="space-y-1">
                   <Label>Account Number</Label>
-                  <div className="flex gap-2">
+                  <div className="relative">
                     <Input
                       placeholder="0123456789"
                       maxLength={10}
                       value={accountNumber}
-                      onChange={(e) => { setAccountNumber(e.target.value); setVerifiedAccount(null); }}
+                      onChange={(e) => { setAccountNumber(e.target.value.replace(/\D/g, "")); setVerifiedAccount(null); }}
                       data-testid="input-account-number"
                     />
-                    <Button
-                      variant="outline"
-                      onClick={() => verifyMutation.mutate()}
-                      disabled={!selectedBank || accountNumber.length < 10 || verifyMutation.isPending}
-                      data-testid="button-verify-account"
-                    >
-                      {verifyMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Verify"}
-                    </Button>
+                    {verifyMutation.isPending && (
+                      <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                        <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
+                      </div>
+                    )}
                   </div>
+                  <p className="text-xs text-muted-foreground">
+                    Account name will be resolved automatically when you enter 10 digits
+                  </p>
                 </div>
 
                 {verifiedAccount && (
@@ -292,7 +328,7 @@ export default function Transfer() {
                 <div className="space-y-1">
                   <Label>Amount (₦)</Label>
                   <Input type="number" placeholder="0.00" min="100" value={externalAmount} onChange={(e) => setExternalAmount(e.target.value)} data-testid="input-external-amount" />
-                  <p className="text-xs text-muted-foreground">Transfer fee: ₦10 flat • Minimum ₦100</p>
+                  <p className="text-xs text-muted-foreground">Transfer fee: ₦10 flat · Minimum ₦100</p>
                 </div>
 
                 <div className="space-y-1">
@@ -315,15 +351,17 @@ export default function Transfer() {
                   }
                   data-testid="button-send-external"
                 >
-                  {externalTransferMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ArrowRight className="w-4 h-4 mr-2" />}
-                  Transfer ₦{externalAmount || "0"} {externalAmount ? `(+₦10 fee)` : ""}
+                  {externalTransferMutation.isPending
+                    ? <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    : <ArrowRight className="w-4 h-4 mr-2" />}
+                  Transfer ₦{externalAmount || "0"}{externalAmount ? ` (+₦10 fee)` : ""}
                 </Button>
               </CardContent>
             </Card>
           </TabsContent>
         </Tabs>
 
-        {/* Transfer History */}
+        {/* Bank Transfer History */}
         <div>
           <h2 className="font-semibold text-base mb-3">Bank Transfer History</h2>
           {transfersLoading ? (
@@ -347,7 +385,7 @@ export default function Transfer() {
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className="font-medium text-sm truncate">{t.recipientAccountName}</p>
-                      <p className="text-xs text-muted-foreground">{t.recipientBankName} • {t.recipientAccountNumber}</p>
+                      <p className="text-xs text-muted-foreground">{t.recipientBankName} · {t.recipientAccountNumber}</p>
                     </div>
                     <div className="text-right shrink-0">
                       <p className="font-semibold text-sm">₦{parseFloat(t.amount).toLocaleString()}</p>

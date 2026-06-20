@@ -1,18 +1,88 @@
 import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import {
   Wallet,
-  ChevronLeft,
   RefreshCw,
   ArrowDownLeft,
-  Clock,
+  Copy,
+  CheckCircle2,
+  Building2,
+  Loader2,
+  Info,
+  CreditCard,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
 import { format } from "date-fns";
-import { queryClient } from "@/lib/queryClient";
+import { queryClient, apiRequest } from "@/lib/queryClient";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+
+interface BankAccount {
+  bankName: string;
+  bankCode: string;
+  accountNumber: string;
+  accountName: string;
+}
+
+interface VirtualAccount {
+  id: number;
+  accountName: string;
+  accountNumber: string;
+  bankName: string;
+  allAccounts?: string;
+  createdAt?: string;
+}
+
+function copyText(text: string, toast: any) {
+  navigator.clipboard.writeText(text).then(() => {
+    toast({ title: "Copied!", description: text });
+  }).catch(() => {
+    toast({ title: "Copy failed", description: "Please copy manually", variant: "destructive" });
+  });
+}
+
+function AccountCard({ acct, isFirst }: { acct: BankAccount; isFirst: boolean }) {
+  const { toast } = useToast();
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    copyText(acct.accountNumber, toast);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className={`rounded-2xl border p-4 ${isFirst ? "border-primary/40 bg-primary/5" : "border-border/60 bg-card"}`}>
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-xl bg-primary/10 flex items-center justify-center">
+            <Building2 className="w-4 h-4 text-primary" />
+          </div>
+          <span className="font-semibold text-sm">{acct.bankName}</span>
+        </div>
+        {isFirst && <Badge variant="secondary" className="text-[10px]">Primary</Badge>}
+      </div>
+      <p className="text-xs text-muted-foreground mb-0.5">Account Number</p>
+      <div className="flex items-center gap-2">
+        <p className="font-mono text-lg font-bold tracking-widest text-foreground" data-testid={`text-account-number-${acct.bankCode}`}>
+          {acct.accountNumber}
+        </p>
+        <button
+          onClick={handleCopy}
+          className="p-1.5 rounded-lg hover:bg-muted transition-colors"
+          data-testid={`btn-copy-account-${acct.bankCode}`}
+          title="Copy account number"
+        >
+          {copied ? <CheckCircle2 className="w-4 h-4 text-green-500" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
+        </button>
+      </div>
+      <p className="text-xs text-muted-foreground mt-1">Account Name: <span className="font-medium text-foreground">{acct.accountName}</span></p>
+    </div>
+  );
+}
 
 export default function AddFunds() {
   const { data: walletData, isLoading: walletLoading } = useWallet();
@@ -25,25 +95,51 @@ export default function AddFunds() {
     toast({ title: "Balance refreshed" });
   };
 
+  const { data: va, isLoading: vaLoading } = useQuery<VirtualAccount | null>({
+    queryKey: ["/api/virtual-account"],
+    queryFn: async () => {
+      const res = await fetch("/api/virtual-account", { credentials: "include" });
+      if (res.status === 404) return null;
+      if (!res.ok) return null;
+      return res.json();
+    },
+  });
+
+  const createVaMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/virtual-account/create", {});
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/virtual-account"] });
+      toast({ title: "Virtual account generated!", description: "You can now receive money directly to your PulsePay account." });
+    },
+    onError: (e: any) => {
+      toast({ title: "Generation failed", description: e.message || "Please try again", variant: "destructive" });
+    },
+  });
+
+  const bankAccounts: BankAccount[] = va?.allAccounts
+    ? (() => {
+        try { return JSON.parse(va.allAccounts); }
+        catch { return [{ bankName: va.bankName, bankCode: "primary", accountNumber: va.accountNumber, accountName: va.accountName }]; }
+      })()
+    : va
+    ? [{ bankName: va.bankName, bankCode: "primary", accountNumber: va.accountNumber, accountName: va.accountName }]
+    : [];
+
   return (
     <Layout>
-      <div className="max-w-md mx-auto pb-16">
-        <Link href="/dashboard">
-          <button
-            className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-6 transition-colors"
-            data-testid="btn-back"
-          >
-            <ChevronLeft className="w-4 h-4" /> Back to Dashboard
-          </button>
-        </Link>
-
-        <h1 className="text-2xl font-bold mb-1">Add Funds</h1>
-        <p className="text-muted-foreground text-sm mb-6">
-          Top up your wallet balance.
-        </p>
+      <div className="max-w-md mx-auto pb-8 space-y-5">
+        <div>
+          <h1 className="text-2xl font-bold">Add Funds</h1>
+          <p className="text-muted-foreground text-sm mt-1">
+            Fund your wallet by transferring to your dedicated account number below.
+          </p>
+        </div>
 
         {/* Wallet Balance */}
-        <div className="bg-card border border-border/60 rounded-2xl p-5 mb-4 flex items-center justify-between">
+        <div className="bg-card border border-border/60 rounded-2xl p-5 flex items-center justify-between">
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center shrink-0">
               <Wallet className="w-6 h-6 text-primary" />
@@ -71,19 +167,68 @@ export default function AddFunds() {
           </button>
         </div>
 
-        {/* Coming Soon Card */}
-        <div className="bg-card border border-border/60 rounded-2xl p-8 mb-4 flex flex-col items-center text-center gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
-            <Clock className="w-7 h-7 text-primary" />
+        {/* Virtual Account Section */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="font-bold text-base">Your Bank Account Numbers</h2>
+            {va && (
+              <button
+                onClick={handleRefreshBalance}
+                className="text-xs text-primary font-medium hover:underline"
+                data-testid="btn-refresh-va"
+              >
+                Refresh
+              </button>
+            )}
           </div>
-          <div>
-            <h2 className="font-semibold text-base mb-1">Funding Coming Soon</h2>
-            <p className="text-sm text-muted-foreground leading-relaxed">
-              Wallet top-up via bank transfer will be available shortly. Please check back soon or contact support for assistance.
-            </p>
-          </div>
+
+          {vaLoading ? (
+            <div className="space-y-3">
+              {[1, 2].map((i) => <Skeleton key={i} className="h-24 w-full rounded-2xl" />)}
+            </div>
+          ) : bankAccounts.length > 0 ? (
+            <>
+              {bankAccounts.map((acct, idx) => (
+                <AccountCard key={acct.accountNumber || idx} acct={acct} isFirst={idx === 0} />
+              ))}
+
+              {/* How it works */}
+              <div className="flex gap-2.5 p-3.5 rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
+                <Info className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
+                <div className="text-xs text-blue-700 dark:text-blue-300 leading-relaxed">
+                  Transfer any amount to the account number(s) above from any Nigerian bank. Your wallet will be credited automatically within minutes.
+                </div>
+              </div>
+            </>
+          ) : (
+            /* No virtual account yet */
+            <div className="bg-card border border-dashed border-border rounded-2xl p-8 flex flex-col items-center text-center gap-4">
+              <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
+                <CreditCard className="w-7 h-7 text-primary" />
+              </div>
+              <div>
+                <h3 className="font-semibold text-base mb-1">Generate Your Account Number</h3>
+                <p className="text-sm text-muted-foreground leading-relaxed">
+                  Get a dedicated Nigerian bank account number to fund your wallet instantly from any bank.
+                </p>
+              </div>
+              <Button
+                onClick={() => createVaMutation.mutate()}
+                disabled={createVaMutation.isPending}
+                className="w-full"
+                data-testid="btn-generate-account"
+              >
+                {createVaMutation.isPending ? (
+                  <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Generating...</>
+                ) : (
+                  "Generate Account Number"
+                )}
+              </Button>
+            </div>
+          )}
         </div>
 
+        {/* Recent Top-ups */}
         <RecentTopups walletId={wallet?.id} />
       </div>
     </Layout>

@@ -1681,7 +1681,7 @@ export async function registerRoutes(
       let totalCount = 0;
 
       for (const tx of txRows) {
-        const key = new Date(tx.createdAt).toISOString().slice(0, 10);
+        const key = new Date(tx.createdAt ?? Date.now()).toISOString().slice(0, 10);
         const amt = parseFloat(tx.amount || "0");
         if (dailyMap[key]) {
           dailyMap[key].volume += amt;
@@ -1843,6 +1843,99 @@ export async function registerRoutes(
       res.json({ maintenance: false });
     }
   });
+
+  // ── Lookup user by virtual account number (for internal PulsePay transfers) ──
+  app.get("/api/users/by-account", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const { accountNumber } = req.query;
+      if (!accountNumber || String(accountNumber).length < 10) {
+        return res.status(400).json({ message: "Account number must be at least 10 digits" });
+      }
+      const result = await storage.getVirtualAccountByNumber(String(accountNumber));
+      if (!result) return res.status(404).json({ message: "No PulsePay user found with that account number" });
+      // Don't expose caller's own account
+      const callerId = getUserId(req);
+      if (result.user.id === callerId) {
+        return res.status(400).json({ message: "You cannot transfer to yourself" });
+      }
+      res.json({
+        userId: result.user.id,
+        firstName: result.user.firstName,
+        lastName: result.user.lastName,
+        email: result.user.email,
+        accountName: result.accountName,
+        accountNumber: result.accountNumber,
+        bankName: result.bankName,
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Lookup failed" });
+    }
+  });
+
+  // ── Vault Cron: auto-sweep matured vaults every hour ─────────────────────
+  (function startVaultCron() {
+    async function sweepMaturedVaults() {
+      try {
+        const now = new Date();
+        // Find locked, non-broken, non-completed vaults whose lockUntil has passed
+        const matured = await db
+          .select()
+          .from(vaultSavings)
+          .where(
+            and(
+              eq(vaultSavings.isLocked, true),
+              eq(vaultSavings.isBroken, false),
+              eq(vaultSavings.isCompleted, false),
+              sql`${vaultSavings.lockUntil} <= ${now.toISOString()}`
+            )
+          );
+
+        for (const vault of matured) {
+          try {
+            const saved = parseFloat(vault.savedAmount);
+            if (saved <= 0) continue;
+
+            // Calculate interest: rate% p.a. × days locked / 365
+            const rate = parseFloat(vault.interestRate) / 100;
+            const createdAt = vault.createdAt ? new Date(vault.createdAt) : now;
+            const daysLocked = Math.max(0, (now.getTime() - createdAt.getTime()) / (1000 * 60 * 60 * 24));
+            const interest = parseFloat((saved * rate * (daysLocked / 365)).toFixed(2));
+            const payout = saved + interest;
+
+            // Mark vault as completed
+            await db
+              .update(vaultSavings)
+              .set({ isCompleted: true })
+              .where(eq(vaultSavings.id, vault.id));
+
+            // Credit wallet with principal + interest
+            const wallet = await storage.getWallet(vault.userId);
+            if (wallet) {
+              await storage.creditWallet(wallet.id, payout, `Vault matured: ${vault.name} (+₦${interest.toFixed(2)} interest)`, "vault_maturity");
+              if (interest > 0) {
+                // Record as negative revenue (cost to platform)
+                await storage.recordRevenue("vault_interest_paid", -interest, String(vault.id), `Interest paid on vault ${vault.id}`);
+              }
+              console.log(`[VaultCron] Swept vault ${vault.id} (${vault.name}) → ₦${payout} to wallet ${wallet.id}`);
+            }
+          } catch (err: any) {
+            console.error(`[VaultCron] Error sweeping vault ${vault.id}:`, err.message);
+          }
+        }
+        if (matured.length > 0) {
+          console.log(`[VaultCron] Processed ${matured.length} matured vault(s)`);
+        }
+      } catch (err: any) {
+        console.error("[VaultCron] Sweep error:", err.message);
+      }
+    }
+
+    // Run once on boot (catch any vaults matured while server was down)
+    sweepMaturedVaults();
+    // Then run every hour
+    setInterval(sweepMaturedVaults, 60 * 60 * 1000);
+    console.log("[VaultCron] Started — checking every hour");
+  })();
 
   // Set up WebSocket chat server
   setupChatWebSocket(httpServer);

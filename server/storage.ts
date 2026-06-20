@@ -56,6 +56,7 @@ export interface IStorage {
 
   // Virtual Accounts (Monnify)
   getVirtualAccount(userId: string): Promise<VirtualAccount | undefined>;
+  getVirtualAccountByNumber(accountNumber: string): Promise<(VirtualAccount & { user: { id: string; firstName: string | null; lastName: string | null; email: string | null } }) | undefined>;
   createVirtualAccount(params: {
     userId: string;
     accountReference: string;
@@ -305,6 +306,23 @@ export class DatabaseStorage implements IStorage {
     return va;
   }
 
+  async getVirtualAccountByNumber(accountNumber: string): Promise<(VirtualAccount & { user: { id: string; firstName: string | null; lastName: string | null; email: string | null } }) | undefined> {
+    const rows = await db
+      .select({
+        va: virtualAccounts,
+        userId: users.id,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        email: users.email,
+      })
+      .from(virtualAccounts)
+      .innerJoin(users, eq(virtualAccounts.userId, users.id))
+      .where(eq(virtualAccounts.accountNumber, accountNumber));
+    if (!rows[0]) return undefined;
+    const { va, userId, firstName, lastName, email } = rows[0];
+    return { ...va, user: { id: userId, firstName, lastName, email } };
+  }
+
   async createVirtualAccount(params: {
     userId: string;
     accountReference: string;
@@ -460,7 +478,7 @@ export class DatabaseStorage implements IStorage {
 
     const saved = parseFloat(vault.savedAmount);
     const isLocked = vault.isLocked && vault.lockUntil && new Date() < new Date(vault.lockUntil);
-    const PENALTY_RATE = 0.05; // 5% early-break penalty
+    const PENALTY_RATE = 0.025; // 2.5% early-break penalty
     const penalty = isLocked ? parseFloat((saved * PENALTY_RATE).toFixed(2)) : 0;
     const payout = parseFloat((saved - penalty).toFixed(2));
 

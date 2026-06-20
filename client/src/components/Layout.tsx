@@ -20,6 +20,7 @@ import {
   Zap,
   Tv,
   Wallet,
+  MessageCircle,
 } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ThemeToggle } from "./ThemeToggle";
@@ -89,6 +90,25 @@ function ProfileMenuItem({
   );
 }
 
+function AvatarButton({ user, onClick }: { user: any; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      className="w-9 h-9 rounded-full overflow-hidden ring-2 ring-primary/20 hover:ring-primary/40 transition-all"
+      data-testid="button-profile-avatar"
+      aria-label="Open profile"
+    >
+      {user?.profileImageUrl ? (
+        <img src={user.profileImageUrl} alt="Profile" className="w-full h-full object-cover" />
+      ) : (
+        <div className="w-full h-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm">
+          {((user as any)?.firstName?.[0] || "U").toUpperCase()}
+        </div>
+      )}
+    </button>
+  );
+}
+
 export function Layout({ children, title }: { children: React.ReactNode; title?: string }) {
   const { user, logout } = useAuth();
   const [location, navigate] = useLocation();
@@ -106,51 +126,60 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
       {/* ── Top Header ── */}
       <header className="sticky top-0 z-40 bg-background/95 backdrop-blur-sm border-b border-border/40 h-14 flex items-center px-4">
         {isHome ? (
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-primary flex items-center justify-center shadow-sm">
-              <Zap className="w-4 h-4 text-white" />
+          /* Home: Avatar LEFT → greeting · AI chat + Bell RIGHT */
+          <>
+            {user && (
+              <AvatarButton user={user} onClick={() => setProfileOpen(true)} />
+            )}
+            <div className="flex-1 pl-2.5">
+              <p className="text-xs text-muted-foreground leading-none">
+                {new Date().getHours() < 12 ? "Good morning" : new Date().getHours() < 17 ? "Good afternoon" : "Good evening"} 👋
+              </p>
+              <p className="font-bold text-sm text-foreground leading-tight truncate">
+                {(user as any)?.firstName ? (user as any).firstName : "Welcome"}
+              </p>
             </div>
-            <span className="text-base font-bold text-foreground tracking-tight">PulsePay</span>
-          </div>
+            <div className="flex items-center gap-1">
+              <Link href="/support">
+                <button
+                  className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors"
+                  data-testid="button-ai-chat"
+                  aria-label="AI Support Chat"
+                >
+                  <MessageCircle className="w-5 h-5 text-muted-foreground" />
+                </button>
+              </Link>
+              <button
+                className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors relative"
+                data-testid="button-notifications"
+                aria-label="Notifications"
+              >
+                <Bell className="w-5 h-5 text-muted-foreground" />
+              </button>
+            </div>
+          </>
         ) : (
-          <div className="flex items-center gap-2">
+          /* Sub-pages: Back + title LEFT, Bell RIGHT */
+          <>
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <button
+                onClick={() => window.history.back()}
+                className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors -ml-1 shrink-0"
+                data-testid="button-back"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <h1 className="font-bold text-base text-foreground truncate">{pageTitle}</h1>
+            </div>
             <button
-              onClick={() => window.history.back()}
-              className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors -ml-1"
-              data-testid="button-back"
+              className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors"
+              data-testid="button-notifications"
+              aria-label="Notifications"
             >
-              <ChevronLeft className="w-5 h-5" />
+              <Bell className="w-5 h-5 text-muted-foreground" />
             </button>
-            <h1 className="font-bold text-base text-foreground truncate">{pageTitle}</h1>
-          </div>
+          </>
         )}
-
-        <div className="flex items-center gap-1 ml-auto">
-          <button
-            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors"
-            data-testid="button-notifications"
-            aria-label="Notifications"
-          >
-            <Bell className="w-5 h-5 text-muted-foreground" />
-          </button>
-
-          {user && (
-            <button
-              onClick={() => setProfileOpen(true)}
-              className="w-9 h-9 rounded-full overflow-hidden ring-2 ring-primary/20 hover:ring-primary/40 transition-all ml-1"
-              data-testid="button-profile-avatar"
-              aria-label="Open profile"
-            >
-              {user.profileImageUrl ? (
-                <img src={user.profileImageUrl} alt="Profile" className="w-full h-full object-cover" />
-              ) : (
-                <div className="w-full h-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm">
-                  {((user as any).firstName?.[0] || "U").toUpperCase()}
-                </div>
-              )}
-            </button>
-          )}
-        </div>
       </header>
 
       {/* ── Page Content ── */}
@@ -204,7 +233,6 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
       <Sheet open={profileOpen} onOpenChange={setProfileOpen}>
         <SheetContent side="bottom" className="rounded-t-3xl pb-8 px-5 border-t border-border/50 max-h-[90vh] overflow-y-auto" aria-describedby={undefined}>
           <SheetTitle className="sr-only">Profile Menu</SheetTitle>
-          {/* Drag handle */}
           <div className="mx-auto w-12 h-1.5 bg-muted rounded-full mb-6 mt-1" />
 
           {/* Avatar + info */}
