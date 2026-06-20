@@ -1,5 +1,6 @@
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
-const FROM = "PulsePay <noreply@pulsepay.app>";
+// Use onboarding@resend.dev until a custom domain is verified in Resend dashboard
+const FROM = process.env.EMAIL_FROM || "PulsePay <onboarding@resend.dev>";
 
 interface EmailPayload {
   to: string;

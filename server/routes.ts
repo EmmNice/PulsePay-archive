@@ -3,7 +3,7 @@ import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { db } from "./db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue } from "@shared/schema";
-import { eq, desc, and, sql } from "drizzle-orm";
+import { eq, desc, and, sql, gte } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth } from "./replit_integrations/auth";
@@ -1563,6 +1563,67 @@ export async function registerRoutes(
       const rows = await db.select().from(platformRevenue).orderBy(desc(platformRevenue.createdAt)).limit(200);
       const total = rows.reduce((sum, r) => sum + parseFloat(r.amount), 0);
       res.json({ rows, total: total.toFixed(2) });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── Revenue Analytics ────────────────────────────────────────────────────────
+
+  app.get("/api/admin/revenue/analytics", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const thirtyDaysAgo = new Date();
+      thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+
+      // Get all transactions from last 30 days
+      const txRows = await db
+        .select({ type: transactions.type, amount: transactions.amount, status: transactions.status, createdAt: transactions.createdAt })
+        .from(transactions)
+        .where(and(gte(transactions.createdAt, thirtyDaysAgo), eq(transactions.status, "completed")));
+
+      // Build daily volume map
+      const dailyMap: Record<string, { date: string; volume: number; count: number }> = {};
+      for (let i = 29; i >= 0; i--) {
+        const d = new Date(); d.setDate(d.getDate() - i);
+        const key = d.toISOString().slice(0, 10);
+        dailyMap[key] = { date: key, volume: 0, count: 0 };
+      }
+
+      // Service breakdown
+      const serviceMap: Record<string, number> = {};
+      let totalVolume = 0;
+      let totalCount = 0;
+
+      for (const tx of txRows) {
+        const key = new Date(tx.createdAt).toISOString().slice(0, 10);
+        const amt = parseFloat(tx.amount || "0");
+        if (dailyMap[key]) {
+          dailyMap[key].volume += amt;
+          dailyMap[key].count += 1;
+        }
+        const svc = tx.type || "other";
+        serviceMap[svc] = (serviceMap[svc] || 0) + amt;
+        totalVolume += amt;
+        totalCount += 1;
+      }
+
+      // Platform revenue (fees)
+      const revenueRows = await db
+        .select({ amount: platformRevenue.amount })
+        .from(platformRevenue)
+        .where(gte(platformRevenue.createdAt, thirtyDaysAgo));
+      const totalRevenue = revenueRows.reduce((sum, r) => sum + parseFloat(r.amount || "0"), 0);
+
+      res.json({
+        daily: Object.values(dailyMap),
+        services: Object.entries(serviceMap).map(([name, volume]) => ({ name, volume: Math.round(volume) })).sort((a, b) => b.volume - a.volume),
+        summary: {
+          totalVolume: Math.round(totalVolume),
+          totalCount,
+          totalRevenue: Math.round(totalRevenue),
+          avgTransaction: totalCount > 0 ? Math.round(totalVolume / totalCount) : 0,
+        },
+      });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }

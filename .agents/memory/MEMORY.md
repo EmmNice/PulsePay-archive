@@ -3,7 +3,7 @@
 - [Bank controls system](bank-controls.md) — server/controls.ts seeds 10 defaults on boot; requireService() middleware gates all financial routes; Admin "Kill Switches" tab (super-admin only) toggles booleans / edits numbers live.
 - [Wallet atomicity](wallet-engine.md) — debitWallet and creditWallet use SELECT FOR UPDATE inside db.transaction to prevent double-spend
 - [Monnify webhook payload](monnify-webhook.md) — accountReference lives at eventData.product.reference (not eventData.accountReference) for reserved accounts
-- [Monnify base URL](monnify-env.md) — defaults to api.monnify.com (production) when keys are set; sandbox only when keys absent
+- [Monnify base URL](monnify-env.md) — defaults to sandbox.monnify.com always; set MONNIFY_BASE_URL=https://api.monnify.com explicitly for production
 - [KYC tier limits](kyc-limits.md) — TIER_DAILY_LIMITS enforces daily outflow; TIER_BALANCE_LIMITS (T0:50k T1:150k T2:800k T3:5M) enforced in Monnify webhook + admin credit route
 - [Virtual accounts schema](virtual-accounts-schema.md) — column is account_reference (snake_case); db:push needs interactive input for renames; use tsx ALTER TABLE ADD COLUMN IF NOT EXISTS instead
 - [Layout redesign](layout-redesign.md) — Sidebar removed; bottom nav 5 tabs (Home/History/Transfer/Cards/More) + profile bottom sheet. Sheet needs SheetTitle (sr-only) for Radix a11y.

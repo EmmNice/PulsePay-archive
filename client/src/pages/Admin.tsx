@@ -14,7 +14,11 @@ import {
   PlusCircle, MinusCircle, Phone, Mail, CalendarDays,
   Ban, Undo2, CornerUpLeft, RefreshCw,
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
+  BarChart3, DollarSign, Activity, TrendingDown,
 } from "lucide-react";
+import {
+  AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
+} from "recharts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
 import { Logo } from "@/components/Logo";
@@ -34,7 +38,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "banners" | "audit";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "banners" | "audit" | "revenue";
 type SupportFilter = "all" | "open" | "resolved";
 type SupportSubTab = "public" | "live-chat";
 type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
@@ -152,6 +156,16 @@ export default function Admin() {
   const { data: auditTrails, isLoading: auditLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/audit-trails"],
     enabled: tab === "audit",
+  });
+
+  const { data: revenueAnalytics, isLoading: revenueLoading } = useQuery<{
+    daily: Array<{ date: string; volume: number; count: number }>;
+    services: Array<{ name: string; volume: number }>;
+    summary: { totalVolume: number; totalCount: number; totalRevenue: number; avgTransaction: number };
+  }>({
+    queryKey: ["/api/admin/revenue/analytics"],
+    enabled: tab === "revenue",
+    staleTime: 5 * 60 * 1000,
   });
 
   const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", ctaText: "", ctaUrl: "" });
@@ -528,6 +542,7 @@ export default function Admin() {
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
     { key: "banners", label: "Banners", icon: Megaphone },
     { key: "audit", label: "Audit Log", icon: ClipboardList },
+    { key: "revenue", label: "Revenue", icon: BarChart3 },
   ];
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -1587,6 +1602,115 @@ export default function Admin() {
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {/* ── Revenue Analytics Tab ── */}
+        {tab === "revenue" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">Revenue Analytics</h2>
+              <p className="text-sm text-muted-foreground">Transaction volume, fees, and service breakdown for the last 30 days.</p>
+            </div>
+
+            {revenueLoading ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">{[...Array(4)].map((_, i) => <Skeleton key={i} className="h-24 rounded-2xl" />)}</div>
+                <Skeleton className="h-64 rounded-2xl" />
+                <Skeleton className="h-48 rounded-2xl" />
+              </div>
+            ) : revenueAnalytics ? (
+              <>
+                {/* Summary cards */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  {[
+                    { label: "30-Day Volume", value: `₦${(revenueAnalytics.summary.totalVolume / 1000).toFixed(1)}k`, icon: TrendingUp, color: "text-blue-500" },
+                    { label: "Transactions", value: revenueAnalytics.summary.totalCount.toLocaleString(), icon: Activity, color: "text-green-500" },
+                    { label: "Platform Fees", value: `₦${(revenueAnalytics.summary.totalRevenue / 1000).toFixed(2)}k`, icon: DollarSign, color: "text-yellow-500" },
+                    { label: "Avg. Transaction", value: `₦${revenueAnalytics.summary.avgTransaction.toLocaleString()}`, icon: BarChart3, color: "text-purple-500" },
+                  ].map(({ label, value, icon: Icon, color }) => (
+                    <div key={label} className="bg-card border border-border/60 rounded-2xl p-4">
+                      <div className="flex items-center gap-2 mb-2">
+                        <Icon className={`w-4 h-4 ${color}`} />
+                        <p className="text-xs text-muted-foreground font-medium">{label}</p>
+                      </div>
+                      <p className="text-xl font-bold">{value}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Daily volume area chart */}
+                <div className="bg-card border border-border/60 rounded-2xl p-5">
+                  <h3 className="font-semibold text-sm mb-4">Daily Transaction Volume</h3>
+                  <ResponsiveContainer width="100%" height={220}>
+                    <AreaChart data={revenueAnalytics.daily} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
+                      <defs>
+                        <linearGradient id="volGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.3} />
+                          <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                      <XAxis dataKey="date" tick={{ fontSize: 10 }} tickFormatter={v => v.slice(5)} stroke="hsl(var(--muted-foreground))" />
+                      <YAxis tick={{ fontSize: 10 }} tickFormatter={v => `₦${(v/1000).toFixed(0)}k`} stroke="hsl(var(--muted-foreground))" width={52} />
+                      <Tooltip
+                        formatter={(v: any) => [`₦${Number(v).toLocaleString()}`, "Volume"]}
+                        labelFormatter={l => `Date: ${l}`}
+                        contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "8px", fontSize: "12px" }}
+                      />
+                      <Area type="monotone" dataKey="volume" stroke="hsl(var(--primary))" strokeWidth={2} fill="url(#volGrad)" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+
+                {/* Service breakdown bar chart */}
+                {revenueAnalytics.services.length > 0 && (
+                  <div className="bg-card border border-border/60 rounded-2xl p-5">
+                    <h3 className="font-semibold text-sm mb-4">Volume by Service</h3>
+                    <ResponsiveContainer width="100%" height={200}>
+                      <BarChart data={revenueAnalytics.services} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="name" tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis tick={{ fontSize: 10 }} tickFormatter={v => `₦${(v/1000).toFixed(0)}k`} stroke="hsl(var(--muted-foreground))" width={52} />
+                        <Tooltip
+                          formatter={(v: any) => [`₦${Number(v).toLocaleString()}`, "Volume"]}
+                          contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "8px", fontSize: "12px" }}
+                        />
+                        <Bar dataKey="volume" radius={[4, 4, 0, 0]}>
+                          {revenueAnalytics.services.map((_, i) => (
+                            <Cell key={i} fill={["#6366f1","#3b82f6","#10b981","#f59e0b","#ef4444","#8b5cf6","#ec4899","#14b8a6"][i % 8]} />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+
+                    {/* Service breakdown table */}
+                    <div className="mt-4 space-y-2">
+                      {revenueAnalytics.services.map((svc, i) => {
+                        const pct = revenueAnalytics.summary.totalVolume > 0
+                          ? (svc.volume / revenueAnalytics.summary.totalVolume * 100).toFixed(1)
+                          : "0";
+                        return (
+                          <div key={svc.name} className="flex items-center gap-3">
+                            <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: ["#6366f1","#3b82f6","#10b981","#f59e0b","#ef4444","#8b5cf6","#ec4899","#14b8a6"][i % 8] }} />
+                            <span className="text-xs font-medium capitalize flex-1">{svc.name}</span>
+                            <span className="text-xs text-muted-foreground">{pct}%</span>
+                            <span className="text-xs font-semibold">₦{svc.volume.toLocaleString()}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {revenueAnalytics.services.length === 0 && (
+                  <div className="text-center py-10 text-muted-foreground">
+                    <BarChart3 className="w-10 h-10 mx-auto mb-2 opacity-30" />
+                    <p className="text-sm">No completed transactions in the last 30 days yet.</p>
+                  </div>
+                )}
+              </>
+            ) : null}
           </div>
         )}
 
