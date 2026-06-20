@@ -185,6 +185,30 @@ export const appBanners = pgTable("app_banners", {
   createdBy: text("created_by"),
 });
 
+// ── Card Transactions Ledger ──────────────────────────────────────────────────
+export const cardTransactions = pgTable("card_transactions", {
+  id: serial("id").primaryKey(),
+  cardId: text("card_id").notNull().references(() => virtualCards.cardId),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  amount: numeric("amount", { precision: 10, scale: 4 }).notNull(),
+  currency: text("currency").notNull(), // USD | NGN
+  type: text("type").notNull(), // DEBIT | CREDIT | FEE | REVERSAL
+  status: text("status").default("SUCCESS").notNull(), // SUCCESS | FAILED | PENDING
+  description: text("description"),
+  providerRef: text("provider_ref"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Card Settings (admin-controlled FX and fees) ───────────────────────────
+export const cardSettings = pgTable("card_settings", {
+  id: serial("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  value: text("value").notNull(),
+  description: text("description"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  updatedBy: text("updated_by"),
+});
+
 // ── Admin Audit Trails ────────────────────────────────────────────────────────
 export const adminAuditTrails = pgTable("admin_audit_trails", {
   id: serial("id").primaryKey(),
@@ -256,6 +280,11 @@ export type PasswordResetToken = typeof passwordResetTokens.$inferSelect;
 export type BankControl = typeof bankControls.$inferSelect;
 export type AppBanner = typeof appBanners.$inferSelect;
 export type AdminAuditTrail = typeof adminAuditTrails.$inferSelect;
+export type CardTransaction = typeof cardTransactions.$inferSelect;
+export type CardSetting = typeof cardSettings.$inferSelect;
+
+export const insertCardTransactionSchema = createInsertSchema(cardTransactions).omit({ id: true, createdAt: true });
+export type InsertCardTransaction = z.infer<typeof insertCardTransactionSchema>;
 
 export type InsertTransaction = z.infer<typeof insertTransactionSchema>;
 export type InsertSubscription = z.infer<typeof insertSubscriptionSchema>;

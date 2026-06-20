@@ -16,7 +16,8 @@ import * as monnify from "./monnify";
 import * as allawee from "./allawee";
 import { registerChatRoutes } from "./replit_integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
-import { bankControls, appBanners, adminAuditTrails } from "@shared/schema";
+import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions } from "@shared/schema";
+import * as cardAdapter from "./card_provider_adapter";
 import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml } from "./email";
 
 // Helper: fetch user email+name for notifications (non-blocking)
@@ -1416,40 +1417,28 @@ export async function registerRoutes(
         return res.status(403).json({ message: "BVN verification required to create virtual cards." });
       }
 
-      const { currency = "USD" } = req.body;
-      const nameOnCard = `${user?.firstName || ""} ${user?.lastName || ""}`.trim().toUpperCase() || "PULSEPAY USER";
-
-      if (allawee.allaweeEnabled) {
-        const card = await allawee.createCard({ userId, currency, nameOnCard });
-        const dbCard = await storage.createVirtualCard({
-          userId,
-          cardId: card.id,
-          maskedNumber: card.cardNumber,
-          expiryMonth: card.expiryMonth,
-          expiryYear: card.expiryYear,
-          cardType: card.cardType,
-          currency: card.currency,
-          balance: card.balance,
-          nameOnCard,
-          status: card.status,
-        });
-        return res.json(dbCard);
+      // Check global card system toggle
+      const [cardToggle] = await db.select().from(cardSettings).where(eq(cardSettings.key, "is_card_system_enabled"));
+      if (cardToggle && cardToggle.value === "false") {
+        return res.status(503).json({ message: "Card system is temporarily unavailable. Please try again later." });
       }
 
-      // Dev mode: create mock card
-      console.warn("[Cards] Dev mode — creating mock virtual card");
-      const mockCardId = `MOCK-${Date.now()}`;
+      const { currency = "USD" } = req.body;
+      const normalizedCurrency = (currency === "NGN" ? "NGN" : "USD") as "NGN" | "USD";
+      const nameOnCard = `${user?.firstName || ""} ${user?.lastName || ""}`.trim().toUpperCase() || "PULSEPAY USER";
+
+      const card = await cardAdapter.createCard({ userId, currency: normalizedCurrency, nameOnCard });
       const dbCard = await storage.createVirtualCard({
         userId,
-        cardId: mockCardId,
-        maskedNumber: `•••• •••• •••• ${Math.floor(1000 + Math.random() * 9000)}`,
-        expiryMonth: "12",
-        expiryYear: "2027",
-        cardType: "VISA",
-        currency,
-        balance: 0,
+        cardId: card.cardId,
+        maskedNumber: card.maskedNumber,
+        expiryMonth: card.expiryMonth,
+        expiryYear: card.expiryYear,
+        cardType: card.cardType,
+        currency: card.currency,
+        balance: card.balance,
         nameOnCard,
-        status: "active",
+        status: card.status,
       });
       res.json(dbCard);
     } catch (e: any) {
@@ -1512,27 +1501,30 @@ export async function registerRoutes(
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) return res.status(404).json({ message: "Card not found" });
       if (card.status === "terminated") return res.status(400).json({ message: "Card is terminated" });
-
-      // FX: naira → USD at ~1700 NGN/USD (configurable via env)
-      const FX_RATE = parseFloat(process.env.NGN_USD_RATE || "1700");
-      const FX_SPREAD = 0.015; // 1.5% spread = our revenue
-      const effectiveRate = FX_RATE * (1 + FX_SPREAD);
-      const amountUsd = parseFloat((parseFloat(amountNgn) / effectiveRate).toFixed(2));
-      const profit = parseFloat(amountNgn) * FX_SPREAD / effectiveRate;
+      if (card.status === "frozen") return res.status(400).json({ message: "Card is frozen. Unfreeze it first." });
 
       const wallet = await getOrCreateWallet(userId);
-      await storage.debitWallet(wallet.id, parseFloat(amountNgn), `Fund virtual card ${cardId}`, "card_funding");
 
-      if (allawee.allaweeEnabled) {
-        await allawee.fundCard(cardId, amountUsd);
-        const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + amountUsd).toFixed(2) as any });
-        await storage.recordRevenue("fx_spread", profit, cardId, `FX spread on card funding`);
+      if (card.currency === "NGN") {
+        // NGN card: fund 1:1 from wallet
+        const { amountNgn: credited } = await cardAdapter.fundCardNgn({ cardId, amountNgn: parseFloat(amountNgn) });
+        await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
+        const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + credited).toFixed(2) as any });
+        await db.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
         return res.json(updated);
       }
 
-      // Dev mode
+      // USD card: read FX settings from DB
+      const fxRows = await db.select().from(cardSettings).where(sql`key IN ('fx_base_rate', 'fx_markup_rate')`);
+      const fxBase = parseFloat(fxRows.find((r) => r.key === "fx_base_rate")?.value || process.env.NGN_USD_RATE || "1650");
+      const fxMarkup = parseFloat(fxRows.find((r) => r.key === "fx_markup_rate")?.value || "0.015");
+
+      const { amountUsd, effectiveRate, fxProfit } = await cardAdapter.fundCardUsd({ cardId, amountNgn: parseFloat(amountNgn), fxBaseRate: fxBase, fxMarkupRate: fxMarkup });
+
+      await storage.debitWallet(wallet.id, parseFloat(amountNgn), `Fund USD card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
       const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + amountUsd).toFixed(2) as any });
-      await storage.recordRevenue("fx_spread", profit, cardId, `FX spread on card funding`);
+      await storage.recordRevenue("fx_spread", fxProfit, cardId, `FX spread on card funding (rate: ${effectiveRate.toFixed(2)})`);
+      await db.insert(cardTransactions).values({ cardId, userId, amount: String(amountUsd), currency: "USD", type: "CREDIT", status: "SUCCESS", description: `Fund from ₦${parseFloat(amountNgn).toLocaleString()} at rate ${effectiveRate.toFixed(2)}` });
       res.json(updated);
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
@@ -1544,25 +1536,56 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
-      const { amountUsd } = req.body;
-      if (!amountUsd || parseFloat(amountUsd) <= 0) return res.status(400).json({ message: "Valid amount required" });
+      // Accept either amountUsd (USD cards) or amountNgn (NGN cards) or generic amount
+      const rawAmount = req.body.amountUsd ?? req.body.amountNgn ?? req.body.amount;
+      if (!rawAmount || parseFloat(rawAmount) <= 0) return res.status(400).json({ message: "Valid amount required" });
+      const amount = parseFloat(rawAmount);
 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) return res.status(404).json({ message: "Card not found" });
-      if (parseFloat(card.balance) < parseFloat(amountUsd)) return res.status(400).json({ message: "Insufficient card balance" });
+      if (parseFloat(card.balance) < amount) return res.status(400).json({ message: "Insufficient card balance" });
 
-      const FX_RATE = parseFloat(process.env.NGN_USD_RATE || "1700");
-      const amountNgn = parseFloat((parseFloat(amountUsd) * FX_RATE).toFixed(2));
+      const fxRows = await db.select().from(cardSettings).where(sql`key = 'fx_base_rate'`);
+      const fxBase = parseFloat(fxRows[0]?.value || process.env.NGN_USD_RATE || "1650");
 
-      if (allawee.allaweeEnabled) await allawee.withdrawFromCard(cardId, parseFloat(amountUsd));
+      const currency = card.currency ?? "USD";
+      const { amountNgn } = await cardAdapter.withdrawFromCard({ cardId, currency, amount, fxBaseRate: fxBase });
 
       const wallet = await getOrCreateWallet(userId);
-      await storage.creditWallet(wallet.id, amountNgn, `Withdraw from virtual card ${cardId}`, "card_withdrawal");
-      const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) - parseFloat(amountUsd)).toFixed(2) as any });
+      const last4 = card.maskedNumber?.slice(-4) ?? "????";
+      await storage.creditWallet(wallet.id, amountNgn, `Withdraw from ${currency} card ···${last4}`, "card_withdrawal");
+      const newBalance = parseFloat((parseFloat(card.balance) - amount).toFixed(4));
+      const updated = await storage.updateVirtualCard(cardId, { balance: newBalance.toFixed(2) as any });
+      await db.insert(cardTransactions).values({ cardId: card.cardId, userId, amount: String(amount), currency, type: "DEBIT", status: "SUCCESS", description: `Withdraw to wallet — ₦${amountNgn.toLocaleString()} received` });
       res.json({ card: updated, amountNgn });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
+  });
+
+  // ── Card Settings API (admin) ──────────────────────────────────────────────
+  app.get("/api/admin/card-settings", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    const settings = await db.select().from(cardSettings);
+    res.json(settings);
+  });
+
+  app.patch("/api/admin/card-settings/:key", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { key } = req.params;
+      const { value } = req.body;
+      if (!value) return res.status(400).json({ message: "Value required" });
+      await db.update(cardSettings).set({ value: String(value), updatedAt: new Date(), updatedBy: getUserId(req) }).where(eq(cardSettings.key, key));
+      const [updated] = await db.select().from(cardSettings).where(eq(cardSettings.key, key));
+      res.json(updated);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── Card Transactions (admin view) ─────────────────────────────────────────
+  app.get("/api/admin/card-transactions", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    const txs = await db.select().from(cardTransactions).orderBy(desc(cardTransactions.createdAt)).limit(200);
+    res.json(txs);
   });
 
   // ── Vault Routes ────────────────────────────────────────────────────────────

@@ -38,7 +38,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "banners" | "audit" | "revenue";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "audit" | "revenue";
 type SupportFilter = "all" | "open" | "resolved";
 type SupportSubTab = "public" | "live-chat";
 type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
@@ -95,14 +95,21 @@ export default function Admin() {
   const { user, logout } = useAuth();
   const { toast } = useToast();
   
-  // Protect admin page - only admins (including super admin) can access
+  // Protect admin page — redirect non-admins to the dedicated admin login
   if (!user?.isAdmin && !user?.isSuperAdmin) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen gap-4 p-6 text-center">
-        <div className="w-16 h-16 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-500 text-3xl">!</div>
-        <h1 className="text-2xl font-bold">Access Denied</h1>
-        <p className="text-muted-foreground max-w-sm">You do not have permission to access the admin panel.</p>
-        <a href="/" className="mt-4 px-6 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 transition-opacity">Return Home</a>
+      <div className="flex flex-col items-center justify-center min-h-screen gap-4 p-6 text-center bg-[#0a0a12]">
+        <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center text-white text-2xl mb-1">
+          <Shield className="w-7 h-7" />
+        </div>
+        <h1 className="text-xl font-bold text-white">Access Restricted</h1>
+        <p className="text-white/50 max-w-sm text-sm">This area is for PulsePay administrators only.</p>
+        <a href="/admin-login" className="mt-3 px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition-colors">
+          Go to Admin Login
+        </a>
+        <a href="/" className="text-white/30 text-xs hover:text-white/50 transition-colors underline underline-offset-2">
+          Return to PulsePay
+        </a>
       </div>
     );
   }
@@ -156,6 +163,23 @@ export default function Admin() {
   const { data: auditTrails, isLoading: auditLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/audit-trails"],
     enabled: tab === "audit",
+  });
+
+  const { data: cardSettingsData, isLoading: cardSettingsLoading, refetch: refetchCardSettings } = useQuery<any[]>({
+    queryKey: ["/api/admin/card-settings"],
+    enabled: tab === "cards",
+  });
+
+  const { data: cardTxsData, isLoading: cardTxsLoading } = useQuery<any[]>({
+    queryKey: ["/api/admin/card-transactions"],
+    enabled: tab === "cards",
+  });
+
+  const cardSettingMutation = useMutation({
+    mutationFn: ({ key, value }: { key: string; value: string }) =>
+      apiRequest("PATCH", `/api/admin/card-settings/${key}`, { value }),
+    onSuccess: () => { refetchCardSettings(); toast({ title: "Updated", description: "Card setting saved." }); },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 
   const { data: revenueAnalytics, isLoading: revenueLoading } = useQuery<{
@@ -540,6 +564,7 @@ export default function Admin() {
     { key: "support", label: "Support", icon: HeadphonesIcon, count: stats?.totalSupportMessages },
     { key: "chat", label: "Live Chat", icon: MessageCircle, count: totalUnread || undefined },
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
+    ...(isSuperAdmin ? [{ key: "cards" as const, label: "Card Settings", icon: CreditCard }] : []),
     { key: "banners", label: "Banners", icon: Megaphone },
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
@@ -1502,6 +1527,96 @@ export default function Admin() {
                 })}
               </div>
             )}
+          </div>
+        )}
+
+        {/* ── Card Settings Tab ── */}
+        {tab === "cards" && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-bold">Card System Settings</h2>
+              <p className="text-sm text-muted-foreground">Control FX markup, fees, and card system availability.</p>
+            </div>
+
+            {/* Card Settings Controls */}
+            {cardSettingsLoading ? (
+              <div className="space-y-3">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
+            ) : (
+              <div className="grid gap-3">
+                {(cardSettingsData ?? []).map((setting: any) => {
+                  const isBool = setting.value === "true" || setting.value === "false";
+                  const boolVal = setting.value === "true";
+                  const labelMap: Record<string, string> = {
+                    fx_base_rate: "NGN/USD Base Exchange Rate",
+                    fx_markup_rate: "FX Markup Rate (spread)",
+                    card_creation_fee_ngn: "NGN Card Creation Fee (₦)",
+                    usd_card_creation_fee: "USD Card Creation Fee (₦)",
+                    is_card_system_enabled: "Card System Master Switch",
+                  };
+                  return (
+                    <div key={setting.key} className="bg-card border border-border/60 rounded-2xl p-4 flex items-center gap-4" data-testid={`card-setting-${setting.key}`}>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-semibold text-sm">{labelMap[setting.key] || setting.key}</p>
+                        <p className="text-xs text-muted-foreground font-mono mt-0.5">{setting.key}</p>
+                        {setting.description && <p className="text-xs text-muted-foreground mt-0.5">{setting.description}</p>}
+                        {setting.updatedAt && <p className="text-[10px] text-muted-foreground mt-1">Last updated: {format(new Date(setting.updatedAt), "MMM d, yyyy HH:mm")}</p>}
+                      </div>
+                      {isBool ? (
+                        <button
+                          onClick={() => cardSettingMutation.mutate({ key: setting.key, value: String(!boolVal) })}
+                          disabled={cardSettingMutation.isPending}
+                          className="shrink-0"
+                          data-testid={`toggle-card-${setting.key}`}
+                        >
+                          {boolVal
+                            ? <ToggleRight className="w-10 h-10 text-green-500" />
+                            : <ToggleLeft className="w-10 h-10 text-red-400" />}
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <input
+                            type="number"
+                            step="any"
+                            defaultValue={setting.value}
+                            onBlur={(e) => { if (e.target.value !== setting.value) cardSettingMutation.mutate({ key: setting.key, value: e.target.value }); }}
+                            className="w-28 border border-border rounded-lg px-2 py-1.5 text-sm bg-muted text-center"
+                            data-testid={`input-card-${setting.key}`}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Recent Card Transactions */}
+            <div>
+              <h3 className="font-bold text-base mb-3">Recent Card Transactions</h3>
+              {cardTxsLoading ? (
+                <div className="space-y-2">{[...Array(4)].map((_, i) => <Skeleton key={i} className="h-14 rounded-xl" />)}</div>
+              ) : (cardTxsData ?? []).length === 0 ? (
+                <div className="text-center py-8 text-sm text-muted-foreground border border-dashed rounded-2xl">No card transactions yet.</div>
+              ) : (
+                <div className="space-y-2">
+                  {(cardTxsData ?? []).slice(0, 20).map((tx: any) => (
+                    <div key={tx.id} className="bg-card border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-tx-${tx.id}`}>
+                      <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${tx.type === "CREDIT" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                        {tx.type === "CREDIT" ? "+" : "−"}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-semibold truncate">{tx.description || tx.type}</p>
+                        <p className="text-[10px] text-muted-foreground font-mono">{tx.cardId?.slice(0, 16)}</p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="text-sm font-bold">{tx.currency === "USD" ? "$" : "₦"}{parseFloat(tx.amount).toFixed(2)}</p>
+                        <p className={`text-[10px] font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>{tx.status}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 

@@ -7,6 +7,7 @@
 - [KYC tier limits](kyc-limits.md) — TIER_DAILY_LIMITS enforces daily outflow; TIER_BALANCE_LIMITS (T0:50k T1:150k T2:800k T3:5M) enforced in Monnify webhook + admin credit route
 - [Virtual accounts schema](virtual-accounts-schema.md) — column is account_reference (snake_case); db:push needs interactive input for renames; use tsx ALTER TABLE ADD COLUMN IF NOT EXISTS instead
 - [Layout redesign](layout-redesign.md) — Sidebar removed; bottom nav 5 tabs (Home/History/Transfer/Cards/More) + profile bottom sheet. Sheet needs SheetTitle (sr-only) for Radix a11y.
+- [Virtual card system](virtual-cards-system.md) — card_provider_adapter.ts (safe mock mode); card_transactions + card_settings tables; FX engine: final_rate = base_rate + markup_rate; Admin "Card Settings" tab (super-admin only) edits rates live.
 - [Header home vs sub-page](header-pattern.md) — Home: avatar LEFT + greeting · AI chat + Bell RIGHT. Sub-pages: Back + title LEFT · Bell RIGHT. No PulsePay logo in header.
 - [Internal transfer by account number](internal-transfer-acct.md) — Uses GET /api/users/by-account?accountNumber= + storage.getVirtualAccountByNumber(); auto-lookup fires when 10 digits typed. Vault penalty fixed to 2.5%. Vault cron sweeps hourly via setInterval in registerRoutes.
 - [AddFunds virtual account display](addfunds-va.md) — Shows all bank accounts from allAccounts JSON field; "Generate Account Number" button calls POST /api/virtual-account/create if none exists. No more "Coming Soon".

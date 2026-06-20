@@ -17,6 +17,7 @@ import CableTV from "@/pages/CableTV";
 import Support from "@/pages/Support";
 import AddFunds from "@/pages/AddFunds";
 import Admin from "@/pages/Admin";
+import AdminLogin from "@/pages/AdminLogin";
 import Profile from "@/pages/Profile";
 import ForgotPassword from "@/pages/ForgotPassword";
 import ResetPassword from "@/pages/ResetPassword";
@@ -139,6 +140,7 @@ function Router() {
       <Route path="/cards"><ProtectedRoute component={VirtualCards} /></Route>
       <Route path="/vault"><ProtectedRoute component={Vault} /></Route>
       <Route path="/kyc"><ProtectedRoute component={KYC} /></Route>
+      <Route path="/admin-login" component={AdminLogin} />
       <Route path="/admin"><ProtectedRoute component={Admin} /></Route>
       <Route path="/profile"><ProtectedRoute component={Profile} /></Route>
       <Route component={NotFound} />
