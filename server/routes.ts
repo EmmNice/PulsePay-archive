@@ -204,7 +204,7 @@ export async function registerRoutes(
     res.json(txs);
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, checkPermission("canBuyAirtime"), async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -225,7 +225,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, checkPermission("canBuyData"), async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
@@ -245,7 +245,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, checkPermission("canPayElectricity"), async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -426,7 +426,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, checkPermission("canPayCableTV"), async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -1092,7 +1092,7 @@ export async function registerRoutes(
   // ── Transfer Routes ─────────────────────────────────────────────────────────
 
   // Internal transfer (wallet-to-wallet)
-  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), async (req: any, res) => {
     try {
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
@@ -1197,7 +1197,7 @@ export async function registerRoutes(
   };
 
   // External transfer
-  app.post("/api/transfers/external", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -1487,7 +1487,7 @@ export async function registerRoutes(
     res.json(vaults);
   });
 
-  app.post("/api/vault/create", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/vault/create", isAuthenticated, checkSuspension, requireService("vault_enabled"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { name, targetAmount, lockDays } = req.body;
@@ -1510,7 +1510,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/vault/:id/deposit", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/vault/:id/deposit", isAuthenticated, checkSuspension, requireService("vault_enabled"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);

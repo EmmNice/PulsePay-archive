@@ -1,5 +1,6 @@
 - [Admin gate fix](admin-gate.md) — frontend must check `isSuperAdmin` OR `isAdmin`; backend middleware already handles by userId
-- [Admin auth race fix](admin-auth-race.md) — OIDC user created AFTER boot; /api/auth/user endpoint re-sets admin flags on every call for ADMIN_USER_ID match; env var set to 61037570.
+- [Admin auth race fix](admin-auth-race.md) — OIDC user created AFTER boot; /api/auth/user endpoint re-sets admin flags on every call for ADMIN_USER_ID match; env var set to 61070832.
+- [Bank controls system](bank-controls.md) — server/controls.ts seeds 10 defaults on boot; requireService() middleware gates all financial routes; Admin "Kill Switches" tab (super-admin only) toggles booleans / edits numbers live.
 - [Wallet atomicity](wallet-engine.md) — debitWallet and creditWallet use SELECT FOR UPDATE inside db.transaction to prevent double-spend
 - [Monnify webhook payload](monnify-webhook.md) — accountReference lives at eventData.product.reference (not eventData.accountReference) for reserved accounts
 - [Monnify base URL](monnify-env.md) — defaults to api.monnify.com (production) when keys are set; sandbox only when keys absent
