@@ -1960,6 +1960,90 @@ export async function registerRoutes(
     console.log("[VaultCron] Started — checking every hour");
   })();
 
+  // ── Admin 2FA OTP ──────────────────────────────────────────────────────────
+  // In-memory store: userId -> { code, expiresAt, attempts }
+  const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts: number }>();
+
+  app.post("/api/admin/otp/send", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ message: "Admin only" });
+      if (!user.email) return res.status(400).json({ message: "No email on admin account" });
+
+      // Rate-limit: don't send more than one OTP per 60s
+      const existing = adminOtpStore.get(userId);
+      if (existing && existing.expiresAt.getTime() - Date.now() > 9 * 60 * 1000) {
+        return res.status(429).json({ message: "An OTP was already sent recently. Please wait before requesting another." });
+      }
+
+      const code = Math.floor(100000 + Math.random() * 900000).toString();
+      adminOtpStore.set(userId, { code, expiresAt: new Date(Date.now() + 10 * 60 * 1000), attempts: 0 });
+
+      const otpHtml = `
+        <div style="font-family:sans-serif;max-width:480px;margin:0 auto;background:#0a0a12;border-radius:16px;padding:32px;color:#fff">
+          <div style="text-align:center;margin-bottom:24px">
+            <div style="width:56px;height:56px;background:#4f46e5;border-radius:14px;display:inline-flex;align-items:center;justify-content:center">
+              <span style="font-size:28px">🛡️</span>
+            </div>
+            <h1 style="margin:12px 0 4px;font-size:20px;font-weight:700">Admin Access OTP</h1>
+            <p style="color:#ffffff60;font-size:13px;margin:0">PulsePay Admin Console</p>
+          </div>
+          <p style="color:#ffffff90;font-size:14px;margin-bottom:8px">Your one-time verification code is:</p>
+          <div style="background:#ffffff10;border:1px solid #ffffff20;border-radius:12px;padding:20px;text-align:center;margin-bottom:20px">
+            <span style="font-size:36px;font-weight:800;letter-spacing:12px;color:#818cf8">${code}</span>
+          </div>
+          <p style="color:#ffffff50;font-size:12px;text-align:center">Expires in 10 minutes. Do not share this code with anyone.</p>
+        </div>`;
+
+      if (process.env.RESEND_API_KEY) {
+        await sendEmail({ to: user.email, subject: "PulsePay Admin OTP — " + code, html: otpHtml });
+        return res.json({ sent: true });
+      }
+
+      // Dev mode — no email, return code directly
+      console.log(`[ADMIN 2FA DEV] OTP for ${user.email}: ${code}`);
+      return res.json({ sent: true, dev_code: code });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/admin/otp/verify", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ message: "Admin only" });
+
+      const { code } = req.body;
+      if (!code) return res.status(400).json({ message: "OTP code required" });
+
+      const stored = adminOtpStore.get(userId);
+      if (!stored) return res.status(400).json({ message: "No OTP found. Please request a new one." });
+      if (stored.expiresAt < new Date()) {
+        adminOtpStore.delete(userId);
+        return res.status(400).json({ message: "OTP has expired. Please request a new one." });
+      }
+
+      stored.attempts += 1;
+      if (stored.attempts > 5) {
+        adminOtpStore.delete(userId);
+        return res.status(429).json({ message: "Too many attempts. Please request a new OTP." });
+      }
+
+      if (stored.code !== code.trim()) {
+        return res.status(400).json({ message: `Invalid code. ${5 - stored.attempts} attempt${5 - stored.attempts === 1 ? "" : "s"} remaining.` });
+      }
+
+      // Verified — mark session
+      adminOtpStore.delete(userId);
+      (req.session as any).adminOtpVerified = true;
+      res.json({ verified: true });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
   // Set up WebSocket chat server
   setupChatWebSocket(httpServer);
 

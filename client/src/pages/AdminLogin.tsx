@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { apiRequest } from "@/lib/queryClient";
-import { Loader2, Shield, Eye, EyeOff, ArrowLeft, MailCheck, KeyRound } from "lucide-react";
+import { Loader2, Shield, Eye, EyeOff, ArrowLeft, MailCheck, KeyRound, ShieldCheck } from "lucide-react";
 
-type Screen = "login" | "forgot" | "forgot-sent";
+type Screen = "login" | "otp" | "forgot" | "forgot-sent";
 
 export default function AdminLogin() {
   const [, navigate] = useLocation();
@@ -16,11 +16,26 @@ export default function AdminLogin() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
+  // OTP state
+  const [otp, setOtp] = useState(["", "", "", "", "", ""]);
+  const [otpLoading, setOtpLoading] = useState(false);
+  const [otpError, setOtpError] = useState("");
+  const [otpDevCode, setOtpDevCode] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
+
   // Forgot password state
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotError, setForgotError] = useState("");
   const [devResetLink, setDevResetLink] = useState<string | null>(null);
+
+  // Countdown timer for OTP resend
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setInterval(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearInterval(t);
+  }, [resendCooldown]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -33,11 +48,74 @@ export default function AdminLogin() {
       if (!data.isAdmin && !data.isSuperAdmin) {
         throw new Error("This account does not have admin privileges.");
       }
-      navigate("/admin");
+      // Credentials valid — now send OTP
+      await sendOtp();
     } catch (err: any) {
       setError(err.message || "Authentication failed");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function sendOtp() {
+    const res = await apiRequest("POST", "/api/admin/otp/send", {});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || "Failed to send OTP");
+    setOtpDevCode(data.dev_code || null);
+    setOtp(["", "", "", "", "", ""]);
+    setOtpError("");
+    setResendCooldown(60);
+    setScreen("otp");
+    setTimeout(() => otpRefs.current[0]?.focus(), 100);
+  }
+
+  function handleOtpChange(index: number, value: string) {
+    if (!/^\d*$/.test(value)) return;
+    const next = [...otp];
+    next[index] = value.slice(-1);
+    setOtp(next);
+    if (value && index < 5) otpRefs.current[index + 1]?.focus();
+  }
+
+  function handleOtpKeyDown(index: number, e: React.KeyboardEvent) {
+    if (e.key === "Backspace" && !otp[index] && index > 0) {
+      otpRefs.current[index - 1]?.focus();
+    }
+  }
+
+  function handleOtpPaste(e: React.ClipboardEvent) {
+    const text = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
+    if (text.length === 6) {
+      setOtp(text.split(""));
+      otpRefs.current[5]?.focus();
+    }
+  }
+
+  async function handleOtpVerify(e: React.FormEvent) {
+    e.preventDefault();
+    const code = otp.join("");
+    if (code.length < 6) { setOtpError("Please enter all 6 digits."); return; }
+    setOtpError("");
+    setOtpLoading(true);
+    try {
+      const res = await apiRequest("POST", "/api/admin/otp/verify", { code });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Verification failed");
+      navigate("/admin");
+    } catch (err: any) {
+      setOtpError(err.message || "Invalid code");
+    } finally {
+      setOtpLoading(false);
+    }
+  }
+
+  async function handleResend() {
+    if (resendCooldown > 0) return;
+    setOtpError("");
+    try {
+      await sendOtp();
+    } catch (err: any) {
+      setOtpError(err.message || "Failed to resend OTP");
     }
   }
 
@@ -132,7 +210,7 @@ export default function AdminLogin() {
                 data-testid="button-admin-login"
               >
                 {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shield className="w-4 h-4" />}
-                {loading ? "Authenticating..." : "Sign In to Admin Console"}
+                {loading ? "Verifying credentials…" : "Continue"}
               </button>
             </form>
 
@@ -142,6 +220,86 @@ export default function AdminLogin() {
                 ← Return to PulsePay
               </a>
             </p>
+          </>
+        )}
+
+        {/* ── OTP Screen ── */}
+        {screen === "otp" && (
+          <>
+            <div className="flex flex-col items-center mb-8">
+              <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg shadow-indigo-900/40">
+                <ShieldCheck className="w-7 h-7 text-white" />
+              </div>
+              <h1 className="text-white text-xl font-bold tracking-tight">Two-Factor Check</h1>
+              <p className="text-white/40 text-sm mt-2 text-center leading-relaxed">
+                A 6-digit code was sent to<br />
+                <span className="text-white/70">{email}</span>
+              </p>
+            </div>
+
+            {/* Dev mode badge */}
+            {otpDevCode && (
+              <div className="mb-5 px-4 py-3 rounded-xl bg-amber-900/30 border border-amber-700/50">
+                <p className="text-amber-300 text-xs font-semibold mb-1">⚠ Dev Mode — Email not configured</p>
+                <p className="text-white/60 text-xs">Your OTP code is: <span className="font-mono text-white font-bold text-base tracking-widest ml-1">{otpDevCode}</span></p>
+              </div>
+            )}
+
+            <form onSubmit={handleOtpVerify} className="space-y-5">
+              {/* 6-box OTP input */}
+              <div className="flex gap-2 justify-center" onPaste={handleOtpPaste}>
+                {otp.map((digit, i) => (
+                  <input
+                    key={i}
+                    ref={(el) => { otpRefs.current[i] = el; }}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={1}
+                    value={digit}
+                    onChange={(e) => handleOtpChange(i, e.target.value)}
+                    onKeyDown={(e) => handleOtpKeyDown(i, e)}
+                    className="w-11 h-14 text-center text-xl font-bold text-white bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all caret-indigo-400"
+                    data-testid={`input-otp-${i}`}
+                  />
+                ))}
+              </div>
+
+              {otpError && (
+                <div className="px-4 py-3 rounded-xl bg-red-900/30 border border-red-800/50 text-red-300 text-sm text-center">
+                  {otpError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={otpLoading || otp.join("").length < 6}
+                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                data-testid="button-verify-otp"
+              >
+                {otpLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                {otpLoading ? "Verifying…" : "Verify & Enter Console"}
+              </button>
+            </form>
+
+            <div className="mt-4 text-center space-y-2">
+              <button
+                onClick={handleResend}
+                disabled={resendCooldown > 0}
+                className="text-indigo-400 hover:text-indigo-300 disabled:text-white/20 disabled:cursor-not-allowed text-xs transition-colors"
+                data-testid="button-resend-otp"
+              >
+                {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend code"}
+              </button>
+              <div>
+                <button
+                  onClick={() => { setScreen("login"); setError(""); }}
+                  className="text-white/30 hover:text-white/60 text-xs transition-colors flex items-center gap-1 mx-auto"
+                  data-testid="button-otp-back"
+                >
+                  <ArrowLeft className="w-3 h-3" /> Back to Sign In
+                </button>
+              </div>
+            </div>
           </>
         )}
 
@@ -183,7 +341,7 @@ export default function AdminLogin() {
                 data-testid="button-send-reset"
               >
                 {forgotLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MailCheck className="w-4 h-4" />}
-                {forgotLoading ? "Sending..." : "Send Reset Link"}
+                {forgotLoading ? "Sending…" : "Send Reset Link"}
               </button>
             </form>
 
@@ -192,8 +350,7 @@ export default function AdminLogin() {
               className="w-full mt-4 flex items-center justify-center gap-2 text-white/30 hover:text-white/60 text-sm transition-colors py-2"
               data-testid="button-back-to-login"
             >
-              <ArrowLeft className="w-4 h-4" />
-              Back to Sign In
+              <ArrowLeft className="w-4 h-4" /> Back to Sign In
             </button>
           </>
         )}
@@ -211,11 +368,10 @@ export default function AdminLogin() {
               </p>
             </div>
 
-            {/* Dev mode: show clickable link if no email service is configured */}
             {devResetLink && (
               <div className="mb-5 p-4 rounded-xl bg-amber-900/30 border border-amber-700/50">
                 <p className="text-amber-300 text-xs font-semibold mb-2 uppercase tracking-wider">⚠ Dev Mode — No Email Service</p>
-                <p className="text-white/50 text-xs mb-3">Email sending is not configured. Use this one-time link to reset the password:</p>
+                <p className="text-white/50 text-xs mb-3">Use this one-time link to reset the password:</p>
                 <a
                   href={devResetLink}
                   className="block w-full py-2.5 px-4 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold text-center transition-colors"
@@ -233,8 +389,7 @@ export default function AdminLogin() {
                 className="w-full flex items-center justify-center gap-2 text-indigo-400 hover:text-indigo-300 text-sm font-semibold transition-colors py-2"
                 data-testid="button-return-to-login"
               >
-                <ArrowLeft className="w-4 h-4" />
-                Return to Sign In
+                <ArrowLeft className="w-4 h-4" /> Return to Sign In
               </button>
             </div>
           </>
