@@ -1,15 +1,26 @@
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { apiRequest } from "@/lib/queryClient";
-import { Loader2, Shield, Eye, EyeOff } from "lucide-react";
+import { Loader2, Shield, Eye, EyeOff, ArrowLeft, MailCheck, KeyRound } from "lucide-react";
+
+type Screen = "login" | "forgot" | "forgot-sent";
 
 export default function AdminLogin() {
   const [, navigate] = useLocation();
+  const [screen, setScreen] = useState<Screen>("login");
+
+  // Login state
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  // Forgot password state
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotLoading, setForgotLoading] = useState(false);
+  const [forgotError, setForgotError] = useState("");
+  const [devResetLink, setDevResetLink] = useState<string | null>(null);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -30,80 +41,205 @@ export default function AdminLogin() {
     }
   }
 
+  async function handleForgot(e: React.FormEvent) {
+    e.preventDefault();
+    setForgotError("");
+    setForgotLoading(true);
+    try {
+      const res = await apiRequest("POST", "/api/auth/forgot-password", { email: forgotEmail });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Request failed");
+      setDevResetLink(data.dev_link || null);
+      setScreen("forgot-sent");
+    } catch (err: any) {
+      setForgotError(err.message || "Something went wrong. Please try again.");
+    } finally {
+      setForgotLoading(false);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[#0a0a12] flex items-center justify-center p-4">
       <div className="w-full max-w-sm">
-        {/* Logo */}
-        <div className="flex flex-col items-center mb-10">
-          <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg shadow-indigo-900/40">
-            <Shield className="w-7 h-7 text-white" />
-          </div>
-          <h1 className="text-white text-xl font-bold tracking-tight">PulsePay Admin</h1>
-          <p className="text-white/40 text-sm mt-1">Authorized personnel only</p>
-        </div>
 
-        {/* Form */}
-        <form onSubmit={handleLogin} className="space-y-4">
-          <div className="space-y-1.5">
-            <label className="text-white/60 text-xs font-medium uppercase tracking-wider">Email</label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@pulsepay.com.ng"
-              className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all text-sm"
-              data-testid="input-admin-email"
-            />
-          </div>
+        {/* ── Login Screen ── */}
+        {screen === "login" && (
+          <>
+            <div className="flex flex-col items-center mb-10">
+              <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg shadow-indigo-900/40">
+                <Shield className="w-7 h-7 text-white" />
+              </div>
+              <h1 className="text-white text-xl font-bold tracking-tight">PulsePay Admin</h1>
+              <p className="text-white/40 text-sm mt-1">Authorized personnel only</p>
+            </div>
 
-          <div className="space-y-1.5">
-            <label className="text-white/60 text-xs font-medium uppercase tracking-wider">Password</label>
-            <div className="relative">
-              <input
-                type={showPw ? "text" : "password"}
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 pr-11 text-white placeholder:text-white/20 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all text-sm"
-                data-testid="input-admin-password"
-              />
+            <form onSubmit={handleLogin} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-white/60 text-xs font-medium uppercase tracking-wider">Email</label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="admin@pulsepay.com.ng"
+                  className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all text-sm"
+                  data-testid="input-admin-email"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-white/60 text-xs font-medium uppercase tracking-wider">Password</label>
+                  <button
+                    type="button"
+                    onClick={() => { setForgotEmail(email); setForgotError(""); setScreen("forgot"); }}
+                    className="text-indigo-400 hover:text-indigo-300 text-xs transition-colors"
+                    data-testid="button-admin-forgot-password"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showPw ? "text" : "password"}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 pr-11 text-white placeholder:text-white/20 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all text-sm"
+                    data-testid="input-admin-password"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPw(!showPw)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/30 hover:text-white/60 transition-colors"
+                  >
+                    {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {error && (
+                <div className="px-4 py-3 rounded-xl bg-red-900/30 border border-red-800/50 text-red-300 text-sm">
+                  {error}
+                </div>
+              )}
+
               <button
-                type="button"
-                onClick={() => setShowPw(!showPw)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/30 hover:text-white/60 transition-colors"
+                type="submit"
+                disabled={loading || !email || !password}
+                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors mt-2"
+                data-testid="button-admin-login"
               >
-                {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shield className="w-4 h-4" />}
+                {loading ? "Authenticating..." : "Sign In to Admin Console"}
+              </button>
+            </form>
+
+            <p className="text-center text-white/20 text-xs mt-8">PulsePay Admin Console · Restricted Access</p>
+            <p className="text-center mt-2">
+              <a href="/" className="text-white/30 text-xs hover:text-white/50 transition-colors underline underline-offset-2">
+                ← Return to PulsePay
+              </a>
+            </p>
+          </>
+        )}
+
+        {/* ── Forgot Password Screen ── */}
+        {screen === "forgot" && (
+          <>
+            <div className="flex flex-col items-center mb-10">
+              <div className="w-14 h-14 rounded-2xl bg-amber-600/80 flex items-center justify-center mb-4 shadow-lg shadow-amber-900/40">
+                <KeyRound className="w-7 h-7 text-white" />
+              </div>
+              <h1 className="text-white text-xl font-bold tracking-tight">Reset Password</h1>
+              <p className="text-white/40 text-sm mt-1 text-center">Enter your admin email and we'll send a reset link</p>
+            </div>
+
+            <form onSubmit={handleForgot} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-white/60 text-xs font-medium uppercase tracking-wider">Admin Email</label>
+                <input
+                  type="email"
+                  required
+                  value={forgotEmail}
+                  onChange={(e) => setForgotEmail(e.target.value)}
+                  placeholder="info@pulsepay.com.ng"
+                  className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition-all text-sm"
+                  data-testid="input-forgot-email"
+                />
+              </div>
+
+              {forgotError && (
+                <div className="px-4 py-3 rounded-xl bg-red-900/30 border border-red-800/50 text-red-300 text-sm">
+                  {forgotError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={forgotLoading || !forgotEmail}
+                className="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                data-testid="button-send-reset"
+              >
+                {forgotLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MailCheck className="w-4 h-4" />}
+                {forgotLoading ? "Sending..." : "Send Reset Link"}
+              </button>
+            </form>
+
+            <button
+              onClick={() => setScreen("login")}
+              className="w-full mt-4 flex items-center justify-center gap-2 text-white/30 hover:text-white/60 text-sm transition-colors py-2"
+              data-testid="button-back-to-login"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Back to Sign In
+            </button>
+          </>
+        )}
+
+        {/* ── Reset Link Sent Screen ── */}
+        {screen === "forgot-sent" && (
+          <>
+            <div className="flex flex-col items-center mb-8">
+              <div className="w-14 h-14 rounded-2xl bg-green-700/70 flex items-center justify-center mb-4 shadow-lg shadow-green-900/40">
+                <MailCheck className="w-7 h-7 text-white" />
+              </div>
+              <h1 className="text-white text-xl font-bold tracking-tight">Check your inbox</h1>
+              <p className="text-white/40 text-sm mt-2 text-center leading-relaxed">
+                If <span className="text-white/70">{forgotEmail}</span> is registered, a password reset link has been sent.
+              </p>
+            </div>
+
+            {/* Dev mode: show clickable link if no email service is configured */}
+            {devResetLink && (
+              <div className="mb-5 p-4 rounded-xl bg-amber-900/30 border border-amber-700/50">
+                <p className="text-amber-300 text-xs font-semibold mb-2 uppercase tracking-wider">⚠ Dev Mode — No Email Service</p>
+                <p className="text-white/50 text-xs mb-3">Email sending is not configured. Use this one-time link to reset the password:</p>
+                <a
+                  href={devResetLink}
+                  className="block w-full py-2.5 px-4 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold text-center transition-colors"
+                  data-testid="link-dev-reset"
+                >
+                  Open Reset Link →
+                </a>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <p className="text-white/30 text-xs text-center">The link expires in 1 hour. Check your spam folder if you don't see it.</p>
+              <button
+                onClick={() => { setScreen("login"); setForgotEmail(""); setDevResetLink(null); }}
+                className="w-full flex items-center justify-center gap-2 text-indigo-400 hover:text-indigo-300 text-sm font-semibold transition-colors py-2"
+                data-testid="button-return-to-login"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Return to Sign In
               </button>
             </div>
-          </div>
+          </>
+        )}
 
-          {error && (
-            <div className="px-4 py-3 rounded-xl bg-red-900/30 border border-red-800/50 text-red-300 text-sm">
-              {error}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading || !email || !password}
-            className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors mt-2"
-            data-testid="button-admin-login"
-          >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shield className="w-4 h-4" />}
-            {loading ? "Authenticating..." : "Sign In to Admin Console"}
-          </button>
-        </form>
-
-        <p className="text-center text-white/20 text-xs mt-8">
-          PulsePay Admin Console · Restricted Access
-        </p>
-        <p className="text-center mt-2">
-          <a href="/" className="text-white/30 text-xs hover:text-white/50 transition-colors underline underline-offset-2">
-            ← Return to PulsePay
-          </a>
-        </p>
       </div>
     </div>
   );
