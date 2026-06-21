@@ -194,22 +194,22 @@ export default function Login() {
               </svg>
               Continue with Replit
             </Button>
-          </div>
 
-          <p className="text-center text-sm text-muted-foreground mt-6">
-            Don't have an account?{" "}
-            <Link href="/signup" className="text-primary font-semibold hover:underline">
-              Create one free
-            </Link>
-          </p>
-
-          <div className="mt-6 pt-5 border-t border-border/40 text-center">
-            <Link href="/admin-login">
-              <button className="inline-flex items-center gap-1.5 text-xs text-muted-foreground/60 hover:text-muted-foreground transition-colors" data-testid="link-admin-portal">
-                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" /></svg>
-                Admin Portal
-              </button>
-            </Link>
+            {/* Admin portal link — inside card, always visible */}
+            <div className="mt-5 pt-4 border-t border-border/30 flex items-center justify-between">
+              <p className="text-sm text-muted-foreground">
+                Don't have an account?{" "}
+                <Link href="/signup" className="text-primary font-semibold hover:underline">
+                  Create one free
+                </Link>
+              </p>
+              <Link href="/admin-login">
+                <button className="inline-flex items-center gap-1 text-xs text-muted-foreground/50 hover:text-muted-foreground transition-colors shrink-0 ml-3" data-testid="link-admin-portal">
+                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" /></svg>
+                  Admin
+                </button>
+              </Link>
+            </div>
           </div>
         </div>
       </main>
