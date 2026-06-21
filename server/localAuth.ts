@@ -33,6 +33,9 @@ export function registerLocalAuthRoutes(app: Express) {
       const passwordHash = await bcrypt.hash(password, 12);
       const id = generateId();
 
+      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
+      const isAdminEmail = email.toLowerCase().trim() === ADMIN_EMAIL;
+
       const [user] = await db.insert(users).values({
         id,
         email: email.toLowerCase().trim(),
@@ -41,8 +44,8 @@ export function registerLocalAuthRoutes(app: Express) {
         phone: phone?.trim() || null,
         passwordHash,
         authProvider: "local",
-        isAdmin: false,
-        isSuperAdmin: false,
+        isAdmin: isAdminEmail,
+        isSuperAdmin: isAdminEmail,
       }).returning();
 
       // Create wallet for new user
@@ -91,6 +94,14 @@ export function registerLocalAuthRoutes(app: Express) {
         return res.status(403).json({
           message: "Your account has been suspended. Please contact support.",
         });
+      }
+
+      // Auto-grant admin privileges to the configured admin email
+      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
+      if (user.email?.toLowerCase() === ADMIN_EMAIL && (!user.isAdmin || !user.isSuperAdmin)) {
+        await db.update(users).set({ isAdmin: true, isSuperAdmin: true }).where(eq(users.id, user.id));
+        user.isAdmin = true;
+        user.isSuperAdmin = true;
       }
 
       req.session.userId = user.id;
