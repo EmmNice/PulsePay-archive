@@ -1424,8 +1424,8 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) return res.status(404).json({ message: "User not found" });
-      if (user.kycTier < 1) return res.status(400).json({ message: "Complete Tier 1 (BVN verification) first" });
-      if (user.kycTier >= 2) return res.status(400).json({ message: "Already at Tier 2" });
+      if (user.kycTier < 2) return res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" });
+      if (user.kycTier >= 3) return res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" });
 
       const { address, city, state, documentType, documentUrl } = req.body;
       if (!address || !city || !state) return res.status(400).json({ message: "Address, city and state are required" });
@@ -1434,18 +1434,18 @@ export async function registerRoutes(
       const allaweeIsLive = process.env.ALLAWEE_API_KEY?.startsWith("live_") ?? false;
 
       if (!allaweeIsLive) {
-        // Sandbox/test: skip Allawee call and allaweeCustomerId check, upgrade directly
+        // Sandbox/test: skip Allawee call and allaweeCustomerId check, upgrade directly to Tier 3
         await db.update(users).set({
-          kycTier: 2,
+          kycTier: 3,
           allaweeStatus: "VERIFIED",
           address: `${address}, ${city}, ${state}`,
           updatedAt: new Date(),
         }).where(eq(users.id, userId));
-        console.log(`[KYC Address] Sandbox auto-approved Tier 2 for user ${userId}`);
-        return res.json({ success: true, message: "Address verified. Tier 2 unlocked!", kycTier: 2 });
+        console.log(`[KYC Address] Sandbox auto-approved Tier 3 for user ${userId}`);
+        return res.json({ success: true, message: "Address verified. Tier 3 (Ultimate Wallet) unlocked!", kycTier: 3 });
       }
 
-      // Production: require Allawee customer profile from Tier 1 step
+      // Production: require Allawee customer profile from Tier 2 step
       if (!user.allaweeCustomerId) return res.status(400).json({ message: "Allawee profile not yet created. Please retry in a few minutes." });
 
       await allawee.verifyCustomerAddress({

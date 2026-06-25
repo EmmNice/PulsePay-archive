@@ -29,16 +29,16 @@ const TIERS = [
   },
   {
     tier: 2,
-    label: "Address Verified",
+    label: "NIN Verified",
     color: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
-    description: "Premium — USD cards & higher limits.",
+    description: "Higher limits & USD cards.",
     features: ["Everything in Tier 1", "USD virtual cards", "₦200k daily limit", "Higher transfer limits"],
   },
   {
     tier: 3,
-    label: "Ultimate",
+    label: "Address Verified",
     color: "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400",
-    description: "Unlimited — maximum limits & features.",
+    description: "Unlimited — maximum limits.",
     features: ["Everything in Tier 2", "₦2M daily limit", "No balance cap", "Full account access"],
   },
 ];
@@ -55,29 +55,30 @@ export default function KYC() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
+  // Tier 1: BVN
   const [bvn, setBvn] = useState("");
   const [dob, setDob] = useState("");
   const [phone, setPhone] = useState("");
+
+  // Tier 2: NIN
+  const [nin, setNin] = useState("");
+
+  // Tier 3: Address + document
   const [address, setAddress] = useState("");
   const [city, setCity] = useState("");
   const [state, setState] = useState("");
   const [docType, setDocType] = useState("UTILITY_BILL");
-  const [nin, setNin] = useState("");
-  const [tier2Method, setTier2Method] = useState<"address" | "nin">("address");
   const [docFile, setDocFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const kycTier = (user as any)?.kycTier ?? 0;
   const bvnVerified = (user as any)?.bvnVerified ?? false;
 
-  const { data: kycStatus } = useQuery<any>({
-    queryKey: ["/api/kyc/status"],
-  });
-
-  const allaweeStatus = kycStatus?.allaweeStatus;
-  const kycRejectionReason = kycStatus?.kycRejectionReason;
+  const { data: kycStatus } = useQuery<any>({ queryKey: ["/api/kyc/status"] });
   const kycStatusValue = kycStatus?.kycStatus;
+  const kycRejectionReason = kycStatus?.kycRejectionReason;
 
+  // ── Tier 1: BVN ──────────────────────────────────────────────────────────────
   const tier1Mutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/kyc/tier1", { bvn, dateOfBirth: dob, phone });
@@ -87,33 +88,13 @@ export default function KYC() {
       queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
       queryClient.invalidateQueries({ queryKey: ["/api/kyc/status"] });
       if (refetchUser) refetchUser();
-      toast({ title: "BVN Verified!", description: data.message || "Tier 1 unlocked successfully." });
+      toast({ title: "BVN Verified!", description: data.message || "Tier 1 unlocked." });
       setBvn(""); setDob(""); setPhone("");
     },
-    onError: (e: any) => {
-      toast({ title: "Verification failed", description: e.message, variant: "destructive" });
-    },
+    onError: (e: any) => toast({ title: "Verification failed", description: e.message, variant: "destructive" }),
   });
 
-  const tier2Mutation = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/kyc/address", {
-        address, city, state, documentType: docType,
-      });
-      return res.json();
-    },
-    onSuccess: (data: any) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/kyc/status"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
-      if (refetchUser) refetchUser();
-      toast({ title: "Address Submitted", description: data.message || "Verification in progress." });
-      setAddress(""); setCity(""); setState("");
-    },
-    onError: (e: any) => {
-      toast({ title: "Submission failed", description: e.message, variant: "destructive" });
-    },
-  });
-
+  // ── Tier 2: NIN ──────────────────────────────────────────────────────────────
   const ninMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/kyc/nin", { nin });
@@ -123,39 +104,46 @@ export default function KYC() {
       queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
       queryClient.invalidateQueries({ queryKey: ["/api/kyc/status"] });
       if (refetchUser) refetchUser();
-      toast({ title: "NIN Verified!", description: data.message || "Tier 2 unlocked successfully." });
+      toast({ title: "NIN Verified!", description: data.message || "Tier 2 unlocked." });
       setNin("");
     },
-    onError: (e: any) => {
-      toast({ title: "NIN verification failed", description: e.message, variant: "destructive" });
-    },
+    onError: (e: any) => toast({ title: "NIN verification failed", description: e.message, variant: "destructive" }),
   });
 
+  // ── Tier 3: Address + utility bill ───────────────────────────────────────────
   const tier3Mutation = useMutation({
     mutationFn: async () => {
-      if (!docFile) throw new Error("Please select a document to upload");
-      const formData = new FormData();
-      formData.append("document", docFile);
-      const res = await fetch("/api/kyc/address/upload", {
-        method: "POST",
-        credentials: "include",
-        body: formData,
+      // Step 1: submit address
+      const addrRes = await apiRequest("POST", "/api/kyc/address", {
+        address, city, state, documentType: docType,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Upload failed");
-      return data;
+      const addrData = await addrRes.json();
+      if (!addrRes.ok) throw new Error(addrData.message || "Address submission failed");
+
+      // Step 2: if not already auto-approved to Tier 3 (sandbox), also upload the document
+      if (addrData.kycTier !== 3 && docFile) {
+        const formData = new FormData();
+        formData.append("document", docFile);
+        const docRes = await fetch("/api/kyc/address/upload", {
+          method: "POST",
+          credentials: "include",
+          body: formData,
+        });
+        const docData = await docRes.json();
+        if (!docRes.ok) throw new Error(docData.message || "Document upload failed");
+      }
+
+      return addrData;
     },
     onSuccess: (data: any) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/kyc/status"] });
       queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/kyc/status"] });
       if (refetchUser) refetchUser();
-      toast({ title: "Document Submitted", description: data.message || "Under admin review." });
-      setDocFile(null);
+      toast({ title: "Submitted!", description: data.message || "Address submitted for review." });
+      setAddress(""); setCity(""); setState(""); setDocFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
     },
-    onError: (e: any) => {
-      toast({ title: "Upload failed", description: e.message, variant: "destructive" });
-    },
+    onError: (e: any) => toast({ title: "Submission failed", description: e.message, variant: "destructive" }),
   });
 
   return (
@@ -184,7 +172,7 @@ export default function KYC() {
           </CardContent>
         </Card>
 
-        {/* Tier benefits grid */}
+        {/* Tier grid */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {TIERS.map((t) => (
             <Card key={t.tier} className={`${t.tier === kycTier ? "border-primary ring-1 ring-primary/20" : ""}`}>
@@ -213,7 +201,7 @@ export default function KYC() {
           ))}
         </div>
 
-        {/* ── Step 1: BVN Verification (→ Tier 1) ── */}
+        {/* ── Step 1: BVN (→ Tier 1) ── */}
         {!bvnVerified ? (
           <Card>
             <CardHeader>
@@ -233,12 +221,7 @@ export default function KYC() {
               </div>
               <div className="space-y-1">
                 <Label>Date of Birth</Label>
-                <Input
-                  type="date"
-                  value={dob}
-                  onChange={(e) => setDob(e.target.value)}
-                  data-testid="input-dob"
-                />
+                <Input type="date" value={dob} onChange={(e) => setDob(e.target.value)} data-testid="input-dob" />
               </div>
               <div className="space-y-1">
                 <Label>Phone Number on BVN</Label>
@@ -273,180 +256,64 @@ export default function KYC() {
               <CheckCircle2 className="w-6 h-6 text-green-600 dark:text-green-400" />
               <div>
                 <p className="font-semibold text-green-800 dark:text-green-300">BVN Verified ✓</p>
-                <p className="text-sm text-green-700 dark:text-green-400">Tier 1 is active. All transfer and card features are unlocked.</p>
+                <p className="text-sm text-green-700 dark:text-green-400">Tier 1 active — transfers and virtual cards unlocked.</p>
               </div>
             </CardContent>
           </Card>
         )}
 
-        {/* ── Step 2: Address Verification (→ Tier 2) ── */}
+        {/* ── Step 2: NIN (→ Tier 2) ── */}
         {kycTier >= 1 && kycTier < 2 && (
-          <>
-            {allaweeStatus === "PENDING_ADDRESS" ? (
-              <Card className="border-yellow-200 dark:border-yellow-800 bg-yellow-50 dark:bg-yellow-900/20">
-                <CardContent className="flex items-center gap-3 pt-4 pb-4">
-                  <Clock className="w-6 h-6 text-yellow-600 dark:text-yellow-400" />
-                  <div>
-                    <p className="font-semibold text-yellow-800 dark:text-yellow-300">Tier 2 Review In Progress</p>
-                    <p className="text-sm text-yellow-700 dark:text-yellow-400">Your documents are under review. This usually takes 1–3 business days.</p>
-                  </div>
-                </CardContent>
-              </Card>
-            ) : kycStatusValue === "REJECTED" ? (
-              <Card className="border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20">
-                <CardContent className="pt-4 pb-4 space-y-2">
-                  <div className="flex items-center gap-3">
-                    <XCircle className="w-6 h-6 text-red-600 dark:text-red-400 shrink-0" />
-                    <div>
-                      <p className="font-semibold text-red-800 dark:text-red-300">Tier 2 Verification Failed</p>
-                      {kycRejectionReason && (
-                        <p className="text-sm text-red-700 dark:text-red-400">{kycRejectionReason}</p>
-                      )}
-                    </div>
-                  </div>
-                  <p className="text-xs text-red-600 dark:text-red-400 ml-9">Please contact support for assistance with resubmission.</p>
-                </CardContent>
-              </Card>
-            ) : (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">Step 2 — Tier 2 Verification</CardTitle>
-                  <CardDescription>Choose a verification method to unlock premium limits and USD cards.</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  {/* Method toggle */}
-                  <div className="flex rounded-xl border overflow-hidden">
-                    <button
-                      className={`flex-1 py-2 text-sm font-medium transition-colors ${tier2Method === "address" ? "bg-primary text-primary-foreground" : "bg-muted/40 text-muted-foreground hover:bg-muted"}`}
-                      onClick={() => setTier2Method("address")}
-                      data-testid="tab-address-verification"
-                    >
-                      Address Verification
-                    </button>
-                    <button
-                      className={`flex-1 py-2 text-sm font-medium transition-colors ${tier2Method === "nin" ? "bg-primary text-primary-foreground" : "bg-muted/40 text-muted-foreground hover:bg-muted"}`}
-                      onClick={() => setTier2Method("nin")}
-                      data-testid="tab-nin-verification"
-                    >
-                      NIN Verification
-                    </button>
-                  </div>
-
-                  {tier2Method === "address" ? (
-                    <>
-                      <div className="space-y-1">
-                        <Label>Street Address</Label>
-                        <Input
-                          placeholder="123 Broad Street"
-                          value={address}
-                          onChange={(e) => setAddress(e.target.value)}
-                          data-testid="input-address"
-                        />
-                      </div>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div className="space-y-1">
-                          <Label>City</Label>
-                          <Input
-                            placeholder="Lagos"
-                            value={city}
-                            onChange={(e) => setCity(e.target.value)}
-                            data-testid="input-city"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <Label>State</Label>
-                          <Select value={state} onValueChange={setState}>
-                            <SelectTrigger data-testid="select-state">
-                              <SelectValue placeholder="Select state" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {NG_STATES.map((s) => (
-                                <SelectItem key={s} value={s}>{s}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      </div>
-                      <div className="space-y-1">
-                        <Label>Document Type</Label>
-                        <Select value={docType} onValueChange={setDocType}>
-                          <SelectTrigger data-testid="select-doc-type">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="UTILITY_BILL">Utility Bill</SelectItem>
-                            <SelectItem value="BANK_STATEMENT">Bank Statement</SelectItem>
-                            <SelectItem value="GOVERNMENT_ID">Government ID</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="flex items-start gap-2 p-3 rounded-xl bg-muted/50 text-xs text-muted-foreground">
-                        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-primary/60" />
-                        <span>Verification via Allawee (CBN licensed). In production, takes 1–3 business days. In sandbox/test mode, approves instantly.</span>
-                      </div>
-                      <Button
-                        className="w-full"
-                        disabled={!address || !city || !state || tier2Mutation.isPending}
-                        onClick={() => tier2Mutation.mutate()}
-                        data-testid="button-submit-address"
-                      >
-                        {tier2Mutation.isPending ? (
-                          <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Submitting...</>
-                        ) : (
-                          <><ShieldCheck className="w-4 h-4 mr-2" /> Submit Address</>
-                        )}
-                      </Button>
-                    </>
-                  ) : (
-                    <>
-                      <div className="space-y-1">
-                        <Label>NIN (11 digits)</Label>
-                        <Input
-                          placeholder="12345678901"
-                          maxLength={11}
-                          value={nin}
-                          onChange={(e) => setNin(e.target.value.replace(/\D/g, ""))}
-                          data-testid="input-nin"
-                        />
-                      </div>
-                      <div className="flex items-start gap-2 p-3 rounded-xl bg-muted/50 text-xs text-muted-foreground">
-                        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-primary/60" />
-                        <span>Your NIN is verified via Paystack. We do not store your NIN — only your verification status. Approves instantly.</span>
-                      </div>
-                      <Button
-                        className="w-full"
-                        disabled={nin.length !== 11 || ninMutation.isPending}
-                        onClick={() => ninMutation.mutate()}
-                        data-testid="button-verify-nin"
-                      >
-                        {ninMutation.isPending ? (
-                          <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Verifying...</>
-                        ) : (
-                          <><ShieldCheck className="w-4 h-4 mr-2" /> Verify NIN</>
-                        )}
-                      </Button>
-                    </>
-                  )}
-                </CardContent>
-              </Card>
-            )}
-          </>
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Step 2 — NIN Verification (Tier 2)</CardTitle>
+              <CardDescription>Verify your NIN to unlock USD cards and higher daily limits.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1">
+                <Label>NIN (11 digits)</Label>
+                <Input
+                  placeholder="12345678901"
+                  maxLength={11}
+                  value={nin}
+                  onChange={(e) => setNin(e.target.value.replace(/\D/g, ""))}
+                  data-testid="input-nin"
+                />
+              </div>
+              <div className="flex items-start gap-2 p-3 rounded-xl bg-muted/50 text-xs text-muted-foreground">
+                <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-primary/60" />
+                <span>Your NIN is verified via Paystack. We do not store your NIN — only your verification status.</span>
+              </div>
+              <Button
+                className="w-full"
+                disabled={nin.length !== 11 || ninMutation.isPending}
+                onClick={() => ninMutation.mutate()}
+                data-testid="button-verify-nin"
+              >
+                {ninMutation.isPending ? (
+                  <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Verifying...</>
+                ) : (
+                  <><ShieldCheck className="w-4 h-4 mr-2" /> Verify NIN</>
+                )}
+              </Button>
+            </CardContent>
+          </Card>
         )}
 
-        {/* ── Tier 2 complete banner ── */}
+        {/* Tier 2 complete */}
         {kycTier >= 2 && (
           <Card className="border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-900/20">
             <CardContent className="flex items-center gap-3 pt-4 pb-4">
               <CheckCircle2 className="w-6 h-6 text-green-600 dark:text-green-400" />
               <div>
-                <p className="font-semibold text-green-800 dark:text-green-300">Address Verified ✓</p>
-                <p className="text-sm text-green-700 dark:text-green-400">Tier 2 is active. USD cards and premium limits are unlocked.</p>
+                <p className="font-semibold text-green-800 dark:text-green-300">NIN Verified ✓</p>
+                <p className="text-sm text-green-700 dark:text-green-400">Tier 2 active — USD cards and higher limits unlocked.</p>
               </div>
             </CardContent>
           </Card>
         )}
 
-        {/* ── Step 3: Proof-of-Address Document Upload (→ Tier 3) ── */}
+        {/* ── Step 3: Address + Utility Bill (→ Tier 3) ── */}
         {kycTier >= 2 && kycTier < 3 && (
           <>
             {kycStatusValue === "PENDING_REVIEW" ? (
@@ -454,8 +321,8 @@ export default function KYC() {
                 <CardContent className="flex items-center gap-3 pt-4 pb-4">
                   <Clock className="w-6 h-6 text-yellow-600 dark:text-yellow-400" />
                   <div>
-                    <p className="font-semibold text-yellow-800 dark:text-yellow-300">Tier 3 Document Under Review</p>
-                    <p className="text-sm text-yellow-700 dark:text-yellow-400">An admin is reviewing your document. This typically takes up to 24 hours.</p>
+                    <p className="font-semibold text-yellow-800 dark:text-yellow-300">Under Review</p>
+                    <p className="text-sm text-yellow-700 dark:text-yellow-400">Your documents are being reviewed by our team. This usually takes up to 24 hours.</p>
                   </div>
                 </CardContent>
               </Card>
@@ -465,24 +332,70 @@ export default function KYC() {
                   <div className="flex items-center gap-3">
                     <XCircle className="w-6 h-6 text-red-600 dark:text-red-400 shrink-0" />
                     <div>
-                      <p className="font-semibold text-red-800 dark:text-red-300">Tier 3 Document Rejected</p>
+                      <p className="font-semibold text-red-800 dark:text-red-300">Verification Rejected</p>
                       {kycRejectionReason && (
                         <p className="text-sm text-red-700 dark:text-red-400">{kycRejectionReason}</p>
                       )}
                     </div>
                   </div>
-                  <p className="text-xs text-red-600 dark:text-red-400 ml-9">Please upload a clearer document or contact support.</p>
+                  <p className="text-xs text-red-600 dark:text-red-400 ml-9">Please resubmit with a clearer document, or contact support.</p>
                 </CardContent>
               </Card>
             ) : (
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Step 3 — Document Upload (Tier 3 — Ultimate)</CardTitle>
-                  <CardDescription>Upload a proof-of-address document for admin review to unlock unlimited limits.</CardDescription>
+                  <CardTitle className="text-base">Step 3 — Address & Utility Bill (Tier 3)</CardTitle>
+                  <CardDescription>Submit your address and upload a utility bill or bank statement to unlock unlimited limits.</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="space-y-1">
-                    <Label>Proof of Address Document</Label>
+                    <Label>Street Address</Label>
+                    <Input
+                      placeholder="123 Broad Street"
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                      data-testid="input-address"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label>City</Label>
+                      <Input
+                        placeholder="Lagos"
+                        value={city}
+                        onChange={(e) => setCity(e.target.value)}
+                        data-testid="input-city"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>State</Label>
+                      <Select value={state} onValueChange={setState}>
+                        <SelectTrigger data-testid="select-state">
+                          <SelectValue placeholder="Select state" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {NG_STATES.map((s) => (
+                            <SelectItem key={s} value={s}>{s}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Document Type</Label>
+                    <Select value={docType} onValueChange={setDocType}>
+                      <SelectTrigger data-testid="select-doc-type">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="UTILITY_BILL">Utility Bill</SelectItem>
+                        <SelectItem value="BANK_STATEMENT">Bank Statement</SelectItem>
+                        <SelectItem value="GOVERNMENT_ID">Government ID</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Upload Document</Label>
                     <div
                       className="border-2 border-dashed border-border rounded-xl p-5 text-center cursor-pointer hover:border-primary/40 hover:bg-muted/30 transition-colors"
                       onClick={() => fileInputRef.current?.click()}
@@ -497,7 +410,7 @@ export default function KYC() {
                       ) : (
                         <div className="space-y-1">
                           <Upload className="w-8 h-8 text-muted-foreground mx-auto" />
-                          <p className="text-sm font-medium text-foreground">Click to upload document</p>
+                          <p className="text-sm font-medium text-foreground">Click to upload</p>
                           <p className="text-xs text-muted-foreground">JPG, PNG, PDF or WebP — max 5 MB</p>
                         </div>
                       )}
@@ -513,18 +426,18 @@ export default function KYC() {
                   </div>
                   <div className="flex items-start gap-2 p-3 rounded-xl bg-muted/50 text-xs text-muted-foreground">
                     <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-primary/60" />
-                    <span>Accepted: recent utility bill, bank statement, or government-issued ID. Document must clearly show your name and address. Admin review takes up to 24 hours.</span>
+                    <span>In sandbox/test mode this approves instantly. In production, an admin reviews your document within 24 hours.</span>
                   </div>
                   <Button
                     className="w-full"
-                    disabled={!docFile || tier3Mutation.isPending}
+                    disabled={!address || !city || !state || tier3Mutation.isPending}
                     onClick={() => tier3Mutation.mutate()}
                     data-testid="button-submit-tier3"
                   >
                     {tier3Mutation.isPending ? (
-                      <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Uploading...</>
+                      <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Submitting...</>
                     ) : (
-                      <><Upload className="w-4 h-4 mr-2" /> Submit Document for Tier 3</>
+                      <><ShieldCheck className="w-4 h-4 mr-2" /> Submit for Tier 3</>
                     )}
                   </Button>
                 </CardContent>
@@ -533,14 +446,14 @@ export default function KYC() {
           </>
         )}
 
-        {/* ── Tier 3 complete ── */}
+        {/* Tier 3 complete */}
         {kycTier >= 3 && (
           <Card className="border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-900/20">
             <CardContent className="flex items-center gap-3 pt-4 pb-4">
               <CheckCircle2 className="w-6 h-6 text-purple-600 dark:text-purple-400" />
               <div>
-                <p className="font-semibold text-purple-800 dark:text-purple-300">Ultimate Wallet Active ✓</p>
-                <p className="text-sm text-purple-700 dark:text-purple-400">All limits removed. You have full access to every PulsePay feature.</p>
+                <p className="font-semibold text-purple-800 dark:text-purple-300">Address Verified ✓</p>
+                <p className="text-sm text-purple-700 dark:text-purple-400">Tier 3 active — unlimited limits and full account access.</p>
               </div>
             </CardContent>
           </Card>
