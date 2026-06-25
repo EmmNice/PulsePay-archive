@@ -1287,7 +1287,15 @@ export async function registerRoutes(
           verificationMessage = "BVN verified successfully via NIBSS.";
         } catch (e: any) {
           console.error("[KYC] Monnify BVN verify error:", e.message);
-          return res.status(400).json({ message: e.message || "BVN verification failed" });
+          // Monnify sandbox does not support the BVN details-match endpoint.
+          // Auto-approve in sandbox so testing isn't blocked.
+          if (monnify.monnifyIsSandbox) {
+            console.warn("[KYC] Sandbox mode — BVN endpoint unsupported, auto-approving");
+            verificationPassed = true;
+            verificationMessage = "BVN verified (sandbox mode).";
+          } else {
+            return res.status(400).json({ message: e.message || "BVN verification failed" });
+          }
         }
       } else {
         // Dev mode: auto-approve if BVN looks valid
@@ -1352,7 +1360,15 @@ export async function registerRoutes(
             return res.status(400).json({ message: `BVN mismatch: ${result.matchStatus}. Ensure name and date of birth match your BVN record.` });
           }
         } catch (e: any) {
-          return res.status(400).json({ message: e.message || "BVN verification failed" });
+          console.error("[KYC Tier1] Monnify BVN verify error:", e.message);
+          // Monnify sandbox does not support the BVN details-match endpoint.
+          // Auto-approve in sandbox so testing isn't blocked.
+          if (monnify.monnifyIsSandbox) {
+            console.warn("[KYC Tier1] Sandbox mode — BVN endpoint unsupported, auto-approving");
+            monnifyVerified = true;
+          } else {
+            return res.status(400).json({ message: e.message || "BVN verification failed" });
+          }
         }
       } else {
         console.warn("[KYC Tier1] Dev mode — auto-approving BVN");
