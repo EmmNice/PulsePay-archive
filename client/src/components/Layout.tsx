@@ -23,7 +23,6 @@ import {
   Tv,
   Wallet,
   Shield,
-  CheckCheck,
   Info,
   AlertTriangle,
   CheckCircle2,
@@ -144,17 +143,22 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
   });
   const unreadCount = notifs.filter((n: any) => !n.isRead).length;
 
-  const markReadMutation = useMutation({
-    mutationFn: (id: number) => apiRequest("PATCH", `/api/notifications/${id}/read`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
-  });
-
   const markAllMutation = useMutation({
     mutationFn: () => apiRequest("PATCH", "/api/notifications/read-all"),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
   });
 
-  const openNotifications = () => setNotifOpen(true);
+  const openNotifications = () => {
+    setNotifOpen(true);
+    if (unreadCount > 0) {
+      // Optimistic update — mark all as read in cache immediately so badge clears instantly
+      queryClient.setQueryData<any[]>(["/api/notifications"], (old = []) =>
+        old.map((n) => ({ ...n, isRead: true }))
+      );
+      // Persist to server in background
+      markAllMutation.mutate();
+    }
+  };
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
@@ -411,27 +415,12 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
 
           {/* Header */}
           <div className="flex items-center justify-between mb-4 shrink-0">
-            <div>
-              <h2 className="text-base font-bold text-foreground">Notifications</h2>
-              {unreadCount > 0 && (
-                <p className="text-xs text-muted-foreground">{unreadCount} unread</p>
-              )}
-            </div>
-            {unreadCount > 0 && (
-              <button
-                onClick={() => markAllMutation.mutate()}
-                disabled={markAllMutation.isPending}
-                className="flex items-center gap-1.5 text-xs font-semibold text-primary hover:text-primary/80 transition-colors disabled:opacity-50"
-                data-testid="button-mark-all-read"
-              >
-                <CheckCheck className="w-3.5 h-3.5" />
-                Mark all read
-              </button>
-            )}
+            <h2 className="text-base font-bold text-foreground">Notifications</h2>
+            <span className="text-xs text-muted-foreground">{notifs.length} total</span>
           </div>
 
           {/* List */}
-          <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
+          <div className="flex-1 overflow-y-auto space-y-1 pr-0.5">
             {notifs.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-14 text-center">
                 <div className="w-14 h-14 rounded-2xl bg-muted flex items-center justify-center mb-3">
@@ -445,28 +434,22 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                 const style = NOTIF_TYPE_STYLES[n.type] ?? NOTIF_TYPE_STYLES.info;
                 const Icon = style.icon;
                 return (
-                  <button
+                  <div
                     key={n.id}
                     data-testid={`notif-item-${n.id}`}
-                    onClick={() => { if (!n.isRead) markReadMutation.mutate(n.id); }}
-                    className={`w-full flex items-start gap-3 px-3.5 py-3 rounded-2xl transition-colors text-left ${
-                      n.isRead ? "bg-muted/40 hover:bg-muted/60" : `${style.bg} hover:opacity-90`
-                    }`}
+                    className="w-full flex items-start gap-3 px-3 py-3.5 rounded-2xl bg-muted/30 border border-border/30"
                   >
-                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${n.isRead ? "bg-muted" : style.bg}`}>
-                      <Icon className={`w-4.5 h-4.5 ${n.isRead ? "text-muted-foreground" : style.iconColor}`} />
+                    <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${style.bg}`}>
+                      <Icon className={`w-5 h-5 ${style.iconColor}`} />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className={`text-sm font-semibold truncate ${n.isRead ? "text-muted-foreground" : "text-foreground"}`}>{n.title}</p>
-                        {!n.isRead && <span className="w-2 h-2 rounded-full bg-primary shrink-0" />}
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">{n.body}</p>
-                      <p className="text-[10px] text-muted-foreground/70 mt-1">
+                      <p className="text-sm font-semibold text-foreground leading-snug">{n.title}</p>
+                      <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">{n.body}</p>
+                      <p className="text-[10px] text-muted-foreground/60 mt-1.5 font-medium">
                         {format(new Date(n.createdAt), "MMM d, h:mm a")}
                       </p>
                     </div>
-                  </button>
+                  </div>
                 );
               })
             )}
