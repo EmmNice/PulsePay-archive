@@ -74,17 +74,19 @@ export function decryptPii(ciphertext: string): string {
 // ── enforceKycLimits Middleware ───────────────────────────────────────────────
 // Applied to every outbound payment and transfer route.
 // Sums all successful debits in the rolling 24-hour window and blocks
-// the request if adding req.body.amount would breach the user's tier daily limit.
-// Fails open (calls next()) on internal error — never blocks a valid transaction
-// due to a middleware bug.
+// the request if adding the request amount would breach the user's tier daily limit.
+// Fails CLOSED on internal error — a limit-check failure must never allow an
+// unbounded transfer to pass through.
 export const CBN_REACTIVATION_DAILY_LIMIT = 20_000;
 
 export const enforceKycLimits = async (req: any, res: any, next: any): Promise<void> => {
   try {
-    const userId: string = req.user?.claims?.sub ?? req.user?.id ?? "";
+    // Local email/password users carry their id on req.localUser; OIDC users on req.user.claims.
+    // Missing this previously meant the daily limit was bypassed for ALL local-auth users.
+    const userId: string = req.localUser?.id ?? req.user?.claims?.sub ?? req.user?.id ?? "";
     if (!userId) return next();
 
-    const amount = parseFloat(req.body?.amount);
+    const amount = parseFloat(req.body?.amount ?? req.body?.amountNgn);
     if (!isFinite(amount) || amount <= 0) return next();
 
     const [userRow] = await db
@@ -146,8 +148,12 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
 
     next();
   } catch (err: any) {
-    console.error("[enforceKycLimits] Error (fail-open):", err?.message);
-    next();
+    // Fail CLOSED: if the limit cannot be verified, do not let the money move.
+    console.error("[enforceKycLimits] Error (fail-closed):", err?.message);
+    res.status(503).json({
+      code: "LIMIT_CHECK_UNAVAILABLE",
+      message: "We couldn't verify your transaction limit right now. Please try again in a moment.",
+    });
   }
 };
 

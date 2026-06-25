@@ -1,7 +1,8 @@
 - [Admin gate fix](admin-gate.md) — frontend must check `isSuperAdmin` OR `isAdmin`; backend middleware already handles by userId
 - [Admin auth race fix](admin-auth-race.md) — OIDC user created AFTER boot; /api/auth/user endpoint re-sets admin flags on every call for ADMIN_USER_ID match; env var set to 61070832.
 - [Bank controls system](bank-controls.md) — server/controls.ts seeds 10 defaults on boot; requireService() middleware gates all financial routes; Admin "Kill Switches" tab (super-admin only) toggles booleans / edits numbers live.
-- [Wallet atomicity](wallet-engine.md) — debitWallet and creditWallet use SELECT FOR UPDATE inside db.transaction to prevent double-spend
+- [Wallet atomicity](wallet-engine.md) — debitWallet/creditWallet use SELECT FOR UPDATE in db.transaction; multi-step money ops must INLINE wallet logic in one outer tx, never call credit/debitWallet nested (separate connection = not atomic)
+- [Dual-auth userId](dual-auth-userid.md) — resolve caller id via req.localUser?.id first then OIDC (or getUserId); OIDC-only extraction silently no-ops checks for ALL local-auth users; financial controls must fail-closed to prevent double-spend
 - [Monnify webhook payload](monnify-webhook.md) — accountReference lives at eventData.product.reference (not eventData.accountReference) for reserved accounts
 - [Monnify base URL](monnify-env.md) — defaults to sandbox.monnify.com always; set MONNIFY_BASE_URL=https://api.monnify.com explicitly for production
 - [KYC tier limits](kyc-limits.md) — KYC_TIERS in server/kyc.ts is authoritative (T0:₦3k/₦20k T1:₦50k/₦300k T2:₦200k/₦500k T3:₦2M/unlimited); enforceKycLimits middleware on all 6 financial routes; BVN/NIN encrypted AES-256-GCM (KYC_ENCRYPTION_KEY secret); NIN via Paystack (PAYSTACK_SECRET_KEY); Tier 3 = address doc upload → admin review → /api/admin/kyc/review APPROVE/REJECT; doc streaming via 60s HMAC token /api/kyc/docs/:token

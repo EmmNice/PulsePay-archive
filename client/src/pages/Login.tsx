@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useToast } from "@/hooks/use-toast";
-import { Eye, EyeOff, MessageCircle, Smartphone, AlertTriangle, ShieldCheck, ArrowLeft } from "lucide-react";
+import { Eye, EyeOff, MessageCircle, ShieldCheck, ArrowLeft } from "lucide-react";
 import { Logo } from "@/components/Logo";
 
 const loginSchema = z.object({
@@ -38,7 +38,6 @@ export default function Login() {
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
   const [loginBlocked, setLoginBlocked] = useState(false);
-  const [deviceConflict, setDeviceConflict] = useState(false);
   const [reactivation, setReactivation] = useState<{ userId: string; maskedEmail: string } | null>(null);
   const [otpValue, setOtpValue] = useState("");
   const [otpError, setOtpError] = useState("");
@@ -79,8 +78,6 @@ export default function Login() {
       const code = (err as any).code;
       if (code === "LOGIN_BLOCKED") {
         setLoginBlocked(true);
-      } else if (code === "DEVICE_CONFLICT") {
-        setDeviceConflict(true);
       } else if (message.includes("suspended")) {
         toast({
           title: "Account suspended",
@@ -147,56 +144,6 @@ export default function Login() {
       <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
     </>
   );
-
-  // ── Screen: Device Conflict ────────────────────────────────────────────────
-  if (deviceConflict) {
-    return (
-      <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
-        {sharedBg}
-        {sharedHeader}
-        <main className="flex-1 flex items-center justify-center px-4 py-16 relative z-10">
-          <div className="w-full max-w-md">
-            <div className="glass-card p-8 text-center space-y-5">
-              <div className="w-16 h-16 bg-red-100 dark:bg-red-900/30 rounded-full flex items-center justify-center mx-auto">
-                <Smartphone className="w-8 h-8 text-red-500" />
-              </div>
-              <div>
-                <h2 className="text-xl font-bold text-foreground mb-2">Account Locked to Another Device</h2>
-                <p className="text-sm text-muted-foreground leading-relaxed">
-                  Account active on another device. Please log out from your previous device or contact support to transfer your account to this device.
-                </p>
-              </div>
-              <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-4 text-left">
-                <div className="flex gap-2 items-start">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
-                  <div>
-                    <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 mb-1">CBN Compliance Notice</p>
-                    <p className="text-xs text-amber-600 dark:text-amber-500 leading-relaxed">
-                      PulsePay enforces a strict one-account-one-device policy as required by the Central Bank of Nigeria to protect your funds.
-                    </p>
-                  </div>
-                </div>
-              </div>
-              <div className="space-y-3 pt-2">
-                <Link href="/support">
-                  <Button className="w-full rounded-full font-semibold" data-testid="button-device-conflict-support">
-                    Contact Support to Transfer Device
-                  </Button>
-                </Link>
-                <button
-                  onClick={() => setDeviceConflict(false)}
-                  className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mx-auto transition-colors"
-                  data-testid="button-device-conflict-back"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" /> Back to login
-                </button>
-              </div>
-            </div>
-          </div>
-        </main>
-      </div>
-    );
-  }
 
   // ── Screen: Device Reactivation OTP ─────────────────────────────────────────
   if (reactivation) {

@@ -450,7 +450,12 @@ export async function registerRoutes(
 
   app.delete(api.subscriptions.cancel.path, isAuthenticated, checkSuspension, async (req, res) => {
     const id = parseInt(req.params.id);
-    await storage.cancelSubscription(id);
+    const userId = getUserId(req);
+    const wallet = await storage.getWallet(userId);
+    if (!wallet) return res.status(404).json({ message: "Subscription not found" });
+    // Ownership-scoped: a user can only cancel subscriptions on their OWN wallet (prevents IDOR)
+    const ok = await storage.cancelSubscription(id, wallet.id);
+    if (!ok) return res.status(404).json({ message: "Subscription not found" });
     res.status(200).send();
   });
 
@@ -799,28 +804,17 @@ export async function registerRoutes(
   app.post("/api/admin/transactions/:txId/refund", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const txId = Number(req.params.txId);
-      const [tx] = await db.select().from(transactions).where(eq(transactions.id, txId));
-      if (!tx) return res.status(404).json({ message: "Transaction not found" });
-      if (!tx.fromWalletId) return res.status(400).json({ message: "No wallet to refund to" });
-
-      // Atomic: credit wallet + create refund transaction record
-      const { transaction: refundTx } = await storage.creditWallet(
-        tx.fromWalletId,
-        parseFloat(tx.amount),
-        `Refund for transaction #${txId}`,
-        "credit",
-      );
-
-      // Mark original transaction as refunded
-      await db
-        .update(transactions)
-        .set({ status: "failed", note: (tx.note || "") + " [Refunded]" })
-        .where(eq(transactions.id, txId));
-
-      await auditLog(req, "REFUND_TRANSACTION", "transaction", String(txId), { amount: tx.amount });
-      res.json({ refundTransaction: refundTx });
+      // Atomic: claim + wallet credit + mark-refunded all happen in one DB transaction.
+      const result = await storage.refundTransaction(txId);
+      if (result === null) {
+        return res.status(409).json({ message: "This transaction has already been refunded or is not refundable." });
+      }
+      await auditLog(req, "REFUND_TRANSACTION", "transaction", String(txId), { amount: result.amount });
+      res.json({ refundTransaction: result.refundTransaction });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to process refund" });
+      const msg = e.message || "Failed to process refund";
+      const status = msg === "Transaction not found" ? 404 : msg === "No wallet to refund to" ? 400 : 500;
+      res.status(status).json({ message: msg });
     }
   });
 
@@ -998,7 +992,9 @@ export async function registerRoutes(
   // Support messages — allows both authenticated and unauthenticated users
   app.post("/api/support", async (req: any, res) => {
     try {
-      const userId = req.session?.userId || req.user?.claims?.sub || req.body.userId || null;
+      // SECURITY: never trust a client-supplied userId — only derive it from the session,
+      // otherwise a guest could attach a support ticket to any user's account.
+      const userId = req.session?.userId || req.user?.claims?.sub || null;
       const oidcEmail = req.user?.claims?.email;
       const localEmail = req.localUser?.email;
       const oidcName = req.user?.claims?.name;
@@ -2404,7 +2400,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, enforceKycLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -2558,23 +2554,13 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
-
-      const [vault] = await db.select().from(vaultSavings).where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId)));
-      if (!vault) return res.status(404).json({ message: "Vault not found" });
-
-      const { vault: updated, penalty, payout } = await storage.withdrawFromVault(vaultId);
-
-      if (payout > 0) {
-        const wallet = await getOrCreateWallet(userId);
-        await storage.creditWallet(wallet.id, payout, `Vault withdrawal: ${vault.name}`, "vault_withdrawal");
-        if (penalty > 0) {
-          await storage.recordRevenue("vault_break_penalty", penalty, String(vaultId), `Early break penalty for vault ${vaultId}`);
-        }
-      }
-
+      // Ownership scoping + claim + wallet credit + penalty are all atomic inside storage
+      const { vault: updated, penalty, payout } = await storage.withdrawFromVault(vaultId, userId);
       res.json({ vault: updated, penalty, payout });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      const msg = e.message || "Failed to withdraw";
+      const status = msg.includes("not found") || msg.includes("already withdrawn") ? 404 : 500;
+      res.status(status).json({ message: msg });
     }
   });
 

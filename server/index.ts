@@ -169,6 +169,7 @@ async function ensureNewColumns() {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_limit_until TIMESTAMPTZ`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_otp TEXT`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_otp_expires_at TIMESTAMPTZ`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_otp_attempts INTEGER NOT NULL DEFAULT 0`,
     // Security telemetry table
     `CREATE TABLE IF NOT EXISTS security_events (
       id SERIAL PRIMARY KEY,

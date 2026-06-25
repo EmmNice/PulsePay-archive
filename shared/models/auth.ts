@@ -69,6 +69,7 @@ export const users = pgTable("users", {
   reactivationLimitUntil: timestamp("reactivation_limit_until"), // CBN 24-hour ₦20k cap expires at this time
   reactivationOtp: text("reactivation_otp"),                     // bcrypt-hashed 6-digit OTP
   reactivationOtpExpiresAt: timestamp("reactivation_otp_expires_at"),
+  reactivationOtpAttempts: integer("reactivation_otp_attempts").default(0).notNull(), // brute-force counter
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

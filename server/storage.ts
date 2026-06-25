@@ -47,7 +47,7 @@ export interface IStorage {
   // Subscriptions
   createSubscription(subscription: InsertSubscription): Promise<Subscription>;
   getSubscriptions(walletId: number): Promise<Subscription[]>;
-  cancelSubscription(id: number): Promise<void>;
+  cancelSubscription(id: number, walletId: number): Promise<boolean>;
   processRecurringPayments(): Promise<void>;
 
   // Support
@@ -112,7 +112,8 @@ export interface IStorage {
     isLocked?: boolean;
   }): Promise<VaultSaving>;
   depositToVault(vaultId: number, amount: number): Promise<VaultSaving>;
-  withdrawFromVault(vaultId: number): Promise<{ vault: VaultSaving; penalty: number; payout: number }>;
+  withdrawFromVault(vaultId: number, userId: string): Promise<{ vault: VaultSaving; penalty: number; payout: number }>;
+  refundTransaction(txId: number): Promise<{ refundTransaction: Transaction; amount: string } | null>;
 
   // Platform Revenue
   recordRevenue(type: string, amount: number, referenceId?: string, description?: string): Promise<void>;
@@ -124,7 +125,7 @@ export interface IStorage {
   getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number; totalRevenue: string }>;
   setAdminRole(userId: string, isAdmin: boolean): Promise<void>;
   setSuperAdminRole(userId: string, isSuperAdmin: boolean): Promise<void>;
-  getUserById(userId: string): Promise<{ isAdmin: boolean; isSuperAdmin: boolean; email: string | null } | undefined>;
+  getUserById(userId: string): Promise<typeof users.$inferSelect | undefined>;
 
   // Bank Controls
   getAllControls(): Promise<BankControl[]>;
@@ -264,8 +265,13 @@ export class DatabaseStorage implements IStorage {
     return await db.select().from(subscriptions).where(eq(subscriptions.walletId, walletId)).orderBy(desc(subscriptions.createdAt));
   }
 
-  async cancelSubscription(id: number): Promise<void> {
-    await db.update(subscriptions).set({ isActive: false }).where(eq(subscriptions.id, id));
+  async cancelSubscription(id: number, walletId: number): Promise<boolean> {
+    const rows = await db
+      .update(subscriptions)
+      .set({ isActive: false })
+      .where(and(eq(subscriptions.id, id), eq(subscriptions.walletId, walletId)))
+      .returning({ id: subscriptions.id });
+    return rows.length > 0;
   }
 
   async processRecurringPayments(): Promise<void> {
@@ -486,19 +492,101 @@ export class DatabaseStorage implements IStorage {
     return vault;
   }
 
-  async withdrawFromVault(vaultId: number): Promise<{ vault: VaultSaving; penalty: number; payout: number }> {
-    const [vault] = await db.select().from(vaultSavings).where(eq(vaultSavings.id, vaultId));
-    if (!vault) throw new Error("Vault not found");
-    if (vault.isBroken) throw new Error("Vault already withdrawn");
+  async withdrawFromVault(vaultId: number, userId: string): Promise<{ vault: VaultSaving; penalty: number; payout: number }> {
+    // Whole operation is ONE transaction: claim the vault, credit the wallet, and
+    // record the penalty atomically. If the credit fails, the vault stays intact.
+    return await db.transaction(async (tx) => {
+      // Atomically CLAIM the withdrawal, scoped to the owner — succeeds at most once.
+      const [updated] = await tx
+        .update(vaultSavings)
+        .set({ isBroken: true, isCompleted: false })
+        .where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId), eq(vaultSavings.isBroken, false)))
+        .returning();
+      if (!updated) throw new Error("Vault not found or already withdrawn");
 
-    const saved = parseFloat(vault.savedAmount);
-    const isLocked = vault.isLocked && vault.lockUntil && new Date() < new Date(vault.lockUntil);
-    const PENALTY_RATE = 0.025; // 2.5% early-break penalty
-    const penalty = isLocked ? parseFloat((saved * PENALTY_RATE).toFixed(2)) : 0;
-    const payout = parseFloat((saved - penalty).toFixed(2));
+      const saved = parseFloat(updated.savedAmount);
+      const isLocked = updated.isLocked && updated.lockUntil && new Date() < new Date(updated.lockUntil);
+      const PENALTY_RATE = 0.025; // 2.5% early-break penalty
+      const penalty = isLocked ? parseFloat((saved * PENALTY_RATE).toFixed(2)) : 0;
+      const payout = parseFloat((saved - penalty).toFixed(2));
 
-    const [updated] = await db.update(vaultSavings).set({ isBroken: true, isCompleted: false }).where(eq(vaultSavings.id, vaultId)).returning();
-    return { vault: updated, penalty, payout };
+      if (payout > 0) {
+        // Resolve the owner's wallet inside the same tx (create if missing)
+        let [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, userId));
+        if (!wallet) {
+          [wallet] = await tx.insert(wallets).values({ userId, balance: "0.00", currency: "NGN" }).returning();
+        }
+        // Lock + credit the wallet
+        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
+        await tx
+          .update(wallets)
+          .set({ balance: sql`${wallets.balance} + ${payout.toFixed(2)}::numeric` })
+          .where(eq(wallets.id, wallet.id));
+        await tx.insert(transactions).values({
+          fromWalletId: null,
+          toWalletId: wallet.id,
+          amount: payout.toFixed(2),
+          type: "vault_withdrawal",
+          status: "completed",
+          note: `Vault withdrawal: ${updated.name}`,
+        });
+        if (penalty > 0) {
+          await tx.insert(platformRevenue).values({
+            type: "vault_break_penalty",
+            amount: penalty.toFixed(2),
+            referenceId: String(vaultId),
+            description: `Early break penalty for vault ${vaultId}`,
+          });
+        }
+      }
+
+      return { vault: updated, penalty, payout };
+    });
+  }
+
+  async refundTransaction(txId: number): Promise<{ refundTransaction: Transaction; amount: string } | null> {
+    // Claim + credit in ONE transaction. The original tx is only marked refunded if
+    // the wallet credit also succeeds, so a partial failure can never strand money.
+    return await db.transaction(async (tx) => {
+      // Lock the original transaction row to serialize concurrent refunds
+      await tx.execute(sql`SELECT id FROM transactions WHERE id = ${txId} FOR UPDATE`);
+      const [orig] = await tx.select().from(transactions).where(eq(transactions.id, txId));
+      if (!orig) throw new Error("Transaction not found");
+      if (!orig.fromWalletId) throw new Error("No wallet to refund to");
+      // Idempotency: a failed/already-refunded transaction cannot be refunded again
+      if (orig.status === "failed" || (orig.note ?? "").includes("[Refunded]")) return null;
+
+      const amt = parseFloat(orig.amount);
+
+      // Mark the original as refunded
+      await tx
+        .update(transactions)
+        .set({ status: "failed", note: (orig.note || "") + " [Refunded]" })
+        .where(eq(transactions.id, txId));
+
+      // Lock + credit the destination wallet
+      await tx.execute(sql`SELECT id FROM wallets WHERE id = ${orig.fromWalletId} FOR UPDATE`);
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({ balance: sql`${wallets.balance} + ${amt.toFixed(2)}::numeric` })
+        .where(eq(wallets.id, orig.fromWalletId))
+        .returning();
+      if (!updatedWallet) throw new Error("Wallet not found");
+
+      const [refundRec] = await tx
+        .insert(transactions)
+        .values({
+          fromWalletId: null,
+          toWalletId: orig.fromWalletId,
+          amount: amt.toFixed(2),
+          type: "credit",
+          status: "completed",
+          note: `Refund for transaction #${txId}`,
+        })
+        .returning();
+
+      return { refundTransaction: refundRec, amount: amt.toFixed(2) };
+    });
   }
 
   // ── Platform Revenue ───────────────────────────────────────────────────────
@@ -541,8 +629,8 @@ export class DatabaseStorage implements IStorage {
     await db.update(users).set({ isSuperAdmin, isAdmin: isSuperAdmin ? true : undefined }).where(eq(users.id, userId));
   }
 
-  async getUserById(userId: string): Promise<{ isAdmin: boolean; isSuperAdmin: boolean; email: string | null } | undefined> {
-    const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin, email: users.email }).from(users).where(eq(users.id, userId));
+  async getUserById(userId: string): Promise<typeof users.$inferSelect | undefined> {
+    const [user] = await db.select().from(users).where(eq(users.id, userId));
     return user;
   }
 

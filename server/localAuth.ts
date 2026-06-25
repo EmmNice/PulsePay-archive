@@ -130,33 +130,33 @@ export function registerLocalAuthRoutes(app: Express) {
         });
       }
 
-      // ── CBN: One-Account-One-Device ──────────────────────────────────────────
+      // ── CBN: One-Account-One-Device (takeover-after-verification) ─────────────
+      // A login from a NEW device (different from the bound one) — or an account
+      // flagged PENDING_REACTIVATION — must verify identity with an email code
+      // before the new device is bound. On success the OLD device's session is
+      // destroyed (kicked out) and a 24-hour ₦20,000 CBN limit is applied.
       const deviceId = (req.body.deviceId as string | undefined) || null;
       const existingDevice = (user as any).boundDeviceId as string | null;
+      const accountState = (user as any).accountState as string;
+      const isNewDevice = !!(existingDevice && deviceId && existingDevice !== deviceId);
 
-      // Block login if a different device is already bound
-      if (existingDevice && deviceId && existingDevice !== deviceId) {
+      if (accountState === "PENDING_REACTIVATION" || isNewDevice) {
+        await initiateReactivation(user.id, user.email!, user.firstName || "there");
         logSecurityEvent("unauthorized_access", {
           userId: user.id,
           ipAddress: getClientIp(req),
-          details: `Device conflict: active device ${existingDevice.slice(0, 12)}… vs attempted ${deviceId.slice(0, 12)}…`,
+          details: isNewDevice
+            ? `New-device takeover requested: bound ${existingDevice!.slice(0, 12)}… vs ${deviceId!.slice(0, 12)}… — email code sent`
+            : "PENDING_REACTIVATION login — email code sent",
           endpoint: "/api/auth/login",
         }).catch(() => {});
-        return res.status(403).json({
-          code: "DEVICE_CONFLICT",
-          message: "Account active on another device. Please log out or contact support.",
-        });
-      }
-
-      // Require enhanced MFA if account is in PENDING_REACTIVATION state
-      const accountState = (user as any).accountState as string;
-      if (accountState === "PENDING_REACTIVATION") {
-        await initiateReactivation(user.id, user.email!, user.firstName || "there");
         return res.status(202).json({
           code: "REQUIRES_REACTIVATION",
           userId: user.id,
           maskedEmail: maskEmail(user.email!),
-          message: "Your account requires identity verification. A code has been sent to your email.",
+          message: isNewDevice
+            ? "New device detected. We've sent a 6-digit code to your email to confirm it's you."
+            : "Your account requires identity verification. A code has been sent to your email.",
         });
       }
       // ────────────────────────────────────────────────────────────────────────
@@ -216,8 +216,10 @@ export function registerLocalAuthRoutes(app: Express) {
         .set({ used: true })
         .where(and(eq(passwordResetTokens.userId, user.id), eq(passwordResetTokens.used, false)));
 
-      // Generate secure token
-      const token = crypto.randomBytes(40).toString("hex");
+      // Generate a secure token. We email the RAW token but store only its SHA-256 hash,
+      // so a database leak cannot be turned into a password-reset for any account.
+      const rawToken = crypto.randomBytes(40).toString("hex");
+      const token = crypto.createHash("sha256").update(rawToken).digest("hex");
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
 
       await db.insert(passwordResetTokens).values({ userId: user.id, token, expiresAt, used: false });
@@ -227,7 +229,7 @@ export function registerLocalAuthRoutes(app: Express) {
         : process.env.REPL_SLUG
         ? `https://${process.env.REPL_SLUG}.${process.env.REPL_OWNER}.repl.co`
         : `http://localhost:5000`;
-      const resetLink = `${baseUrl}/reset-password?token=${token}`;
+      const resetLink = `${baseUrl}/reset-password?token=${rawToken}`;
 
       if (process.env.RESEND_API_KEY) {
         await sendEmail({
@@ -257,9 +259,11 @@ export function registerLocalAuthRoutes(app: Express) {
       if (!token || !newPassword) return res.status(400).json({ message: "Token and new password are required" });
       if (newPassword.length < 8) return res.status(400).json({ message: "Password must be at least 8 characters" });
 
+      // Look up by the HASH of the supplied token — raw tokens are never stored
+      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
       const [record] = await db.select().from(passwordResetTokens)
         .where(and(
-          eq(passwordResetTokens.token, token),
+          eq(passwordResetTokens.token, tokenHash),
           eq(passwordResetTokens.used, false),
           gt(passwordResetTokens.expiresAt, new Date()),
         ));

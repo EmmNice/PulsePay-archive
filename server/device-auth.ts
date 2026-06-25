@@ -20,6 +20,7 @@ import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 export const CBN_REACTIVATION_DAILY_LIMIT = 20_000;
 export const CBN_REACTIVATION_HOURS = 24;
 const OTP_EXPIRY_MINUTES = 10;
+const MAX_OTP_ATTEMPTS = 5; // burn the OTP after this many wrong guesses (brute-force protection)
 
 // ── Email template ─────────────────────────────────────────────────────────────
 
@@ -70,7 +71,8 @@ export async function initiateReactivation(userId: string, email: string, firstN
   await db.execute(sql`
     UPDATE users
     SET reactivation_otp = ${hashed},
-        reactivation_otp_expires_at = ${expiresAt.toISOString()}
+        reactivation_otp_expires_at = ${expiresAt.toISOString()},
+        reactivation_otp_attempts = 0
     WHERE id = ${userId}
   `);
 
@@ -86,29 +88,64 @@ export async function initiateReactivation(userId: string, email: string, firstN
  * Returns true on success, false on invalid/expired OTP.
  */
 export async function completeReactivation(userId: string, otp: string, deviceId: string): Promise<boolean> {
-  const result = await db.execute(sql`
-    SELECT reactivation_otp, reactivation_otp_expires_at FROM users WHERE id = ${userId}
-  `);
-  const row = result.rows[0] as any;
-  if (!row?.reactivation_otp || !row?.reactivation_otp_expires_at) return false;
-  if (new Date(row.reactivation_otp_expires_at) < new Date()) return false;
+  // Whole verify-and-rebind runs in ONE transaction with the user row locked
+  // (FOR UPDATE), so concurrent OTP submissions cannot race the attempt counter.
+  return await db.transaction(async (tx) => {
+    const result = await tx.execute(sql`
+      SELECT reactivation_otp, reactivation_otp_expires_at, reactivation_otp_attempts
+      FROM users WHERE id = ${userId} FOR UPDATE
+    `);
+    const row = result.rows[0] as any;
+    if (!row?.reactivation_otp || !row?.reactivation_otp_expires_at) return false;
 
-  const valid = await bcrypt.compare(otp, row.reactivation_otp);
-  if (!valid) return false;
+    // Expired → clear and reject
+    if (new Date(row.reactivation_otp_expires_at) < new Date()) {
+      await tx.execute(sql`
+        UPDATE users SET reactivation_otp = NULL, reactivation_otp_expires_at = NULL, reactivation_otp_attempts = 0
+        WHERE id = ${userId}
+      `);
+      return false;
+    }
 
-  const limitUntil = new Date(Date.now() + CBN_REACTIVATION_HOURS * 60 * 60 * 1000);
+    // Too many wrong guesses → burn the OTP so a fresh login is required to re-issue one.
+    // Stops a password-holder from brute-forcing the 6-digit code within the 10-min window.
+    const attempts = Number(row.reactivation_otp_attempts ?? 0);
+    if (attempts >= MAX_OTP_ATTEMPTS) {
+      await tx.execute(sql`
+        UPDATE users SET reactivation_otp = NULL, reactivation_otp_expires_at = NULL, reactivation_otp_attempts = 0
+        WHERE id = ${userId}
+      `);
+      return false;
+    }
 
-  await db.execute(sql`
-    UPDATE users
-    SET bound_device_id = ${deviceId},
-        account_state = 'ACTIVE',
-        reactivation_limit_until = ${limitUntil.toISOString()},
-        reactivation_otp = NULL,
-        reactivation_otp_expires_at = NULL
-    WHERE id = ${userId}
-  `);
+    const valid = await bcrypt.compare(otp, row.reactivation_otp);
+    if (!valid) {
+      await tx.execute(sql`
+        UPDATE users SET reactivation_otp_attempts = ${attempts + 1} WHERE id = ${userId}
+      `);
+      return false;
+    }
 
-  return true;
+    const limitUntil = new Date(Date.now() + CBN_REACTIVATION_HOURS * 60 * 60 * 1000);
+
+    await tx.execute(sql`
+      UPDATE users
+      SET bound_device_id = ${deviceId},
+          account_state = 'ACTIVE',
+          reactivation_limit_until = ${limitUntil.toISOString()},
+          reactivation_otp = NULL,
+          reactivation_otp_expires_at = NULL,
+          reactivation_otp_attempts = 0
+      WHERE id = ${userId}
+    `);
+
+    // Kick out the OLD device — destroy all existing sessions for this user.
+    // The caller creates the new session AFTER this returns, so this is safe.
+    await tx.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
+    await tx.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId}`);
+
+    return true;
+  });
 }
 
 /**

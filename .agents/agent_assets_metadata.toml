@@ -1,0 +1,8 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "rCD_r5e5-ZJk2JI-guIl8"
+uri = "file://SECURITY_AUDIT.md"
+type = "text"
+title = "PulsePay Pre-Launch Security Audit"
