@@ -35,6 +35,8 @@ import { useEffect, useState, Component } from "react";
 import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
+import { useInactivityLogout } from "@/hooks/use-inactivity-logout";
+import { useToast } from "@/hooks/use-toast";
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   constructor(props: { children: ReactNode }) {
@@ -67,6 +69,23 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
   const { isAuthenticated, isLoading, user } = useAuth();
   const [, navigate] = useLocation();
+  const { toast } = useToast();
+  const [warnShown, setWarnShown] = useState(false);
+
+  useInactivityLogout({
+    disabled: !isAuthenticated,
+    onWarning: () => {
+      if (!warnShown) {
+        setWarnShown(true);
+        toast({
+          title: "Still there?",
+          description: "You'll be signed out in 1 minute due to inactivity.",
+          duration: 10000,
+        });
+      }
+    },
+    onLogout: () => setWarnShown(false),
+  });
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {

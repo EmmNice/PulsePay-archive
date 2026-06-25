@@ -22,6 +22,8 @@ export const users = pgTable("users", {
   authProvider: varchar("auth_provider").default("local").notNull(),
   isAdmin: boolean("is_admin").default(false).notNull(),
   isSuperAdmin: boolean("is_super_admin").default(false).notNull(),
+  isFinanceAdmin: boolean("is_finance_admin").default(false).notNull(),
+  isSupportAdmin: boolean("is_support_admin").default(false).notNull(),
   isSuspended: boolean("is_suspended").default(false).notNull(),
   suspendedReason: text("suspended_reason"),
   canBuyAirtime: boolean("can_buy_airtime").default(true).notNull(),

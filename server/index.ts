@@ -5,7 +5,7 @@ import { createServer } from "http";
 import { db } from "./db";
 import { sql, eq } from "drizzle-orm";
 import { users } from "@shared/models/auth";
-import { generalApiLimiter, securityHeaders } from "./security";
+import { generalApiLimiter, securityHeaders, inactivityCheck } from "./security";
 
 const app = express();
 const httpServer = createServer(app);
@@ -29,11 +29,14 @@ app.use(
 
 app.use(express.urlencoded({ extended: false }));
 
-// Defensive HTTP headers on every response (X-Frame-Options, CSP hints, HSTS, etc.)
+// Defensive HTTP headers on every response (X-Frame-Options, CSP, HSTS, etc.)
 app.use(securityHeaders);
 
 // General API rate limit — 120 req/min per IP across all /api/ routes
 app.use("/api/", generalApiLimiter);
+
+// Session inactivity check — auto-expires idle authenticated sessions after 15 min
+app.use(inactivityCheck);
 
 export function log(message: string, source = "express") {
   const formattedTime = new Date().toLocaleTimeString("en-US", {
@@ -157,6 +160,30 @@ async function ensureNewColumns() {
     // Virtual card NSF tracking
     `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS nsf_day INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS last_maintenance_date TIMESTAMPTZ`,
+    // RBAC: Finance Admin + Support Admin roles
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_finance_admin BOOLEAN NOT NULL DEFAULT false`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_support_admin BOOLEAN NOT NULL DEFAULT false`,
+    // Security telemetry table
+    `CREATE TABLE IF NOT EXISTS security_events (
+      id SERIAL PRIMARY KEY,
+      type TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'low',
+      user_id VARCHAR,
+      ip_address TEXT,
+      endpoint TEXT,
+      details TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    // Active sessions tracker table
+    `CREATE TABLE IF NOT EXISTS active_sessions (
+      id SERIAL PRIMARY KEY,
+      user_id VARCHAR NOT NULL,
+      session_token TEXT NOT NULL UNIQUE,
+      device_info TEXT,
+      ip_address TEXT,
+      last_active TIMESTAMPTZ DEFAULT NOW(),
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
   ];
   for (const stmt of migrations) {
     try { await db.execute(sql.raw(stmt)); } catch (err) { log(`Migration skipped: ${err}`, "startup"); }

@@ -313,6 +313,31 @@ export const savedBeneficiaries = pgTable("saved_beneficiaries", {
 }));
 export type SavedBeneficiary = typeof savedBeneficiaries.$inferSelect;
 
+// ── Security Events (telemetry / audit) ──────────────────────────────────────
+export const securityEvents = pgTable("security_events", {
+  id: serial("id").primaryKey(),
+  type: text("type").notNull(),
+  severity: text("severity").notNull().default("low"),
+  userId: varchar("user_id"),
+  ipAddress: text("ip_address"),
+  endpoint: text("endpoint"),
+  details: text("details"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+export type SecurityEvent = typeof securityEvents.$inferSelect;
+
+// ── Active Sessions (user device tracker) ────────────────────────────────────
+export const activeSessions = pgTable("active_sessions", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  sessionToken: text("session_token").notNull().unique(),
+  deviceInfo: text("device_info"),
+  ipAddress: text("ip_address"),
+  lastActive: timestamp("last_active").defaultNow(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+export type ActiveSession = typeof activeSessions.$inferSelect;
+
 // ── Types ─────────────────────────────────────────────────────────────────────
 export type Wallet = typeof wallets.$inferSelect;
 export type Transaction = typeof transactions.$inferSelect;

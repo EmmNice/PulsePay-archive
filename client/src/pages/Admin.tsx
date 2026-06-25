@@ -38,7 +38,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "audit" | "revenue";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "audit" | "revenue" | "security";
 type SupportFilter = "all" | "open" | "resolved";
 type SupportSubTab = "public" | "live-chat";
 type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
@@ -196,6 +196,29 @@ export default function Admin() {
     enabled: tab === "revenue",
     staleTime: 5 * 60 * 1000,
   });
+
+  const { data: securityEventsData, isLoading: securityEventsLoading } = useQuery<any[]>({
+    queryKey: ["/api/admin/security-events"],
+    enabled: tab === "security",
+    staleTime: 30 * 1000,
+    refetchInterval: tab === "security" ? 30000 : false,
+  });
+
+  const [verifyResult, setVerifyResult] = useState<any>(null);
+  const [verifyLoading, setVerifyLoading] = useState(false);
+
+  const runVerification = async () => {
+    setVerifyLoading(true);
+    try {
+      const res = await apiRequest("GET", "/api/admin/security/verify");
+      const data = await res.json();
+      setVerifyResult(data);
+    } catch (e: any) {
+      toast({ title: "Verification failed", description: e.message, variant: "destructive" });
+    } finally {
+      setVerifyLoading(false);
+    }
+  };
 
   const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "" });
   const [kycOverrideUserId, setKycOverrideUserId] = useState<string | null>(null);
@@ -635,6 +658,7 @@ export default function Admin() {
     { key: "banners", label: "Banners", icon: Megaphone },
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
+    ...(isSuperAdmin ? [{ key: "security" as const, label: "Security", icon: ShieldCheck }] : []),
   ];
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -2043,6 +2067,103 @@ export default function Admin() {
         )}
 
         {/* ── Audit Trails Tab ── */}
+        {tab === "security" && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-bold">Security Monitoring</h2>
+              <p className="text-sm text-muted-foreground">Security events, verification suite, and threat intelligence.</p>
+            </div>
+
+            {/* Verification Suite */}
+            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h3 className="font-semibold flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-green-500" />Verification Suite</h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">Runs 7 live security checks against the database.</p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={runVerification}
+                  disabled={verifyLoading}
+                  data-testid="button-run-verification"
+                  className="shrink-0 gap-2"
+                >
+                  {verifyLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+                  {verifyLoading ? "Running…" : "Run Check"}
+                </Button>
+              </div>
+              {verifyResult && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-3 text-sm">
+                    <span className="flex items-center gap-1.5 text-green-600 font-semibold">
+                      <CheckCircle2 className="w-4 h-4" />{verifyResult.passed} passed
+                    </span>
+                    {verifyResult.failed > 0 && (
+                      <span className="flex items-center gap-1.5 text-red-500 font-semibold">
+                        <AlertCircle className="w-4 h-4" />{verifyResult.failed} failed
+                      </span>
+                    )}
+                    <span className="text-muted-foreground text-xs ml-auto">ran {format(new Date(verifyResult.runAt), "HH:mm:ss")}</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {verifyResult.results?.map((r: any, i: number) => (
+                      <div key={i} className={`flex items-start gap-3 px-3 py-2.5 rounded-xl border text-sm ${r.passed ? "bg-green-50 border-green-200 dark:bg-green-900/10 dark:border-green-800/40" : "bg-red-50 border-red-200 dark:bg-red-900/10 dark:border-red-800/40"}`} data-testid={`verify-check-${i}`}>
+                        {r.passed
+                          ? <CheckCircle2 className="w-4 h-4 text-green-500 shrink-0 mt-0.5" />
+                          : <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />}
+                        <div className="flex-1 min-w-0">
+                          <p className="font-medium text-xs">{r.check}</p>
+                          <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">{r.details}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Security Events Log */}
+            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4">
+              <h3 className="font-semibold flex items-center gap-2"><Shield className="w-4 h-4 text-orange-500" />Security Event Log</h3>
+              {securityEventsLoading ? (
+                <div className="space-y-2">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-12 rounded-xl" />)}</div>
+              ) : !(securityEventsData ?? []).length ? (
+                <div className="text-center py-10 text-muted-foreground">
+                  <Shield className="w-10 h-10 mx-auto mb-2 opacity-30" />
+                  <p className="text-sm">No security events logged yet.</p>
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-h-[460px] overflow-y-auto pr-1">
+                  {(securityEventsData ?? []).map((ev: any) => {
+                    const severityColor =
+                      ev.severity === "critical" ? "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400" :
+                      ev.severity === "high" ? "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400" :
+                      ev.severity === "medium" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400" :
+                      "bg-muted text-muted-foreground";
+                    return (
+                      <div key={ev.id} className="bg-background border border-border/40 rounded-xl px-3 py-2.5 flex items-start gap-3" data-testid={`security-event-${ev.id}`}>
+                        <span className={`text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${severityColor}`}>{ev.severity}</span>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-mono font-semibold">{ev.type}</span>
+                            {ev.endpoint && <span className="text-[10px] text-muted-foreground">{ev.endpoint}</span>}
+                          </div>
+                          <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
+                            {ev.ipAddress && <>{ev.ipAddress} · </>}
+                            {ev.details ?? "No details"}
+                          </p>
+                        </div>
+                        <p className="text-[10px] text-muted-foreground shrink-0 whitespace-nowrap">{format(new Date(ev.createdAt), "MMM d HH:mm")}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {tab === "audit" && (
           <div className="space-y-4">
             <div>

@@ -188,7 +188,53 @@ export function monnifyIpAllowlist(req: Request, res: Response, next: NextFuncti
   next();
 }
 
+/** OTP / verification code guard — 5 requests per 10 minutes per IP */
+export const otpLimiter = rateLimit({
+  windowMs: 10 * 60_000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many OTP requests. Please wait 10 minutes before trying again." },
+});
+
+/** Registration guard — 5 new accounts per hour per IP */
+export const registrationLimiter = rateLimit({
+  windowMs: 60 * 60_000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many accounts created from this IP. Please try again later." },
+});
+
 // ── HTTP Security Response Headers ────────────────────────────────────────────
+
+/**
+ * Content-Security-Policy — restricts which sources browsers will load.
+ * In development we allow 'unsafe-inline' and 'unsafe-eval' for Vite HMR.
+ * In production these are omitted for a stricter baseline.
+ */
+function buildCsp(): string {
+  const isDev = process.env.NODE_ENV !== "production";
+  const scriptSrc = isDev
+    ? "'self' 'unsafe-inline' 'unsafe-eval'"
+    : "'self'";
+  const connectSrc = isDev
+    ? "'self' ws: wss: https:"
+    : "'self' https:";
+  return [
+    `default-src 'self'`,
+    `script-src ${scriptSrc}`,
+    `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`,
+    `font-src 'self' https://fonts.gstatic.com`,
+    `img-src 'self' data: https:`,
+    `connect-src ${connectSrc}`,
+    `frame-ancestors 'none'`,
+    `object-src 'none'`,
+    `base-uri 'self'`,
+    `form-action 'self'`,
+    `upgrade-insecure-requests`,
+  ].join("; ");
+}
 
 /**
  * Applies standard defensive HTTP headers to every response.
@@ -205,10 +251,40 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   // Restrict browser feature access
   res.setHeader("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()");
+  // Content Security Policy
+  res.setHeader("Content-Security-Policy", buildCsp());
   // Force HTTPS for 2 years in production
   if (process.env.NODE_ENV === "production") {
     res.setHeader("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
   }
+  next();
+}
+
+// ── User Inactivity Session Expiry ────────────────────────────────────────────
+const USER_INACTIVITY_MS = 15 * 60 * 1000; // 15 minutes
+
+/**
+ * Tracks last-activity timestamp on every authenticated request.
+ * If the session has been idle for more than 15 minutes, it is destroyed
+ * and the client receives a 401 with code SESSION_IDLE_EXPIRED.
+ * Mount this AFTER session middleware, BEFORE route handlers.
+ */
+export function inactivityCheck(req: Request, res: Response, next: NextFunction): void {
+  const sess = req.session as any;
+  if (!sess?.userId) return next(); // Not authenticated — skip.
+
+  const now = Date.now();
+  const last = sess.lastUserActivity as number | undefined;
+
+  if (last && now - last > USER_INACTIVITY_MS) {
+    req.session.destroy(() => {
+      res.clearCookie("connect.sid");
+    });
+    res.status(401).json({ message: "Session expired due to inactivity.", code: "SESSION_IDLE_EXPIRED" });
+    return;
+  }
+
+  sess.lastUserActivity = now;
   next();
 }
 

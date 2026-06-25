@@ -3,27 +3,36 @@ import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { db } from "./db";
 import { users } from "@shared/models/auth";
-import { passwordResetTokens } from "@shared/schema";
+import { passwordResetTokens, activeSessions } from "@shared/schema";
 import { eq, and, gt } from "drizzle-orm";
 import { storage } from "./storage";
 import { sendEmail, welcomeEmailHtml, passwordResetEmailHtml } from "./email";
-import { authLimiter } from "./security";
+import { authLimiter, registrationLimiter } from "./security";
+import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 
 function generateId() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
 export function registerLocalAuthRoutes(app: Express) {
-  // Sign up — rate-limited: 10 attempts per 15 minutes per IP
-  app.post("/api/auth/signup", authLimiter, async (req: any, res) => {
+  // Sign up — rate-limited: 10 auth attempts / 15 min + 5 new registrations / hour per IP
+  app.post("/api/auth/signup", authLimiter, registrationLimiter, async (req: any, res) => {
     try {
       const { email, password, firstName, lastName, phone } = req.body;
 
       if (!email || !password || !firstName) {
         return res.status(400).json({ message: "Email, password, and first name are required" });
       }
-      if (password.length < 6) {
-        return res.status(400).json({ message: "Password must be at least 6 characters" });
+
+      // Strong password policy: min 8 chars, at least 1 letter, 1 number
+      if (password.length < 8) {
+        return res.status(400).json({ message: "Password must be at least 8 characters" });
+      }
+      if (!/[a-zA-Z]/.test(password)) {
+        return res.status(400).json({ message: "Password must contain at least one letter" });
+      }
+      if (!/[0-9]/.test(password)) {
+        return res.status(400).json({ message: "Password must contain at least one number" });
       }
 
       const [existing] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
@@ -96,9 +105,11 @@ export function registerLocalAuthRoutes(app: Express) {
         const newAttempts = (user.passwordAttempts ?? 0) + 1;
         if (newAttempts >= 4) {
           await db.update(users).set({ isLoginBlocked: true, passwordAttempts: 0 }).where(eq(users.id, user.id));
+          logSecurityEvent("login_blocked", { userId: user.id, ipAddress: getClientIp(req), details: `Account blocked after ${newAttempts} failed attempts`, endpoint: "/api/auth/login" });
           return res.status(403).json({ code: "LOGIN_BLOCKED", message: "Too many failed login attempts. Your login has been blocked. Please contact support." });
         }
         await db.update(users).set({ passwordAttempts: newAttempts }).where(eq(users.id, user.id));
+        logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: `Failed login attempt ${newAttempts}/4`, endpoint: "/api/auth/login" });
         return res.status(401).json({ message: "Invalid email or password", attemptsLeft: 4 - newAttempts });
       }
 
@@ -123,6 +134,20 @@ export function registerLocalAuthRoutes(app: Express) {
 
       req.session.userId = user.id;
       req.session.authProvider = "local";
+
+      // Track active session — best-effort, non-blocking
+      req.session.save(async () => {
+        try {
+          const ua = (req.headers["user-agent"] as string | undefined) ?? "Unknown";
+          const ip = getClientIp(req);
+          await db.insert(activeSessions).values({
+            userId: user.id,
+            sessionToken: req.session.id,
+            deviceInfo: ua.slice(0, 255),
+            ipAddress: ip,
+          });
+        } catch (_) {}
+      });
 
       const { passwordHash: _, ...safeUser } = user;
       res.json(safeUser);
@@ -214,7 +239,12 @@ export function registerLocalAuthRoutes(app: Express) {
   });
 
   // Local logout
-  app.post("/api/auth/logout", (req: any, res) => {
+  app.post("/api/auth/logout", async (req: any, res) => {
+    const sessionToken = req.session?.id;
+    // Remove active session record — best-effort
+    if (sessionToken) {
+      try { await db.delete(activeSessions).where(eq(activeSessions.sessionToken, sessionToken)); } catch (_) {}
+    }
     req.session.destroy(() => {
       res.clearCookie("connect.sid");
       res.json({ success: true });

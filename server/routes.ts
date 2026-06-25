@@ -5,7 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage } from "./storage";
 import { db } from "./db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs } from "@shared/schema";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions } from "@shared/schema";
 import { eq, desc, and, sql, gte, isNull, gt } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
@@ -26,6 +26,7 @@ import * as cardAdapter from "./card_provider_adapter";
 import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml } from "./email";
 import {
   financialLimiter,
+  otpLimiter,
   checkDuplicateUtilityTx,
   checkDuplicateExternalTransfer,
   checkDuplicateInternalTransfer,
@@ -33,6 +34,8 @@ import {
   verifyAllaweeSignature,
   monnifyIpAllowlist,
 } from "./security";
+import { logSecurityEvent, getClientIp } from "./securityTelemetry";
+import { runVerificationSuite } from "./verification";
 import {
   enforceKycLimits,
   encryptPii,
@@ -487,8 +490,33 @@ export async function registerRoutes(
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
     if (userId === SUPER_ADMIN_ID) return next();
     const userRecord = await storage.getUserById(userId);
-    if (!userRecord?.isSuperAdmin) return res.status(403).json({ message: "You do not have permission to access this section." });
+    if (!userRecord?.isSuperAdmin) {
+      logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Non-super-admin attempted super-admin route" });
+      return res.status(403).json({ message: "You do not have permission to access this section." });
+    }
     next();
+  };
+
+  // Finance Admin: super-admin OR isFinanceAdmin — allowed on revenue, balance-adjustment, reconciliation routes
+  const isFinanceAdminMiddleware = async (req: any, res: any, next: any) => {
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    if (userId === SUPER_ADMIN_ID) return next();
+    const userRecord = await storage.getUserById(userId);
+    if (userRecord?.isSuperAdmin || userRecord?.isFinanceAdmin) return next();
+    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Finance Admin required" });
+    return res.status(403).json({ message: "Finance Admin access required for this action." });
+  };
+
+  // Support Admin: super-admin OR isAdmin OR isSupportAdmin — allowed on support/chat routes
+  const isSupportAdminMiddleware = async (req: any, res: any, next: any) => {
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    if (userId === SUPER_ADMIN_ID) return next();
+    const userRecord = await storage.getUserById(userId);
+    if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isSupportAdmin) return next();
+    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Support Admin required" });
+    return res.status(403).json({ message: "Support Admin access required for this action." });
   };
 
   // ── Admin Invite System ──────────────────────────────────────────────────────
@@ -497,7 +525,7 @@ export async function registerRoutes(
     try {
       const { email, role } = req.body;
       if (!email || !role) return res.status(400).json({ message: "Email and role are required" });
-      if (!["admin", "super_admin"].includes(role)) return res.status(400).json({ message: "Invalid role" });
+      if (!["admin", "super_admin", "finance_admin", "support_admin"].includes(role)) return res.status(400).json({ message: "Invalid role" });
       const invitedBy = getUserId(req);
       const inviterRecord = await storage.getUserById(invitedBy);
       const inviterName = `${inviterRecord?.firstName || ""} ${inviterRecord?.lastName || ""}`.trim() || "The Admin Team";
@@ -553,12 +581,20 @@ export async function registerRoutes(
       if (invite.usedAt) return res.status(410).json({ message: "This invitation has already been used." });
       const passwordHash = await bcrypt.hash(password, 12);
       const isNewSuperAdmin = invite.role === "super_admin";
+      const isFinanceAdminRole = invite.role === "finance_admin";
+      const isSupportAdminRole = invite.role === "support_admin";
+      const roleFlags = {
+        isAdmin: true,
+        isSuperAdmin: isNewSuperAdmin,
+        isFinanceAdmin: isFinanceAdminRole,
+        isSupportAdmin: isSupportAdminRole,
+      };
       const [existingUser] = await db.select().from(users).where(eq(users.email, invite.email));
       if (existingUser) {
-        await db.update(users).set({ passwordHash, isAdmin: true, isSuperAdmin: isNewSuperAdmin, ...(firstName ? { firstName } : {}), ...(lastName ? { lastName } : {}) }).where(eq(users.id, existingUser.id));
+        await db.update(users).set({ passwordHash, ...roleFlags, ...(firstName ? { firstName } : {}), ...(lastName ? { lastName } : {}) }).where(eq(users.id, existingUser.id));
       } else {
         const newUserId = `admin_${randomBytes(8).toString("hex")}`;
-        await db.insert(users).values({ id: newUserId, email: invite.email, firstName: firstName || "Admin", lastName: lastName || "", passwordHash, isAdmin: true, isSuperAdmin: isNewSuperAdmin, authProvider: "local" });
+        await db.insert(users).values({ id: newUserId, email: invite.email, firstName: firstName || "Admin", lastName: lastName || "", passwordHash, ...roleFlags, authProvider: "local" });
         await storage.createWallet(newUserId);
       }
       await db.update(adminInvites).set({ usedAt: new Date() }).where(eq(adminInvites.id, invite.id));
@@ -783,8 +819,8 @@ export async function registerRoutes(
     }
   });
 
-  // Admin: adjust user wallet balance (atomic credit or debit)
-  app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  // Admin: adjust user wallet balance (atomic credit or debit) — Finance Admin only
+  app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req, res) => {
     try {
       const { userId } = req.params;
       const { amount, note } = req.body;
@@ -1693,6 +1729,7 @@ export async function registerRoutes(
         } catch { valid = false; }
         if (!valid) {
           console.warn("[Monnify Webhook] Signature mismatch — request rejected");
+          logSecurityEvent("webhook_signature_fail", { ipAddress: getClientIp(req), endpoint: "/api/webhooks/monnify", details: "Monnify HMAC-SHA512 mismatch" });
           return res.status(401).json({ success: false, message: "Invalid webhook signature" });
         }
       }
@@ -2503,7 +2540,7 @@ export async function registerRoutes(
 
   // ── Admin Revenue ───────────────────────────────────────────────────────────
 
-  app.get("/api/admin/revenue", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/revenue", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
       const rows = await db.select().from(platformRevenue).orderBy(desc(platformRevenue.createdAt)).limit(200);
       const total = rows.reduce((sum, r) => sum + parseFloat(r.amount), 0);
@@ -2515,7 +2552,7 @@ export async function registerRoutes(
 
   // ── Revenue Analytics ────────────────────────────────────────────────────────
 
-  app.get("/api/admin/revenue/analytics", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/revenue/analytics", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
       const thirtyDaysAgo = new Date();
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
@@ -3123,6 +3160,110 @@ export async function registerRoutes(
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to unlock login." });
     }
+  });
+
+  // ── Active Sessions API ───────────────────────────────────────────────────────
+
+  // GET /api/sessions — list current user's active sessions
+  app.get("/api/sessions", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const rows = await db
+        .select()
+        .from(activeSessions)
+        .where(eq(activeSessions.userId, userId))
+        .orderBy(desc(activeSessions.lastActive))
+        .limit(20);
+      res.json(rows);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // DELETE /api/sessions/:id — revoke a specific session
+  app.delete("/api/sessions/:id", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [row] = await db
+        .select()
+        .from(activeSessions)
+        .where(and(eq(activeSessions.id, parseInt(req.params.id)), eq(activeSessions.userId, userId)));
+      if (!row) return res.status(404).json({ message: "Session not found" });
+      await db.delete(activeSessions).where(eq(activeSessions.id, row.id));
+      // Also remove from the express sessions store (parameterized — no injection risk)
+      await db.execute(sql`DELETE FROM sessions WHERE sid = ${row.sessionToken}`);
+      logSecurityEvent("session_revoked", { userId, ipAddress: getClientIp(req), details: `Session ${req.params.id} revoked by user` });
+      res.json({ success: true, message: "Session revoked." });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // DELETE /api/sessions (all except current)
+  app.delete("/api/sessions", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const currentToken = req.session?.id ?? "";
+      const others = await db
+        .select()
+        .from(activeSessions)
+        .where(and(eq(activeSessions.userId, userId)));
+      const toRevoke = others.filter(s => s.sessionToken !== currentToken);
+      for (const s of toRevoke) {
+        await db.delete(activeSessions).where(eq(activeSessions.id, s.id));
+        await db.execute(sql`DELETE FROM sessions WHERE sid = ${s.sessionToken}`);
+      }
+      logSecurityEvent("session_revoked", { userId, ipAddress: getClientIp(req), details: `${toRevoke.length} other session(s) revoked` });
+      res.json({ success: true, revoked: toRevoke.length });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── RBAC Admin Role Management ────────────────────────────────────────────────
+
+  // PATCH /api/admin/users/:userId/rbac — set isFinanceAdmin / isSupportAdmin flags
+  app.patch("/api/admin/users/:userId/rbac", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const { isFinanceAdmin, isSupportAdmin } = req.body;
+      const adminId = getUserId(req);
+
+      const [target] = await db.select().from(users).where(eq(users.id, userId));
+      if (!target) return res.status(404).json({ message: "User not found" });
+      if (target.isSuperAdmin) return res.status(400).json({ message: "Cannot modify super-admin RBAC flags." });
+
+      const updates: Record<string, boolean> = {};
+      if (typeof isFinanceAdmin === "boolean") updates.isFinanceAdmin = isFinanceAdmin;
+      if (typeof isSupportAdmin === "boolean") updates.isSupportAdmin = isSupportAdmin;
+      if (Object.keys(updates).length === 0) return res.status(400).json({ message: "No valid RBAC flags provided." });
+
+      await db.update(users).set(updates).where(eq(users.id, userId));
+      await auditLog(req, "RBAC_UPDATE", "user", userId, { updates, updatedBy: adminId });
+      res.json({ success: true, updates });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Security Events (Admin monitoring) ───────────────────────────────────────
+
+  // GET /api/admin/security-events — paginated security event log
+  app.get("/api/admin/security-events", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Math.min(parseInt(String(req.query.limit ?? "100")), 500);
+      const offset = parseInt(String(req.query.offset ?? "0"));
+      const severity = req.query.severity as string | undefined;
+      const type = req.query.type as string | undefined;
+
+      let query = db.select().from(securityEvents).$dynamic();
+      if (severity) query = query.where(eq(securityEvents.severity, severity));
+      if (type) query = query.where(eq(securityEvents.type, type));
+
+      const rows = await query.orderBy(desc(securityEvents.createdAt)).limit(limit).offset(offset);
+      res.json(rows);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Security Verification Suite (Super-Admin) ─────────────────────────────────
+
+  app.get("/api/admin/security/verify", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+    try {
+      const report = await runVerificationSuite();
+      res.json(report);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
   // Set up WebSocket chat server
