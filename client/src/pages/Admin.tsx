@@ -92,23 +92,47 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
-// ── Image compression utility ─────────────────────────────────────────────────
-async function compressImageToBase64(file: File, maxWidth = 1400, quality = 0.85): Promise<string> {
+// ── Image utilities ───────────────────────────────────────────────────────────
+function readFileAsDataURL(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
-    const img = new Image();
-    const url = URL.createObjectURL(file);
-    img.onload = () => {
-      const ratio = Math.min(1, maxWidth / img.width);
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(img.width * ratio);
-      canvas.height = Math.round(img.height * ratio);
-      canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(url);
-      resolve(canvas.toDataURL("image/jpeg", quality));
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Image load failed")); };
-    img.src = url;
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(new Error("FileReader failed"));
+    reader.readAsDataURL(file);
   });
+}
+
+async function compressImageToBase64(file: File, maxWidth = 1400, quality = 0.85): Promise<string> {
+  // Try canvas compression; fall back to raw FileReader if anything goes wrong
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => {
+        try {
+          const ratio = Math.min(1, maxWidth / img.width);
+          const w = Math.max(1, Math.round(img.width * ratio));
+          const h = Math.max(1, Math.round(img.height * ratio));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) { URL.revokeObjectURL(url); reject(new Error("no-ctx")); return; }
+          ctx.drawImage(img, 0, 0, w, h);
+          URL.revokeObjectURL(url);
+          resolve(canvas.toDataURL("image/jpeg", quality));
+        } catch (e) {
+          URL.revokeObjectURL(url);
+          reject(e);
+        }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("img-load")); };
+      img.src = url;
+    });
+  } catch {
+    // Canvas failed (sandbox, CORS, etc.) — read raw bytes instead
+    return readFileAsDataURL(file);
+  }
 }
 
 // ── Banners Tab Component ─────────────────────────────────────────────────────
@@ -126,16 +150,13 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
   const [compressing, setCompressing] = useState(false);
 
   const processFile = async (file: File) => {
-    if (!file.type.startsWith("image/")) {
-      toast({ title: "Please select an image file (JPG, PNG, etc.)", variant: "destructive" });
-      return;
-    }
     setCompressing(true);
     try {
       const base64 = await compressImageToBase64(file);
       setNewBanner({ ...newBanner, imageUrl: base64, previewUrl: base64 });
-    } catch {
-      toast({ title: "Could not process image — try a different file.", variant: "destructive" });
+    } catch (err) {
+      console.error("Banner image error:", err);
+      toast({ title: "Could not load this image", description: "Try saving it to your device first, then upload.", variant: "destructive" });
     } finally {
       setCompressing(false);
     }
