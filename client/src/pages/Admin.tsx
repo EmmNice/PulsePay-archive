@@ -116,7 +116,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
   banners: any[] | undefined;
   bannersLoading: boolean;
   newBanner: any;
-  setNewBanner: (fn: (b: any) => any) => void;
+  setNewBanner: (v: any) => void;
   createBannerMutation: any;
   activateBannerMutation: any;
   deactivateBannersMutation: any;
@@ -124,11 +124,8 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
 }) {
   const { toast } = useToast();
   const [compressing, setCompressing] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const processFile = async (file: File) => {
     if (!file.type.startsWith("image/")) {
       toast({ title: "Please select an image file (JPG, PNG, etc.)", variant: "destructive" });
       return;
@@ -136,21 +133,24 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
     setCompressing(true);
     try {
       const base64 = await compressImageToBase64(file);
-      setNewBanner((b: any) => ({ ...b, imageUrl: base64, previewUrl: base64 }));
+      setNewBanner({ ...newBanner, imageUrl: base64, previewUrl: base64 });
     } catch {
       toast({ title: "Could not process image — try a different file.", variant: "destructive" });
     } finally {
       setCompressing(false);
-      if (fileRef.current) fileRef.current.value = "";
     }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) await processFile(file);
+    e.target.value = "";
   };
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     const file = e.dataTransfer.files?.[0];
-    if (!file) return;
-    const fakeEvent = { target: { files: [file] } } as any;
-    await handleFileChange(fakeEvent);
+    if (file) await processFile(file);
   };
 
   return (
@@ -164,49 +164,49 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
       <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
         <h3 className="font-semibold">Upload New Banner</h3>
 
-        {/* Image drop zone */}
-        <div
-          className={`relative border-2 border-dashed rounded-xl transition-colors cursor-pointer ${newBanner.previewUrl ? "border-border/40 p-0 overflow-hidden" : "border-border/60 hover:border-primary/50 p-8 text-center"}`}
-          onDragOver={e => e.preventDefault()}
-          onDrop={handleDrop}
-          onClick={() => !newBanner.previewUrl && fileRef.current?.click()}
-          data-testid="banner-upload-zone"
-        >
-          {newBanner.previewUrl ? (
-            <div className="relative">
-              <img src={newBanner.previewUrl} alt="Banner preview" className="w-full object-cover rounded-xl" style={{ maxHeight: 200 }} />
-              <button
-                onClick={e => { e.stopPropagation(); setNewBanner((b: any) => ({ ...b, imageUrl: "", previewUrl: "" })); }}
-                className="absolute top-2 right-2 w-7 h-7 bg-black/60 hover:bg-black/80 text-white rounded-full flex items-center justify-center transition-colors"
-                data-testid="button-remove-banner-image"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+        {/* Image area */}
+        {newBanner.previewUrl ? (
+          <div className="relative rounded-xl overflow-hidden border border-border/40">
+            <img src={newBanner.previewUrl} alt="Banner preview" className="w-full object-cover" style={{ maxHeight: 200 }} />
+            <button
+              onClick={() => setNewBanner({ ...newBanner, imageUrl: "", previewUrl: "" })}
+              className="absolute top-2 right-2 w-7 h-7 bg-black/60 hover:bg-black/80 text-white rounded-full flex items-center justify-center transition-colors"
+              data-testid="button-remove-banner-image"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ) : compressing ? (
+          <div className="border-2 border-dashed border-border/60 rounded-xl p-10 text-center">
+            <Loader2 className="w-8 h-8 animate-spin text-primary mx-auto mb-2" />
+            <p className="text-sm text-muted-foreground font-medium">Compressing image…</p>
+          </div>
+        ) : (
+          <label
+            htmlFor="banner-file-input"
+            className="block border-2 border-dashed border-border/60 hover:border-primary/50 rounded-xl p-8 text-center cursor-pointer transition-colors"
+            onDragOver={e => e.preventDefault()}
+            onDrop={handleDrop}
+            data-testid="banner-upload-zone"
+          >
+            <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto mb-3">
+              <Megaphone className="w-6 h-6 text-primary" />
             </div>
-          ) : compressing ? (
-            <div className="flex flex-col items-center gap-2 py-4">
-              <Loader2 className="w-8 h-8 animate-spin text-primary" />
-              <p className="text-sm font-medium text-muted-foreground">Compressing image…</p>
-            </div>
-          ) : (
-            <>
-              <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto mb-3">
-                <Megaphone className="w-6 h-6 text-primary" />
-              </div>
-              <p className="font-semibold text-sm text-foreground">Drop your banner image here</p>
-              <p className="text-xs text-muted-foreground mt-1">or click to browse — JPG, PNG, WebP · any size</p>
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="mt-3 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors"
-                data-testid="button-pick-banner-image"
-              >
-                Choose Image
-              </button>
-            </>
-          )}
-        </div>
-        <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFileChange} data-testid="input-banner-file" />
+            <p className="font-semibold text-sm text-foreground">Tap to choose a banner image</p>
+            <p className="text-xs text-muted-foreground mt-1">JPG, PNG, WebP · any size</p>
+            <span className="inline-block mt-3 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold">
+              Choose Image
+            </span>
+          </label>
+        )}
+        <input
+          id="banner-file-input"
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={handleFileChange}
+          data-testid="input-banner-file"
+        />
 
         {/* Optional CTA */}
         <div className="grid grid-cols-2 gap-3">
