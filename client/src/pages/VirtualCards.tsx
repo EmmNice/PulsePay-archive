@@ -50,35 +50,126 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+function MastercardLogo({ size = 36 }: { size?: number }) {
+  const overlap = size * 0.28;
+  return (
+    <div className="flex flex-col items-center gap-0.5">
+      <div className="flex items-center" style={{ width: size + overlap }}>
+        <div
+          className="rounded-full bg-[#EB001B] opacity-95"
+          style={{ width: size, height: size, flexShrink: 0 }}
+        />
+        <div
+          className="rounded-full bg-[#F79E1B] opacity-95"
+          style={{ width: size, height: size, marginLeft: -overlap, flexShrink: 0 }}
+        />
+      </div>
+      <span className="text-white/70 font-bold tracking-[0.08em] uppercase"
+        style={{ fontSize: size * 0.19, letterSpacing: "0.06em" }}>
+        mastercard
+      </span>
+    </div>
+  );
+}
+
+function EMVChip() {
+  return (
+    <div
+      className="relative rounded-[4px] overflow-hidden"
+      style={{
+        width: 42,
+        height: 32,
+        background: "linear-gradient(135deg, #d4af37 0%, #f5e47a 30%, #c8970a 55%, #e8c84a 75%, #b8860b 100%)",
+        boxShadow: "inset 0 1px 2px rgba(255,255,255,0.4), 0 1px 3px rgba(0,0,0,0.5)",
+      }}
+    >
+      {/* Horizontal lines */}
+      <div className="absolute inset-0 flex flex-col justify-around py-[5px] px-[6px]">
+        {[0,1,2].map(i => (
+          <div key={i} className="w-full h-px bg-[#a07010]/50" />
+        ))}
+      </div>
+      {/* Vertical divider */}
+      <div className="absolute inset-y-0 left-1/2 w-px bg-[#a07010]/50" />
+      {/* Center contact pad */}
+      <div
+        className="absolute"
+        style={{
+          top: "25%", left: "28%", right: "28%", bottom: "25%",
+          background: "linear-gradient(135deg, #e8c84a, #c8970a)",
+          borderRadius: 2,
+          border: "0.5px solid rgba(160,112,16,0.4)",
+        }}
+      />
+    </div>
+  );
+}
+
+function NetworkLogo({ cardType }: { cardType: string }) {
+  if (cardType === "MASTERCARD") return <MastercardLogo size={30} />;
+  if (cardType === "VISA") return (
+    <span className="text-white font-extrabold italic text-xl tracking-tight" style={{ fontFamily: "serif", textShadow: "0 1px 2px rgba(0,0,0,0.4)" }}>
+      VISA
+    </span>
+  );
+  if (cardType === "VERVE") return (
+    <span className="text-white font-bold text-xs tracking-widest uppercase">VERVE</span>
+  );
+  return <MastercardLogo size={30} />;
+}
+
 function CardVisual({ card, showDetails }: { card: VirtualCard; showDetails: boolean }) {
-  const isUsd = card.currency === "USD";
   const frozen = card.status === "frozen";
   const terminated = card.status === "terminated";
   const pending = card.status === "pending";
 
-  const bgClass = terminated
-    ? "bg-gradient-to-br from-slate-400 to-slate-600"
+  const pan = showDetails && card.maskedNumber ? card.maskedNumber : "•••• •••• •••• ••••";
+  const expiry = showDetails && card.expiryMonth && card.expiryYear
+    ? `${card.expiryMonth}/${card.expiryYear}` : "MM/YY";
+
+  const cardBg = terminated
+    ? "linear-gradient(145deg, #4a4a4a 0%, #2d2d2d 40%, #3a3a3a 70%, #1a1a1a 100%)"
     : frozen
-    ? "bg-gradient-to-br from-slate-600 to-slate-800"
-    : isUsd
-    ? "bg-gradient-to-br from-[#1a1a2e] to-[#16213e]"
-    : "bg-gradient-to-br from-[#0f3460] to-[#533483]";
+    ? "linear-gradient(145deg, #2a3040 0%, #1a2030 40%, #252f40 70%, #141c2e 100%)"
+    : "linear-gradient(145deg, #1c1c1e 0%, #2a2a2e 25%, #1a1a1e 50%, #232328 75%, #111113 100%)";
 
   return (
-    <div className={`relative rounded-2xl overflow-hidden ${bgClass} aspect-[1.586/1] w-full shadow-lg select-none`}>
-      {/* Frosted overlay for frozen */}
+    <div
+      className="relative rounded-2xl overflow-hidden aspect-[1.586/1] w-full select-none"
+      style={{
+        background: cardBg,
+        boxShadow: "0 20px 60px rgba(0,0,0,0.55), 0 4px 16px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.08)",
+      }}
+    >
+      {/* Brushed-metal texture overlay */}
+      <div
+        className="absolute inset-0 pointer-events-none"
+        style={{
+          backgroundImage: "repeating-linear-gradient(92deg, transparent 0px, transparent 2px, rgba(255,255,255,0.012) 2px, rgba(255,255,255,0.012) 3px)",
+          mixBlendMode: "overlay",
+        }}
+      />
+      {/* Subtle sheen */}
+      <div
+        className="absolute inset-0 pointer-events-none"
+        style={{
+          background: "radial-gradient(ellipse at 20% 20%, rgba(255,255,255,0.06) 0%, transparent 60%)",
+        }}
+      />
+
+      {/* Frozen / pending overlay */}
       {(frozen || pending) && (
-        <div className="absolute inset-0 bg-black/30 backdrop-blur-[1px] flex items-center justify-center">
-          <div className="flex flex-col items-center gap-1.5 text-white">
+        <div className="absolute inset-0 bg-black/40 backdrop-blur-[2px] flex items-center justify-center z-10">
+          <div className="flex flex-col items-center gap-2 text-white">
             {frozen ? (
               <>
-                <Snowflake className="w-6 h-6 opacity-90" />
-                <span className="text-xs font-semibold tracking-wide uppercase opacity-90">Frozen</span>
+                <Snowflake className="w-7 h-7 opacity-90" />
+                <span className="text-xs font-bold tracking-[0.15em] uppercase opacity-90">Card Frozen</span>
               </>
             ) : (
               <>
-                <Loader2 className="w-5 h-5 animate-spin opacity-80" />
-                <span className="text-xs font-semibold tracking-wide uppercase opacity-80">Pending Activation</span>
+                <Loader2 className="w-6 h-6 animate-spin opacity-80" />
+                <span className="text-xs font-bold tracking-[0.12em] uppercase opacity-80">Activating…</span>
               </>
             )}
           </div>
@@ -86,59 +177,56 @@ function CardVisual({ card, showDetails }: { card: VirtualCard; showDetails: boo
       )}
 
       <div className="absolute inset-0 p-5 flex flex-col justify-between">
-        {/* Top row */}
-        <div className="flex items-start justify-between">
-          <div className="flex flex-col gap-1">
-            <span className="text-white/60 text-[10px] font-medium tracking-widest uppercase">PulsePay</span>
-            <CurrencyBadge currency={card.currency} />
+        {/* Row 1: Brand name (left) + NFC icon (right) */}
+        <div className="flex items-center justify-between">
+          <div className="flex flex-col gap-0.5">
+            <span
+              className="text-white font-bold tracking-[0.18em] uppercase"
+              style={{ fontSize: 11, letterSpacing: "0.22em", textShadow: "0 1px 3px rgba(0,0,0,0.5)" }}
+            >
+              PulsePay
+            </span>
+            <span className="text-white/40 text-[9px] font-medium tracking-widest uppercase">
+              {card.currency} · Virtual
+            </span>
           </div>
-          {/* Chip */}
-          <div className="w-9 h-7 rounded bg-gradient-to-br from-yellow-200 to-yellow-400 opacity-80 flex items-center justify-center">
-            <div className="w-5 h-4 rounded-sm border border-yellow-600/30 grid grid-cols-2 gap-px p-0.5">
-              <div className="bg-yellow-500/40 rounded-sm" /><div className="bg-yellow-500/40 rounded-sm" />
-              <div className="bg-yellow-500/40 rounded-sm" /><div className="bg-yellow-500/40 rounded-sm" />
+          {/* NFC / contactless icon */}
+          <Wifi className="w-5 h-5 text-white/30 rotate-90" />
+        </div>
+
+        {/* Row 2: EMV Chip */}
+        <div className="mt-1">
+          <EMVChip />
+        </div>
+
+        {/* Row 3: PAN */}
+        <div
+          className="text-white font-mono font-semibold tracking-[0.22em] drop-shadow-sm"
+          style={{ fontSize: 15, letterSpacing: "0.2em", textShadow: "0 1px 4px rgba(0,0,0,0.6)" }}
+          data-testid="card-pan"
+        >
+          {pan}
+        </div>
+
+        {/* Row 4: Cardholder / Expiry (left) + Network logo (right) */}
+        <div className="flex items-end justify-between">
+          <div className="flex gap-6">
+            <div>
+              <p className="text-white/40 text-[8px] uppercase tracking-[0.14em] mb-0.5">Card Holder</p>
+              <p className="text-white text-xs font-semibold tracking-wide truncate max-w-[110px]"
+                style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
+                {card.nameOnCard || "—"}
+              </p>
+            </div>
+            <div>
+              <p className="text-white/40 text-[8px] uppercase tracking-[0.14em] mb-0.5">Expires</p>
+              <p className="text-white text-xs font-mono font-semibold"
+                style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
+                {expiry}
+              </p>
             </div>
           </div>
-        </div>
-
-        {/* PAN */}
-        <div className="text-white font-mono tracking-[0.2em] text-base font-semibold drop-shadow">
-          {showDetails && card.maskedNumber
-            ? card.maskedNumber
-            : "•••• •••• •••• ••••"}
-        </div>
-
-        {/* Bottom row */}
-        <div className="flex items-end justify-between">
-          <div>
-            <p className="text-white/50 text-[9px] uppercase tracking-wider mb-0.5">Card Holder</p>
-            <p className="text-white text-xs font-semibold truncate max-w-[140px]">
-              {card.nameOnCard || "—"}
-            </p>
-          </div>
-          <div className="text-right">
-            <p className="text-white/50 text-[9px] uppercase tracking-wider mb-0.5">Expires</p>
-            <p className="text-white text-xs font-semibold">
-              {showDetails && card.expiryMonth && card.expiryYear
-                ? `${card.expiryMonth}/${card.expiryYear}`
-                : "••/••"}
-            </p>
-          </div>
-          <div className="ml-2 opacity-80">
-            {/* Network logo placeholder */}
-            {card.cardType === "VISA" && (
-              <span className="text-white font-bold italic text-base tracking-tight">VISA</span>
-            )}
-            {card.cardType === "VERVE" && (
-              <span className="text-white font-bold text-xs tracking-tight">VERVE</span>
-            )}
-            {card.cardType === "MASTERCARD" && (
-              <div className="flex -space-x-1.5">
-                <div className="w-4 h-4 rounded-full bg-red-500 opacity-90" />
-                <div className="w-4 h-4 rounded-full bg-amber-400 opacity-90" />
-              </div>
-            )}
-          </div>
+          <NetworkLogo cardType={card.cardType} />
         </div>
       </div>
     </div>
