@@ -126,6 +126,25 @@ async function removeDemoData() {
   }
 }
 
+async function ensureNewColumns() {
+  const migrations = [
+    // KYC pipeline columns on users
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS monnify_status VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS allawee_status VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS allawee_customer_id VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_rejection_reason TEXT`,
+    // Chat room title
+    `ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS title TEXT`,
+    // Virtual card NSF tracking
+    `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS nsf_day INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS last_maintenance_date TIMESTAMPTZ`,
+  ];
+  for (const stmt of migrations) {
+    try { await db.execute(sql.raw(stmt)); } catch (err) { log(`Migration skipped: ${err}`, "startup"); }
+  }
+  log("Column migrations complete", "startup");
+}
+
 async function ensureSuperAdmin() {
   try {
     const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
@@ -140,6 +159,9 @@ async function ensureSuperAdmin() {
 }
 
 (async () => {
+  // Ensure new DB columns exist (idempotent)
+  await ensureNewColumns();
+
   // Remove fake/demo seed users and their data on every startup
   await removeDemoData();
 

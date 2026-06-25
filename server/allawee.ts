@@ -95,3 +95,48 @@ export async function getCardTransactions(cardId: string): Promise<any[]> {
   const data = await allaweeRequest("GET", `/v1/cards/${cardId}/transactions`);
   return Array.isArray(data) ? data : [];
 }
+
+// ── Customer Profile (KYC Tier 2) ────────────────────────────────────────────
+
+export interface AllaweeCustomer {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  status: string; // PENDING | PENDING_ADDRESS | APPROVED | FAILED
+}
+
+export async function createCustomer(params: {
+  firstName: string;
+  lastName: string;
+  email: string;
+  bvn: string;
+  dateOfBirth: string; // YYYY-MM-DD
+  phone: string;
+}): Promise<AllaweeCustomer> {
+  return allaweeRequest("POST", "/v1/customers", params);
+}
+
+export async function verifyCustomerAddress(params: {
+  customerId: string;
+  address: string;
+  city: string;
+  state: string;
+  country?: string;
+  documentType?: string; // UTILITY_BILL | BANK_STATEMENT | GOVERNMENT_ID
+  documentUrl?: string;
+}): Promise<AllaweeCustomer> {
+  const { customerId, ...body } = params;
+  return allaweeRequest("PUT", `/v1/customers/${customerId}/address`, {
+    ...body,
+    country: body.country ?? "NG",
+  });
+}
+
+export async function getCustomer(customerId: string): Promise<AllaweeCustomer> {
+  return allaweeRequest("GET", `/v1/customers/${customerId}`);
+}
+
+export async function terminateCustomerCards(customerId: string): Promise<void> {
+  await allaweeRequest("DELETE", `/v1/customers/${customerId}/cards`);
+}

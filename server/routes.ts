@@ -959,8 +959,173 @@ export async function registerRoutes(
 
   app.get("/api/kyc/status", isAuthenticated, async (req: any, res) => {
     const userId = getUserId(req);
-    const [user] = await db.select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified }).from(users).where(eq(users.id, userId));
+    const [user] = await db.select({
+      kycTier: users.kycTier,
+      bvnVerified: users.bvnVerified,
+      monnifyStatus: users.monnifyStatus,
+      allaweeStatus: users.allaweeStatus,
+      kycRejectionReason: users.kycRejectionReason,
+    }).from(users).where(eq(users.id, userId));
     res.json(user || { kycTier: 0, bvnVerified: false });
+  });
+
+  // POST /api/kyc/tier1 — BVN verify → Monnify account → fire-and-forget Allawee customer creation
+  app.post("/api/kyc/tier1", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) return res.status(404).json({ message: "User not found" });
+      if (user.kycTier >= 1) return res.status(400).json({ message: "Already at Tier 1 or higher" });
+
+      const { bvn, dateOfBirth, phone } = req.body;
+      if (!bvn || bvn.length !== 11) return res.status(400).json({ message: "BVN must be 11 digits" });
+      if (!dateOfBirth) return res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" });
+      if (!phone) return res.status(400).json({ message: "Phone number is required" });
+
+      // Step 1: Verify BVN via Monnify
+      let monnifyVerified = false;
+      if (monnify.monnifyEnabled) {
+        try {
+          const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
+          const result = await monnify.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
+          monnifyVerified = ["FULL_MATCH", "PARTIAL_MATCH"].includes(result.matchStatus);
+          if (!monnifyVerified) {
+            return res.status(400).json({ message: `BVN mismatch: ${result.matchStatus}. Ensure name and date of birth match your BVN record.` });
+          }
+        } catch (e: any) {
+          return res.status(400).json({ message: e.message || "BVN verification failed" });
+        }
+      } else {
+        console.warn("[KYC Tier1] Dev mode — auto-approving BVN");
+        monnifyVerified = true;
+      }
+
+      // Step 2: Set monnify_status = VERIFIED and kycTier = 1
+      await db.update(users).set({
+        bvnVerified: true,
+        kycTier: 1,
+        monnifyStatus: "VERIFIED",
+        dateOfBirth,
+        updatedAt: new Date(),
+      }).where(eq(users.id, userId));
+
+      // Step 3: Fire-and-forget Allawee customer creation (background)
+      if (allawee.allaweeEnabled) {
+        setImmediate(async () => {
+          try {
+            const customer = await allawee.createCustomer({
+              firstName: user.firstName || "",
+              lastName: user.lastName || "",
+              email: user.email || "",
+              bvn,
+              dateOfBirth,
+              phone,
+            });
+            await db.update(users).set({
+              allaweeCustomerId: customer.id,
+              allaweeStatus: "PENDING",
+              updatedAt: new Date(),
+            }).where(eq(users.id, userId));
+            console.log(`[KYC Tier1] Allawee customer created: ${customer.id} for user ${userId}`);
+          } catch (err: any) {
+            console.error(`[KYC Tier1] Allawee customer creation failed for ${userId}:`, err.message);
+            await db.update(users).set({ allaweeStatus: "FAILED" }).where(eq(users.id, userId));
+          }
+        });
+      }
+
+      res.json({ success: true, message: "Identity verified. Tier 1 unlocked.", kycTier: 1 });
+    } catch (e: any) {
+      console.error("[KYC Tier1] Error:", e);
+      res.status(500).json({ message: e.message || "Verification failed" });
+    }
+  });
+
+  // POST /api/kyc/address — Allawee address & document verification (Tier 2 submission)
+  app.post("/api/kyc/address", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) return res.status(404).json({ message: "User not found" });
+      if (user.kycTier < 1) return res.status(400).json({ message: "Complete Tier 1 (BVN verification) first" });
+      if (user.kycTier >= 2) return res.status(400).json({ message: "Already at Tier 2" });
+      if (!user.allaweeCustomerId) return res.status(400).json({ message: "Allawee profile not yet created. Please retry in a few minutes." });
+
+      const { address, city, state, documentType, documentUrl } = req.body;
+      if (!address || !city || !state) return res.status(400).json({ message: "Address, city and state are required" });
+
+      if (allawee.allaweeEnabled) {
+        await allawee.verifyCustomerAddress({
+          customerId: user.allaweeCustomerId,
+          address, city, state, documentType, documentUrl,
+        });
+      }
+
+      await db.update(users).set({
+        allaweeStatus: "PENDING_ADDRESS",
+        address: `${address}, ${city}, ${state}`,
+        updatedAt: new Date(),
+      }).where(eq(users.id, userId));
+
+      res.json({ success: true, message: "Address submitted for verification. You will be notified when Tier 2 is approved." });
+    } catch (e: any) {
+      console.error("[KYC Address] Error:", e);
+      res.status(500).json({ message: e.message || "Address verification failed" });
+    }
+  });
+
+  // POST /api/webhooks/allawee — Allawee webhook for KYC approval / rejection
+  app.post("/api/webhooks/allawee", async (req: any, res) => {
+    try {
+      const { event, data } = req.body;
+      console.log(`[Allawee Webhook] event=${event}`, JSON.stringify(data).slice(0, 200));
+
+      if (event === "customer.kyc.approved" || event === "customer.approved") {
+        const customerId = data?.customerId || data?.id;
+        if (!customerId) return res.json({ ok: true });
+
+        const [user] = await db.select().from(users).where(eq(users.allaweeCustomerId, customerId));
+        if (!user) return res.json({ ok: true });
+
+        await db.update(users).set({
+          kycTier: 2,
+          allaweeStatus: "APPROVED",
+          kycRejectionReason: null,
+          updatedAt: new Date(),
+        }).where(eq(users.id, user.id));
+
+        // Notify user
+        notifyUser(user.id, "🎉 Tier 2 Verified — Full Access Unlocked",
+          `<p>Hi ${user.firstName || "there"},</p><p>Your full identity verification (Tier 2) has been approved! You now have access to USD virtual cards with higher limits.</p><p>Thank you,<br/>PulsePay Team</p>`);
+
+        console.log(`[Allawee Webhook] KYC approved → Tier 2 for user ${user.id}`);
+      }
+
+      if (event === "customer.kyc.rejected" || event === "customer.rejected") {
+        const customerId = data?.customerId || data?.id;
+        const reason = data?.reason || data?.rejectionReason || "Verification could not be completed";
+        if (!customerId) return res.json({ ok: true });
+
+        const [user] = await db.select().from(users).where(eq(users.allaweeCustomerId, customerId));
+        if (!user) return res.json({ ok: true });
+
+        await db.update(users).set({
+          allaweeStatus: "FAILED",
+          kycRejectionReason: reason,
+          updatedAt: new Date(),
+        }).where(eq(users.id, user.id));
+
+        notifyUser(user.id, "KYC Verification Update",
+          `<p>Hi ${user.firstName || "there"},</p><p>Your Tier 2 verification was unsuccessful: <strong>${reason}</strong></p><p>Please contact support if you need assistance.</p><p>PulsePay Team</p>`);
+
+        console.log(`[Allawee Webhook] KYC rejected for user ${user.id}: ${reason}`);
+      }
+
+      res.json({ ok: true });
+    } catch (e: any) {
+      console.error("[Allawee Webhook] Error:", e);
+      res.status(500).json({ message: e.message });
+    }
   });
 
   // ── Virtual Account Routes (Monnify) ────────────────────────────────────────
@@ -1950,6 +2115,116 @@ export async function registerRoutes(
     // Then run every hour
     setInterval(sweepMaturedVaults, 60 * 60 * 1000);
     console.log("[VaultCron] Started — checking every hour");
+  })();
+
+  // ── Card Maintenance Cron: $1/month fee + NSF escalation pipeline ─────────
+  (function startCardMaintenanceCron() {
+    const FX_RATE_NGN_PER_USD = 1600; // approximate; charged from NGN wallet
+
+    async function runCardMaintenance() {
+      try {
+        const now = new Date();
+        const allCards = await db.select().from(virtualCards).where(eq(virtualCards.status, "active"));
+
+        for (const card of allCards) {
+          try {
+            // ── Monthly maintenance fee ($1 = ~₦1600) ───────────────────────
+            const lastFee = card.lastMaintenanceDate ? new Date(card.lastMaintenanceDate) : null;
+            const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+            const needsFeeCharge = !lastFee || lastFee < monthAgo;
+
+            if (needsFeeCharge) {
+              const feeNGN = FX_RATE_NGN_PER_USD; // $1 monthly fee
+              const wallet = await storage.getWallet(card.userId);
+
+              if (wallet && parseFloat(wallet.balance) >= feeNGN) {
+                // Sufficient funds — charge fee
+                await storage.debitWallet(wallet.id, feeNGN, "Monthly card maintenance fee ($1)", "card_maintenance_fee");
+                await db.update(virtualCards)
+                  .set({ lastMaintenanceDate: now, nsfDay: 0 })
+                  .where(eq(virtualCards.id, card.id));
+
+                await db.insert(cardTransactions).values({
+                  cardId: card.cardId,
+                  userId: card.userId,
+                  amount: "-1.00",
+                  currency: "USD",
+                  type: "FEE",
+                  status: "SUCCESS",
+                  description: "Monthly card maintenance fee",
+                });
+
+                console.log(`[CardMaint] Charged $1 fee for card ${card.cardId} (user ${card.userId})`);
+              } else {
+                // NSF — start / advance escalation pipeline
+                const currentNsfDay = card.nsfDay ?? 0;
+
+                if (currentNsfDay === 0) {
+                  // Day 1 — first NSF notice
+                  await db.update(virtualCards).set({ nsfDay: 1 }).where(eq(virtualCards.id, card.id));
+                  notifyUser(card.userId,
+                    "Action Required: Card Maintenance Fee Due",
+                    `<p>Hi there,</p><p>Your PulsePay virtual card monthly maintenance fee of <strong>$1 (₦${feeNGN.toLocaleString()})</strong> is due but your wallet balance is insufficient.</p><p>Please top up your wallet to avoid card suspension.</p><p>PulsePay Team</p>`
+                  );
+                  console.log(`[CardMaint] NSF Day 1 — email sent for card ${card.cardId}`);
+                } else if (currentNsfDay === 1) {
+                  // Day 3 follow-up
+                  await db.update(virtualCards).set({ nsfDay: 3 }).where(eq(virtualCards.id, card.id));
+                  notifyUser(card.userId,
+                    "Reminder: Card Maintenance Fee Still Unpaid",
+                    `<p>Hi there,</p><p>Your virtual card maintenance fee is still unpaid. Please top up your wallet with at least ₦${feeNGN.toLocaleString()} to keep your card active.</p><p>Your card will be suspended in 4 days if this is not resolved.</p><p>PulsePay Team</p>`
+                  );
+                  console.log(`[CardMaint] NSF Day 3 — reminder sent for card ${card.cardId}`);
+                } else if (currentNsfDay === 3) {
+                  // Day 7 final warning
+                  await db.update(virtualCards).set({ nsfDay: 7 }).where(eq(virtualCards.id, card.id));
+                  notifyUser(card.userId,
+                    "Final Warning: Card Will Be Suspended Tomorrow",
+                    `<p>Hi there,</p><p><strong>Final notice:</strong> Your virtual card will be suspended tomorrow if the $1 maintenance fee remains unpaid.</p><p>Top up your wallet immediately to prevent suspension.</p><p>PulsePay Team</p>`
+                  );
+                  console.log(`[CardMaint] NSF Day 7 — final warning for card ${card.cardId}`);
+                } else if (currentNsfDay === 7) {
+                  // Day 14 — freeze card
+                  await db.update(virtualCards).set({ nsfDay: 14, status: "frozen" }).where(eq(virtualCards.id, card.id));
+                  if (allawee.allaweeEnabled) {
+                    try { await allawee.freezeCard(card.cardId); } catch (e: any) {
+                      console.error(`[CardMaint] Allawee freeze failed for ${card.cardId}:`, e.message);
+                    }
+                  }
+                  notifyUser(card.userId,
+                    "Your Virtual Card Has Been Suspended",
+                    `<p>Hi there,</p><p>Your PulsePay virtual card has been <strong>suspended</strong> due to an unpaid maintenance fee.</p><p>Top up your wallet and contact support to reinstate your card.</p><p>PulsePay Team</p>`
+                  );
+                  console.log(`[CardMaint] NSF Day 14 — card FROZEN: ${card.cardId}`);
+                } else if (currentNsfDay === 14) {
+                  // Day 30 — hard terminate
+                  await db.update(virtualCards).set({ nsfDay: 30, status: "terminated" }).where(eq(virtualCards.id, card.id));
+                  if (allawee.allaweeEnabled) {
+                    try { await allawee.terminateCard(card.cardId); } catch (e: any) {
+                      console.error(`[CardMaint] Allawee terminate failed for ${card.cardId}:`, e.message);
+                    }
+                  }
+                  notifyUser(card.userId,
+                    "Your Virtual Card Has Been Terminated",
+                    `<p>Hi there,</p><p>Your PulsePay virtual card has been <strong>permanently terminated</strong> after 30 days of unpaid maintenance fees.</p><p>You may create a new card after topping up your wallet.</p><p>PulsePay Team</p>`
+                  );
+                  console.log(`[CardMaint] NSF Day 30 — card TERMINATED: ${card.cardId}`);
+                }
+              }
+            }
+          } catch (err: any) {
+            console.error(`[CardMaint] Error processing card ${card.cardId}:`, err.message);
+          }
+        }
+      } catch (err: any) {
+        console.error("[CardMaint] Cron error:", err.message);
+      }
+    }
+
+    // Run once on boot, then every 24 hours
+    runCardMaintenance();
+    setInterval(runCardMaintenance, 24 * 60 * 60 * 1000);
+    console.log("[CardMaint] Maintenance cron started — running daily");
   })();
 
   // ── Admin 2FA OTP ──────────────────────────────────────────────────────────

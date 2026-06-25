@@ -36,6 +36,11 @@ export const users = pgTable("users", {
   bvnVerified: boolean("bvn_verified").default(false).notNull(),
   dateOfBirth: varchar("date_of_birth"), // YYYY-MM-DD, used for BVN matching
   address: text("address"),
+  // KYC pipeline statuses
+  monnifyStatus: varchar("monnify_status"), // null | PENDING | VERIFIED | FAILED
+  allaweeStatus: varchar("allawee_status"), // null | PENDING | PENDING_ADDRESS | APPROVED | FAILED
+  allaweeCustomerId: varchar("allawee_customer_id"), // Allawee customer profile ID
+  kycRejectionReason: text("kyc_rejection_reason"), // why tier 2 was rejected
   // Monnify virtual account reference (one per user)
   monnifyAccountReference: varchar("monnify_account_reference"),
   createdAt: timestamp("created_at").defaultNow(),
