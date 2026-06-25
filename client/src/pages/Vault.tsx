@@ -96,14 +96,20 @@ export default function Vault() {
   const depositMutation = useMutation({
     mutationFn: ({ id, amount }: { id: number; amount: number }) =>
       apiRequest("POST", `/api/vault/${id}/deposit`, { amount }).then((r) => r.json()),
-    onSuccess: () => {
+    onSuccess: (_data: any, vars: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
-      toast({ title: "Deposited successfully" });
+      toast({ title: "₦" + Number(vars.amount).toLocaleString("en-NG") + " saved to vault", description: "Your wallet has been debited successfully." });
       setDepositAmt("");
       setView({ screen: "home" });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => {
+      const msg = e?.message || "";
+      const friendly = msg.toLowerCase().includes("fetch") || msg.toLowerCase().includes("network")
+        ? "Connection error — please check your internet and try again."
+        : msg || "Deposit failed. Please try again.";
+      toast({ title: "Deposit failed", description: friendly, variant: "destructive" });
+    },
   });
 
   const withdrawMutation = useMutation({
@@ -111,13 +117,21 @@ export default function Vault() {
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
-      toast({
-        title: "Withdrawal complete",
-        description: `₦${Number(data.payout || 0).toLocaleString()} returned to your wallet.`,
-      });
+      const payout = Number(data.payout || 0);
+      const penalty = Number(data.penalty || 0);
+      const description = penalty > 0
+        ? `₦${payout.toLocaleString("en-NG")} credited to your wallet (₦${penalty.toLocaleString("en-NG")} early break penalty deducted).`
+        : `₦${payout.toLocaleString("en-NG")} credited to your wallet.`;
+      toast({ title: "Vault withdrawn", description });
       setView({ screen: "home" });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => {
+      const msg = e?.message || "";
+      const friendly = msg.toLowerCase().includes("fetch") || msg.toLowerCase().includes("network")
+        ? "Connection error — please check your internet and try again."
+        : msg || "Withdrawal failed. Please try again.";
+      toast({ title: "Withdrawal failed", description: friendly, variant: "destructive" });
+    },
   });
 
   /* ── WITHDRAWAL SCREEN ── */
