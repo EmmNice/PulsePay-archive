@@ -9,6 +9,8 @@ import { z } from "zod";
 import { setupAuth } from "./replit_integrations/auth";
 import { insertSupportMessageSchema } from "@shared/schema";
 import { registerLocalAuthRoutes } from "./localAuth";
+import { setTransferPin, verifyTransferPin, checkLockout } from "./pin";
+import { askAssistant, geminiEnabled } from "./gemini";
 import { users } from "@shared/models/auth";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "./chat";
@@ -107,6 +109,25 @@ const checkPermission = (permissionField: keyof typeof users.$inferSelect) => {
   };
 };
 
+// Middleware: block all debit actions if account is PIN-locked
+const requireNoLockout = async (req: any, res: any, next: any) => {
+  try {
+    const userId = getUserId(req);
+    const lockout = await checkLockout(userId);
+    if (lockout.locked) {
+      return res.status(403).json({
+        code: "ACCOUNT_LOCKED",
+        message: "Your account is temporarily locked due to too many incorrect Transfer PIN attempts. Contact support to unlock.",
+        lockedUntil: lockout.lockedUntil,
+        isManuallyLocked: lockout.isManuallyLocked,
+      });
+    }
+    next();
+  } catch (e: any) {
+    next(e);
+  }
+};
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express
@@ -183,8 +204,9 @@ export async function registerRoutes(
         return res.status(401).json({ message: "Your account has been suspended. Please contact support." });
       }
       
-      const { passwordHash: _, ...safeUser } = user as any;
-      res.json(safeUser);
+      const { passwordHash: _, transferPinHash: __, ...safeUser } = user as any;
+      const isLocked = user.isManuallyLocked || (!!user.accountLockedUntil && user.accountLockedUntil > new Date());
+      res.json({ ...safeUser, hasPin: !!user.transferPinHash, isAccountLocked: isLocked });
     } catch (error) {
       console.error("Error fetching user:", error);
       res.status(500).json({ message: "Failed to fetch user" });
@@ -227,7 +249,7 @@ export async function registerRoutes(
     res.json(txs);
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), financialLimiter, async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -261,7 +283,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), financialLimiter, async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
@@ -293,7 +315,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), financialLimiter, async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -482,7 +504,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), financialLimiter, async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -1347,6 +1369,19 @@ export async function registerRoutes(
       if (isNaN(parsed) || parsed <= 0) return res.status(400).json({ message: "Invalid amount" });
       if (parsed < 10) return res.status(400).json({ message: "Minimum transfer is ₦10" });
 
+      // Transfer PIN verification & lockout check
+      const { pin: transferPin } = req.body;
+      if (!transferPin) {
+        const lockout = await checkLockout(senderId);
+        if (lockout.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked });
+        const [pinRec] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, senderId));
+        if (pinRec?.transferPinHash) return res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." });
+      } else {
+        const pinResult = await verifyTransferPin(senderId, transferPin);
+        if (pinResult.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult.lockedUntil });
+        if (!pinResult.valid && !pinResult.noPinSet) return res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult.attemptsLeft ?? 0} attempt${pinResult.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult.attemptsLeft });
+      }
+
       const senderWallet = await getOrCreateWallet(senderId);
       const recipientWallet = await storage.getWallet(toUserId);
       if (!recipientWallet) return res.status(404).json({ message: "Recipient wallet not found" });
@@ -1474,6 +1509,19 @@ export async function registerRoutes(
 
       const parsed = parseFloat(amount);
       if (isNaN(parsed) || parsed < 100) return res.status(400).json({ message: "Minimum transfer amount is ₦100" });
+
+      // Transfer PIN verification & lockout check
+      const { pin: extPin } = req.body;
+      if (!extPin) {
+        const lockout = await checkLockout(userId);
+        if (lockout.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked });
+        const [pinRec2] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, userId));
+        if (pinRec2?.transferPinHash) return res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." });
+      } else {
+        const pinResult2 = await verifyTransferPin(userId, extPin);
+        if (pinResult2.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult2.lockedUntil });
+        if (!pinResult2.valid && !pinResult2.noPinSet) return res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult2.attemptsLeft ?? 0} attempt${pinResult2.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult2.attemptsLeft });
+      }
 
       const TRANSFER_FEE = 10;
       const total = parsed + TRANSFER_FEE;
@@ -2342,6 +2390,95 @@ export async function registerRoutes(
       res.json({ verified: true });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── PulseAssist AI Chat ──────────────────────────────────────────────────
+  app.post("/api/ai/chat", isAuthenticated, async (req: any, res) => {
+    try {
+      const { message } = req.body;
+      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+      const userId = getUserId(req);
+      const [u] = await db.select({ firstName: users.firstName, kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
+      const context = u ? `User: ${u.firstName || "User"}, KYC Tier: ${u.kycTier ?? 0}` : undefined;
+      const reply = await askAssistant(message, context, true);
+      res.json({ reply });
+    } catch (e: any) {
+      res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat or WhatsApp support." });
+    }
+  });
+
+  app.post("/api/ai/chat/public", async (req, res) => {
+    try {
+      const { message } = req.body;
+      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+      const reply = await askAssistant(message, undefined, false);
+      res.json({ reply });
+    } catch (e: any) {
+      res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat or WhatsApp support." });
+    }
+  });
+
+  // ── Transfer PIN ─────────────────────────────────────────────────────────
+  app.post("/api/user/pin/set", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { pin } = req.body;
+      if (!pin || typeof pin !== "string" || !/^\d{4}$/.test(pin)) {
+        return res.status(400).json({ message: "PIN must be exactly 4 digits." });
+      }
+      await setTransferPin(userId, pin);
+      res.json({ success: true, message: "Transfer PIN set successfully." });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to set PIN." });
+    }
+  });
+
+  // ── Admin: Unblock account (PIN lockout) ────────────────────────────────
+  app.post("/api/admin/users/:userId/unblock", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const adminId = getUserId(req);
+      const [adminUser] = await db.select({ email: users.email }).from(users).where(eq(users.id, adminId));
+      await db.update(users).set({
+        pinAttempts: 0,
+        accountLockedUntil: null,
+        isManuallyLocked: false,
+        transferPinHash: null,
+        forcesPinReset: true,
+      }).where(eq(users.id, userId));
+      await db.insert(adminAuditTrails).values({
+        adminId,
+        adminEmail: adminUser?.email || null,
+        action: "unblock_account",
+        targetType: "user",
+        targetId: userId,
+        details: "PIN lockout cleared. User must set a new Transfer PIN.",
+      });
+      res.json({ success: true, message: "Account unlocked. User must set a new Transfer PIN on next transfer attempt." });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to unblock account." });
+    }
+  });
+
+  // Admin: Unlock login (brute-force login block)
+  app.post("/api/admin/users/:userId/unlock-login", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const adminId = getUserId(req);
+      const [adminUser] = await db.select({ email: users.email }).from(users).where(eq(users.id, adminId));
+      await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0 }).where(eq(users.id, userId));
+      await db.insert(adminAuditTrails).values({
+        adminId,
+        adminEmail: adminUser?.email || null,
+        action: "unlock_login",
+        targetType: "user",
+        targetId: userId,
+        details: "Login block cleared by admin.",
+      });
+      res.json({ success: true, message: "Login access restored for user." });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to unlock login." });
     }
   });
 

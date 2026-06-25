@@ -86,9 +86,25 @@ export function registerLocalAuthRoutes(app: Express) {
         return res.status(401).json({ message: "Invalid email or password" });
       }
 
+      // Brute-force login protection
+      if (user.isLoginBlocked) {
+        return res.status(403).json({ code: "LOGIN_BLOCKED", message: "Your login has been blocked due to too many failed attempts. Please contact support to restore access." });
+      }
+
       const valid = await bcrypt.compare(password, user.passwordHash);
       if (!valid) {
-        return res.status(401).json({ message: "Invalid email or password" });
+        const newAttempts = (user.passwordAttempts ?? 0) + 1;
+        if (newAttempts >= 4) {
+          await db.update(users).set({ isLoginBlocked: true, passwordAttempts: 0 }).where(eq(users.id, user.id));
+          return res.status(403).json({ code: "LOGIN_BLOCKED", message: "Too many failed login attempts. Your login has been blocked. Please contact support." });
+        }
+        await db.update(users).set({ passwordAttempts: newAttempts }).where(eq(users.id, user.id));
+        return res.status(401).json({ message: "Invalid email or password", attemptsLeft: 4 - newAttempts });
+      }
+
+      // Successful — reset failed attempt counter
+      if ((user.passwordAttempts ?? 0) > 0) {
+        await db.update(users).set({ passwordAttempts: 0 }).where(eq(users.id, user.id));
       }
 
       if (user.isSuspended) {

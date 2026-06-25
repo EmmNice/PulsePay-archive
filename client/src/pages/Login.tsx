@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useToast } from "@/hooks/use-toast";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, MessageCircle } from "lucide-react";
 import { Logo } from "@/components/Logo";
 
 const loginSchema = z.object({
@@ -25,6 +25,7 @@ export default function Login() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
+  const [loginBlocked, setLoginBlocked] = useState(false);
 
   const form = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
@@ -54,7 +55,10 @@ export default function Login() {
     },
     onError: (err: any) => {
       const message = err.message || "Invalid email or password";
-      if (message.includes("suspended")) {
+      const code = (err as any).code;
+      if (code === "LOGIN_BLOCKED") {
+        setLoginBlocked(true);
+      } else if (message.includes("suspended")) {
         toast({
           title: "Account suspended",
           description: "Your account has been suspended. Please contact support.",
@@ -81,6 +85,14 @@ export default function Login() {
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
           <Logo />
           <div className="flex items-center gap-2 sm:gap-3">
+            <button
+              className="w-9 h-9 rounded-full flex items-center justify-center bg-muted hover:bg-muted/80 transition-colors"
+              onClick={() => window.dispatchEvent(new CustomEvent("openPulseAssist"))}
+              aria-label="PulseAssist AI Chat"
+              data-testid="button-pulseassist-login"
+            >
+              <MessageCircle className="w-4 h-4 text-muted-foreground" />
+            </button>
             <Link href="/signup">
               <Button className="rounded-full px-5 sm:px-6 font-semibold" data-testid="link-signup-nav">
                 Sign up
@@ -99,6 +111,24 @@ export default function Login() {
           </div>
 
           <div className="glass-card p-8">
+            {loginBlocked && (
+              <div className="mb-5 p-4 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800">
+                <p className="text-sm font-semibold text-red-700 dark:text-red-400 mb-1">Login blocked</p>
+                <p className="text-xs text-red-600 dark:text-red-400 mb-3">Your account has been blocked due to too many failed attempts. Contact support to restore access.</p>
+                <div className="flex gap-2 flex-wrap">
+                  <Link href="/support">
+                    <Button size="sm" variant="outline" className="rounded-full text-xs h-7 px-3" data-testid="button-login-blocked-support">Contact Support</Button>
+                  </Link>
+                  <button
+                    className="text-xs text-primary hover:underline flex items-center gap-1"
+                    onClick={() => window.dispatchEvent(new CustomEvent("openPulseAssist"))}
+                    data-testid="button-login-blocked-ai"
+                  >
+                    <MessageCircle className="w-3 h-3" />Ask PulseAssist
+                  </button>
+                </div>
+              </div>
+            )}
             <Form {...form}>
               <form onSubmit={form.handleSubmit((d) => loginMutation.mutate(d))} className="space-y-5">
                 <FormField

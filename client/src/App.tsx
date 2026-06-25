@@ -30,9 +30,11 @@ import FundWallet from "@/pages/FundWallet";
 import KYC from "@/pages/KYC";
 import Settings from "@/pages/Settings";
 import { useAuth } from "@/hooks/use-auth";
-import { useEffect, Component } from "react";
+import { useEffect, useState, Component } from "react";
 import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
+import { AiChatWidget } from "@/components/AiChatWidget";
+import { AccountLockedModal } from "@/components/AccountLockedModal";
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   constructor(props: { children: ReactNode }) {
@@ -150,6 +152,36 @@ function Router() {
   );
 }
 
+function GlobalProviders({ children }: { children: ReactNode }) {
+  const { isAuthenticated, user } = useAuth();
+  const [lockedState, setLockedState] = useState<{ open: boolean; lockedUntil?: string; isManuallyLocked?: boolean }>({ open: false });
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      setLockedState({ open: true, lockedUntil: detail.lockedUntil, isManuallyLocked: detail.isManuallyLocked });
+    };
+    window.addEventListener("accountLocked", handler);
+    return () => window.removeEventListener("accountLocked", handler);
+  }, []);
+
+  return (
+    <>
+      {children}
+      <AiChatWidget
+        isAuthenticated={isAuthenticated}
+        userName={user?.firstName || undefined}
+      />
+      <AccountLockedModal
+        open={lockedState.open}
+        onClose={() => setLockedState({ open: false })}
+        lockedUntil={lockedState.lockedUntil}
+        isManuallyLocked={lockedState.isManuallyLocked}
+      />
+    </>
+  );
+}
+
 function App() {
   return (
     <ThemeProvider defaultTheme="light" storageKey="pulsepay-ui-theme">
@@ -157,7 +189,9 @@ function App() {
         <TooltipProvider>
           <Toaster />
           <ErrorBoundary>
-            <Router />
+            <GlobalProviders>
+              <Router />
+            </GlobalProviders>
           </ErrorBoundary>
         </TooltipProvider>
       </QueryClientProvider>

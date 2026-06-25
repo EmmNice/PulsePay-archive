@@ -43,6 +43,15 @@ export const users = pgTable("users", {
   kycRejectionReason: text("kyc_rejection_reason"), // why tier 2 was rejected
   // Monnify virtual account reference (one per user)
   monnifyAccountReference: varchar("monnify_account_reference"),
+  // Transfer PIN security (bcrypt-hashed, 4-digit)
+  transferPinHash: varchar("transfer_pin_hash"),
+  pinAttempts: integer("pin_attempts").default(0).notNull(),
+  accountLockedUntil: timestamp("account_locked_until"),
+  isManuallyLocked: boolean("is_manually_locked").default(false).notNull(),
+  forcesPinReset: boolean("forces_pin_reset").default(false).notNull(),
+  // Login brute-force protection
+  passwordAttempts: integer("password_attempts").default(0).notNull(),
+  isLoginBlocked: boolean("is_login_blocked").default(false).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

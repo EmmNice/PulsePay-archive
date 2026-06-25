@@ -142,15 +142,14 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
               </p>
             </div>
             <div className="flex items-center gap-1">
-              <Link href="/support">
-                <button
-                  className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors"
-                  data-testid="button-ai-chat"
-                  aria-label="AI Support Chat"
-                >
-                  <MessageCircle className="w-5 h-5 text-muted-foreground" />
-                </button>
-              </Link>
+              <button
+                className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors"
+                data-testid="button-ai-chat"
+                aria-label="PulseAssist AI Chat"
+                onClick={() => window.dispatchEvent(new CustomEvent("openPulseAssist"))}
+              >
+                <MessageCircle className="w-5 h-5 text-muted-foreground" />
+              </button>
               <button
                 className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors relative"
                 data-testid="button-notifications"

@@ -14,6 +14,9 @@ import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModa
 import { useLocation } from "wouter";
 import { ArrowRight, Loader2, CheckCircle, Users, Building2, X } from "lucide-react";
 import { format } from "date-fns";
+import { useAuth } from "@/hooks/use-auth";
+import { PinSetupModal } from "@/components/PinSetupModal";
+import { PinVerifyModal } from "@/components/PinVerifyModal";
 
 interface Bank { name: string; code: string; }
 interface BankTransfer {
@@ -36,6 +39,14 @@ export default function Transfer() {
   const queryClient = useQueryClient();
   const [, navigate] = useLocation();
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
+
+  // ── PIN / security state ─────────────────────────────────────────────────
+  const { user } = useAuth();
+  const [showPinSetup, setShowPinSetup] = useState(false);
+  const [showPinVerify, setShowPinVerify] = useState(false);
+  const [pendingTransfer, setPendingTransfer] = useState<any>(null);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
 
   // ── Internal transfer state ──────────────────────────────────────────────
   const [internalAccountNumber, setInternalAccountNumber] = useState("");
@@ -117,6 +128,9 @@ export default function Transfer() {
       return res.json();
     },
     onSuccess: () => {
+      setShowPinVerify(false);
+      setPendingTransfer(null);
+      setPinError(null);
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       toast({ title: "Transfer successful!", description: `₦${internalAmount} sent successfully.` });
@@ -130,6 +144,16 @@ export default function Transfer() {
         setShowDuplicateModal(true);
         return;
       }
+      if (e instanceof ApiError && e.code === "WRONG_PIN") {
+        setPinError(e.message);
+        setPinAttemptsLeft((e as any).data?.attemptsLeft ?? null);
+        return;
+      }
+      if (e instanceof ApiError && e.code === "ACCOUNT_LOCKED") {
+        setShowPinVerify(false);
+        return;
+      }
+      setShowPinVerify(false);
       toast({ title: "Transfer failed", description: e.message, variant: "destructive" });
     },
   });
@@ -140,6 +164,9 @@ export default function Transfer() {
       return res.json();
     },
     onSuccess: () => {
+      setShowPinVerify(false);
+      setPendingTransfer(null);
+      setPinError(null);
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transfers/history"] });
@@ -156,6 +183,16 @@ export default function Transfer() {
         setShowDuplicateModal(true);
         return;
       }
+      if (e instanceof ApiError && e.code === "WRONG_PIN") {
+        setPinError(e.message);
+        setPinAttemptsLeft((e as any).data?.attemptsLeft ?? null);
+        return;
+      }
+      if (e instanceof ApiError && e.code === "ACCOUNT_LOCKED") {
+        setShowPinVerify(false);
+        return;
+      }
+      setShowPinVerify(false);
       toast({ title: "Transfer failed", description: e.message, variant: "destructive" });
     },
   });
@@ -263,11 +300,12 @@ export default function Transfer() {
                 <Button
                   className="w-full rounded-xl font-bold py-5 text-sm mt-2"
                   disabled={!resolvedUser || !internalAmount || parseFloat(internalAmount) <= 0 || internalTransferMutation.isPending}
-                  onClick={() => internalTransferMutation.mutate({
-                    toUserId: resolvedUser!.userId,
-                    amount: parseFloat(internalAmount),
-                    note: internalNote,
-                  })}
+                  onClick={() => {
+                    const data = { toUserId: resolvedUser!.userId, amount: parseFloat(internalAmount), note: internalNote, type: "internal" };
+                    setPendingTransfer(data);
+                    if (!(user as any)?.hasPin || (user as any)?.forcesPinReset) { setShowPinSetup(true); }
+                    else { setPinError(null); setShowPinVerify(true); }
+                  }}
                   data-testid="button-send-internal"
                 >
                   {internalTransferMutation.isPending
@@ -362,16 +400,12 @@ export default function Transfer() {
                 <Button
                   className="w-full rounded-xl font-bold py-5 text-sm mt-2"
                   disabled={!verifiedAccount || !externalAmount || parseFloat(externalAmount) < 100 || externalTransferMutation.isPending}
-                  onClick={() =>
-                    externalTransferMutation.mutate({
-                      bankCode: selectedBank,
-                      bankName: selectedBankName,
-                      accountNumber,
-                      accountName: verifiedAccount?.accountName,
-                      amount: parseFloat(externalAmount),
-                      narration,
-                    })
-                  }
+                  onClick={() => {
+                    const data = { bankCode: selectedBank, bankName: selectedBankName, accountNumber, accountName: verifiedAccount?.accountName, amount: parseFloat(externalAmount), narration, type: "external" };
+                    setPendingTransfer(data);
+                    if (!(user as any)?.hasPin || (user as any)?.forcesPinReset) { setShowPinSetup(true); }
+                    else { setPinError(null); setShowPinVerify(true); }
+                  }}
                   data-testid="button-send-external"
                 >
                   {externalTransferMutation.isPending
@@ -421,6 +455,31 @@ export default function Transfer() {
         </div>
       </div>
 
+      <PinSetupModal
+        open={showPinSetup}
+        onClose={() => setShowPinSetup(false)}
+        onSuccess={() => {
+          setShowPinSetup(false);
+          queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+          setPinError(null);
+          setPinAttemptsLeft(null);
+          setShowPinVerify(true);
+        }}
+        isReset={(user as any)?.forcesPinReset}
+      />
+      <PinVerifyModal
+        open={showPinVerify}
+        onClose={() => { setShowPinVerify(false); setPendingTransfer(null); setPinError(null); setPinAttemptsLeft(null); }}
+        onVerified={(pin: string) => {
+          if (!pendingTransfer) return;
+          const { type, ...data } = pendingTransfer;
+          if (type === "internal") internalTransferMutation.mutate({ ...data, pin });
+          else externalTransferMutation.mutate({ ...data, pin });
+        }}
+        loading={internalTransferMutation.isPending || externalTransferMutation.isPending}
+        pinError={pinError}
+        attemptsLeft={pinAttemptsLeft}
+      />
       <DuplicateTransactionModal
         open={showDuplicateModal}
         onClose={() => setShowDuplicateModal(false)}

@@ -337,6 +337,26 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update suspension.", variant: "destructive" }),
   });
 
+  const unblockMutation = useMutation({
+    mutationFn: ({ userId }: { userId: string }) => apiRequest("POST", `/api/admin/users/${userId}/unblock`),
+    onSuccess: () => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast({ title: "Account unblocked", description: "User can now set a new Transfer PIN." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to unblock.", variant: "destructive" }),
+  });
+
+  const unlockLoginMutation = useMutation({
+    mutationFn: ({ userId }: { userId: string }) => apiRequest("POST", `/api/admin/users/${userId}/unlock-login`),
+    onSuccess: () => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast({ title: "Login unlocked", description: "User can now sign in again." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to unlock login.", variant: "destructive" }),
+  });
+
   const permissionsMutation = useMutation({
     mutationFn: (perms: any) =>
       apiRequest("PATCH", `/api/admin/users/${selectedUserId}/permissions`, perms),
@@ -867,6 +887,23 @@ export default function Admin() {
                           </div>
                         </AlertDialogContent>
                       </AlertDialog>
+
+                      {/* Security Locks — PIN lockout and login block */}
+                      {userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date()) || userDetail.user?.isLoginBlocked) && (
+                        <div className="border-t border-border/50 pt-4 space-y-2">
+                          <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Security Locks</p>
+                          {(userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date())) && (
+                            <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => unblockMutation.mutate({ userId: userDetail.user.id })} disabled={unblockMutation.isPending} data-testid="admin-unblock-btn">
+                              <ShieldCheck className="w-3.5 h-3.5 mr-1" /> {unblockMutation.isPending ? "Unlocking..." : "Unlock Account (PIN)"}
+                            </Button>
+                          )}
+                          {userDetail.user?.isLoginBlocked && (
+                            <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => unlockLoginMutation.mutate({ userId: userDetail.user.id })} disabled={unlockLoginMutation.isPending} data-testid="admin-unlock-login-btn">
+                              <RotateCcw className="w-3.5 h-3.5 mr-1" /> {unlockLoginMutation.isPending ? "Unlocking..." : "Unlock Login"}
+                            </Button>
+                          )}
+                        </div>
+                      )}
 
                       {/* Access Control Section */}
                       {userDetail.user?.id !== SUPER_ADMIN_ID && (
