@@ -221,3 +221,22 @@ export async function sendMoney(params: {
 export async function getDisbursementStatus(reference: string): Promise<DisbursementResult> {
   return monnifyRequest("GET", `/api/v1/disbursements/single/summary?reference=${reference}`);
 }
+
+// ── Transaction Status Query (server-side verification) ──────────────────────
+// Called inside the webhook handler BEFORE crediting any wallet.
+// Provides a second layer of truth independent of the webhook payload.
+export interface MonnifyTransactionStatus {
+  paymentStatus: string;       // "PAID" | "PENDING" | "FAILED" | "OVERPAID" | "PARTIALLY_PAID"
+  amountPaid: number;
+  settledAmount: number;
+  paymentReference: string;
+  transactionReference: string;
+  product: { reference: string; type: string };
+}
+
+export async function queryTransaction(transactionReference: string): Promise<MonnifyTransactionStatus> {
+  return monnifyRequest(
+    "GET",
+    `/api/v2/merchant/transactions/query?transactionReference=${encodeURIComponent(transactionReference)}`,
+  );
+}

@@ -273,18 +273,33 @@ export class DatabaseStorage implements IStorage {
     today.setHours(0, 0, 0, 0);
     const activeSubs = await db.select().from(subscriptions).where(and(eq(subscriptions.isActive, true), lte(subscriptions.nextPaymentDate, today)));
     for (const sub of activeSubs) {
-      const [wallet] = await db.select().from(wallets).where(eq(wallets.id, sub.walletId)).limit(1);
-      if (!wallet) continue;
-      const amount = parseFloat(sub.amount);
-      const balance = parseFloat(wallet.balance);
-      if (balance >= amount) {
-        await db.insert(transactions).values({ fromWalletId: sub.walletId, toWalletId: null, amount: sub.amount, type: "subscription", status: "completed", note: `Paid ${sub.name} subscription` });
-        await db.update(wallets).set({ balance: (balance - amount).toFixed(2) }).where(eq(wallets.id, sub.walletId));
-        const nextDate = new Date(sub.nextPaymentDate);
-        if (sub.frequency === "weekly") nextDate.setDate(nextDate.getDate() + 7);
-        else if (sub.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
-        else if (sub.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
-        await db.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, sub.id));
+      try {
+        await db.transaction(async (tx) => {
+          // Lock wallet row — prevents concurrent cron runs from double-charging
+          await tx.execute(sql`SELECT id FROM wallets WHERE id = ${sub.walletId} FOR UPDATE`);
+          const [wallet] = await tx.select().from(wallets).where(eq(wallets.id, sub.walletId)).limit(1);
+          if (!wallet) return;
+          const amount = parseFloat(sub.amount);
+          const balance = parseFloat(wallet.balance);
+          if (balance < amount) return; // Skip — insufficient balance; will retry next cycle
+          // Advance next payment date
+          const nextDate = new Date(sub.nextPaymentDate);
+          if (sub.frequency === "weekly") nextDate.setDate(nextDate.getDate() + 7);
+          else if (sub.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
+          else if (sub.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
+          // All three writes in the same atomic transaction — none can partially succeed
+          await tx.update(wallets)
+            .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
+            .where(eq(wallets.id, sub.walletId));
+          await tx.insert(transactions).values({
+            fromWalletId: sub.walletId, toWalletId: null,
+            amount: sub.amount, type: "subscription", status: "completed",
+            note: `Paid ${sub.name} subscription`,
+          });
+          await tx.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, sub.id));
+        });
+      } catch (err: any) {
+        console.error(`[RecurringPayments] Failed for subscription ${sub.id}:`, err?.stack ?? err?.message);
       }
     }
   }

@@ -277,6 +277,7 @@ export const webhookLogs = pgTable("webhook_logs", {
   provider: text("provider").notNull(),    // "monnify" | "allawee"
   eventRef: text("event_ref").notNull(),   // Provider's unique transaction/event ID
   eventType: text("event_type"),           // e.g. "SUCCESSFUL_TRANSACTION"
+  status: text("status").notNull().default("processed"), // "processed" | "failed" | "skipped"
   processedAt: timestamp("processed_at").defaultNow().notNull(),
 }, (t) => ({
   uniqueProviderRef: uniqueIndex("webhook_logs_provider_event_ref_idx").on(t.provider, t.eventRef),

@@ -382,31 +382,46 @@ export async function registerRoutes(
 
       const amountNum = parseFloat(input.amount);
 
-      // Create subscription record first, then atomically debit
-      const sub = await storage.createSubscription({
-        ...input,
-        nextPaymentDate,
-        walletId: wallet.id,
-        isActive: true,
-      });
-
-      // Atomic debit — throws "Insufficient balance" if funds are not enough
-      await storage.debitWallet(
-        wallet.id,
-        amountNum,
-        `Paid ${input.name} subscription`,
-        "subscription",
-      );
-
-      // Advance next payment date
+      // Compute next payment date before the transaction
       const nextDate = new Date(nextPaymentDate);
       if (input.frequency === "weekly") nextDate.setDate(nextDate.getDate() + 7);
       else if (input.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
       else if (input.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
 
-      await db.update(subscriptions)
-        .set({ nextPaymentDate: nextDate })
-        .where(eq(subscriptions.id, sub.id));
+      // All three writes (create sub + debit wallet + advance date) in a single
+      // atomic transaction. If the debit throws "Insufficient balance", the
+      // subscription row is never committed — no orphaned records.
+      let sub: any;
+      await db.transaction(async (tx) => {
+        // Lock wallet row
+        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
+        // Check balance first to throw a clean error before inserting the sub
+        const [currentWallet] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.id, wallet.id));
+        const currentBalance = parseFloat(currentWallet?.balance ?? "0");
+        if (currentBalance < amountNum) {
+          throw new Error(`Insufficient balance. Available: ₦${currentBalance.toLocaleString("en-NG")}`);
+        }
+        // Create subscription record
+        const [newSub] = await tx.insert(subscriptions).values([{
+          ...input,
+          nextPaymentDate,
+          walletId: wallet.id,
+          isActive: true,
+        }]).returning();
+        sub = newSub;
+        // Debit wallet
+        await tx.update(wallets)
+          .set({ balance: sql`${wallets.balance} - ${amountNum.toFixed(2)}::numeric` })
+          .where(eq(wallets.id, wallet.id));
+        // Log the transaction
+        await tx.insert(transactions).values({
+          fromWalletId: wallet.id, toWalletId: null,
+          amount: amountNum.toFixed(2), type: "subscription", status: "completed",
+          note: `Paid ${input.name} subscription`,
+        });
+        // Advance next payment date
+        await tx.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, newSub.id));
+      });
 
       res.status(201).json(sub);
     } catch (err: any) {
@@ -1343,7 +1358,10 @@ export async function registerRoutes(
   // Monnify webhook — credit wallet on successful transfer
   app.post("/api/webhooks/monnify", monnifyIpAllowlist, async (req: any, res) => {
     try {
-      // HMAC-SHA512 signature verification (Monnify sends monnify-signature header)
+      // ── Step 1: HMAC-SHA512 signature verification ───────────────────────────
+      // Must happen synchronously before we acknowledge — rejecting forged
+      // requests is the one case where Monnify SHOULD retry (it won't, because
+      // we return 401, but we still want to reject early).
       const monnifySecret = process.env.MONNIFY_SECRET_KEY;
       if (monnify.monnifyEnabled && monnifySecret) {
         const signature = req.headers["monnify-signature"] as string | undefined;
@@ -1356,7 +1374,6 @@ export async function registerRoutes(
           .createHmac("sha512", monnifySecret)
           .update(req.rawBody as Buffer)
           .digest("hex");
-        // Timing-safe comparison to prevent timing attacks
         let valid = false;
         try {
           valid = crypto.timingSafeEqual(Buffer.from(computed, "hex"), Buffer.from(signature, "hex"));
@@ -1367,36 +1384,92 @@ export async function registerRoutes(
         }
       }
 
+      // ── Step 2: Idempotency guard ─────────────────────────────────────────────
+      // INSERT with status='pending' using the UNIQUE(provider, event_ref)
+      // constraint as a DB-level mutex. Duplicate events are caught here
+      // and acknowledged immediately without any wallet mutation.
       const { eventType, eventData } = req.body;
-
-      // ── Idempotency guard — prevents replay attacks and double-credits ────────
-      // Each Monnify transaction carries a unique transactionReference.
-      // We INSERT it into webhook_logs FIRST using the DB's UNIQUE constraint as
-      // a mutex. If the INSERT fails (duplicate key), the event was already
-      // processed and we exit immediately without touching any wallet.
       const monnifyTxRef = (eventData?.transactionReference ?? eventData?.paymentReference ?? "") as string;
+      let webhookLogId: number | null = null;
+
       if (monnifyTxRef) {
         try {
-          await db.insert(webhookLogs).values({
+          const [logRow] = await db.insert(webhookLogs).values({
             provider: "monnify",
             eventRef: monnifyTxRef,
             eventType: eventType ?? null,
-          });
+            status: "pending",
+          }).returning({ id: webhookLogs.id });
+          webhookLogId = logRow?.id ?? null;
         } catch {
-          // UNIQUE constraint violation = already processed — safe to ignore
           console.log(`[Monnify Webhook] Duplicate event — already processed ref: ${monnifyTxRef}`);
           return res.status(200).json({ success: true, duplicate: true });
         }
       }
 
-      if (eventType === "SUCCESSFUL_TRANSACTION") {
-        const paymentMethod: string = eventData?.paymentMethod ?? "";
-        const productType: string = eventData?.product?.type ?? "";
-        const isReservedAccountCredit =
-          paymentMethod === "ACCOUNT_TRANSFER" || productType === "RESERVED_ACCOUNT";
+      // ── Step 3: Acknowledge immediately ──────────────────────────────────────
+      // Send 200 to Monnify right now. This prevents their 30-second timeout
+      // from triggering retry storms. All wallet mutations happen asynchronously
+      // below via setImmediate (next event-loop tick, after HTTP response is flushed).
+      res.status(200).json({ success: true });
 
-        if (isReservedAccountCredit) {
-          // Monnify puts accountReference in eventData.product.reference for reserved accounts
+      // ── Step 4: Async wallet processing ──────────────────────────────────────
+      setImmediate(async () => {
+        const markLog = async (status: "processed" | "failed" | "skipped") => {
+          if (!webhookLogId) return;
+          await db.update(webhookLogs).set({ status }).where(eq(webhookLogs.id, webhookLogId)).catch(() => {});
+        };
+
+        try {
+          if (eventType !== "SUCCESSFUL_TRANSACTION") {
+            await markLog("skipped");
+            return;
+          }
+
+          const paymentMethod: string = eventData?.paymentMethod ?? "";
+          const productType: string = eventData?.product?.type ?? "";
+          const isReservedAccountCredit =
+            paymentMethod === "ACCOUNT_TRANSFER" || productType === "RESERVED_ACCOUNT";
+
+          if (!isReservedAccountCredit) {
+            await markLog("skipped");
+            return;
+          }
+
+          // ── Step 4a: Server-to-server verification ──────────────────────────
+          // Even with a valid HMAC, we call Monnify's own transactions/query
+          // endpoint to independently confirm the transaction is PAID.
+          // This is the final defence against compromised signing keys or
+          // internal Monnify errors sending incorrect payloads.
+          if (monnify.monnifyEnabled && monnifyTxRef) {
+            let verified = false;
+            try {
+              const txStatus = await monnify.queryTransaction(monnifyTxRef);
+              verified = txStatus.paymentStatus === "PAID";
+              if (!verified) {
+                console.warn(
+                  `[Monnify Webhook] Server verification returned status '${txStatus.paymentStatus}' ` +
+                  `for ref ${monnifyTxRef} — wallet NOT credited.`,
+                );
+                await markLog("skipped");
+                return;
+              }
+              console.log(`[Monnify Webhook] Server-verified PAID for ref ${monnifyTxRef}`);
+            } catch (verifyErr: any) {
+              // Monnify verification API is down or unreachable — log but do NOT
+              // credit the wallet, to be safe. The webhook_log stays as 'failed'
+              // and an admin can manually reconcile.
+              console.error(
+                `[Monnify Webhook] Server verification FAILED for ref ${monnifyTxRef} — ` +
+                `wallet NOT credited. Manual reconciliation required.\n` +
+                (verifyErr?.stack ?? verifyErr?.message),
+              );
+              await markLog("failed");
+              return;
+            }
+          }
+
+          // ── Step 4b: Credit wallet with KYC cap enforcement ────────────────
           const accountReference: string =
             eventData?.product?.reference ?? eventData?.accountReference ?? "";
           const amountPaid: number =
@@ -1406,55 +1479,74 @@ export async function registerRoutes(
             eventData?.paymentSourceInformation?.[0]?.accountName ??
             "transfer";
 
-          console.log(`[Monnify Webhook] SUCCESSFUL_TRANSACTION | ref=${accountReference} | amount=${amountPaid}`);
+          console.log(`[Monnify Webhook] Processing | ref=${accountReference} | amount=₦${amountPaid}`);
 
-          if (accountReference && amountPaid > 0) {
-            const [va] = await db
-              .select()
-              .from(virtualAccounts)
-              .where(eq(virtualAccounts.accountReference, accountReference));
-
-            if (va) {
-              const wallet = await storage.getWallet(va.userId);
-              if (wallet) {
-                // ── KYC balance cap enforcement ──────────────────────────
-                const [userRecord] = await db.select().from(users).where(eq(users.id, va.userId));
-                const kycTier: number = userRecord?.kycTier ?? 0;
-                const MONNIFY_BALANCE_CAPS: Record<number, number> = {
-                  0: 50_000, 1: 150_000, 2: 800_000, 3: 5_000_000,
-                };
-                const balanceCap = MONNIFY_BALANCE_CAPS[kycTier] ?? 50_000;
-                const currentBalance = Number(wallet.balance);
-                const allowedCredit = Math.max(0, Math.min(amountPaid, balanceCap - currentBalance));
-                const heldAmount = amountPaid - allowedCredit;
-
-                if (allowedCredit <= 0) {
-                  console.warn(
-                    `[Monnify Webhook] Balance cap (Tier ${kycTier}, ₦${balanceCap}) already hit for user ${va.userId}. ` +
-                    `Incoming ₦${amountPaid} fully held — user must upgrade KYC.`,
-                  );
-                } else {
-                  const note = heldAmount > 0
-                    ? `Bank transfer credited (${customerName}) [₦${heldAmount.toLocaleString("en-NG")} held — upgrade KYC to receive full amount]`
-                    : `Bank transfer credited (${customerName})`;
-                  await storage.creditWallet(wallet.id, allowedCredit, note, "funding");
-                  console.log(
-                    `[Monnify Webhook] Credited ₦${allowedCredit} to wallet for user ${va.userId} (Tier ${kycTier}, cap ₦${balanceCap}). ` +
-                    (heldAmount > 0 ? `₦${heldAmount} held due to KYC cap.` : "Full amount credited."),
-                  );
-                }
-              }
-            } else {
-              console.warn(`[Monnify Webhook] No virtual account for reference: ${accountReference}`);
-            }
+          if (!accountReference || amountPaid <= 0) {
+            await markLog("skipped");
+            return;
           }
-        }
-      }
 
-      res.status(200).json({ success: true });
+          const [va] = await db
+            .select()
+            .from(virtualAccounts)
+            .where(eq(virtualAccounts.accountReference, accountReference));
+
+          if (!va) {
+            console.warn(`[Monnify Webhook] No virtual account for reference: ${accountReference}`);
+            await markLog("skipped");
+            return;
+          }
+
+          const wallet = await storage.getWallet(va.userId);
+          if (!wallet) {
+            console.warn(`[Monnify Webhook] No wallet for user: ${va.userId}`);
+            await markLog("failed");
+            return;
+          }
+
+          const [userRecord] = await db.select().from(users).where(eq(users.id, va.userId));
+          const kycTier: number = userRecord?.kycTier ?? 0;
+          const MONNIFY_BALANCE_CAPS: Record<number, number> = {
+            0: 50_000, 1: 150_000, 2: 800_000, 3: 5_000_000,
+          };
+          const balanceCap = MONNIFY_BALANCE_CAPS[kycTier] ?? 50_000;
+          const currentBalance = Number(wallet.balance);
+          const allowedCredit = Math.max(0, Math.min(amountPaid, balanceCap - currentBalance));
+          const heldAmount = amountPaid - allowedCredit;
+
+          if (allowedCredit <= 0) {
+            console.warn(
+              `[Monnify Webhook] Balance cap (Tier ${kycTier}, ₦${balanceCap}) already hit for user ${va.userId}. ` +
+              `Incoming ₦${amountPaid} fully held — user must upgrade KYC.`,
+            );
+            await markLog("skipped");
+            return;
+          }
+
+          const note = heldAmount > 0
+            ? `Bank transfer credited (${customerName}) [₦${heldAmount.toLocaleString("en-NG")} held — upgrade KYC to receive full amount]`
+            : `Bank transfer credited (${customerName})`;
+
+          // creditWallet is already atomic (db.transaction + SELECT FOR UPDATE)
+          await storage.creditWallet(wallet.id, allowedCredit, note, "funding");
+
+          console.log(
+            `[Monnify Webhook] ✅ Credited ₦${allowedCredit} to user ${va.userId} ` +
+            `(Tier ${kycTier}, cap ₦${balanceCap})` +
+            (heldAmount > 0 ? ` | ₦${heldAmount} held (KYC cap)` : ""),
+          );
+          await markLog("processed");
+
+        } catch (e: any) {
+          console.error("[Monnify Webhook] Async processing error:", e?.stack ?? e?.message);
+          await markLog("failed");
+        }
+      });
+
     } catch (e: any) {
-      console.error("[Monnify Webhook] Error:", e);
-      res.status(200).json({ success: true }); // always 200 to prevent retries
+      console.error("[Monnify Webhook] Sync error:", e?.stack ?? e?.message);
+      // Always 200 at the outer level — Monnify must not retry
+      if (!res.headersSent) res.status(200).json({ success: true });
     }
   });
 
