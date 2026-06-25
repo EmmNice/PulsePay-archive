@@ -195,7 +195,8 @@ async function ensureSuperAdmin() {
   const monnifyKey  = !!(process.env.MONNIFY_API_KEY && process.env.MONNIFY_SECRET_KEY && process.env.MONNIFY_CONTRACT_CODE);
   const monnifySandbox = !(process.env.MONNIFY_BASE_URL || "").includes("api.monnify.com");
   const ipWhitelist = process.env.MONNIFY_IP_WHITELIST_ENABLED === "true";
-  log(`Allawee: ${allaweeKey ? "✅ API key set (live mode)" : "⚠️  key missing (mock mode)"}`, "startup");
+  const allaweeMode = process.env.ALLAWEE_API_KEY?.startsWith("live_") ? "live mode" : "test mode";
+  log(`Allawee: ${allaweeKey ? `✅ API key set (${allaweeMode})` : "⚠️  key missing (mock mode)"}`, "startup");
   log(`Monnify: ${monnifyKey ? `✅ enabled — ${monnifySandbox ? "SANDBOX" : "PRODUCTION"}` : "⚠️  not configured (dev mode)"}`, "startup");
   log(`Monnify webhook: POST /api/webhooks/monnify — IP whitelist ${ipWhitelist ? "ENFORCED" : "OPEN (sandbox/dev mode)"}`, "startup");
 

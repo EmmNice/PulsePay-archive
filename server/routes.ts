@@ -1489,7 +1489,8 @@ export async function registerRoutes(
       if (!user) return res.status(404).json({ message: "User not found" });
 
       const accountReference = `PP-${userId.slice(0, 8)}-${Date.now()}`;
-      const accountName = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "PulsePay User";
+      const fullName = `${user.firstName || ""} ${user.lastName || ""}`.trim();
+      const accountName = fullName ? `PP / ${fullName}` : "PP User";
       const customerEmail = user.email || `${userId}@pulsepay.app`;
 
       if (monnify.monnifyEnabled) {
