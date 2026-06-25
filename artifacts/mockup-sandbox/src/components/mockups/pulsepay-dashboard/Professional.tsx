@@ -164,7 +164,7 @@ export function Professional() {
                 marginBottom: 24, fontFamily: "monospace", backdropFilter: "blur(4px)",
               }}
             >
-              Sterling Bank · 7008172424
+              Wema Bank · 7008172424
               {copied
                 ? <Check size={11} color="#86efac" />
                 : <Copy size={10} color="rgba(255,255,255,.6)" />}
