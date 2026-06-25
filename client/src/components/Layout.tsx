@@ -1,5 +1,7 @@
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 import {
   Home,
   Receipt,
@@ -21,10 +23,16 @@ import {
   Tv,
   Wallet,
   Shield,
+  CheckCheck,
+  Info,
+  AlertTriangle,
+  CheckCircle2,
+  AlertCircle,
 } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ThemeToggle } from "./ThemeToggle";
 import { useState } from "react";
+import { format } from "date-fns";
 
 const BOTTOM_TABS = [
   { href: "/dashboard", label: "Home", icon: Home },
@@ -59,6 +67,13 @@ const PAGE_TITLES: Record<string, string> = {
   "/profile": "My Profile",
   "/settings": "Settings",
   "/kyc": "KYC Verification",
+};
+
+const NOTIF_TYPE_STYLES: Record<string, { icon: any; bg: string; iconColor: string }> = {
+  info:    { icon: Info,          bg: "bg-blue-50 dark:bg-blue-950/40",   iconColor: "text-blue-500" },
+  success: { icon: CheckCircle2,  bg: "bg-green-50 dark:bg-green-950/40", iconColor: "text-green-500" },
+  warning: { icon: AlertTriangle, bg: "bg-amber-50 dark:bg-amber-950/40", iconColor: "text-amber-500" },
+  alert:   { icon: AlertCircle,   bg: "bg-red-50 dark:bg-red-950/40",     iconColor: "text-red-500" },
 };
 
 function ProfileMenuItem({
@@ -115,12 +130,31 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
   const [location, navigate] = useLocation();
   const [profileOpen, setProfileOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
 
   const isHome = location === "/dashboard" || location === "/";
   const kycTier = (user as any)?.kycTier ?? 0;
   const pageTitle = title || PAGE_TITLES[location] || "PulsePay";
-
   const moreActive = MORE_ITEMS.some((item) => location === item.href);
+
+  const { data: notifs = [] } = useQuery<any[]>({
+    queryKey: ["/api/notifications"],
+    enabled: !!user,
+    refetchInterval: 30000,
+  });
+  const unreadCount = notifs.filter((n: any) => !n.isRead).length;
+
+  const markReadMutation = useMutation({
+    mutationFn: (id: number) => apiRequest("PATCH", `/api/notifications/${id}/read`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
+  });
+
+  const markAllMutation = useMutation({
+    mutationFn: () => apiRequest("PATCH", "/api/notifications/read-all"),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
+  });
+
+  const openNotifications = () => setNotifOpen(true);
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
@@ -153,8 +187,14 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                 className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors relative"
                 data-testid="button-notifications"
                 aria-label="Notifications"
+                onClick={openNotifications}
               >
                 <Bell className="w-5 h-5 text-muted-foreground" />
+                {unreadCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 w-4 h-4 bg-red-500 rounded-full text-white text-[9px] font-bold flex items-center justify-center leading-none" data-testid="notif-badge">
+                    {unreadCount > 9 ? "9+" : unreadCount}
+                  </span>
+                )}
               </button>
             </div>
           </>
@@ -172,11 +212,17 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
               <h1 className="font-bold text-base text-foreground truncate">{pageTitle}</h1>
             </div>
             <button
-              className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors"
+              className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors relative"
               data-testid="button-notifications"
               aria-label="Notifications"
+              onClick={openNotifications}
             >
               <Bell className="w-5 h-5 text-muted-foreground" />
+              {unreadCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 w-4 h-4 bg-red-500 rounded-full text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                  {unreadCount > 9 ? "9+" : unreadCount}
+                </span>
+              )}
             </button>
           </>
         )}
@@ -353,6 +399,77 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                 <ChevronRight className="w-4 h-4 text-violet-400 shrink-0" />
               </button>
             </Link>
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      {/* ── Notifications Sheet ── */}
+      <Sheet open={notifOpen} onOpenChange={setNotifOpen}>
+        <SheetContent side="bottom" className="rounded-t-3xl pb-8 px-5 border-t border-border/50 max-h-[85vh] flex flex-col" aria-describedby={undefined}>
+          <SheetTitle className="sr-only">Notifications</SheetTitle>
+          <div className="mx-auto w-12 h-1.5 bg-muted rounded-full mb-4 mt-1 shrink-0" />
+
+          {/* Header */}
+          <div className="flex items-center justify-between mb-4 shrink-0">
+            <div>
+              <h2 className="text-base font-bold text-foreground">Notifications</h2>
+              {unreadCount > 0 && (
+                <p className="text-xs text-muted-foreground">{unreadCount} unread</p>
+              )}
+            </div>
+            {unreadCount > 0 && (
+              <button
+                onClick={() => markAllMutation.mutate()}
+                disabled={markAllMutation.isPending}
+                className="flex items-center gap-1.5 text-xs font-semibold text-primary hover:text-primary/80 transition-colors disabled:opacity-50"
+                data-testid="button-mark-all-read"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                Mark all read
+              </button>
+            )}
+          </div>
+
+          {/* List */}
+          <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
+            {notifs.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-14 text-center">
+                <div className="w-14 h-14 rounded-2xl bg-muted flex items-center justify-center mb-3">
+                  <Bell className="w-6 h-6 text-muted-foreground" />
+                </div>
+                <p className="font-semibold text-foreground text-sm">You're all caught up</p>
+                <p className="text-xs text-muted-foreground mt-1">No notifications yet</p>
+              </div>
+            ) : (
+              notifs.map((n: any) => {
+                const style = NOTIF_TYPE_STYLES[n.type] ?? NOTIF_TYPE_STYLES.info;
+                const Icon = style.icon;
+                return (
+                  <button
+                    key={n.id}
+                    data-testid={`notif-item-${n.id}`}
+                    onClick={() => { if (!n.isRead) markReadMutation.mutate(n.id); }}
+                    className={`w-full flex items-start gap-3 px-3.5 py-3 rounded-2xl transition-colors text-left ${
+                      n.isRead ? "bg-muted/40 hover:bg-muted/60" : `${style.bg} hover:opacity-90`
+                    }`}
+                  >
+                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${n.isRead ? "bg-muted" : style.bg}`}>
+                      <Icon className={`w-4.5 h-4.5 ${n.isRead ? "text-muted-foreground" : style.iconColor}`} />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <p className={`text-sm font-semibold truncate ${n.isRead ? "text-muted-foreground" : "text-foreground"}`}>{n.title}</p>
+                        {!n.isRead && <span className="w-2 h-2 rounded-full bg-primary shrink-0" />}
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">{n.body}</p>
+                      <p className="text-[10px] text-muted-foreground/70 mt-1">
+                        {format(new Date(n.createdAt), "MMM d, h:mm a")}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })
+            )}
           </div>
         </SheetContent>
       </Sheet>

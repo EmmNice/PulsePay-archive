@@ -12,6 +12,7 @@ import {
   bankControls,
   appBanners,
   adminAuditTrails,
+  notifications,
   type Wallet,
   type Transaction,
   type Subscription,
@@ -23,6 +24,7 @@ import {
   type BankControl,
   type AppBanner,
   type AdminAuditTrail,
+  type Notification,
   type InsertTransaction,
   type InsertSubscription,
   type InsertSupportMessage,
@@ -142,6 +144,12 @@ export interface IStorage {
   // Audit Trails
   createAuditTrail(data: { adminId: string; adminEmail?: string; action: string; targetType?: string; targetId?: string; details?: string; ipAddress?: string }): Promise<AdminAuditTrail>;
   getAuditTrails(limit?: number): Promise<AdminAuditTrail[]>;
+
+  // Notifications
+  getNotifications(userId: string): Promise<Notification[]>;
+  markNotificationRead(id: number, userId: string): Promise<void>;
+  markAllNotificationsRead(userId: string): Promise<void>;
+  createNotification(params: { userId: string; title: string; body: string; type?: string }): Promise<Notification>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -704,6 +712,29 @@ export class DatabaseStorage implements IStorage {
 
   async getAllSupportMessages(): Promise<SupportMessage[]> {
     return await db.select().from(supportMessages).orderBy(desc(supportMessages.createdAt));
+  }
+
+  async getNotifications(userId: string): Promise<Notification[]> {
+    return db.select().from(notifications).where(eq(notifications.userId, userId)).orderBy(desc(notifications.createdAt)).limit(50);
+  }
+
+  async markNotificationRead(id: number, userId: string): Promise<void> {
+    await db.update(notifications).set({ isRead: true }).where(and(eq(notifications.id, id), eq(notifications.userId, userId)));
+  }
+
+  async markAllNotificationsRead(userId: string): Promise<void> {
+    await db.update(notifications).set({ isRead: true }).where(eq(notifications.userId, userId));
+  }
+
+  async createNotification(params: { userId: string; title: string; body: string; type?: string }): Promise<Notification> {
+    const [n] = await db.insert(notifications).values({
+      userId: params.userId,
+      title: params.title,
+      body: params.body,
+      type: params.type ?? "info",
+      isRead: false,
+    }).returning();
+    return n;
   }
 
   async getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number; totalRevenue: string }> {

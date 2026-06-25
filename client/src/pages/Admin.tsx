@@ -15,6 +15,7 @@ import {
   Ban, Undo2, CornerUpLeft, RefreshCw,
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
   BarChart3, DollarSign, Activity, TrendingDown, Loader2,
+  Bell, SendHorizonal, Users2, Info, AlertTriangle,
 } from "lucide-react";
 import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
@@ -38,7 +39,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "audit" | "revenue" | "security";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security";
 type SupportFilter = "all" | "open" | "resolved";
 type SupportSubTab = "public" | "live-chat";
 type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
@@ -124,6 +125,12 @@ export default function Admin() {
   const [inviteSuccess, setInviteSuccess] = useState("");
   const [supportFilter, setSupportFilter] = useState<SupportFilter>("all");
   const [supportSubTab, setSupportSubTab] = useState<SupportSubTab>("public");
+  const [notifTarget, setNotifTarget] = useState<"all" | "user">("all");
+  const [notifUserId, setNotifUserId] = useState("");
+  const [notifTitle, setNotifTitle] = useState("");
+  const [notifBody, setNotifBody] = useState("");
+  const [notifType, setNotifType] = useState<"info" | "success" | "warning" | "alert">("info");
+  const [notifUserSearch, setNotifUserSearch] = useState("");
   const [liveChatFilter, setLiveChatFilter] = useState<ChatTicketFilter>("all");
   const [expandedMsg, setExpandedMsg] = useState<number | null>(null);
   const [selectedUserForAdmin, setSelectedUserForAdmin] = useState<any | null>(null);
@@ -301,6 +308,16 @@ export default function Admin() {
       toast({ title: makeAdmin ? "Admin access granted" : "Admin access revoked", description: "User role updated successfully." });
     },
     onError: () => toast({ title: "Error", description: "Could not update role.", variant: "destructive" }),
+  });
+
+  const sendNotifMutation = useMutation({
+    mutationFn: (data: { target: "all" | "user"; userId?: string; title: string; body: string; type: string }) =>
+      apiRequest("POST", "/api/admin/notifications/send", data),
+    onSuccess: (data: any) => {
+      toast({ title: "Notification sent", description: `Delivered to ${data?.sent ?? 1} user${data?.sent !== 1 ? "s" : ""}.` });
+      setNotifTitle(""); setNotifBody(""); setNotifUserId(""); setNotifUserSearch(""); setNotifTarget("all"); setNotifType("info");
+    },
+    onError: () => toast({ title: "Error", description: "Could not send notification.", variant: "destructive" }),
   });
 
   const { data: adminInvitesList = [], refetch: refetchInvites } = useQuery<any[]>({
@@ -682,6 +699,7 @@ export default function Admin() {
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
     ...(isSuperAdmin ? [{ key: "cards" as const, label: "Card Settings", icon: CreditCard }] : []),
     { key: "banners", label: "Banners", icon: Megaphone },
+    { key: "notifications", label: "Notifications", icon: Bell },
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
     ...(isSuperAdmin ? [{ key: "security" as const, label: "Security", icon: ShieldCheck }] : []),
@@ -2320,6 +2338,145 @@ export default function Admin() {
                   })}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {tab === "notifications" && (
+          <div className="space-y-6 max-w-2xl">
+            <div>
+              <h2 className="text-xl font-bold">Send Notification</h2>
+              <p className="text-sm text-muted-foreground">Push a message to one user or everyone.</p>
+            </div>
+
+            {/* Target selector */}
+            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4">
+              <div>
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Recipient</p>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setNotifTarget("all")}
+                    className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border transition-all ${notifTarget === "all" ? "bg-indigo-600 text-white border-indigo-600" : "border-border text-muted-foreground hover:bg-muted"}`}
+                    data-testid="notif-target-all"
+                  >
+                    <Users2 className="w-4 h-4" /> All Users
+                  </button>
+                  <button
+                    onClick={() => setNotifTarget("user")}
+                    className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border transition-all ${notifTarget === "user" ? "bg-indigo-600 text-white border-indigo-600" : "border-border text-muted-foreground hover:bg-muted"}`}
+                    data-testid="notif-target-user"
+                  >
+                    <UserCheck className="w-4 h-4" /> Specific User
+                  </button>
+                </div>
+              </div>
+
+              {notifTarget === "user" && (
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Search User by Email / Name</label>
+                  <Input
+                    placeholder="Type to search users..."
+                    value={notifUserSearch}
+                    onChange={e => setNotifUserSearch(e.target.value)}
+                    data-testid="input-notif-user-search"
+                  />
+                  {notifUserSearch.length >= 2 && (
+                    <div className="border border-border rounded-xl overflow-hidden">
+                      {(allUsers ?? [])
+                        .filter(u =>
+                          u.email?.toLowerCase().includes(notifUserSearch.toLowerCase()) ||
+                          `${u.firstName} ${u.lastName}`.toLowerCase().includes(notifUserSearch.toLowerCase())
+                        )
+                        .slice(0, 6)
+                        .map((u: any) => (
+                          <button
+                            key={u.id}
+                            onClick={() => { setNotifUserId(u.id); setNotifUserSearch(`${u.firstName ?? ""} ${u.lastName ?? ""} (${u.email})`); }}
+                            className="w-full flex items-center gap-3 px-4 py-2.5 hover:bg-muted transition-colors text-sm text-left border-b border-border/40 last:border-0"
+                            data-testid={`notif-user-option-${u.id}`}
+                          >
+                            <div className="w-7 h-7 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-700 font-bold text-xs shrink-0">
+                              {(u.firstName?.[0] || "?").toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-medium truncate">{u.firstName} {u.lastName}</p>
+                              <p className="text-xs text-muted-foreground truncate">{u.email}</p>
+                            </div>
+                          </button>
+                        ))
+                      }
+                    </div>
+                  )}
+                  {notifUserId && (
+                    <p className="text-xs text-emerald-600 font-semibold flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> User selected</p>
+                  )}
+                </div>
+              )}
+
+              {/* Type */}
+              <div>
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Type</p>
+                <div className="flex flex-wrap gap-2">
+                  {([
+                    { v: "info",    label: "Info",    icon: Info,           cls: "text-blue-600 bg-blue-50 border-blue-200" },
+                    { v: "success", label: "Success", icon: CheckCircle2,   cls: "text-green-600 bg-green-50 border-green-200" },
+                    { v: "warning", label: "Warning", icon: AlertTriangle,  cls: "text-amber-600 bg-amber-50 border-amber-200" },
+                    { v: "alert",   label: "Alert",   icon: AlertCircle,    cls: "text-red-600 bg-red-50 border-red-200" },
+                  ] as const).map(({ v, label, icon: Icon, cls }) => (
+                    <button
+                      key={v}
+                      onClick={() => setNotifType(v)}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${notifType === v ? cls + " ring-2 ring-offset-1 ring-current" : "border-border text-muted-foreground hover:bg-muted"}`}
+                      data-testid={`notif-type-${v}`}
+                    >
+                      <Icon className="w-3.5 h-3.5" /> {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Title */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Title</label>
+                <Input
+                  placeholder="e.g. System maintenance at midnight"
+                  value={notifTitle}
+                  maxLength={120}
+                  onChange={e => setNotifTitle(e.target.value)}
+                  data-testid="input-notif-title"
+                />
+              </div>
+
+              {/* Body */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Message</label>
+                <textarea
+                  className="w-full min-h-[90px] px-3 py-2.5 text-sm rounded-xl border border-input bg-background resize-none focus:outline-none focus:ring-2 focus:ring-ring/40 transition-all"
+                  placeholder="Full message body shown to users..."
+                  value={notifBody}
+                  maxLength={500}
+                  onChange={e => setNotifBody(e.target.value)}
+                  data-testid="input-notif-body"
+                />
+                <p className="text-[10px] text-muted-foreground text-right">{notifBody.length}/500</p>
+              </div>
+
+              <Button
+                onClick={() => {
+                  if (!notifTitle.trim() || !notifBody.trim()) return toast({ title: "Title and message are required.", variant: "destructive" });
+                  if (notifTarget === "user" && !notifUserId) return toast({ title: "Select a user first.", variant: "destructive" });
+                  sendNotifMutation.mutate({ target: notifTarget, userId: notifTarget === "user" ? notifUserId : undefined, title: notifTitle.trim(), body: notifBody.trim(), type: notifType });
+                }}
+                disabled={sendNotifMutation.isPending}
+                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5"
+                data-testid="button-send-notification"
+              >
+                {sendNotifMutation.isPending ? (
+                  <><Loader2 className="w-4 h-4 animate-spin mr-2" /> Sending...</>
+                ) : (
+                  <><SendHorizonal className="w-4 h-4 mr-2" /> Send Notification</>
+                )}
+              </Button>
             </div>
           </div>
         )}

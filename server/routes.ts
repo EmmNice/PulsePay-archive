@@ -3398,6 +3398,59 @@ export async function registerRoutes(
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
+  // ── Notifications ──────────────────────────────────────────────────────────
+
+  app.get("/api/notifications", isAuthenticated, async (req, res) => {
+    try {
+      const userId = getUserId(req);
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      const items = await storage.getNotifications(userId);
+      res.json(items);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  app.patch("/api/notifications/read-all", isAuthenticated, async (req, res) => {
+    try {
+      const userId = getUserId(req);
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      await storage.markAllNotificationsRead(userId);
+      res.json({ ok: true });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  app.patch("/api/notifications/:id/read", isAuthenticated, async (req, res) => {
+    try {
+      const userId = getUserId(req);
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) return res.status(400).json({ message: "Invalid id" });
+      await storage.markNotificationRead(id, userId);
+      res.json({ ok: true });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  app.post("/api/admin/notifications/send", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      const schema = z.object({
+        target: z.enum(["all", "user"]),
+        userId: z.string().optional(),
+        title: z.string().min(1).max(120),
+        body: z.string().min(1).max(500),
+        type: z.enum(["info", "success", "warning", "alert"]).default("info"),
+      });
+      const data = schema.parse(req.body);
+      if (data.target === "user") {
+        if (!data.userId) return res.status(400).json({ message: "userId required for target=user" });
+        await storage.createNotification({ userId: data.userId, title: data.title, body: data.body, type: data.type });
+        res.json({ ok: true, sent: 1 });
+      } else {
+        const allUsers = await storage.getAllUsers();
+        await Promise.all(allUsers.map(u => storage.createNotification({ userId: u.id, title: data.title, body: data.body, type: data.type })));
+        res.json({ ok: true, sent: allUsers.length });
+      }
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
   // Set up WebSocket chat server
   setupChatWebSocket(httpServer);
 
