@@ -28,6 +28,7 @@ import VirtualCards from "@/pages/VirtualCards";
 import Vault from "@/pages/Vault";
 import FundWallet from "@/pages/FundWallet";
 import KYC from "@/pages/KYC";
+import Settings from "@/pages/Settings";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect, Component } from "react";
 import type { ReactNode } from "react";
@@ -143,6 +144,7 @@ function Router() {
       <Route path="/admin-login" component={AdminLogin} />
       <Route path="/admin"><ProtectedRoute component={Admin} /></Route>
       <Route path="/profile"><ProtectedRoute component={Profile} /></Route>
+      <Route path="/settings"><ProtectedRoute component={Settings} /></Route>
       <Route component={NotFound} />
     </Switch>
   );

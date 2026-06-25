@@ -1,12 +1,11 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { Copy, RefreshCw, Building2, Wallet, CheckCircle2, Info } from "lucide-react";
+import { Copy, Check, Building2, CreditCard, RefreshCw, Landmark } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
+import { useState } from "react";
 
 interface VirtualAccount {
   id: number;
@@ -29,6 +28,7 @@ interface ParsedAccount {
 export default function FundWallet() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
 
   const { data: virtualAccount, isLoading, error } = useQuery<VirtualAccount>({
     queryKey: ["/api/virtual-account"],
@@ -42,142 +42,139 @@ export default function FundWallet() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/virtual-account"] });
-      toast({ title: "Virtual account created!", description: "Your dedicated bank account is ready." });
+      toast({ title: "Account created!", description: "Your dedicated Wema Bank account is ready." });
     },
     onError: (e: any) => {
       toast({ title: "Failed to create account", description: e.message, variant: "destructive" });
     },
   });
 
-  const copyToClipboard = (text: string, label: string) => {
+  function copyToClipboard(text: string, idx: number) {
     navigator.clipboard.writeText(text).then(() => {
-      toast({ title: "Copied!", description: `${label} copied to clipboard.` });
+      setCopiedIdx(idx);
+      toast({ title: "Copied!", description: "Account number copied." });
+      setTimeout(() => setCopiedIdx(null), 2000);
     });
-  };
+  }
 
   const allAccounts: ParsedAccount[] = (() => {
     if (!virtualAccount?.allAccounts) return [];
     try { return JSON.parse(virtualAccount.allAccounts); } catch { return []; }
   })();
 
-  const primaryAccount = allAccounts.length > 0 ? allAccounts[0] : virtualAccount
-    ? { bankName: virtualAccount.bankName, bankCode: virtualAccount.bankCode || "", accountNumber: virtualAccount.accountNumber, accountName: virtualAccount.accountName }
-    : null;
+  const accounts: ParsedAccount[] = allAccounts.length > 0
+    ? allAccounts
+    : virtualAccount
+      ? [{ bankName: virtualAccount.bankName, bankCode: virtualAccount.bankCode || "", accountNumber: virtualAccount.accountNumber, accountName: virtualAccount.accountName }]
+      : [];
+
+  const wemaAccounts = accounts.filter(a => a.bankName?.toLowerCase().includes("wema") || a.bankCode === "035");
+  const displayAccounts = wemaAccounts.length > 0 ? wemaAccounts : accounts;
 
   const hasAccount = !!virtualAccount && !(error as any);
 
   return (
     <Layout>
-      <div className="max-w-2xl mx-auto space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold text-foreground">Fund Wallet</h1>
-          <p className="text-muted-foreground mt-1">Transfer money to your dedicated bank account to top up your wallet automatically.</p>
-        </div>
+      <div className="max-w-md mx-auto space-y-5">
 
-        {/* Info banner */}
-        <Card className="border-primary/20 bg-primary/5">
-          <CardContent className="flex gap-3 pt-4 pb-4">
-            <Info className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" />
-            <div className="text-sm text-foreground/80">
-              <p className="font-medium text-foreground">How it works</p>
-              <p className="mt-1">Transfer any amount to your dedicated account number below. Your PulsePay wallet balance will be credited automatically within minutes.</p>
-            </div>
-          </CardContent>
-        </Card>
-
-        {isLoading ? (
-          <Card>
-            <CardContent className="pt-6 space-y-4">
-              <Skeleton className="h-6 w-40" />
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
-            </CardContent>
-          </Card>
-        ) : !hasAccount ? (
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Building2 className="w-5 h-5 text-primary" />
-                Get Your Account Number
-              </CardTitle>
-              <CardDescription>
-                Generate a dedicated virtual bank account to fund your wallet instantly via bank transfer.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Button
-                onClick={() => createMutation.mutate()}
-                disabled={createMutation.isPending}
-                className="w-full"
-                data-testid="button-create-virtual-account"
-              >
-                {createMutation.isPending ? (
-                  <><RefreshCw className="w-4 h-4 mr-2 animate-spin" /> Creating Account...</>
-                ) : (
-                  <><Building2 className="w-4 h-4 mr-2" /> Generate Virtual Account</>
-                )}
-              </Button>
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="space-y-4">
-            <div className="flex items-center gap-2 text-sm text-green-600 dark:text-green-400 font-medium">
-              <CheckCircle2 className="w-4 h-4" />
-              Your dedicated account is active
-            </div>
-
-            {(allAccounts.length > 0 ? allAccounts : [primaryAccount!]).map((acct, idx) => (
-              <Card key={idx} className={idx === 0 ? "border-primary/30 ring-1 ring-primary/20" : ""}>
-                <CardHeader className="pb-3">
-                  <div className="flex items-center justify-between">
-                    <CardTitle className="text-base flex items-center gap-2">
-                      <Building2 className="w-4 h-4 text-primary" />
-                      {acct.bankName}
-                    </CardTitle>
-                    {idx === 0 && <Badge variant="secondary" className="text-xs">Recommended</Badge>}
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Account Number</p>
-                      <div className="flex items-center gap-2">
-                        <p className="text-xl font-bold tracking-widest font-mono" data-testid={`text-account-number-${idx}`}>{acct.accountNumber}</p>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 shrink-0"
-                          onClick={() => copyToClipboard(acct.accountNumber, "Account number")}
-                          data-testid={`button-copy-account-${idx}`}
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </Button>
-                      </div>
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Account Name</p>
-                      <p className="font-semibold text-foreground">{acct.accountName}</p>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
-
-            <Card className="bg-muted/30 border-dashed">
-              <CardContent className="pt-4 pb-4">
-                <div className="flex items-start gap-3">
-                  <Wallet className="w-5 h-5 text-muted-foreground flex-shrink-0 mt-0.5" />
-                  <div className="text-sm text-muted-foreground space-y-1">
-                    <p>• Transfer any amount from your bank app or USSD</p>
-                    <p>• Wallet credited automatically within 1–5 minutes</p>
-                    <p>• No fees on deposits</p>
-                    <p>• This account number is permanent and unique to you</p>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
+        {/* Loading skeleton */}
+        {isLoading && (
+          <div className="space-y-3">
+            <Skeleton className="h-[140px] w-full rounded-2xl" />
+            <Skeleton className="h-12 w-full rounded-2xl" />
           </div>
         )}
+
+        {/* No account yet — generate */}
+        {!isLoading && !hasAccount && (
+          <div className="rounded-2xl border border-border/60 bg-card p-6 text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto">
+              <Landmark className="w-7 h-7 text-primary" />
+            </div>
+            <div>
+              <p className="font-bold text-base text-foreground">Get Your Bank Account</p>
+              <p className="text-sm text-muted-foreground mt-1">
+                Generate a dedicated Wema Bank account number. Transfer any amount from any bank to fund your wallet instantly.
+              </p>
+            </div>
+            <Button
+              onClick={() => createMutation.mutate()}
+              disabled={createMutation.isPending}
+              className="w-full rounded-xl"
+              data-testid="button-create-virtual-account"
+            >
+              {createMutation.isPending
+                ? <><RefreshCw className="w-4 h-4 mr-2 animate-spin" /> Creating...</>
+                : <><Building2 className="w-4 h-4 mr-2" /> Generate Account Number</>}
+            </Button>
+          </div>
+        )}
+
+        {/* Account available */}
+        {!isLoading && hasAccount && displayAccounts.map((acct, idx) => (
+          <div
+            key={idx}
+            className="rounded-2xl border border-border/60 bg-card overflow-hidden"
+            data-testid={`fund-wallet-card-${idx}`}
+          >
+            {/* Bank header */}
+            <div className="flex items-center gap-3 px-5 pt-5 pb-4 border-b border-border/40">
+              <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+                <Building2 className="w-5 h-5 text-primary" />
+              </div>
+              <div className="flex-1">
+                <p className="font-bold text-sm text-foreground">{acct.bankName || "Wema Bank"}</p>
+                <p className="text-xs text-muted-foreground">Bank Transfer · Instant · No fees</p>
+              </div>
+            </div>
+
+            {/* Account details */}
+            <div className="px-5 py-4 space-y-3">
+              <div>
+                <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Number</p>
+                <div className="flex items-center justify-between">
+                  <p
+                    className="text-2xl font-bold tracking-[0.15em] font-mono text-foreground"
+                    data-testid={`text-account-number-${idx}`}
+                  >
+                    {acct.accountNumber}
+                  </p>
+                  <button
+                    onClick={() => copyToClipboard(acct.accountNumber, idx)}
+                    className="flex items-center gap-1.5 text-xs font-semibold text-primary bg-primary/10 hover:bg-primary/20 px-3 py-1.5 rounded-lg transition-colors"
+                    data-testid={`button-copy-account-${idx}`}
+                  >
+                    {copiedIdx === idx
+                      ? <><Check className="w-3.5 h-3.5" /> Copied</>
+                      : <><Copy className="w-3.5 h-3.5" /> Copy</>}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Name</p>
+                <p className="font-semibold text-sm text-foreground">{acct.accountName}</p>
+              </div>
+            </div>
+
+            {/* Tips */}
+            <div className="bg-muted/40 border-t border-border/30 px-5 py-3">
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Transfer from any bank app or USSD · Wallet credited within 1–5 minutes · Account number is permanent
+              </p>
+            </div>
+          </div>
+        ))}
+
+        {/* Fund via ATM Card */}
+        <button
+          onClick={() => toast({ title: "Coming soon", description: "Card funding via Paystack will be available shortly." })}
+          className="w-full flex items-center justify-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/30 bg-primary/5 hover:bg-primary/10 hover:border-primary/50 transition-all py-4 text-sm font-semibold text-primary active:scale-[0.98]"
+          data-testid="button-fund-atm-card"
+        >
+          <CreditCard className="w-4 h-4" />
+          Fund via ATM Card
+        </button>
+
       </div>
     </Layout>
   );

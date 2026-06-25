@@ -17,6 +17,8 @@ import {
   ArrowLeftRight,
   PiggyBank,
   Wallet,
+  Copy,
+  Check,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { format } from "date-fns";
@@ -24,6 +26,7 @@ import { motion } from "framer-motion";
 import { useAuth } from "@/hooks/use-auth";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useToast } from "@/hooks/use-toast";
 
 const quickActions = [
   { href: "/airtime", label: "Airtime", icon: Smartphone, color: "bg-orange-500", shadow: "shadow-orange-200 dark:shadow-orange-900/40" },
@@ -35,13 +38,6 @@ const quickActions = [
   { href: "/vault", label: "Vault", icon: PiggyBank, color: "bg-teal-500", shadow: "shadow-teal-200 dark:shadow-teal-900/40" },
   { href: "/cards", label: "Cards", icon: CreditCard, color: "bg-pink-500", shadow: "shadow-pink-200 dark:shadow-pink-900/40" },
 ];
-
-function getGreeting() {
-  const h = new Date().getHours();
-  if (h < 12) return "Good morning";
-  if (h < 17) return "Good afternoon";
-  return "Good evening";
-}
 
 function getTxIcon(type: string) {
   if (type === "airtime") return Smartphone;
@@ -57,12 +53,23 @@ function isCredit(type: string) {
   return ["credit", "funding", "transfer_in", "topup", "vault_withdrawal", "card_withdrawal"].includes(type);
 }
 
+function getTxLabel(note: string, type: string): string {
+  if (!note) return type.replace(/_/g, " ");
+  const n = note.toLowerCase();
+  if (n.includes("admin credit")) return "Account Adjustment";
+  if (n.includes("admin debit")) return "Account Adjustment";
+  if (n.includes("vault matured")) return note.replace("Admin credit:", "").trim();
+  return note.length > 42 ? note.slice(0, 42) + "…" : note;
+}
+
 export default function Dashboard() {
   const { user } = useAuth();
+  const { toast } = useToast();
   const { data: walletData, isLoading: walletLoading } = useWallet();
   const { data: transactions, isLoading: txLoading } = useTransactions();
   const { data: activeBanner } = useQuery<any>({ queryKey: ["/api/marketing/active-banner"], staleTime: 60_000 });
   const [showBalance, setShowBalance] = useState(true);
+  const [copied, setCopied] = useState(false);
 
   const { data: virtualAccount } = useQuery<any>({
     queryKey: ["/api/virtual-account"],
@@ -78,57 +85,45 @@ export default function Dashboard() {
   const balance = Number((walletData as any)?.balance ?? 0);
   const recentTxs = (transactions as any[])?.slice(0, 6) ?? [];
 
+  const balanceStr = showBalance
+    ? `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : "₦ •••••";
+  const balanceFontClass =
+    balance >= 10_000_000 ? "text-3xl" :
+    balance >= 1_000_000 ? "text-[2rem]" :
+    "text-[2.6rem]";
+
+  const accountNumber = virtualAccount?.accountNumber;
+  const bankName = virtualAccount?.bankName || "Wema Bank";
+
+  function copyAccount() {
+    if (!accountNumber) return;
+    navigator.clipboard.writeText(accountNumber).then(() => {
+      setCopied(true);
+      toast({ title: "Copied!", description: "Account number copied to clipboard." });
+      setTimeout(() => setCopied(false), 2000);
+    });
+  }
+
   return (
     <Layout>
       <div className="max-w-md mx-auto space-y-5 -mt-2">
 
-        {/* ── Greeting ── */}
-        <motion.div
-          initial={{ opacity: 0, y: -6 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.3 }}
-        >
-          <p className="text-sm text-muted-foreground font-medium">{getGreeting()},</p>
-          <h1 className="text-2xl font-bold text-foreground leading-tight">
-            {(user as any)?.firstName || "there"} 👋
-          </h1>
-        </motion.div>
-
-        {/* ── Active Banner ── */}
-        {activeBanner && (
-          <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
-            <div
-              className="rounded-2xl p-4 flex items-start gap-3 shadow-sm"
-              style={{ backgroundColor: activeBanner.bgColor || "#6366f1", color: activeBanner.textColor || "#fff" }}
-              data-testid="active-banner"
-            >
-              <div className="flex-1 min-w-0">
-                <p className="font-bold text-sm">{activeBanner.title}</p>
-                <p className="text-xs mt-0.5 opacity-90">{activeBanner.message}</p>
-                {activeBanner.ctaText && activeBanner.ctaUrl && (
-                  <a href={activeBanner.ctaUrl} target="_blank" rel="noopener noreferrer" className="inline-block mt-2 text-xs font-semibold underline opacity-90">
-                    {activeBanner.ctaText} →
-                  </a>
-                )}
-              </div>
-            </div>
-          </motion.div>
-        )}
-
-        {/* ── Balance Card ── */}
+        {/* ── 1. Wallet Balance Card ── */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, delay: 0.06 }}
         >
-          <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-primary via-primary to-accent p-6 text-white shadow-2xl shadow-primary/25">
-            {/* Decorative circles */}
+          <div className="relative overflow-hidden rounded-3xl p-6 text-white shadow-2xl
+            bg-gradient-to-br from-primary via-primary to-accent shadow-primary/25
+            dark:from-[#111827] dark:via-[#1a2236] dark:to-[#111827] dark:shadow-black/40 dark:border dark:border-white/[0.06]">
+
             <div className="absolute -top-14 -right-14 w-44 h-44 bg-white/10 rounded-full blur-xl pointer-events-none" />
             <div className="absolute -bottom-10 -left-10 w-36 h-36 bg-white/8 rounded-full blur-lg pointer-events-none" />
 
             <div className="relative z-10">
-              {/* Top row */}
-              <div className="flex items-start justify-between mb-5">
+              <div className="flex items-start justify-between mb-4">
                 <div>
                   <p className="text-white/70 text-xs font-semibold uppercase tracking-widest">Main Balance</p>
                   <p className="text-white/45 text-xs mt-0.5">NGN Wallet</p>
@@ -139,36 +134,38 @@ export default function Dashboard() {
                   data-testid="button-toggle-balance"
                   aria-label="Toggle balance visibility"
                 >
-                  {showBalance
-                    ? <EyeOff className="w-4 h-4" />
-                    : <Eye className="w-4 h-4" />}
+                  {showBalance ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
 
-              {/* Balance amount */}
               {walletLoading ? (
                 <Skeleton className="h-12 w-44 bg-white/20 mb-1" />
               ) : (
                 <div
-                  className="text-[2.6rem] font-bold tracking-tight leading-none mb-1"
+                  className={`${balanceFontClass} font-bold tracking-tight leading-none mb-1 transition-all`}
                   data-testid="text-balance"
                 >
-                  {showBalance
-                    ? `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                    : "₦ •••••"}
+                  {balanceStr}
                 </div>
               )}
 
-              {/* Account number from virtual account */}
+              {/* Bank account row with copy */}
               {virtualAccount ? (
-                <p className="text-white/50 text-xs mt-1 mb-5 font-mono">
-                  {virtualAccount.bankName} · {virtualAccount.accountNumber}
-                </p>
+                <button
+                  onClick={copyAccount}
+                  className="flex items-center gap-1.5 text-white/50 hover:text-white/80 text-xs mt-1.5 mb-5 font-mono transition-colors group"
+                  data-testid="button-copy-account"
+                  title="Tap to copy account number"
+                >
+                  <span>{bankName} • {accountNumber}</span>
+                  {copied
+                    ? <Check className="w-3 h-3 text-green-300" />
+                    : <Copy className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity" />}
+                </button>
               ) : (
-                <div className="mb-5" />
+                <div className="mb-5 mt-1" />
               )}
 
-              {/* CTA buttons */}
               <div className="flex gap-3">
                 <Link href="/add-funds" className="flex-1">
                   <button
@@ -193,7 +190,28 @@ export default function Dashboard() {
           </div>
         </motion.div>
 
-        {/* ── Quick Services ── */}
+        {/* ── 2. Promo Banner ── */}
+        {activeBanner && (
+          <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
+            <div
+              className="rounded-2xl p-4 flex items-start gap-3 shadow-sm"
+              style={{ backgroundColor: activeBanner.bgColor || "#6366f1", color: activeBanner.textColor || "#fff" }}
+              data-testid="active-banner"
+            >
+              <div className="flex-1 min-w-0">
+                <p className="font-bold text-sm">{activeBanner.title}</p>
+                <p className="text-xs mt-0.5 opacity-90">{activeBanner.message}</p>
+                {activeBanner.ctaText && activeBanner.ctaUrl && (
+                  <a href={activeBanner.ctaUrl} target="_blank" rel="noopener noreferrer" className="inline-block mt-2 text-xs font-semibold underline opacity-90">
+                    {activeBanner.ctaText} →
+                  </a>
+                )}
+              </div>
+            </div>
+          </motion.div>
+        )}
+
+        {/* ── 3. Quick Services ── */}
         <motion.div
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
@@ -224,7 +242,7 @@ export default function Dashboard() {
           </div>
         </motion.div>
 
-        {/* ── Recent Activity ── */}
+        {/* ── 4. Recent Activity ── */}
         <motion.div
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
@@ -284,7 +302,7 @@ export default function Dashboard() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="font-semibold text-sm text-foreground truncate">
-                          {t.note?.length > 40 ? t.note.slice(0, 40) + "…" : (t.note || t.type.replace(/_/g, " "))}
+                          {getTxLabel(t.note, t.type)}
                         </p>
                         <p className="text-xs text-muted-foreground mt-0.5">
                           {format(new Date(t.createdAt), "MMM d, h:mm a")}

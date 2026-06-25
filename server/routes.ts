@@ -1918,12 +1918,8 @@ export async function registerRoutes(
             const saved = parseFloat(vault.savedAmount);
             if (saved <= 0) continue;
 
-            // Calculate interest: rate% p.a. × days locked / 365
-            const rate = parseFloat(vault.interestRate) / 100;
-            const createdAt = vault.createdAt ? new Date(vault.createdAt) : now;
-            const daysLocked = Math.max(0, (now.getTime() - createdAt.getTime()) / (1000 * 60 * 60 * 24));
-            const interest = parseFloat((saved * rate * (daysLocked / 365)).toFixed(2));
-            const payout = saved + interest;
+            // Payout is principal only — no interest
+            const payout = saved;
 
             // Mark vault as completed
             await db
@@ -1931,14 +1927,10 @@ export async function registerRoutes(
               .set({ isCompleted: true })
               .where(eq(vaultSavings.id, vault.id));
 
-            // Credit wallet with principal + interest
+            // Credit wallet with saved principal
             const wallet = await storage.getWallet(vault.userId);
             if (wallet) {
-              await storage.creditWallet(wallet.id, payout, `Vault matured: ${vault.name} (+₦${interest.toFixed(2)} interest)`, "vault_maturity");
-              if (interest > 0) {
-                // Record as negative revenue (cost to platform)
-                await storage.recordRevenue("vault_interest_paid", -interest, String(vault.id), `Interest paid on vault ${vault.id}`);
-              }
+              await storage.creditWallet(wallet.id, payout, `Vault matured: ${vault.name}`, "vault_maturity");
               console.log(`[VaultCron] Swept vault ${vault.id} (${vault.name}) → ₦${payout} to wallet ${wallet.id}`);
             }
           } catch (err: any) {

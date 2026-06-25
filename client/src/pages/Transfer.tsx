@@ -249,7 +249,7 @@ export default function Transfer() {
                   />
                 </div>
                 <Button
-                  className="w-full"
+                  className="w-full rounded-xl font-bold py-5 text-sm mt-2"
                   disabled={!resolvedUser || !internalAmount || parseFloat(internalAmount) <= 0 || internalTransferMutation.isPending}
                   onClick={() => internalTransferMutation.mutate({
                     toUserId: resolvedUser!.userId,
@@ -259,9 +259,8 @@ export default function Transfer() {
                   data-testid="button-send-internal"
                 >
                   {internalTransferMutation.isPending
-                    ? <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    : <ArrowRight className="w-4 h-4 mr-2" />}
-                  Send ₦{internalAmount || "0"}
+                    ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Processing...</>
+                    : <><ArrowRight className="w-4 h-4 mr-2" /> Confirm Transfer</>}
                 </Button>
               </CardContent>
             </Card>
@@ -337,7 +336,7 @@ export default function Transfer() {
                 </div>
 
                 <Button
-                  className="w-full"
+                  className="w-full rounded-xl font-bold py-5 text-sm mt-2"
                   disabled={!verifiedAccount || !externalAmount || parseFloat(externalAmount) < 100 || externalTransferMutation.isPending}
                   onClick={() =>
                     externalTransferMutation.mutate({
@@ -352,9 +351,8 @@ export default function Transfer() {
                   data-testid="button-send-external"
                 >
                   {externalTransferMutation.isPending
-                    ? <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    : <ArrowRight className="w-4 h-4 mr-2" />}
-                  Transfer ₦{externalAmount || "0"}{externalAmount ? ` (+₦10 fee)` : ""}
+                    ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Processing...</>
+                    : <><ArrowRight className="w-4 h-4 mr-2" /> Confirm Transfer</>}
                 </Button>
               </CardContent>
             </Card>

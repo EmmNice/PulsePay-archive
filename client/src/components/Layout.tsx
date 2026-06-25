@@ -58,6 +58,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/add-funds": "Fund Wallet",
   "/support": "Support",
   "/profile": "My Profile",
+  "/settings": "Settings",
   "/kyc": "KYC Verification",
 };
 
@@ -273,8 +274,14 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
           <div className="space-y-0.5">
             <ProfileMenuItem
               icon={UserCircle}
-              label="Edit Profile"
+              label="My Profile"
               onClick={() => { setProfileOpen(false); navigate("/profile"); }}
+            />
+            <ProfileMenuItem
+              icon={Settings}
+              label="Settings"
+              subtitle="Security, preferences, and more"
+              onClick={() => { setProfileOpen(false); navigate("/settings"); }}
             />
             <ProfileMenuItem
               icon={ShieldCheck}
