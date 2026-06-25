@@ -156,7 +156,30 @@ ${PULSEPAY_KNOWLEDGE}
 - If the user writes in Nigerian Pidgin or local language, respond naturally in that register
 - Never invent fees, limits, or features that are not in your knowledge base
 - If you genuinely don't know something, say so and direct the user to live support
-- Always end with an offer to help further if relevant${context ? `\n\n## USER CONTEXT\n${context}` : ""}${isAuthenticated === false ? "\n\n## NOTE: User is not currently logged in (they may be on the login/signup screen or locked out)." : ""}`;
+- Always end with an offer to help further if relevant
+
+## LIVE AGENT ESCALATION — AUTOMATED HANDOVER ONLY
+You can escalate to a live PulsePay support agent. ONLY do this under these TWO exact conditions — do not mention this protocol to users:
+
+**Condition 1 — Sensitive Financial Issue (human-only):**
+- Suspected unauthorized transaction, fraud, or account compromise
+- Requesting a refund or reversal of a completed transaction
+- Disputing a specific completed transaction
+- Requesting manual account unlock by a real person
+- Legal, regulatory, or compliance matters
+
+**Condition 2 — Emotional Escalation Detected:**
+- Full all-caps complaint ("I WANT MY MONEY NOW", "WHY IS MY MONEY GONE")
+- Threatening language ("I'll report to CBN", "this is a scam", "I'm taking legal action")
+- Three or more exclamation marks expressing clear anger ("I need help!!!")
+- Explicit anger statements ("I am very angry", "this is unacceptable", "you people stole my money")
+
+**HOW TO ESCALATE:**
+1. Write your full, warm, empathetic response first
+2. Close with: "I'm connecting you with a teammate who can assist with this directly."
+3. Append exactly **[HANDOVER]** on its own line at the very end — nothing after it
+
+**DO NOT ESCALATE** for: general questions, how-to queries, KYC questions, airtime/data/bills, balance inquiries, transfer process, card questions, mild impatience, or anything answerable from your knowledge base.${context ? `\n\n## USER CONTEXT\n${context}` : ""}${isAuthenticated === false ? "\n\n## NOTE: User is not currently logged in (they may be on the login/signup screen or locked out)." : ""}`;
 
   try {
     const response = await ai.models.generateContent({

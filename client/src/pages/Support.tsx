@@ -469,15 +469,6 @@ function ChatView({
     if (roomMode === "human" && roomId && connected) sendTyping(roomId);
   };
 
-  const handleRequestHuman = async () => {
-    try {
-      await apiRequest("POST", `/api/chat/rooms/${roomId}/handover`);
-      await refetchMessages();
-      await onRoomsRefresh();
-    } catch {
-      toast({ title: "Error", description: "Could not connect to agent.", variant: "destructive" });
-    }
-  };
 
   const cfg = statusConfig(room?.status || "open");
 
@@ -626,13 +617,10 @@ function ChatView({
           ) : (
             <div className="border-t border-border/50 shrink-0">
               {roomMode === "ai" && (
-                <div className="px-4 pt-2.5 flex items-center justify-between">
+                <div className="px-4 pt-2.5">
                   <span className="text-[11px] text-muted-foreground flex items-center gap-1">
                     <Sparkles className="w-3 h-3 text-violet-500" />Powered by PulseAssist AI
                   </span>
-                  <button onClick={handleRequestHuman} className="text-[11px] text-primary hover:underline flex items-center gap-1" data-testid="btn-request-human">
-                    <HeadphonesIcon className="w-3 h-3" />Talk to a human
-                  </button>
                 </div>
               )}
               <div className="px-4 py-3 flex gap-2">

@@ -1,0 +1,21 @@
+Please implement these core structural upgrades for the Transfer Engine, Receipts, and AI Support Handover:
+
+1. FIX DOUBLE-NOTIFICATIONS
+- Go to the controller handling internal user-to-user wallet transfers.
+- Split the notification payloads cleanly: Send exactly ONE "Debit" notification to the Sender's userId, and exactly ONE "Credit" notification to the Receiver's userId. Eliminate any duplicate table webhooks firing hooks to both parties.
+
+2. BANK-GRADE RECEIPT SYSTEM & GATEWAY ID MAPPING
+- For Internal Transfers (PulsePay to PulsePay): Generate a unique transaction reference formatted as "PP-INT-2026-XXXXXXXXXXXXXXXX".
+- For External Transfers (via Monnify/Paystack): Do not generate a random placeholder string. The backend must explicitly capture the official 12-digit or 30-digit Session ID / Transaction Reference returned directly from the Monnify/Paystack API response, and save THAT ID into the database transaction record.
+- Create a premium Success Screen replacing basic text feedback.
+  * Top: Green checkmark icon, bold "Transfer Successful", large formatted amount (e.g., ₦5,000.00).
+  * Mid Section (Receipt Card): Show Transaction Type, Recipient Name, Destination (Bank Name or PulsePay Wallet), the real Reference ID/Session ID captured from the database, and the exact formatted Timestamp.
+  * Bottom Actions: Premium buttons for "Share Receipt" (native share), "Download Receipt" (ticket download), and "Back to Home".
+
+3. REMOVE "TALK TO A HUMAN" BUTTON / HIDDEN HANDOVER LOGIC
+- CRITICAL UI FIX: Completely remove the manual "Talk to a Human" button from the user interface. Users must not be able to manually bypass the AI by clicking a button.
+- AUTOMATED AI HANDOVER: The user must only talk to the AI initially. Refactor the support logic so that the transition to a live human agent is strictly handled under-the-hood by the AI engine. 
+- The AI should trigger the transfer to a live human agent ONLY under two conditions:
+  1. The AI encounters a highly technical/sensitive financial issue it cannot resolve or answer.
+  2. The AI detects via sentiment analysis that the customer is becoming angry, stressed, or frustrated.
+- When this happens, the AI should politely message the user saying it is connecting them to a teammate, and cleanly route the chat thread into the human live care queue.

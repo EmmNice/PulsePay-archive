@@ -12,7 +12,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
 import { useLocation } from "wouter";
-import { ArrowRight, Loader2, CheckCircle, Users, Building2, X } from "lucide-react";
+import { ArrowRight, Loader2, CheckCircle2, Users, Building2, X, Share2, Download } from "lucide-react";
 import { format } from "date-fns";
 import { useAuth } from "@/hooks/use-auth";
 import { PinSetupModal } from "@/components/PinSetupModal";
@@ -33,6 +33,123 @@ interface ResolvedUser {
   accountNumber: string;
   bankName: string;
 }
+interface SuccessReceipt {
+  reference: string;
+  type: string;
+  amount: number;
+  recipient: string;
+  destination: string;
+  timestamp: string;
+}
+
+function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: () => void }) {
+  const { toast } = useToast();
+
+  const formatCurrency = (n: number) =>
+    `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  const receiptLines = [
+    "── PulsePay Transfer Receipt ──",
+    `Reference:   ${receipt.reference}`,
+    `Type:        ${receipt.type}`,
+    `Amount:      ${formatCurrency(receipt.amount)}`,
+    `Recipient:   ${receipt.recipient}`,
+    `Destination: ${receipt.destination}`,
+    `Date & Time: ${format(new Date(receipt.timestamp), "dd MMM yyyy, h:mm a")}`,
+    "",
+    "Powered by PulsePay · pulsepay.ng",
+  ].join("\n");
+
+  const handleShare = async () => {
+    if (navigator.share) {
+      try { await navigator.share({ title: "PulsePay Receipt", text: receiptLines }); } catch {}
+    } else {
+      await navigator.clipboard.writeText(receiptLines);
+      toast({ title: "Copied!", description: "Receipt copied to clipboard." });
+    }
+  };
+
+  const handleDownload = () => {
+    const blob = new Blob([receiptLines], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `PulsePay-${receipt.reference}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <Layout>
+      <div className="max-w-md mx-auto flex flex-col items-center gap-6 pb-10">
+        {/* Hero */}
+        <div className="flex flex-col items-center gap-4 pt-6">
+          <div className="w-24 h-24 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center shadow-lg">
+            <CheckCircle2 className="w-12 h-12 text-green-600 dark:text-green-400" />
+          </div>
+          <div className="text-center">
+            <h1 className="text-2xl font-bold text-foreground">Transfer Successful</h1>
+            <p className="text-4xl font-extrabold text-foreground mt-2" data-testid="text-success-amount">
+              ₦{receipt.amount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </p>
+          </div>
+        </div>
+
+        {/* Receipt card */}
+        <div className="w-full bg-card border border-border/60 rounded-2xl overflow-hidden shadow-md" data-testid="card-receipt">
+          <div className="bg-primary/5 px-5 py-3 border-b border-border/50">
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Transaction Receipt</p>
+          </div>
+          <div className="px-5 py-4 space-y-4">
+            {[
+              { label: "Transaction Type", value: receipt.type, testId: "text-receipt-type" },
+              { label: "Recipient",        value: receipt.recipient, testId: "text-receipt-recipient" },
+              { label: "Destination",      value: receipt.destination, testId: "text-receipt-destination" },
+              { label: "Reference ID",     value: receipt.reference, testId: "text-receipt-reference" },
+              { label: "Date & Time",      value: format(new Date(receipt.timestamp), "dd MMM yyyy, h:mm a"), testId: "text-receipt-date" },
+            ].map(({ label, value, testId }) => (
+              <div key={label} className="flex items-start justify-between gap-4">
+                <span className="text-sm text-muted-foreground shrink-0">{label}</span>
+                <span className="text-sm font-semibold text-right break-all" data-testid={testId}>{value}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Actions */}
+        <div className="w-full space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <Button
+              variant="outline"
+              className="rounded-xl h-12 gap-2 font-semibold"
+              onClick={handleShare}
+              data-testid="button-share-receipt"
+            >
+              <Share2 className="w-4 h-4" />Share Receipt
+            </Button>
+            <Button
+              variant="outline"
+              className="rounded-xl h-12 gap-2 font-semibold"
+              onClick={handleDownload}
+              data-testid="button-download-receipt"
+            >
+              <Download className="w-4 h-4" />Download
+            </Button>
+          </div>
+          <Button
+            className="w-full rounded-xl h-12 font-bold"
+            onClick={onHome}
+            data-testid="button-back-home"
+          >
+            Back to Home
+          </Button>
+        </div>
+      </div>
+    </Layout>
+  );
+}
 
 export default function Transfer() {
   const { toast } = useToast();
@@ -47,6 +164,9 @@ export default function Transfer() {
   const [pendingTransfer, setPendingTransfer] = useState<any>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
+
+  // ── Success receipt state ────────────────────────────────────────────────
+  const [successReceipt, setSuccessReceipt] = useState<SuccessReceipt | null>(null);
 
   // ── Internal transfer state ──────────────────────────────────────────────
   const [internalAccountNumber, setInternalAccountNumber] = useState("");
@@ -127,13 +247,20 @@ export default function Transfer() {
       const res = await apiRequest("POST", "/api/transfers/internal", data);
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       setShowPinVerify(false);
       setPendingTransfer(null);
       setPinError(null);
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
-      toast({ title: "Transfer successful!", description: `₦${internalAmount} sent successfully.` });
+      setSuccessReceipt(data.receipt ?? {
+        reference: `PP-INT-${Date.now()}`,
+        type: "PulsePay Transfer",
+        amount: parseFloat(internalAmount),
+        recipient: resolvedUser?.accountName || "Recipient",
+        destination: "PulsePay Wallet",
+        timestamp: new Date().toISOString(),
+      });
       setResolvedUser(null);
       setInternalAmount("");
       setInternalNote("");
@@ -163,14 +290,21 @@ export default function Transfer() {
       const res = await apiRequest("POST", "/api/transfers/external", data);
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       setShowPinVerify(false);
       setPendingTransfer(null);
       setPinError(null);
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transfers/history"] });
-      toast({ title: "Transfer initiated!", description: "Your transfer is being processed." });
+      setSuccessReceipt(data.receipt ?? {
+        reference: `PP-EXT-${Date.now()}`,
+        type: "Bank Transfer",
+        amount: parseFloat(externalAmount),
+        recipient: verifiedAccount?.accountName || accountNumber,
+        destination: selectedBankName || "Bank Account",
+        timestamp: new Date().toISOString(),
+      });
       setSelectedBank("");
       setSelectedBankName("");
       setAccountNumber("");
@@ -202,6 +336,11 @@ export default function Transfer() {
     if (status === "pending") return "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400";
     return "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400";
   };
+
+  // ── Premium Success Screen ────────────────────────────────────────────────
+  if (successReceipt) {
+    return <SuccessScreen receipt={successReceipt} onHome={() => { setSuccessReceipt(null); navigate("/"); }} />;
+  }
 
   return (
     <Layout>
@@ -362,11 +501,11 @@ export default function Transfer() {
                   <Label>Account Number</Label>
                   <div className="relative">
                     <Input
-                      placeholder="0123456789"
+                      placeholder="10-digit account number"
                       maxLength={10}
                       value={accountNumber}
-                      onChange={(e) => { setAccountNumber(e.target.value.replace(/\D/g, "")); setVerifiedAccount(null); }}
-                      data-testid="input-account-number"
+                      onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ""))}
+                      data-testid="input-external-account-number"
                     />
                     {verifyMutation.isPending && (
                       <div className="absolute right-3 top-1/2 -translate-y-1/2">
@@ -374,34 +513,47 @@ export default function Transfer() {
                       </div>
                     )}
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    Account name will be resolved automatically when you enter 10 digits
-                  </p>
+                  {verifiedAccount && (
+                    <p className="text-xs text-green-600 dark:text-green-400 font-medium flex items-center gap-1 mt-1" data-testid="text-verified-account-name">
+                      <CheckCircle2 className="w-3 h-3" />{verifiedAccount.accountName}
+                    </p>
+                  )}
                 </div>
-
-                {verifiedAccount && (
-                  <div className="flex items-center gap-2 p-3 rounded-xl bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800">
-                    <CheckCircle className="w-4 h-4 text-green-600 shrink-0" />
-                    <p className="text-sm font-semibold text-green-700 dark:text-green-400">{verifiedAccount.accountName}</p>
-                  </div>
-                )}
 
                 <div className="space-y-1">
                   <Label>Amount (₦)</Label>
-                  <Input type="number" placeholder="0.00" min="100" value={externalAmount} onChange={(e) => setExternalAmount(e.target.value)} data-testid="input-external-amount" />
-                  <p className="text-xs text-muted-foreground">Transfer fee: ₦10 flat · Minimum ₦100</p>
+                  <Input
+                    type="number"
+                    placeholder="Min ₦100"
+                    min="100"
+                    value={externalAmount}
+                    onChange={(e) => setExternalAmount(e.target.value)}
+                    data-testid="input-external-amount"
+                  />
+                  <p className="text-xs text-muted-foreground">₦10 processing fee applies</p>
                 </div>
-
                 <div className="space-y-1">
                   <Label>Narration (optional)</Label>
-                  <Input placeholder="Payment for..." value={narration} onChange={(e) => setNarration(e.target.value)} data-testid="input-narration" />
+                  <Input
+                    placeholder="e.g. Rent payment"
+                    value={narration}
+                    onChange={(e) => setNarration(e.target.value)}
+                    data-testid="input-narration"
+                  />
                 </div>
-
                 <Button
                   className="w-full rounded-xl font-bold py-5 text-sm mt-2"
                   disabled={!verifiedAccount || !externalAmount || parseFloat(externalAmount) < 100 || externalTransferMutation.isPending}
                   onClick={() => {
-                    const data = { bankCode: selectedBank, bankName: selectedBankName, accountNumber, accountName: verifiedAccount?.accountName, amount: parseFloat(externalAmount), narration, type: "external" };
+                    const data = {
+                      bankCode: selectedBank,
+                      bankName: selectedBankName,
+                      accountNumber,
+                      accountName: verifiedAccount!.accountName,
+                      amount: parseFloat(externalAmount),
+                      narration,
+                      type: "external",
+                    };
                     setPendingTransfer(data);
                     if (!(user as any)?.hasPin || (user as any)?.forcesPinReset) { setShowPinSetup(true); }
                     else { setPinError(null); setShowPinVerify(true); }
@@ -410,80 +562,78 @@ export default function Transfer() {
                 >
                   {externalTransferMutation.isPending
                     ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Processing...</>
-                    : <><ArrowRight className="w-4 h-4 mr-2" /> Confirm Transfer</>}
+                    : <><ArrowRight className="w-4 h-4 mr-2" /> Send ₦{parseFloat(externalAmount || "0").toLocaleString()}</>}
                 </Button>
               </CardContent>
             </Card>
           </TabsContent>
         </Tabs>
 
-        {/* Bank Transfer History */}
-        <div>
-          <h2 className="font-semibold text-base mb-3">Bank Transfer History</h2>
-          {transfersLoading ? (
-            <div className="space-y-2">
-              {[1, 2].map((i) => <Skeleton key={i} className="h-16 w-full rounded-xl" />)}
-            </div>
-          ) : !Array.isArray(transfers) || transfers.length === 0 ? (
-            <Card className="border-dashed">
-              <CardContent className="flex flex-col items-center py-8 text-center text-muted-foreground">
-                <Building2 className="w-8 h-8 mb-2 opacity-40" />
-                <p className="text-sm">No bank transfers yet</p>
-              </CardContent>
-            </Card>
-          ) : (
-            <div className="space-y-2">
-              {transfers.map((t) => (
-                <Card key={t.id} className="hover:shadow-sm transition-shadow">
-                  <CardContent className="flex items-center gap-3 py-3 px-4">
-                    <div className="w-9 h-9 rounded-full bg-muted flex items-center justify-center shrink-0">
-                      <Building2 className="w-4 h-4 text-muted-foreground" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-medium text-sm truncate">{t.recipientAccountName}</p>
+        {/* ── Transfer History ── */}
+        <Card>
+          <CardHeader><CardTitle className="text-base">Bank Transfer History</CardTitle></CardHeader>
+          <CardContent>
+            {transfersLoading ? (
+              <div className="space-y-3">
+                {[1, 2, 3].map(i => <Skeleton key={i} className="h-16 w-full rounded-xl" />)}
+              </div>
+            ) : transfers.length === 0 ? (
+              <p className="text-sm text-muted-foreground text-center py-6">No bank transfers yet.</p>
+            ) : (
+              <div className="space-y-3">
+                {transfers.map((t) => (
+                  <div key={t.id} className="flex items-center justify-between p-3 rounded-xl bg-muted/40 border border-border/40" data-testid={`card-transfer-${t.id}`}>
+                    <div>
+                      <p className="font-semibold text-sm">{t.recipientAccountName}</p>
                       <p className="text-xs text-muted-foreground">{t.recipientBankName} · {t.recipientAccountNumber}</p>
+                      <p className="text-xs text-muted-foreground mt-0.5">{format(new Date(t.createdAt), "dd MMM yyyy, h:mm a")}</p>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="font-semibold text-sm">₦{parseFloat(t.amount).toLocaleString()}</p>
-                      <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusColor(t.status)}`}>{t.status}</span>
+                      <p className="font-bold text-sm">₦{parseFloat(t.amount).toLocaleString()}</p>
+                      <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusColor(t.status)}`} data-testid={`status-transfer-${t.id}`}>
+                        {t.status}
+                      </span>
                     </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          )}
-        </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
-      <PinSetupModal
-        open={showPinSetup}
-        onClose={() => setShowPinSetup(false)}
-        onSuccess={() => {
-          setShowPinSetup(false);
-          queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
-          setPinError(null);
-          setPinAttemptsLeft(null);
-          setShowPinVerify(true);
-        }}
-        isReset={(user as any)?.forcesPinReset}
-      />
-      <PinVerifyModal
-        open={showPinVerify}
-        onClose={() => { setShowPinVerify(false); setPendingTransfer(null); setPinError(null); setPinAttemptsLeft(null); }}
-        onVerified={(pin: string) => {
-          if (!pendingTransfer) return;
-          const { type, ...data } = pendingTransfer;
-          if (type === "internal") internalTransferMutation.mutate({ ...data, pin });
-          else externalTransferMutation.mutate({ ...data, pin });
-        }}
-        loading={internalTransferMutation.isPending || externalTransferMutation.isPending}
-        pinError={pinError}
-        attemptsLeft={pinAttemptsLeft}
-      />
+      {/* PIN Setup Modal */}
+      {showPinSetup && (
+        <PinSetupModal
+          open={showPinSetup}
+          onClose={() => setShowPinSetup(false)}
+          onSuccess={() => {
+            setShowPinSetup(false);
+            setPinError(null);
+            setShowPinVerify(true);
+          }}
+        />
+      )}
+
+      {/* PIN Verify Modal */}
+      {showPinVerify && pendingTransfer && (
+        <PinVerifyModal
+          open={showPinVerify}
+          onClose={() => { setShowPinVerify(false); setPendingTransfer(null); setPinError(null); }}
+          pinError={pinError}
+          attemptsLeft={pinAttemptsLeft}
+          onVerified={(pin: string) => {
+            if (pendingTransfer.type === "internal") internalTransferMutation.mutate({ ...pendingTransfer, pin });
+            else externalTransferMutation.mutate({ ...pendingTransfer, pin });
+          }}
+          loading={internalTransferMutation.isPending || externalTransferMutation.isPending}
+        />
+      )}
+
       <DuplicateTransactionModal
         open={showDuplicateModal}
         onClose={() => setShowDuplicateModal(false)}
-        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
+        onViewHistory={() => { setShowDuplicateModal(false); navigate("/"); }}
       />
     </Layout>
   );

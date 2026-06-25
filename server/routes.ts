@@ -1,5 +1,6 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
+import { randomBytes } from "crypto";
 import { storage } from "./storage";
 import { db } from "./db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue } from "@shared/schema";
@@ -913,7 +914,7 @@ export async function registerRoutes(
       if (!room) return res.status(403).json({ message: "Not found" });
       if (room.status === "resolved") return res.status(400).json({ message: "Ticket is resolved" });
 
-      const [u] = await db.select({ firstName: users.firstName, lastName: users.lastName, email: users.email })
+      const [u] = await db.select({ firstName: users.firstName, lastName: users.lastName, email: users.email, kycTier: users.kycTier })
         .from(users).where(eq(users.id, userId));
       const userName = [u?.firstName, u?.lastName].filter(Boolean).join(" ") || u?.email || "User";
 
@@ -925,21 +926,11 @@ export async function registerRoutes(
       await db.update(chatRooms).set({ updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
 
       if (room.mode === "ai") {
-        // User explicitly requests human
-        const wantsHuman = /\b(human|agent|live agent|real person|live chat|talk to someone|speak to someone|connect me to|escalate|supervisor|manager)\b/i.test(message);
-        if (wantsHuman) {
-          await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
-          const [sysMsg] = await db.insert(chatMessages).values({
-            roomId, senderId: "system", senderName: "System", isAdmin: false, isRead: true,
-            message: "🔄 You've been connected to a live support agent. Our team will respond shortly — typical wait is under 10 minutes.",
-          }).returning();
-          return res.json({ userMessage: userMsg, aiMessage: sysMsg, handover: true, mode: "human" });
-        }
-
-        // Get AI context
-        const context = u ? `User: ${u.firstName || "User"}, KYC Tier: 0` : undefined;
-        const aiText = await askAssistant(message.trim(), context, true);
-        const aiWantsHandover = /I('ll| will) (connect|transfer|escalate) you|transferring you to|live agent|human support|our (support )?team will (be with|assist|help) you/i.test(aiText);
+        // AI-only mode — handover is triggered exclusively by the AI (via [HANDOVER] tag)
+        const context = u ? `User: ${u.firstName || "User"}, KYC Tier: ${u.kycTier ?? 0}` : undefined;
+        const rawAiText = await askAssistant(message.trim(), context, true);
+        const aiWantsHandover = /\[HANDOVER\]\s*$/i.test(rawAiText);
+        const aiText = rawAiText.replace(/\[HANDOVER\]\s*$/i, "").trim();
 
         const [aiMsg] = await db.insert(chatMessages).values({
           roomId, senderId: "ai-assistant", senderName: "PulseAssist", isAdmin: false, isRead: true,
@@ -950,7 +941,7 @@ export async function registerRoutes(
           await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
           await db.insert(chatMessages).values({
             roomId, senderId: "system", senderName: "System", isAdmin: false, isRead: true,
-            message: "🔄 You've been connected to a live support agent. Our team will respond shortly.",
+            message: "🤝 You've been connected to a live PulsePay support agent. Our team will respond shortly — typical wait is under 10 minutes.",
           });
         }
         return res.json({ userMessage: userMsg, aiMessage: aiMsg, handover: aiWantsHandover, mode: aiWantsHandover ? "human" : "ai" });
@@ -1528,7 +1519,19 @@ export async function registerRoutes(
         }).catch(() => {});
       }
 
-      res.json({ success: true, message: `₦${parsed.toLocaleString()} sent successfully` });
+      const internalRef = `PP-INT-${new Date().getFullYear()}-${randomBytes(8).toString("hex").toUpperCase()}`;
+      res.json({
+        success: true,
+        message: `₦${parsed.toLocaleString()} sent successfully`,
+        receipt: {
+          reference: internalRef,
+          type: "PulsePay Transfer",
+          amount: parsed,
+          recipient: recipientName,
+          destination: "PulsePay Wallet",
+          timestamp: new Date().toISOString(),
+        },
+      });
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: e.message || "Transfer failed" });
@@ -1667,6 +1670,7 @@ export async function registerRoutes(
       });
 
       // Attempt to send via Monnify
+      let capturedExternalRef: string | null = null;
       if (monnify.monnifyEnabled) {
         try {
           const vaRef = user?.monnifyAccountReference;
@@ -1683,6 +1687,7 @@ export async function registerRoutes(
               sourceAccountNumber: sourceAccount,
               idempotencyKey: `PP-XFER-${transfer.id}`, // Stable: prevents double-debit on retries
             });
+            capturedExternalRef = result.transactionReference || null;
             await storage.updateBankTransferStatus(transfer.id, result.status === "SUCCESS" ? "completed" : "pending", result.transactionReference);
           }
         } catch (mErr: any) {
@@ -1690,7 +1695,8 @@ export async function registerRoutes(
           // Don't fail — mark as pending for manual processing
         }
       } else {
-        // Dev mode: auto-complete
+        // Dev mode: auto-complete with generated reference
+        capturedExternalRef = `PP-EXT-${new Date().getFullYear()}-${randomBytes(8).toString("hex").toUpperCase()}`;
         await storage.updateBankTransferStatus(transfer.id, "completed");
       }
 
@@ -1725,7 +1731,20 @@ export async function registerRoutes(
         }).catch(() => {});
       }
 
-      res.json({ success: true, transferId: transfer.id, message: "Transfer initiated successfully" });
+      const externalRef = capturedExternalRef ?? `PP-EXT-${new Date().getFullYear()}-${transfer.id.toString().padStart(8, "0")}`;
+      res.json({
+        success: true,
+        transferId: transfer.id,
+        message: "Transfer initiated successfully",
+        receipt: {
+          reference: externalRef,
+          type: "Bank Transfer",
+          amount: parsed,
+          recipient: accountName,
+          destination: bankName || accountNumber,
+          timestamp: new Date().toISOString(),
+        },
+      });
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: e.message || "Transfer failed" });
