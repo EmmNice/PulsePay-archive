@@ -347,6 +347,51 @@ export function registerLocalAuthRoutes(app: Express) {
     }
   });
 
+  // ── Account deletion ──────────────────────────────────────────────────────────
+  // Requires password confirmation. Deletes ALL user data and logs out.
+  app.delete("/api/auth/account", authLimiter, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId || req.localUser?.id;
+      if (!userId) return res.status(401).json({ message: "Not authenticated" });
+
+      const { password } = req.body;
+      if (!password) return res.status(400).json({ message: "Password is required to close your account" });
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user || !user.passwordHash) {
+        return res.status(400).json({ message: "Account deletion is only available for email/password accounts" });
+      }
+
+      const valid = await bcrypt.compare(password, user.passwordHash);
+      if (!valid) return res.status(401).json({ message: "Incorrect password. Please try again." });
+
+      // Hard-delete all user data in dependency order
+      await db.execute(sql`DELETE FROM card_transactions WHERE card_id IN (SELECT card_id FROM virtual_cards WHERE user_id = ${userId})`);
+      await db.execute(sql`DELETE FROM virtual_cards WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM transactions WHERE wallet_id IN (SELECT id FROM wallets WHERE user_id = ${userId})`);
+      await db.execute(sql`DELETE FROM wallets WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM virtual_accounts WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM subscriptions WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM saved_beneficiaries WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM chat_messages WHERE room_id IN (SELECT id FROM chat_rooms WHERE user_id = ${userId})`);
+      await db.execute(sql`DELETE FROM chat_rooms WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM support_messages WHERE email = ${user.email}`);
+      await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
+      await db.execute(sql`DELETE FROM password_reset_tokens WHERE user_id = ${userId}`);
+      await db.delete(users).where(eq(users.id, userId));
+
+      // Destroy current session
+      req.session.destroy(() => {
+        res.clearCookie("connect.sid");
+        res.json({ success: true, message: "Your account has been permanently closed." });
+      });
+    } catch (err: any) {
+      console.error("Account deletion error:", err);
+      res.status(500).json({ message: "Could not delete account. Please contact support." });
+    }
+  });
+
   // Local logout
   app.post("/api/auth/logout", async (req: any, res) => {
     const sessionToken = req.session?.id;

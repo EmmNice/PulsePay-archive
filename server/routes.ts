@@ -3244,6 +3244,22 @@ export async function registerRoutes(
   });
 
   // DELETE /api/sessions/:id — revoke a specific session
+  // ── Standalone PIN verify (used by card gate) ────────────────────────────────
+  app.post("/api/pin/verify", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { pin } = req.body;
+      if (!pin) return res.status(400).json({ message: "PIN is required" });
+      const result = await verifyTransferPin(userId, pin);
+      if (result.noPinSet) return res.json({ valid: false, noPinSet: true });
+      if (result.locked) return res.status(403).json({ valid: false, locked: true, lockedUntil: result.lockedUntil });
+      if (!result.valid) return res.json({ valid: false, attemptsLeft: result.attemptsLeft });
+      return res.json({ valid: true });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
   app.delete("/api/sessions/:id", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);

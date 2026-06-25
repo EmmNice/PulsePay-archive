@@ -241,10 +241,132 @@ type ViewState =
   | { screen: "withdraw"; card: VirtualCard }
   | { screen: "create" };
 
+// ── PIN Gate ────────────────────────────────────────────────────────────────
+function PinGate({ onUnlocked }: { onUnlocked: () => void }) {
+  const [digits, setDigits] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const [locked, setLocked] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  async function submit(pin: string) {
+    setLoading(true);
+    setError("");
+    try {
+      const res = await apiRequest("POST", "/api/pin/verify", { pin });
+      const data = await res.json();
+      if (data.noPinSet) {
+        // No PIN set — let them through automatically
+        onUnlocked();
+        return;
+      }
+      if (data.locked) {
+        setLocked(true);
+        setError("Too many wrong attempts. Your card access is locked. Please contact support.");
+        setLoading(false);
+        return;
+      }
+      if (data.valid) {
+        onUnlocked();
+        return;
+      }
+      setError(data.attemptsLeft != null ? `Incorrect PIN. ${data.attemptsLeft} attempt${data.attemptsLeft !== 1 ? "s" : ""} remaining.` : "Incorrect PIN.");
+      setDigits([]);
+    } catch {
+      setError("Could not verify PIN. Please try again.");
+      setDigits([]);
+    }
+    setLoading(false);
+  }
+
+  function pressDigit(d: string) {
+    if (locked || loading) return;
+    const next = [...digits, d];
+    setDigits(next);
+    if (next.length === 4) submit(next.join(""));
+  }
+
+  function backspace() {
+    setDigits(d => d.slice(0, -1));
+    setError("");
+  }
+
+  const pad = ["1","2","3","4","5","6","7","8","9","","0","⌫"];
+
+  return (
+    <div className="min-h-screen bg-background flex flex-col items-center justify-center px-6">
+      <div className="w-full max-w-xs text-center">
+        <div className="w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto mb-5">
+          <CreditCard className="w-8 h-8 text-primary" />
+        </div>
+        <h1 className="text-xl font-bold text-foreground mb-1">Enter your PIN</h1>
+        <p className="text-sm text-muted-foreground mb-8">Confirm your identity to access your cards</p>
+
+        {/* Dot indicators */}
+        <div className="flex justify-center gap-4 mb-8">
+          {[0,1,2,3].map(i => (
+            <div
+              key={i}
+              className={`w-3.5 h-3.5 rounded-full border-2 transition-all duration-150 ${
+                i < digits.length
+                  ? "bg-primary border-primary scale-110"
+                  : "border-border bg-transparent"
+              }`}
+            />
+          ))}
+        </div>
+
+        {/* Error message */}
+        {error && (
+          <p className="text-xs text-destructive font-medium mb-4 px-2">{error}</p>
+        )}
+
+        {loading && (
+          <div className="flex justify-center mb-4">
+            <Loader2 className="w-5 h-5 animate-spin text-primary" />
+          </div>
+        )}
+
+        {/* Numeric keypad */}
+        {!loading && !locked && (
+          <div className="grid grid-cols-3 gap-3">
+            {pad.map((key, i) => {
+              if (key === "") return <div key={i} />;
+              if (key === "⌫") return (
+                <button
+                  key={i}
+                  onClick={backspace}
+                  className="h-14 rounded-2xl flex items-center justify-center text-muted-foreground hover:bg-muted active:scale-95 transition-all"
+                  data-testid="pin-backspace"
+                >
+                  <svg width="20" height="16" viewBox="0 0 20 16" fill="none">
+                    <path d="M7 1L1 8l6 7h12V1H7z" stroke="currentColor" strokeWidth="1.5" fill="none"/>
+                    <path d="M12 5l4 6M16 5l-4 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                  </svg>
+                </button>
+              );
+              return (
+                <button
+                  key={i}
+                  onClick={() => pressDigit(key)}
+                  className="h-14 rounded-2xl bg-card border border-border/60 text-xl font-semibold text-foreground hover:bg-muted active:scale-95 transition-all shadow-sm"
+                  data-testid={`pin-key-${key}`}
+                >
+                  {key}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function VirtualCards() {
   const { user } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [pinUnlocked, setPinUnlocked] = useState(false);
   const [view, setView] = useState<ViewState>({ screen: "list" });
   const [showDetails, setShowDetails] = useState(false);
   const [fundAmt, setFundAmt] = useState("");
@@ -254,6 +376,13 @@ export default function VirtualCards() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reportConfirm, setReportConfirm] = useState(false);
   const carouselRef = useRef<HTMLDivElement>(null);
+
+  const hasPin = (user as any)?.hasPin ?? false;
+
+  // Show PIN gate if user has a PIN and hasn't unlocked yet
+  if (hasPin && !pinUnlocked) {
+    return <PinGate onUnlocked={() => setPinUnlocked(true)} />;
+  }
 
   const handleCarouselScroll = () => {
     const el = carouselRef.current;

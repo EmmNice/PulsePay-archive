@@ -15,7 +15,7 @@ import { useTheme } from "@/hooks/use-theme";
 import {
   Shield, ChevronRight, ChevronDown, Lock, KeyRound, Moon, Sun, Globe,
   Bell, HelpCircle, FileText, ScrollText, LogOut, ShieldCheck, Fingerprint,
-  X, Monitor, Trash2, AlertTriangle,
+  X, Monitor, Trash2, AlertTriangle, Eye, EyeOff, Loader2,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -601,8 +601,191 @@ export default function Settings() {
           />
         </div>
 
+        {/* ── Close Account ── */}
+        {isLocalAuth && <CloseAccountSection />}
+
         <p className="text-center text-[10px] text-muted-foreground/50 py-6">PulsePay v1.0 · All rights reserved</p>
       </div>
     </Layout>
+  );
+}
+
+// ── Close Account (separate component for clarity) ─────────────────────────
+type DeleteStep = "idle" | "warning" | "confirm" | "done";
+
+function CloseAccountSection() {
+  const { logout } = useAuth();
+  const { toast } = useToast();
+  const [step, setStep] = useState<DeleteStep>("idle");
+  const [password, setPassword] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const consequences = [
+    "Your wallet balance and any funds on hold will be permanently lost",
+    "All transaction history and receipts will be deleted",
+    "Your virtual cards will be cancelled immediately",
+    "Your KYC verification data will be wiped",
+    "Your account number and virtual bank account will be closed",
+    "You will not be able to recover this account or its data",
+  ];
+
+  async function handleDelete() {
+    if (!password) { setError("Please enter your password"); return; }
+    setLoading(true);
+    setError("");
+    try {
+      const res = await apiRequest("DELETE", "/api/auth/account", { password });
+      const data = await res.json();
+      if (!res.ok) { setError(data.message || "Incorrect password"); setLoading(false); return; }
+      setStep("done");
+      setTimeout(() => logout(), 3000);
+    } catch {
+      setError("Something went wrong. Please try again.");
+      setLoading(false);
+    }
+  }
+
+  if (step === "done") {
+    return (
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95 }}
+        animate={{ opacity: 1, scale: 1 }}
+        className="mt-6 rounded-2xl border border-destructive/20 bg-destructive/5 p-6 text-center"
+      >
+        <div className="w-14 h-14 rounded-full bg-destructive/10 flex items-center justify-center mx-auto mb-3">
+          <Trash2 className="w-7 h-7 text-destructive" />
+        </div>
+        <p className="font-bold text-base text-foreground mb-1">Account Closed</p>
+        <p className="text-sm text-muted-foreground">Your PulsePay account has been permanently deleted. Redirecting…</p>
+      </motion.div>
+    );
+  }
+
+  if (step === "confirm") {
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="mt-6 rounded-2xl border border-destructive/30 bg-card overflow-hidden"
+      >
+        <div className="px-5 pt-5 pb-2">
+          <div className="flex items-center gap-3 mb-3">
+            <div className="w-10 h-10 rounded-xl bg-destructive/10 flex items-center justify-center shrink-0">
+              <Lock className="w-5 h-5 text-destructive" />
+            </div>
+            <div>
+              <p className="font-bold text-sm text-foreground">Confirm your identity</p>
+              <p className="text-xs text-muted-foreground">Enter your login password to proceed</p>
+            </div>
+          </div>
+
+          <div className="relative mb-3">
+            <input
+              type={showPw ? "text" : "password"}
+              value={password}
+              onChange={e => { setPassword(e.target.value); setError(""); }}
+              placeholder="Your current password"
+              autoComplete="current-password"
+              data-testid="input-delete-password"
+              className="w-full h-11 rounded-xl border border-border bg-background px-4 pr-11 text-sm focus:outline-none focus:ring-2 focus:ring-destructive/40"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPw(v => !v)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+            >
+              {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+
+          {error && (
+            <p className="text-xs text-destructive font-medium mb-3 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> {error}
+            </p>
+          )}
+
+          <div className="flex gap-2 pb-4">
+            <Button variant="outline" className="flex-1 rounded-xl h-10 text-sm" onClick={() => { setStep("idle"); setPassword(""); setError(""); }}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              className="flex-1 rounded-xl h-10 text-sm font-semibold"
+              onClick={handleDelete}
+              disabled={loading || !password}
+              data-testid="button-confirm-delete-account"
+            >
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : "Close My Account"}
+            </Button>
+          </div>
+        </div>
+      </motion.div>
+    );
+  }
+
+  if (step === "warning") {
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="mt-6 rounded-2xl border border-destructive/30 bg-card overflow-hidden"
+      >
+        <div className="px-5 pt-5">
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-10 h-10 rounded-xl bg-destructive/10 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5 text-destructive" />
+            </div>
+            <div>
+              <p className="font-bold text-sm text-destructive">Before you close your account</p>
+              <p className="text-xs text-muted-foreground">This action is permanent and irreversible</p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 mb-5">
+            {consequences.map((c, i) => (
+              <div key={i} className="flex items-start gap-2.5">
+                <div className="w-1.5 h-1.5 rounded-full bg-destructive shrink-0 mt-1.5" />
+                <p className="text-xs text-muted-foreground leading-relaxed">{c}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 p-3 mb-4">
+            <p className="text-xs text-amber-800 dark:text-amber-300 font-medium leading-relaxed">
+              ⚠️ If you have a remaining balance, please withdraw your funds before closing your account. Lost funds cannot be recovered.
+            </p>
+          </div>
+
+          <div className="flex gap-2 pb-4">
+            <Button variant="outline" className="flex-1 rounded-xl h-10 text-sm" onClick={() => setStep("idle")}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              className="flex-1 rounded-xl h-10 text-sm font-semibold"
+              onClick={() => setStep("confirm")}
+              data-testid="button-proceed-delete"
+            >
+              I Understand, Continue
+            </Button>
+          </div>
+        </div>
+      </motion.div>
+    );
+  }
+
+  return (
+    <div className="mt-6 rounded-2xl border border-destructive/20 bg-card overflow-hidden">
+      <SettingsRow
+        icon={Trash2}
+        label="Close Account"
+        subtitle="Permanently delete your PulsePay account and all data"
+        onClick={() => setStep("warning")}
+        destructive
+        data-testid="button-close-account"
+      />
+    </div>
   );
 }
