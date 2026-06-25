@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
-import { ShieldCheck, CheckCircle2, AlertCircle, Loader2, Lock, Clock, XCircle } from "lucide-react";
+import { ShieldCheck, CheckCircle2, AlertCircle, Loader2, Lock, Clock, XCircle, Upload, FileText } from "lucide-react";
 
 const TIERS = [
   {
@@ -24,15 +24,22 @@ const TIERS = [
     tier: 1,
     label: "BVN Verified",
     color: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400",
-    description: "Full wallet access — transfers, virtual cards.",
-    features: ["Everything in Tier 0", "Internal & bank transfers", "Virtual card creation", "Higher limits"],
+    description: "Full wallet — transfers & virtual cards.",
+    features: ["Everything in Tier 0", "Bank transfers", "Virtual cards", "₦50k daily limit"],
   },
   {
     tier: 2,
-    label: "Full KYC",
+    label: "Address Verified",
     color: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
-    description: "Maximum limits — USD cards, premium features.",
-    features: ["Everything in Tier 1", "USD virtual cards", "Maximum daily limits", "Premium support"],
+    description: "Premium — USD cards & higher limits.",
+    features: ["Everything in Tier 1", "USD virtual cards", "₦200k daily limit", "Premium support"],
+  },
+  {
+    tier: 3,
+    label: "Ultimate",
+    color: "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400",
+    description: "Unlimited — maximum limits & features.",
+    features: ["Everything in Tier 2", "₦2M daily limit", "No balance cap", "Priority support"],
   },
 ];
 
@@ -51,11 +58,12 @@ export default function KYC() {
   const [bvn, setBvn] = useState("");
   const [dob, setDob] = useState("");
   const [phone, setPhone] = useState("");
-
   const [address, setAddress] = useState("");
   const [city, setCity] = useState("");
   const [state, setState] = useState("");
   const [docType, setDocType] = useState("UTILITY_BILL");
+  const [docFile, setDocFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const kycTier = (user as any)?.kycTier ?? 0;
   const bvnVerified = (user as any)?.bvnVerified ?? false;
@@ -94,11 +102,40 @@ export default function KYC() {
     },
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/kyc/status"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      if (refetchUser) refetchUser();
       toast({ title: "Address Submitted", description: data.message || "Verification in progress." });
       setAddress(""); setCity(""); setState("");
     },
     onError: (e: any) => {
       toast({ title: "Submission failed", description: e.message, variant: "destructive" });
+    },
+  });
+
+  const tier3Mutation = useMutation({
+    mutationFn: async () => {
+      if (!docFile) throw new Error("Please select a document to upload");
+      const formData = new FormData();
+      formData.append("document", docFile);
+      const res = await fetch("/api/kyc/address/upload", {
+        method: "POST",
+        credentials: "include",
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Upload failed");
+      return data;
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/kyc/status"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      if (refetchUser) refetchUser();
+      toast({ title: "Document Submitted", description: data.message || "Under admin review." });
+      setDocFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    },
+    onError: (e: any) => {
+      toast({ title: "Upload failed", description: e.message, variant: "destructive" });
     },
   });
 
@@ -128,8 +165,8 @@ export default function KYC() {
           </CardContent>
         </Card>
 
-        {/* Tier benefits */}
-        <div className="grid gap-3 sm:grid-cols-3">
+        {/* Tier benefits grid */}
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {TIERS.map((t) => (
             <Card key={t.tier} className={`${t.tier === kycTier ? "border-primary ring-1 ring-primary/20" : ""}`}>
               <CardHeader className="pb-2">
@@ -147,7 +184,7 @@ export default function KYC() {
                 <ul className="space-y-1">
                   {t.features.map((f) => (
                     <li key={f} className="text-xs text-muted-foreground flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3 h-3 text-primary/60" />
+                      <CheckCircle2 className="w-3 h-3 text-primary/60 shrink-0" />
                       {f}
                     </li>
                   ))}
@@ -157,7 +194,7 @@ export default function KYC() {
           ))}
         </div>
 
-        {/* ── Tier 1: BVN Verification ─────────────────────────── */}
+        {/* ── Step 1: BVN Verification (→ Tier 1) ── */}
         {!bvnVerified ? (
           <Card>
             <CardHeader>
@@ -223,7 +260,7 @@ export default function KYC() {
           </Card>
         )}
 
-        {/* ── Tier 2: Address & Document Verification ──────────── */}
+        {/* ── Step 2: Address Verification (→ Tier 2) ── */}
         {kycTier >= 1 && kycTier < 2 && (
           <>
             {allaweeStatus === "PENDING_ADDRESS" ? (
@@ -332,17 +369,119 @@ export default function KYC() {
           </>
         )}
 
+        {/* ── Tier 2 complete banner ── */}
         {kycTier >= 2 && (
           <Card className="border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-900/20">
             <CardContent className="flex items-center gap-3 pt-4 pb-4">
               <CheckCircle2 className="w-6 h-6 text-green-600 dark:text-green-400" />
               <div>
-                <p className="font-semibold text-green-800 dark:text-green-300">Full KYC Complete ✓</p>
-                <p className="text-sm text-green-700 dark:text-green-400">All features and maximum limits are active on your account.</p>
+                <p className="font-semibold text-green-800 dark:text-green-300">Address Verified ✓</p>
+                <p className="text-sm text-green-700 dark:text-green-400">Tier 2 is active. USD cards and premium limits are unlocked.</p>
               </div>
             </CardContent>
           </Card>
         )}
+
+        {/* ── Step 3: Proof-of-Address Document Upload (→ Tier 3) ── */}
+        {kycTier >= 2 && kycTier < 3 && (
+          <>
+            {kycStatusValue === "PENDING_REVIEW" ? (
+              <Card className="border-yellow-200 dark:border-yellow-800 bg-yellow-50 dark:bg-yellow-900/20">
+                <CardContent className="flex items-center gap-3 pt-4 pb-4">
+                  <Clock className="w-6 h-6 text-yellow-600 dark:text-yellow-400" />
+                  <div>
+                    <p className="font-semibold text-yellow-800 dark:text-yellow-300">Tier 3 Document Under Review</p>
+                    <p className="text-sm text-yellow-700 dark:text-yellow-400">An admin is reviewing your document. This typically takes up to 24 hours.</p>
+                  </div>
+                </CardContent>
+              </Card>
+            ) : kycStatusValue === "REJECTED" ? (
+              <Card className="border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20">
+                <CardContent className="pt-4 pb-4 space-y-2">
+                  <div className="flex items-center gap-3">
+                    <XCircle className="w-6 h-6 text-red-600 dark:text-red-400 shrink-0" />
+                    <div>
+                      <p className="font-semibold text-red-800 dark:text-red-300">Tier 3 Document Rejected</p>
+                      {kycRejectionReason && (
+                        <p className="text-sm text-red-700 dark:text-red-400">{kycRejectionReason}</p>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-xs text-red-600 dark:text-red-400 ml-9">Please upload a clearer document or contact support.</p>
+                </CardContent>
+              </Card>
+            ) : (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Step 3 — Document Upload (Tier 3 — Ultimate)</CardTitle>
+                  <CardDescription>Upload a proof-of-address document for admin review to unlock unlimited limits.</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="space-y-1">
+                    <Label>Proof of Address Document</Label>
+                    <div
+                      className="border-2 border-dashed border-border rounded-xl p-5 text-center cursor-pointer hover:border-primary/40 hover:bg-muted/30 transition-colors"
+                      onClick={() => fileInputRef.current?.click()}
+                      data-testid="upload-zone-tier3"
+                    >
+                      {docFile ? (
+                        <div className="flex items-center justify-center gap-2 text-sm text-foreground">
+                          <FileText className="w-5 h-5 text-primary" />
+                          <span className="font-medium truncate max-w-[220px]">{docFile.name}</span>
+                          <span className="text-xs text-muted-foreground">({(docFile.size / 1024).toFixed(0)} KB)</span>
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          <Upload className="w-8 h-8 text-muted-foreground mx-auto" />
+                          <p className="text-sm font-medium text-foreground">Click to upload document</p>
+                          <p className="text-xs text-muted-foreground">JPG, PNG, PDF or WebP — max 5 MB</p>
+                        </div>
+                      )}
+                    </div>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.pdf,.webp"
+                      className="hidden"
+                      onChange={(e) => setDocFile(e.target.files?.[0] ?? null)}
+                      data-testid="input-doc-file"
+                    />
+                  </div>
+                  <div className="flex items-start gap-2 p-3 rounded-xl bg-muted/50 text-xs text-muted-foreground">
+                    <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-primary/60" />
+                    <span>Accepted: recent utility bill, bank statement, or government-issued ID. Document must clearly show your name and address. Admin review takes up to 24 hours.</span>
+                  </div>
+                  <Button
+                    className="w-full"
+                    disabled={!docFile || tier3Mutation.isPending}
+                    onClick={() => tier3Mutation.mutate()}
+                    data-testid="button-submit-tier3"
+                  >
+                    {tier3Mutation.isPending ? (
+                      <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Uploading...</>
+                    ) : (
+                      <><Upload className="w-4 h-4 mr-2" /> Submit Document for Tier 3</>
+                    )}
+                  </Button>
+                </CardContent>
+              </Card>
+            )}
+          </>
+        )}
+
+        {/* ── Tier 3 complete ── */}
+        {kycTier >= 3 && (
+          <Card className="border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-900/20">
+            <CardContent className="flex items-center gap-3 pt-4 pb-4">
+              <CheckCircle2 className="w-6 h-6 text-purple-600 dark:text-purple-400" />
+              <div>
+                <p className="font-semibold text-purple-800 dark:text-purple-300">Ultimate Wallet Active ✓</p>
+                <p className="text-sm text-purple-700 dark:text-purple-400">All limits removed. You have full access to every PulsePay feature.</p>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
       </div>
     </Layout>
   );
