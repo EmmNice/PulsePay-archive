@@ -45,13 +45,14 @@ type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
 
 function StatCard({ icon: Icon, label, value, color, sub }: { icon: any; label: string; value: string | number; color: string; sub?: string }) {
   return (
-    <div className="bg-card border border-border/60 rounded-2xl p-4">
-      <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${color}`}>
+    <div className="relative overflow-hidden bg-slate-800/70 border border-slate-700/50 rounded-2xl p-5 hover:border-slate-600/70 transition-all duration-200 group">
+      <div className="absolute -top-6 -right-6 w-24 h-24 rounded-full opacity-10 blur-xl group-hover:opacity-20 transition-opacity" style={{ background: "currentColor" }} />
+      <div className={`w-11 h-11 rounded-xl flex items-center justify-center mb-4 ${color} shadow-lg`}>
         <Icon className="w-5 h-5 text-white" />
       </div>
-      <div className="text-lg font-bold text-foreground leading-tight break-all">{value}</div>
-      <div className="text-xs text-muted-foreground mt-0.5">{label}</div>
-      {sub && <div className="text-xs text-primary font-semibold mt-0.5">{sub}</div>}
+      <div className="text-2xl font-extrabold text-white leading-tight break-all">{value}</div>
+      <div className="text-xs text-slate-400 mt-1 font-medium tracking-wide">{label}</div>
+      {sub && <div className="text-xs text-indigo-400 font-semibold mt-1">{sub}</div>}
     </div>
   );
 }
@@ -605,36 +606,44 @@ export default function Admin() {
   const resolvedCount = (supportMsgs ?? []).filter(m => m.status === "resolved").length;
 
   return (
-    <div className="flex gap-4 max-w-7xl mx-auto p-4 lg:p-8 w-full">
+    <div className="min-h-screen bg-[#0b1120] dark">
+    <div className="flex min-h-screen">
       {/* Sidebar — visible on desktop */}
-      <aside className="hidden lg:flex flex-col gap-4 w-56 shrink-0">
-        <div className="bg-card border border-border/60 rounded-2xl p-4">
-          <Logo />
-          <div className="mt-4 flex items-center gap-3 px-3 py-2.5 rounded-xl bg-primary/10 border border-primary/20">
-            <Shield className="w-4 h-4 text-primary shrink-0" />
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-primary">Admin Panel</p>
-              <p className="text-[10px] text-muted-foreground truncate">{isSuperAdmin ? "Super Admin" : "Admin"}</p>
+      <aside className="hidden lg:flex flex-col w-64 shrink-0 border-r border-slate-700/50 bg-[#0d1526]">
+        {/* Logo area */}
+        <div className="px-5 py-5 border-b border-slate-700/50">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 shrink-0">
+              <Shield className="w-4 h-4 text-white" />
             </div>
+            <div>
+              <p className="text-sm font-bold text-white">PulsePay</p>
+              <p className="text-[10px] font-semibold text-indigo-400 uppercase tracking-widest">Admin Console</p>
+            </div>
+          </div>
+          <div className="mt-4 flex items-center gap-2 px-3 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20">
+            {isSuperAdmin ? <Crown className="w-3.5 h-3.5 text-yellow-400 shrink-0" /> : <ShieldCheck className="w-3.5 h-3.5 text-indigo-400 shrink-0" />}
+            <span className="text-xs font-semibold text-indigo-300">{isSuperAdmin ? "Super Administrator" : "Administrator"}</span>
           </div>
         </div>
 
-        <nav className="flex flex-col gap-1 bg-card border border-border/60 rounded-2xl p-2">
+        {/* Nav */}
+        <nav className="flex-1 flex flex-col gap-0.5 px-3 py-4 overflow-y-auto">
           {tabs.map((t) => (
             <button
               key={t.key}
               onClick={() => navigateToTab(t.key)}
               data-testid={`admin-tab-${t.key}`}
-              className={`flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all ${
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all ${
                 tab === t.key
-                  ? "bg-primary text-primary-foreground shadow-lg shadow-primary/20"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  ? "bg-indigo-600 text-white shadow-lg shadow-indigo-500/25"
+                  : "text-slate-400 hover:bg-slate-700/50 hover:text-slate-100"
               }`}
             >
               <t.icon className="w-4 h-4 shrink-0" />
               <span className="flex-1 text-left">{t.label}</span>
               {t.count !== undefined && (
-                <span className={`text-xs px-2 py-0.5 rounded-full font-bold ${tab === t.key ? "bg-white/20 text-white" : "bg-muted text-muted-foreground"}`}>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold min-w-[1.4rem] text-center ${tab === t.key ? "bg-white/20 text-white" : "bg-slate-700 text-slate-300"}`}>
                   {t.count}
                 </span>
               )}
@@ -642,32 +651,33 @@ export default function Admin() {
           ))}
         </nav>
 
-        <div className="flex flex-col gap-2 bg-card border border-border/60 rounded-2xl p-3">
+        {/* Bottom user/actions */}
+        <div className="border-t border-slate-700/50 px-3 py-4 space-y-1">
           <Link href="/">
-            <button className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-muted hover:text-foreground transition-all">
+            <button className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-slate-400 hover:bg-slate-700/50 hover:text-white transition-all">
               <LayoutDashboard className="w-4 h-4" /> Back to App
             </button>
           </Link>
           <button
             onClick={() => logout()}
-            className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-all"
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-slate-400 hover:bg-red-500/10 hover:text-red-400 transition-all"
           >
             <LogOut className="w-4 h-4" /> Sign out
           </button>
-          <div className="flex items-center gap-3 p-3 rounded-xl bg-muted/50 border border-border/50 mt-2">
+          <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-slate-800/60 border border-slate-700/50 mt-2">
             {user?.profileImageUrl ? (
-              <img src={user.profileImageUrl} className="w-8 h-8 rounded-full object-cover ring-2 ring-primary/20" alt="avatar" />
+              <img src={user.profileImageUrl} className="w-8 h-8 rounded-full object-cover ring-2 ring-indigo-500/30 shrink-0" alt="avatar" />
             ) : (
-              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold">
+              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white text-xs font-bold shrink-0">
                 {(user?.firstName?.[0] || "A").toUpperCase()}
               </div>
             )}
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-1">
-                <p className="text-xs font-bold truncate">{user?.firstName || "Admin"}</p>
-                {isSuperAdmin && <Crown className="w-3 h-3 text-yellow-500 shrink-0" />}
+                <p className="text-xs font-bold text-white truncate">{user?.firstName || "Admin"}</p>
+                {isSuperAdmin && <Crown className="w-3 h-3 text-yellow-400 shrink-0" />}
               </div>
-              <p className="text-[10px] text-muted-foreground truncate">{isSuperAdmin ? "Super Admin" : "Admin"}</p>
+              <p className="text-[10px] text-slate-500 truncate">{user?.email}</p>
             </div>
             <ThemeToggle />
           </div>
@@ -675,30 +685,38 @@ export default function Admin() {
       </aside>
 
       {/* Main content */}
-      <main className="flex-1 min-w-0 space-y-4">
-        {/* Header with Exit Admin button */}
-        <div className="flex items-center justify-between bg-card border border-border/60 rounded-2xl p-4">
-          <h2 className="font-bold text-lg">Admin Panel</h2>
-          <Link href="/">
-            <button className="flex items-center gap-2 px-4 py-2 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition-colors text-sm font-semibold" data-testid="admin-exit-button">
-              <LayoutDashboard className="w-4 h-4" />
-              <span className="hidden sm:inline">Exit Admin</span>
-              <span className="sm:hidden">Exit</span>
-            </button>
-          </Link>
+      <main className="flex-1 min-w-0 flex flex-col">
+        {/* Top header bar */}
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-700/50 bg-[#0d1526] shrink-0">
+          <div>
+            <h2 className="font-bold text-base text-white capitalize leading-tight">{tab.replace(/-/g, " ")}</h2>
+            <p className="text-[11px] text-slate-500 font-medium">PulsePay Admin Console</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-semibold text-emerald-400">
+              <div className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              Live
+            </div>
+            <Link href="/">
+              <button className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-700/60 text-slate-300 hover:bg-slate-600/60 hover:text-white transition-colors text-xs font-semibold border border-slate-600/50" data-testid="admin-exit-button">
+                <LayoutDashboard className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Exit Admin</span>
+              </button>
+            </Link>
+          </div>
         </div>
 
         {/* Mobile tab bar */}
-        <div className="lg:hidden flex gap-2 overflow-x-auto pb-2 scrollbar-hide">
+        <div className="lg:hidden flex gap-1.5 overflow-x-auto px-4 py-3 border-b border-slate-700/50 scrollbar-hide shrink-0">
           {tabs.map((t) => (
             <button
               key={t.key}
               onClick={() => navigateToTab(t.key)}
               data-testid={`admin-tab-mobile-${t.key}`}
-              className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                 tab === t.key
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-card border border-border/60 text-muted-foreground"
+                  ? "bg-indigo-600 text-white shadow-lg shadow-indigo-500/25"
+                  : "bg-slate-800/60 border border-slate-700/50 text-slate-400"
               }`}
             >
               <t.icon className="w-3.5 h-3.5" />
@@ -706,6 +724,9 @@ export default function Admin() {
             </button>
           ))}
         </div>
+
+        {/* Scrollable content area */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-5">
 
         {/* Tab content */}
         {tab === "overview" && (
@@ -1902,6 +1923,7 @@ export default function Admin() {
             )}
           </div>
         )}
+        </div>
       </main>
 
       {/* Admin Role Confirmation Modal */}
@@ -1929,6 +1951,7 @@ export default function Admin() {
           </div>
         </div>
       )}
+    </div>
     </div>
   );
 }

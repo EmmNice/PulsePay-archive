@@ -17,6 +17,7 @@ export function useWallet() {
       }
       return api.wallet.get.responses[200].parse(await res.json());
     },
+    refetchInterval: 8000,
   });
 }
 
@@ -46,6 +47,7 @@ export function useTransactions() {
       if (!res.ok) throw new Error("Failed to fetch transactions");
       return api.transactions.list.responses[200].parse(await res.json());
     },
+    refetchInterval: 8000,
   });
 }
 
