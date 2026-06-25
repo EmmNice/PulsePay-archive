@@ -25,7 +25,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { format } from "date-fns";
 import { motion } from "framer-motion";
 import { useAuth } from "@/hooks/use-auth";
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 
@@ -70,12 +70,106 @@ function getGreeting() {
   return "Good evening";
 }
 
+// ── Banner Carousel ──────────────────────────────────────────────────────────
+function BannerCarousel({ banners }: { banners: any[] }) {
+  const [current, setCurrent] = useState(0);
+  const touchX = useRef<number | null>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const startTimer = (count: number) => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    if (count > 1) {
+      timerRef.current = setInterval(() => setCurrent(c => (c + 1) % count), 4000);
+    }
+  };
+
+  useEffect(() => {
+    startTimer(banners.length);
+    return () => { if (timerRef.current) clearInterval(timerRef.current); };
+  }, [banners.length]);
+
+  const goTo = (i: number) => {
+    setCurrent(i);
+    startTimer(banners.length);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchX.current = e.touches[0].clientX;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchX.current === null) return;
+    const delta = touchX.current - e.changedTouches[0].clientX;
+    if (Math.abs(delta) > 40) {
+      const next = delta > 0
+        ? (current + 1) % banners.length
+        : (current - 1 + banners.length) % banners.length;
+      goTo(next);
+    }
+    touchX.current = null;
+  };
+
+  const b = banners[current];
+  if (!b) return null;
+
+  return (
+    <div className="relative rounded-2xl overflow-hidden shadow-md select-none" data-testid="active-banner">
+      <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
+        {b.imageUrl ? (
+          <div className="relative">
+            <img
+              src={b.imageUrl}
+              alt={b.title || "Promo"}
+              className="w-full object-cover"
+              style={{ maxHeight: 180, minHeight: 100 }}
+              draggable={false}
+            />
+            {(b.title || b.ctaText) && (
+              <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent flex flex-col justify-end p-4">
+                {b.title && <p className="text-white font-bold text-sm drop-shadow">{b.title}</p>}
+                {b.message && <p className="text-white/80 text-xs mt-0.5 drop-shadow">{b.message}</p>}
+                {b.ctaText && b.ctaUrl && (
+                  <a href={b.ctaUrl} target="_blank" rel="noopener noreferrer"
+                    className="inline-block mt-2 text-xs font-bold text-white bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full hover:bg-white/30 transition-colors self-start">
+                    {b.ctaText} →
+                  </a>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="p-4 min-h-[80px] flex flex-col justify-center"
+            style={{ backgroundColor: b.bgColor || "#6366f1", color: b.textColor || "#fff" }}>
+            <p className="font-bold text-sm">{b.title}</p>
+            <p className="text-xs mt-0.5 opacity-90">{b.message}</p>
+            {b.ctaText && b.ctaUrl && (
+              <a href={b.ctaUrl} target="_blank" rel="noopener noreferrer"
+                className="inline-block mt-2 text-xs font-bold px-3 py-1 rounded-full bg-white/20 hover:bg-white/30 transition-colors self-start">
+                {b.ctaText} →
+              </a>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Dot indicators — only shown when multiple banners */}
+      {banners.length > 1 && (
+        <div className="absolute bottom-2 left-0 right-0 flex justify-center gap-1.5 pointer-events-none">
+          {banners.map((_, i) => (
+            <span key={i} className={`h-1.5 rounded-full transition-all duration-300 ${i === current ? "w-4 bg-white" : "w-1.5 bg-white/50"}`} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const { user } = useAuth();
   const { toast } = useToast();
   const { data: walletData, isLoading: walletLoading } = useWallet();
   const { data: transactions, isLoading: txLoading } = useTransactions();
-  const { data: activeBanner } = useQuery<any>({ queryKey: ["/api/marketing/active-banner"], staleTime: 60_000 });
+  const { data: activeBanners = [] } = useQuery<any[]>({ queryKey: ["/api/marketing/active-banners"], staleTime: 60_000 });
   const [showBalance, setShowBalance] = useState(true);
   const [copied, setCopied] = useState(false);
 
@@ -202,49 +296,10 @@ export default function Dashboard() {
           </div>
         </motion.div>
 
-        {/* ── 2. Promo Banner ── */}
-        {activeBanner && (
+        {/* ── 2. Promo Banner Carousel ── */}
+        {activeBanners.length > 0 && (
           <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
-            {activeBanner.imageUrl ? (
-              <div className="rounded-2xl overflow-hidden shadow-md" data-testid="active-banner">
-                <div className="relative">
-                  <img
-                    src={activeBanner.imageUrl}
-                    alt={activeBanner.title || "Promo"}
-                    className="w-full object-cover"
-                    style={{ maxHeight: 180, minHeight: 100 }}
-                    onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
-                  />
-                  {(activeBanner.title || activeBanner.ctaText) && (
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent flex flex-col justify-end p-4">
-                      {activeBanner.title && <p className="text-white font-bold text-sm drop-shadow">{activeBanner.title}</p>}
-                      {activeBanner.message && <p className="text-white/80 text-xs mt-0.5 drop-shadow">{activeBanner.message}</p>}
-                      {activeBanner.ctaText && activeBanner.ctaUrl && (
-                        <a href={activeBanner.ctaUrl} target="_blank" rel="noopener noreferrer"
-                          className="inline-block mt-2 text-xs font-bold text-white bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full hover:bg-white/30 transition-colors self-start">
-                          {activeBanner.ctaText} →
-                        </a>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div
-                className="rounded-2xl p-4 shadow-sm"
-                style={{ backgroundColor: activeBanner.bgColor || "#6366f1", color: activeBanner.textColor || "#fff" }}
-                data-testid="active-banner"
-              >
-                <p className="font-bold text-sm">{activeBanner.title}</p>
-                <p className="text-xs mt-0.5 opacity-90">{activeBanner.message}</p>
-                {activeBanner.ctaText && activeBanner.ctaUrl && (
-                  <a href={activeBanner.ctaUrl} target="_blank" rel="noopener noreferrer"
-                    className="inline-block mt-2 text-xs font-bold px-3 py-1 rounded-full bg-white/20 hover:bg-white/30 transition-colors">
-                    {activeBanner.ctaText} →
-                  </a>
-                )}
-              </div>
-            )}
+            <BannerCarousel banners={activeBanners} />
           </motion.div>
         )}
 

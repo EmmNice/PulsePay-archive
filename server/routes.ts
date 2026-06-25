@@ -2754,6 +2754,15 @@ export async function registerRoutes(
     }
   });
 
+  app.get("/api/marketing/active-banners", async (_req, res) => {
+    try {
+      const banners = await storage.getActiveBanners();
+      res.json(banners);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
   // ── App Banners ──────────────────────────────────────────────────────────────
 
   app.get("/api/admin/banners", isAuthenticated, isAdminMiddleware, async (_req, res) => {

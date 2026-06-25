@@ -136,6 +136,7 @@ export interface IStorage {
   // App Banners
   getAllBanners(): Promise<AppBanner[]>;
   getActiveBanner(): Promise<AppBanner | undefined>;
+  getActiveBanners(): Promise<AppBanner[]>;
   createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string }): Promise<AppBanner>;
   updateBanner(id: number, data: Partial<AppBanner>): Promise<AppBanner>;
   deleteBanner(id: number): Promise<void>;
@@ -671,9 +672,11 @@ export class DatabaseStorage implements IStorage {
     return banner;
   }
 
+  async getActiveBanners(): Promise<AppBanner[]> {
+    return db.select().from(appBanners).where(eq(appBanners.isActive, true)).orderBy(appBanners.id);
+  }
+
   async createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string }): Promise<AppBanner> {
-    // Deactivate any currently active banner so only one shows at a time
-    await db.update(appBanners).set({ isActive: false }).where(eq(appBanners.isActive, true));
     const [banner] = await db.insert(appBanners).values({
       title: data.title,
       message: data.message,
