@@ -1,0 +1,27 @@
+Fix the double-notification bug in the internal wallet transfer logic:
+
+1. LOCATE THE TRANSFER ENGINE: Go to the controller handling internal user-to-user wallet transfers.
+2. REFACTOR NOTIFICATION TRIGGERS: Ensure that when a transfer completes, the system explicitly splits the notification payloads:
+   - Send exactly ONE "Debit/Sent" notification to the Sender's userId (e.g., "You successfully sent [Amount] to [Receiver Name]").
+   - Send exactly ONE "Credit/Received" notification to the Receiver's userId (e.g., "You received [Amount] from [Sender Name]").
+3. ELIMINATE DUPLICATES: Make sure no generic fallback or table-webhook is firing duplicate transaction triggers to both parties simultaneously.
+
+Upgrade the post-transfer flow to a professional, bank-grade Transaction Success & Receipt System:
+
+4. BACKEND: RECEIPT/TICKET GENERATION
+- Immediately upon a successful wallet-to-wallet or external transfer, generate a unique Transaction Reference Number matching standard bank formats (e.g., PP-TXT-2026-XXXXXXXXXXXXXXXX).
+- Create a secure database or storage object mapping this reference number to the specific transfer details: Transaction Type (Debit/Credit), Status (Successful), Amount, Sender Name/Bank, Receiver Name/Bank, and Date/Timestamp.
+
+5. FRONTEND: PREMIUM SUCCESS SCREEN
+- Replace the basic text feedback with a dedicated, clean Success Screen.
+- Top Section: Display a prominent green checkmark icon, the bold text "Transfer Successful", and the large formatted amount (e.g., ₦5,000.00).
+- Mid Section (Receipt Card): Display a structured, elegant summary container showing:
+  * Transaction Type: Wallet Transfer
+  * Recipient: [Recipient Name]
+  * Destination: PulsePay Wallet (or Bank Name if external)
+  * Reference ID: [Generated Reference Number]
+  * Date & Time: [Formatted Timestamp]
+- Bottom Section: Add two highly visible, premium action buttons:
+  * "Share Receipt" (Triggers native sharing for a generated summary text/image)
+  * "Download Receipt" (Triggers a clean download of the transaction ticket)
+  * "Back to Home" (Smoothly navigates back to the main dashboard layout)
