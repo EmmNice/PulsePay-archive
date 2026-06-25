@@ -5,7 +5,7 @@ import { createServer } from "http";
 import { db } from "./db";
 import { sql, eq } from "drizzle-orm";
 import { users } from "@shared/models/auth";
-import { generalApiLimiter } from "./security";
+import { generalApiLimiter, securityHeaders } from "./security";
 
 const app = express();
 const httpServer = createServer(app);
@@ -28,6 +28,9 @@ app.use(
 );
 
 app.use(express.urlencoded({ extended: false }));
+
+// Defensive HTTP headers on every response (X-Frame-Options, CSP hints, HSTS, etc.)
+app.use(securityHeaders);
 
 // General API rate limit — 120 req/min per IP across all /api/ routes
 app.use("/api/", generalApiLimiter);

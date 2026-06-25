@@ -2,12 +2,14 @@
  * PulsePay Security Layer
  * - Rate limiting (general API, financial endpoints, auth)
  * - Duplicate transaction prevention
+ * - Webhook IP allowlist (Monnify)
+ * - HTTP security response headers
  * - Allawee webhook HMAC-SHA256 signature verification
  */
 
 import rateLimit from "express-rate-limit";
 import crypto from "crypto";
-import type { Response } from "express";
+import type { Request, Response, NextFunction } from "express";
 import { db } from "./db";
 import { transactions, bankTransfers } from "@shared/schema";
 import { and, eq, gte, sql } from "drizzle-orm";
@@ -144,6 +146,56 @@ export async function checkDuplicateInternalTransfer(
     )
     .limit(1);
   return rows.length > 0;
+}
+
+// ── Monnify Webhook IP Allowlist ──────────────────────────────────────────────
+
+// Official Monnify production webhook source IPs (from Monnify documentation).
+// Enable enforcement by setting MONNIFY_IP_WHITELIST_ENABLED=true in Secrets.
+// The HMAC-SHA512 signature check is the primary defence; IP allowlisting is
+// an additional layer that stops non-Monnify traffic before it even runs code.
+const MONNIFY_ALLOWED_IPS = new Set([
+  "35.242.133.146", // Monnify production webhook IP
+]);
+
+export function monnifyIpAllowlist(req: Request, res: Response, next: NextFunction): void {
+  if (process.env.MONNIFY_IP_WHITELIST_ENABLED !== "true") {
+    // Disabled by default — turn on in production via Secrets panel
+    return next();
+  }
+  // Honour X-Forwarded-For when running behind a reverse proxy (Replit, etc.)
+  const forwardedFor = req.headers["x-forwarded-for"] as string | undefined;
+  const clientIp = forwardedFor?.split(",")[0]?.trim() ?? req.ip ?? "";
+  if (!MONNIFY_ALLOWED_IPS.has(clientIp)) {
+    console.warn(`[Monnify Webhook] IP not in allowlist — blocked: ${clientIp}`);
+    res.status(403).json({ message: "Forbidden" });
+    return;
+  }
+  next();
+}
+
+// ── HTTP Security Response Headers ────────────────────────────────────────────
+
+/**
+ * Applies standard defensive HTTP headers to every response.
+ * Mount this before all routes in server/index.ts.
+ */
+export function securityHeaders(req: Request, res: Response, next: NextFunction): void {
+  // Prevent MIME-type sniffing
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  // Disallow embedding in iframes (clickjacking defence)
+  res.setHeader("X-Frame-Options", "DENY");
+  // Legacy XSS filter hint (modern browsers use CSP instead)
+  res.setHeader("X-XSS-Protection", "1; mode=block");
+  // Limit Referer header leakage
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  // Restrict browser feature access
+  res.setHeader("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()");
+  // Force HTTPS for 2 years in production
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
+  }
+  next();
 }
 
 // ── Allawee Webhook Signature Verification ────────────────────────────────────

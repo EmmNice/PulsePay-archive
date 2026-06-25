@@ -3,7 +3,7 @@ import { createServer, type Server } from "http";
 import { randomBytes } from "crypto";
 import { storage } from "./storage";
 import { db } from "./db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue } from "@shared/schema";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs } from "@shared/schema";
 import { eq, desc, and, sql, gte } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
@@ -29,6 +29,7 @@ import {
   checkDuplicateInternalTransfer,
   DUPLICATE_RESPONSE,
   verifyAllaweeSignature,
+  monnifyIpAllowlist,
 } from "./security";
 
 // Helper: fetch user email+name for notifications (non-blocking)
@@ -1340,7 +1341,7 @@ export async function registerRoutes(
   });
 
   // Monnify webhook — credit wallet on successful transfer
-  app.post("/api/webhooks/monnify", async (req: any, res) => {
+  app.post("/api/webhooks/monnify", monnifyIpAllowlist, async (req: any, res) => {
     try {
       // HMAC-SHA512 signature verification (Monnify sends monnify-signature header)
       const monnifySecret = process.env.MONNIFY_SECRET_KEY;
@@ -1367,6 +1368,26 @@ export async function registerRoutes(
       }
 
       const { eventType, eventData } = req.body;
+
+      // ── Idempotency guard — prevents replay attacks and double-credits ────────
+      // Each Monnify transaction carries a unique transactionReference.
+      // We INSERT it into webhook_logs FIRST using the DB's UNIQUE constraint as
+      // a mutex. If the INSERT fails (duplicate key), the event was already
+      // processed and we exit immediately without touching any wallet.
+      const monnifyTxRef = (eventData?.transactionReference ?? eventData?.paymentReference ?? "") as string;
+      if (monnifyTxRef) {
+        try {
+          await db.insert(webhookLogs).values({
+            provider: "monnify",
+            eventRef: monnifyTxRef,
+            eventType: eventType ?? null,
+          });
+        } catch {
+          // UNIQUE constraint violation = already processed — safe to ignore
+          console.log(`[Monnify Webhook] Duplicate event — already processed ref: ${monnifyTxRef}`);
+          return res.status(200).json({ success: true, duplicate: true });
+        }
+      }
 
       if (eventType === "SUCCESSFUL_TRANSACTION") {
         const paymentMethod: string = eventData?.paymentMethod ?? "";

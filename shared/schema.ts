@@ -1,4 +1,4 @@
-import { pgTable, text, serial, integer, boolean, timestamp, numeric, varchar } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, integer, boolean, timestamp, numeric, varchar, uniqueIndex } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { users } from "./models/auth";
@@ -267,6 +267,21 @@ export const insertVaultSchema = createInsertSchema(vaultSavings).omit({ id: tru
 export const insertBankControlSchema = createInsertSchema(bankControls).omit({ id: true, updatedAt: true });
 export const insertAppBannerSchema = createInsertSchema(appBanners).omit({ id: true, createdAt: true });
 export const insertAuditTrailSchema = createInsertSchema(adminAuditTrails).omit({ id: true, createdAt: true });
+
+// ── Webhook Idempotency Log ───────────────────────────────────────────────────
+// Tracks every inbound webhook event that was successfully processed.
+// The UNIQUE constraint on (provider, event_ref) acts as a DB-level mutex
+// that prevents replay attacks from double-crediting wallets.
+export const webhookLogs = pgTable("webhook_logs", {
+  id: serial("id").primaryKey(),
+  provider: text("provider").notNull(),    // "monnify" | "allawee"
+  eventRef: text("event_ref").notNull(),   // Provider's unique transaction/event ID
+  eventType: text("event_type"),           // e.g. "SUCCESSFUL_TRANSACTION"
+  processedAt: timestamp("processed_at").defaultNow().notNull(),
+}, (t) => ({
+  uniqueProviderRef: uniqueIndex("webhook_logs_provider_event_ref_idx").on(t.provider, t.eventRef),
+}));
+export type WebhookLog = typeof webhookLogs.$inferSelect;
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 export type Wallet = typeof wallets.$inferSelect;
