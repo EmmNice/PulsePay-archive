@@ -19,6 +19,7 @@ import {
   Wallet,
   Copy,
   Check,
+  Bell,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { format } from "date-fns";
@@ -29,14 +30,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 
 const quickActions = [
-  { href: "/airtime", label: "Airtime", icon: Smartphone, color: "bg-orange-500", shadow: "shadow-orange-200 dark:shadow-orange-900/40" },
-  { href: "/data", label: "Data", icon: Wifi, color: "bg-blue-500", shadow: "shadow-blue-200 dark:shadow-blue-900/40" },
-  { href: "/transfer", label: "Transfer", icon: ArrowLeftRight, color: "bg-indigo-500", shadow: "shadow-indigo-200 dark:shadow-indigo-900/40" },
-  { href: "/add-funds", label: "Add Funds", icon: Wallet, color: "bg-green-500", shadow: "shadow-green-200 dark:shadow-green-900/40" },
-  { href: "/electricity", label: "Electricity", icon: Zap, color: "bg-yellow-500", shadow: "shadow-yellow-200 dark:shadow-yellow-900/40" },
-  { href: "/cable", label: "Cable TV", icon: Tv, color: "bg-purple-500", shadow: "shadow-purple-200 dark:shadow-purple-900/40" },
-  { href: "/vault", label: "Vault", icon: PiggyBank, color: "bg-teal-500", shadow: "shadow-teal-200 dark:shadow-teal-900/40" },
-  { href: "/cards", label: "Cards", icon: CreditCard, color: "bg-pink-500", shadow: "shadow-pink-200 dark:shadow-pink-900/40" },
+  { href: "/airtime",    label: "Airtime",     icon: Smartphone,   bg: "bg-orange-50 dark:bg-orange-900/20",   color: "text-orange-500" },
+  { href: "/data",       label: "Data",        icon: Wifi,         bg: "bg-blue-50 dark:bg-blue-900/20",       color: "text-blue-500" },
+  { href: "/transfer",   label: "Transfer",    icon: ArrowLeftRight, bg: "bg-indigo-50 dark:bg-indigo-900/20", color: "text-indigo-500" },
+  { href: "/add-funds",  label: "Add Funds",   icon: Wallet,       bg: "bg-green-50 dark:bg-green-900/20",    color: "text-green-600" },
+  { href: "/electricity",label: "Electricity", icon: Zap,          bg: "bg-yellow-50 dark:bg-yellow-900/20",  color: "text-yellow-600" },
+  { href: "/cable",      label: "Cable TV",    icon: Tv,           bg: "bg-purple-50 dark:bg-purple-900/20",  color: "text-purple-500" },
+  { href: "/vault",      label: "Vault",       icon: PiggyBank,    bg: "bg-teal-50 dark:bg-teal-900/20",      color: "text-teal-600" },
+  { href: "/cards",      label: "Cards",       icon: CreditCard,   bg: "bg-rose-50 dark:bg-rose-900/20",      color: "text-rose-500" },
 ];
 
 function getTxIcon(type: string) {
@@ -60,6 +61,13 @@ function getTxLabel(note: string, type: string): string {
   if (n.includes("admin debit")) return "Account Adjustment";
   if (n.includes("vault matured")) return note.replace("Admin credit:", "").trim();
   return note.length > 42 ? note.slice(0, 42) + "…" : note;
+}
+
+function getGreeting() {
+  const h = new Date().getHours();
+  if (h < 12) return "Good morning";
+  if (h < 17) return "Good afternoon";
+  return "Good evening";
 }
 
 export default function Dashboard() {
@@ -88,16 +96,17 @@ export default function Dashboard() {
   const balanceStr = showBalance
     ? `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     : "₦ •••••";
-  // Scale font size by formatted string length so long numbers never overflow
+
   const balanceFontClass = !showBalance
     ? "text-2xl"
-    : balanceStr.length <= 9  ? "text-[1.75rem]"  // up to ₦9,999.99
-    : balanceStr.length <= 12 ? "text-2xl"         // ₦10k – ₦999k  (most users)
-    : balanceStr.length <= 15 ? "text-xl"          // ₦1M – ₦9.9M
-    : "text-lg";                                   // ₦10M+
+    : balanceStr.length <= 9  ? "text-[1.9rem]"
+    : balanceStr.length <= 12 ? "text-[1.65rem]"
+    : balanceStr.length <= 15 ? "text-xl"
+    : "text-lg";
 
   const accountNumber = virtualAccount?.accountNumber;
   const bankName = virtualAccount?.bankName || "Wema Bank";
+  const firstName = (user as any)?.firstName || (user as any)?.username || "there";
 
   function copyAccount() {
     if (!accountNumber) return;
@@ -110,7 +119,31 @@ export default function Dashboard() {
 
   return (
     <Layout>
-      <div className="max-w-md mx-auto space-y-5 -mt-2">
+      <div className="max-w-md mx-auto space-y-5">
+
+        {/* ── Greeting header ── */}
+        <motion.div
+          initial={{ opacity: 0, y: -8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35 }}
+          className="flex items-center justify-between pt-1"
+        >
+          <div>
+            <p className="text-xs text-muted-foreground font-medium">{getGreeting()},</p>
+            <p className="text-lg font-bold text-foreground leading-tight">
+              {firstName} 👋
+            </p>
+          </div>
+          <Link href="/notifications">
+            <button
+              className="w-9 h-9 rounded-full bg-card border border-border flex items-center justify-center shadow-sm hover:bg-muted/50 transition-colors"
+              data-testid="button-notifications"
+              aria-label="Notifications"
+            >
+              <Bell className="w-4 h-4 text-muted-foreground" />
+            </button>
+          </Link>
+        </motion.div>
 
         {/* ── 1. Wallet Balance Card ── */}
         <motion.div
@@ -119,25 +152,25 @@ export default function Dashboard() {
           transition={{ duration: 0.4, delay: 0.06 }}
         >
           <div className="relative overflow-hidden rounded-3xl p-6 text-white shadow-2xl
-            bg-gradient-to-br from-primary via-primary to-accent shadow-primary/25
+            bg-gradient-to-br from-blue-700 via-blue-600 to-violet-600 shadow-blue-500/25
             dark:from-[#111827] dark:via-[#1a2236] dark:to-[#111827] dark:shadow-black/40 dark:border dark:border-white/[0.06]">
 
-            <div className="absolute -top-14 -right-14 w-44 h-44 bg-white/10 rounded-full blur-xl pointer-events-none" />
-            <div className="absolute -bottom-10 -left-10 w-36 h-36 bg-white/8 rounded-full blur-lg pointer-events-none" />
+            <div className="absolute -top-12 -right-12 w-48 h-48 bg-white/[0.07] rounded-full pointer-events-none" />
+            <div className="absolute -bottom-10 -left-10 w-36 h-36 bg-white/[0.05] rounded-full pointer-events-none" />
 
             <div className="relative z-10">
-              <div className="flex items-start justify-between mb-4">
+              <div className="flex items-start justify-between mb-5">
                 <div>
-                  <p className="text-white/70 text-xs font-semibold uppercase tracking-widest">Main Balance</p>
-                  <p className="text-white/45 text-xs mt-0.5">NGN Wallet</p>
+                  <p className="text-white/60 text-[10px] font-bold uppercase tracking-[.1em]">Total Balance</p>
+                  <p className="text-white/40 text-[10px] mt-0.5">NGN Wallet</p>
                 </div>
                 <button
                   onClick={() => setShowBalance(!showBalance)}
-                  className="p-2 rounded-full bg-white/15 hover:bg-white/25 transition-colors shrink-0"
+                  className="p-2 rounded-full bg-white/15 hover:bg-white/25 transition-colors shrink-0 backdrop-blur-sm"
                   data-testid="button-toggle-balance"
                   aria-label="Toggle balance visibility"
                 >
-                  {showBalance ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  {showBalance ? <EyeOff className="w-[15px] h-[15px]" /> : <Eye className="w-[15px] h-[15px]" />}
                 </button>
               </div>
 
@@ -145,34 +178,34 @@ export default function Dashboard() {
                 <Skeleton className="h-12 w-44 bg-white/20 mb-1" />
               ) : (
                 <div
-                  className={`${balanceFontClass} font-bold tracking-tight leading-none mb-1 transition-all`}
+                  className={`${balanceFontClass} font-extrabold tracking-tight leading-none mb-2 transition-all`}
                   data-testid="text-balance"
                 >
                   {balanceStr}
                 </div>
               )}
 
-              {/* Bank account row with copy */}
+              {/* Bank account chip */}
               {virtualAccount ? (
                 <button
                   onClick={copyAccount}
-                  className="flex items-center gap-1.5 text-white/50 hover:text-white/80 text-xs mt-1.5 mb-5 font-mono transition-colors group"
+                  className="inline-flex items-center gap-1.5 bg-white/[0.12] hover:bg-white/20 border border-white/20 rounded-full px-3 py-1 text-[11px] text-white/70 font-mono transition-colors mb-5 backdrop-blur-sm"
                   data-testid="button-copy-account"
                   title="Tap to copy account number"
                 >
-                  <span>{bankName} • {accountNumber}</span>
+                  {bankName} · {accountNumber}
                   {copied
-                    ? <Check className="w-3 h-3 text-green-300" />
-                    : <Copy className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity" />}
+                    ? <Check className="w-3 h-3 text-green-300 ml-0.5" />
+                    : <Copy className="w-2.5 h-2.5 opacity-60 ml-0.5" />}
                 </button>
               ) : (
-                <div className="mb-5 mt-1" />
+                <div className="mb-5" />
               )}
 
               <div className="flex gap-3">
                 <Link href="/add-funds" className="flex-1">
                   <button
-                    className="w-full flex items-center justify-center gap-2 bg-white/15 hover:bg-white/25 border border-white/20 rounded-2xl px-4 py-2.5 text-sm font-semibold transition-all active:scale-95"
+                    className="w-full flex items-center justify-center gap-2 bg-white/[0.14] hover:bg-white/[0.22] border border-white/25 rounded-2xl px-4 py-3 text-sm font-semibold transition-all active:scale-95 backdrop-blur-sm"
                     data-testid="button-add-money"
                   >
                     <PlusCircle className="w-4 h-4" />
@@ -181,11 +214,11 @@ export default function Dashboard() {
                 </Link>
                 <Link href="/transfer" className="flex-1">
                   <button
-                    className="w-full flex items-center justify-center gap-2 bg-white text-primary rounded-2xl px-4 py-2.5 text-sm font-bold transition-all active:scale-95 hover:bg-white/90 shadow-lg shadow-black/10"
+                    className="w-full flex items-center justify-center gap-2 bg-white text-blue-700 rounded-2xl px-4 py-3 text-sm font-bold transition-all active:scale-95 hover:bg-white/95 shadow-lg shadow-black/15"
                     data-testid="button-send"
                   >
                     <ArrowUpRight className="w-4 h-4" />
-                    Send
+                    Send Money
                   </button>
                 </Link>
               </div>
@@ -239,14 +272,19 @@ export default function Dashboard() {
           </motion.div>
         )}
 
-        {/* ── 3. Quick Services ── */}
+        {/* ── 3. Quick Actions ── */}
         <motion.div
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, delay: 0.13 }}
         >
-          <h2 className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mb-3">Services</h2>
-          <div className="grid grid-cols-4 gap-3">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-bold text-foreground">Quick Actions</h2>
+            <button className="text-xs font-semibold text-primary flex items-center gap-0.5">
+              See all <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-4 gap-2.5">
             {quickActions.map((action, i) => (
               <motion.div
                 key={action.href}
@@ -256,11 +294,11 @@ export default function Dashboard() {
               >
                 <Link href={action.href}>
                   <div
-                    className="flex flex-col items-center gap-2 p-3 rounded-2xl bg-card border border-border/50 hover:border-primary/20 hover:shadow-sm transition-all active:scale-95 cursor-pointer"
+                    className="flex flex-col items-center gap-2 p-3 rounded-2xl bg-card border border-border/60 hover:border-primary/20 hover:shadow-sm transition-all active:scale-95 cursor-pointer"
                     data-testid={`action-${action.label.toLowerCase().replace(/\s/g, "-")}`}
                   >
-                    <div className={`w-10 h-10 rounded-xl ${action.color} flex items-center justify-center shadow-md ${action.shadow}`}>
-                      <action.icon className="w-[18px] h-[18px] text-white" />
+                    <div className={`w-11 h-11 rounded-[14px] ${action.bg} flex items-center justify-center`}>
+                      <action.icon className={`w-[19px] h-[19px] ${action.color}`} strokeWidth={1.8} />
                     </div>
                     <span className="text-[10px] font-semibold text-foreground text-center leading-tight">{action.label}</span>
                   </div>
@@ -277,18 +315,18 @@ export default function Dashboard() {
           transition={{ duration: 0.4, delay: 0.24 }}
         >
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest">Recent Activity</h2>
+            <h2 className="text-sm font-bold text-foreground">Recent Activity</h2>
             <Link href="/transactions">
               <button
                 className="text-xs font-semibold text-primary flex items-center gap-0.5 hover:underline"
                 data-testid="link-view-history"
               >
-                See all <ChevronRight className="w-3.5 h-3.5" />
+                View all <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </Link>
           </div>
 
-          <div className="rounded-2xl border border-border/50 bg-card overflow-hidden">
+          <div className="rounded-2xl border border-border/60 bg-card overflow-hidden shadow-sm">
             {txLoading ? (
               <div className="divide-y divide-border/40">
                 {[1, 2, 3].map((i) => (
@@ -318,27 +356,34 @@ export default function Dashboard() {
                   return (
                     <div
                       key={t.id}
-                      className="flex items-center gap-3 p-4 hover:bg-muted/20 transition-colors"
+                      className="flex items-center gap-3 px-4 py-3.5 hover:bg-muted/20 transition-colors"
                       data-testid={`tx-row-${t.id}`}
                     >
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      <div className={`w-10 h-10 rounded-[13px] flex items-center justify-center shrink-0 ${
                         incoming
-                          ? "bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400"
-                          : "bg-muted text-muted-foreground"
+                          ? "bg-green-50 text-green-600 dark:bg-green-900/25 dark:text-green-400"
+                          : "bg-slate-50 text-slate-500 dark:bg-slate-800/50 dark:text-slate-400"
                       }`}>
-                        <TxIcon className="w-[18px] h-[18px]" />
+                        <TxIcon className="w-[18px] h-[18px]" strokeWidth={1.8} />
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="font-semibold text-sm text-foreground truncate">
                           {getTxLabel(t.note, t.type)}
                         </p>
-                        <p className="text-xs text-muted-foreground mt-0.5">
+                        <p className="text-[11px] text-muted-foreground mt-0.5 font-medium">
                           {format(new Date(t.createdAt), "MMM d, h:mm a")}
                         </p>
                       </div>
-                      <div className="text-right shrink-0">
+                      <div className="text-right shrink-0 flex flex-col items-end gap-1">
                         <span className={`font-bold text-sm ${incoming ? "text-green-600 dark:text-green-400" : "text-foreground"}`}>
                           {incoming ? "+" : "−"}₦{Number(t.amount).toLocaleString("en-NG")}
+                        </span>
+                        <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${
+                          incoming
+                            ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400"
+                            : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                        }`}>
+                          {incoming ? "Credit" : "Debit"}
                         </span>
                       </div>
                     </div>
