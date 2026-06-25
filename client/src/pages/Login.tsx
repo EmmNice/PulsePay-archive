@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useToast } from "@/hooks/use-toast";
-import { Eye, EyeOff, MessageCircle } from "lucide-react";
+import { Eye, EyeOff, MessageCircle, Smartphone, AlertTriangle, ShieldCheck, ArrowLeft } from "lucide-react";
 import { Logo } from "@/components/Logo";
 
 const loginSchema = z.object({
@@ -19,6 +19,18 @@ const loginSchema = z.object({
 
 type LoginForm = z.infer<typeof loginSchema>;
 
+function getOrCreateDeviceId(): string {
+  const KEY = "pulsepay_device_id";
+  let id = localStorage.getItem(KEY);
+  if (!id) {
+    id = typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : Math.random().toString(36).slice(2) + Date.now().toString(36);
+    localStorage.setItem(KEY, id);
+  }
+  return id;
+}
+
 export default function Login() {
   const [, navigate] = useLocation();
   const [location] = useLocation();
@@ -26,13 +38,18 @@ export default function Login() {
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
   const [loginBlocked, setLoginBlocked] = useState(false);
+  const [deviceConflict, setDeviceConflict] = useState(false);
+  const [reactivation, setReactivation] = useState<{ userId: string; maskedEmail: string } | null>(null);
+  const [otpValue, setOtpValue] = useState("");
+  const [otpError, setOtpError] = useState("");
+
+  const [deviceId] = useState<string>(() => getOrCreateDeviceId());
 
   const form = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
     defaultValues: { email: "", password: "" },
   });
 
-  // Check for suspension error in URL
   useEffect(() => {
     const params = new URLSearchParams(location.split("?")[1]);
     if (params.get("error") === "suspended") {
@@ -46,11 +63,15 @@ export default function Login() {
 
   const loginMutation = useMutation({
     mutationFn: async (data: LoginForm) => {
-      const res = await apiRequest("POST", "/api/auth/login", data);
+      const res = await apiRequest("POST", "/api/auth/login", { ...data, deviceId });
       return res.json();
     },
-    onSuccess: (user) => {
-      queryClient.setQueryData(["/api/auth/user"], user);
+    onSuccess: (data) => {
+      if (data?.code === "REQUIRES_REACTIVATION") {
+        setReactivation({ userId: data.userId, maskedEmail: data.maskedEmail });
+        return;
+      }
+      queryClient.setQueryData(["/api/auth/user"], data);
       navigate("/");
     },
     onError: (err: any) => {
@@ -58,6 +79,8 @@ export default function Login() {
       const code = (err as any).code;
       if (code === "LOGIN_BLOCKED") {
         setLoginBlocked(true);
+      } else if (code === "DEVICE_CONFLICT") {
+        setDeviceConflict(true);
       } else if (message.includes("suspended")) {
         toast({
           title: "Account suspended",
@@ -65,44 +88,192 @@ export default function Login() {
           variant: "destructive",
         });
       } else {
-        toast({
-          title: "Login failed",
-          description: message,
-          variant: "destructive",
-        });
+        toast({ title: "Login failed", description: message, variant: "destructive" });
       }
     },
   });
 
-  return (
-    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
-      {/* Blob backgrounds */}
+  const reactivateMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/auth/reactivate", {
+        userId: reactivation!.userId,
+        otp: otpValue.trim(),
+        deviceId,
+      });
+      return res.json();
+    },
+    onSuccess: (user) => {
+      queryClient.setQueryData(["/api/auth/user"], user);
+      navigate("/");
+      toast({
+        title: "Device verified",
+        description: "Logged in. A ₦20,000 daily limit applies for 24 hours (CBN regulation).",
+      });
+    },
+    onError: (err: any) => {
+      const code = (err as any).code;
+      if (code === "INVALID_OTP") {
+        setOtpError("Invalid or expired code. Please try again.");
+      } else {
+        setOtpError(err.message || "Verification failed. Please try again.");
+      }
+    },
+  });
+
+  const sharedHeader = (
+    <header className="border-b border-border/40 backdrop-blur-md bg-background/70 sticky top-0 z-50">
+      <div className="container mx-auto px-4 h-16 flex items-center justify-between">
+        <Logo />
+        <div className="flex items-center gap-2 sm:gap-3">
+          <button
+            className="w-9 h-9 rounded-full flex items-center justify-center bg-muted hover:bg-muted/80 transition-colors"
+            onClick={() => navigate("/support")}
+            aria-label="PulseAssist AI Chat"
+            data-testid="button-pulseassist-login"
+          >
+            <MessageCircle className="w-4 h-4 text-muted-foreground" />
+          </button>
+          <Link href="/signup">
+            <Button className="rounded-full px-5 sm:px-6 font-semibold" data-testid="link-signup-nav">Sign up</Button>
+          </Link>
+        </div>
+      </div>
+    </header>
+  );
+
+  const sharedBg = (
+    <>
       <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
       <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
+    </>
+  );
 
-      {/* Header — matches Home.tsx exactly */}
-      <header className="border-b border-border/40 backdrop-blur-md bg-background/70 sticky top-0 z-50">
-        <div className="container mx-auto px-4 h-16 flex items-center justify-between">
-          <Logo />
-          <div className="flex items-center gap-2 sm:gap-3">
-            <button
-              className="w-9 h-9 rounded-full flex items-center justify-center bg-muted hover:bg-muted/80 transition-colors"
-              onClick={() => navigate("/support")}
-              aria-label="PulseAssist AI Chat"
-              data-testid="button-pulseassist-login"
-            >
-              <MessageCircle className="w-4 h-4 text-muted-foreground" />
-            </button>
-            <Link href="/signup">
-              <Button className="rounded-full px-5 sm:px-6 font-semibold" data-testid="link-signup-nav">
-                Sign up
-              </Button>
-            </Link>
+  // ── Screen: Device Conflict ────────────────────────────────────────────────
+  if (deviceConflict) {
+    return (
+      <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
+        {sharedBg}
+        {sharedHeader}
+        <main className="flex-1 flex items-center justify-center px-4 py-16 relative z-10">
+          <div className="w-full max-w-md">
+            <div className="glass-card p-8 text-center space-y-5">
+              <div className="w-16 h-16 bg-red-100 dark:bg-red-900/30 rounded-full flex items-center justify-center mx-auto">
+                <Smartphone className="w-8 h-8 text-red-500" />
+              </div>
+              <div>
+                <h2 className="text-xl font-bold text-foreground mb-2">Account Locked to Another Device</h2>
+                <p className="text-sm text-muted-foreground leading-relaxed">
+                  Account active on another device. Please log out from your previous device or contact support to transfer your account to this device.
+                </p>
+              </div>
+              <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-4 text-left">
+                <div className="flex gap-2 items-start">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 mb-1">CBN Compliance Notice</p>
+                    <p className="text-xs text-amber-600 dark:text-amber-500 leading-relaxed">
+                      PulsePay enforces a strict one-account-one-device policy as required by the Central Bank of Nigeria to protect your funds.
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <div className="space-y-3 pt-2">
+                <Link href="/support">
+                  <Button className="w-full rounded-full font-semibold" data-testid="button-device-conflict-support">
+                    Contact Support to Transfer Device
+                  </Button>
+                </Link>
+                <button
+                  onClick={() => setDeviceConflict(false)}
+                  className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mx-auto transition-colors"
+                  data-testid="button-device-conflict-back"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" /> Back to login
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
-      </header>
+        </main>
+      </div>
+    );
+  }
 
-      {/* Main content */}
+  // ── Screen: Device Reactivation OTP ─────────────────────────────────────────
+  if (reactivation) {
+    return (
+      <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
+        {sharedBg}
+        {sharedHeader}
+        <main className="flex-1 flex items-center justify-center px-4 py-16 relative z-10">
+          <div className="w-full max-w-md">
+            <div className="text-center mb-8">
+              <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4">
+                <ShieldCheck className="w-8 h-8 text-primary" />
+              </div>
+              <h1 className="text-2xl font-display font-bold text-foreground">New Device Verification</h1>
+              <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
+                We sent a 6-digit code to <span className="font-semibold text-foreground">{reactivation.maskedEmail}</span>
+              </p>
+            </div>
+
+            <div className="glass-card p-8 space-y-5">
+              <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-4">
+                <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 mb-1">⚠ CBN Regulatory Notice</p>
+                <p className="text-xs text-amber-600 dark:text-amber-500 leading-relaxed">
+                  After verifying your identity, a <strong>₦20,000 daily transaction limit</strong> will apply for 24 hours as required by CBN anti-fraud regulations.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-foreground">Verification Code</label>
+                <Input
+                  data-testid="input-otp"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="Enter 6-digit code"
+                  value={otpValue}
+                  onChange={(e) => {
+                    setOtpValue(e.target.value.replace(/\D/g, "").slice(0, 6));
+                    setOtpError("");
+                  }}
+                  className={`text-center text-2xl tracking-[0.5em] font-mono h-14 ${otpError ? "border-red-500" : ""}`}
+                />
+                {otpError && <p className="text-xs text-red-500">{otpError}</p>}
+                <p className="text-xs text-muted-foreground">Code expires in 10 minutes. Check your spam folder if you don't see it.</p>
+              </div>
+
+              <Button
+                data-testid="button-verify-otp"
+                className="w-full rounded-full font-semibold"
+                disabled={otpValue.length < 6 || reactivateMutation.isPending}
+                onClick={() => reactivateMutation.mutate()}
+              >
+                {reactivateMutation.isPending ? "Verifying..." : "Verify & Log In"}
+              </Button>
+
+              <div className="text-center">
+                <button
+                  onClick={() => { setReactivation(null); setOtpValue(""); setOtpError(""); form.reset(); }}
+                  className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mx-auto transition-colors"
+                  data-testid="button-otp-back"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" /> Back to login
+                </button>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  // ── Screen: Standard Login ───────────────────────────────────────────────────
+  return (
+    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
+      {sharedBg}
+      {sharedHeader}
+
       <main className="flex-1 flex items-center justify-center px-4 py-16 relative z-10">
         <div className="w-full max-w-md">
           <div className="text-center mb-8">
@@ -225,7 +396,6 @@ export default function Login() {
               Continue with Replit
             </Button>
 
-            {/* Admin portal link — inside card, always visible */}
             <div className="mt-5 pt-4 border-t border-border/30 flex items-center justify-between">
               <p className="text-sm text-muted-foreground">
                 Don't have an account?{" "}

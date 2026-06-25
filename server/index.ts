@@ -163,6 +163,12 @@ async function ensureNewColumns() {
     // RBAC: Finance Admin + Support Admin roles
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_finance_admin BOOLEAN NOT NULL DEFAULT false`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_support_admin BOOLEAN NOT NULL DEFAULT false`,
+    // CBN One-Account-One-Device enforcement
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS bound_device_id TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS account_state VARCHAR NOT NULL DEFAULT 'ACTIVE'`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_limit_until TIMESTAMPTZ`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_otp TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_otp_expires_at TIMESTAMPTZ`,
     // Security telemetry table
     `CREATE TABLE IF NOT EXISTS security_events (
       id SERIAL PRIMARY KEY,

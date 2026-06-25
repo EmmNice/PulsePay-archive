@@ -63,6 +63,12 @@ export const users = pgTable("users", {
   // Login brute-force protection
   passwordAttempts: integer("password_attempts").default(0).notNull(),
   isLoginBlocked: boolean("is_login_blocked").default(false).notNull(),
+  // CBN One-Account-One-Device enforcement
+  boundDeviceId: text("bound_device_id"),                        // fingerprint of the one allowed device
+  accountState: varchar("account_state").default("ACTIVE").notNull(), // ACTIVE | PENDING_REACTIVATION
+  reactivationLimitUntil: timestamp("reactivation_limit_until"), // CBN 24-hour ₦20k cap expires at this time
+  reactivationOtp: text("reactivation_otp"),                     // bcrypt-hashed 6-digit OTP
+  reactivationOtpExpiresAt: timestamp("reactivation_otp_expires_at"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

@@ -23,6 +23,7 @@ import { registerChatRoutes } from "./replit_integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, adminInvites, savedBeneficiaries } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
+import { adminClearDeviceBinding } from "./device-auth";
 import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml } from "./email";
 import {
   financialLimiter,
@@ -739,6 +740,26 @@ export async function registerRoutes(
       res.json(safeUser);
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to update suspension" });
+    }
+  });
+
+  // Admin: CBN override — clear device binding (Super Admin + Support Admin)
+  app.post("/api/admin/users/:userId/clear-device", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const adminId = getUserId(req);
+      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
+      if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot clear device binding for super admin" });
+
+      const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
+      if (!existing) return res.status(404).json({ message: "User not found" });
+
+      await adminClearDeviceBinding(userId, adminId, req);
+      await auditLog(req, "CLEAR_DEVICE_BINDING", "user", userId, { note: "Admin override — user must complete enhanced MFA on next login" });
+
+      res.json({ message: "Device binding cleared. User must complete enhanced verification on next login." });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to clear device binding" });
     }
   });
 

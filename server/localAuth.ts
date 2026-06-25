@@ -9,6 +9,12 @@ import { storage } from "./storage";
 import { sendEmail, welcomeEmailHtml, passwordResetEmailHtml } from "./email";
 import { authLimiter, registrationLimiter } from "./security";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
+import {
+  initiateReactivation,
+  completeReactivation,
+  bindDeviceAndKillOtherSessions,
+  maskEmail,
+} from "./device-auth";
 
 function generateId() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -124,6 +130,37 @@ export function registerLocalAuthRoutes(app: Express) {
         });
       }
 
+      // ── CBN: One-Account-One-Device ──────────────────────────────────────────
+      const deviceId = (req.body.deviceId as string | undefined) || null;
+      const existingDevice = (user as any).boundDeviceId as string | null;
+
+      // Block login if a different device is already bound
+      if (existingDevice && deviceId && existingDevice !== deviceId) {
+        logSecurityEvent("unauthorized_access", {
+          userId: user.id,
+          ipAddress: getClientIp(req),
+          details: `Device conflict: active device ${existingDevice.slice(0, 12)}… vs attempted ${deviceId.slice(0, 12)}…`,
+          endpoint: "/api/auth/login",
+        }).catch(() => {});
+        return res.status(403).json({
+          code: "DEVICE_CONFLICT",
+          message: "Account active on another device. Please log out or contact support.",
+        });
+      }
+
+      // Require enhanced MFA if account is in PENDING_REACTIVATION state
+      const accountState = (user as any).accountState as string;
+      if (accountState === "PENDING_REACTIVATION") {
+        await initiateReactivation(user.id, user.email!, user.firstName || "there");
+        return res.status(202).json({
+          code: "REQUIRES_REACTIVATION",
+          userId: user.id,
+          maskedEmail: maskEmail(user.email!),
+          message: "Your account requires identity verification. A code has been sent to your email.",
+        });
+      }
+      // ────────────────────────────────────────────────────────────────────────
+
       // Auto-grant admin privileges to the configured admin email
       const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
       if (user.email?.toLowerCase() === ADMIN_EMAIL && (!user.isAdmin || !user.isSuperAdmin)) {
@@ -135,7 +172,7 @@ export function registerLocalAuthRoutes(app: Express) {
       req.session.userId = user.id;
       req.session.authProvider = "local";
 
-      // Track active session — best-effort, non-blocking
+      // Track active session + bind device — best-effort, non-blocking
       req.session.save(async () => {
         try {
           const ua = (req.headers["user-agent"] as string | undefined) ?? "Unknown";
@@ -146,6 +183,10 @@ export function registerLocalAuthRoutes(app: Express) {
             deviceInfo: ua.slice(0, 255),
             ipAddress: ip,
           });
+          // CBN: bind device + kill all other sessions for this user
+          if (deviceId) {
+            await bindDeviceAndKillOtherSessions(user.id, deviceId, req.session.id);
+          }
         } catch (_) {}
       });
 
@@ -241,6 +282,63 @@ export function registerLocalAuthRoutes(app: Express) {
     } catch (err: any) {
       console.error("Reset password error:", err);
       res.status(500).json({ message: "Something went wrong. Please try again." });
+    }
+  });
+
+  // ── CBN: Device Reactivation (enhanced MFA) ──────────────────────────────────
+  // Called after REQUIRES_REACTIVATION — verifies OTP, binds new device, sets 24h limit
+  app.post("/api/auth/reactivate", authLimiter, async (req: any, res) => {
+    try {
+      const { userId, otp, deviceId } = req.body;
+      if (!userId || !otp || !deviceId) {
+        return res.status(400).json({ message: "userId, otp, and deviceId are required" });
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user || !user.email) {
+        return res.status(400).json({ message: "Invalid request" });
+      }
+
+      const success = await completeReactivation(userId, otp.trim(), deviceId);
+      if (!success) {
+        logSecurityEvent("failed_login", {
+          userId,
+          ipAddress: getClientIp(req),
+          details: "Device reactivation OTP invalid or expired",
+          endpoint: "/api/auth/reactivate",
+        }).catch(() => {});
+        return res.status(400).json({ code: "INVALID_OTP", message: "Verification code is invalid or has expired. Please try logging in again to receive a new code." });
+      }
+
+      // Create session for the reactivated user
+      req.session.userId = user.id;
+      req.session.authProvider = "local";
+
+      req.session.save(async () => {
+        try {
+          const ua = (req.headers["user-agent"] as string | undefined) ?? "Unknown";
+          const ip = getClientIp(req);
+          await db.insert(activeSessions).values({
+            userId: user.id,
+            sessionToken: req.session.id,
+            deviceInfo: ua.slice(0, 255),
+            ipAddress: ip,
+          });
+        } catch (_) {}
+      });
+
+      logSecurityEvent("session_revoked", {
+        userId: user.id,
+        ipAddress: getClientIp(req),
+        details: "Device reactivation completed — new device bound, CBN 24h ₦20k limit applied",
+        endpoint: "/api/auth/reactivate",
+      }).catch(() => {});
+
+      const { passwordHash: _, reactivationOtp: __, ...safeUser } = user as any;
+      res.json({ ...safeUser, reactivationLimitActive: true });
+    } catch (err: any) {
+      console.error("Reactivation error:", err);
+      res.status(500).json({ message: "Verification failed. Please try again." });
     }
   });
 

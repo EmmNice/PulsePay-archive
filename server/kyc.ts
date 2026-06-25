@@ -77,6 +77,8 @@ export function decryptPii(ciphertext: string): string {
 // the request if adding req.body.amount would breach the user's tier daily limit.
 // Fails open (calls next()) on internal error — never blocks a valid transaction
 // due to a middleware bug.
+export const CBN_REACTIVATION_DAILY_LIMIT = 20_000;
+
 export const enforceKycLimits = async (req: any, res: any, next: any): Promise<void> => {
   try {
     const userId: string = req.user?.claims?.sub ?? req.user?.id ?? "";
@@ -86,12 +88,29 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
     if (!isFinite(amount) || amount <= 0) return next();
 
     const [userRow] = await db
-      .select({ kycTier: users.kycTier })
+      .select({ kycTier: users.kycTier, reactivationLimitUntil: users.reactivationLimitUntil })
       .from(users)
       .where(eq(users.id, userId));
 
+    // ── CBN: 24-hour reactivation limit (takes precedence over KYC tier limits) ──
+    if (userRow?.reactivationLimitUntil && userRow.reactivationLimitUntil > new Date()) {
+      if (amount > CBN_REACTIVATION_DAILY_LIMIT) {
+        res.status(400).json({
+          code: "CBN_REACTIVATION_LIMIT",
+          message: `A ₦${CBN_REACTIVATION_DAILY_LIMIT.toLocaleString("en-NG")} per-transaction limit applies to your account for 24 hours after switching devices, as required by CBN regulations.`,
+        });
+        return;
+      }
+    }
+    // ─────────────────────────────────────────────────────────────────────────────
+
     const tier = Math.min(Math.max(userRow?.kycTier ?? 0, 0), 3) as KycTier;
-    const { dailyLimit } = KYC_TIERS[tier];
+
+    // Use the CBN reactivation daily cap if within the window, otherwise KYC tier limit
+    const effectiveDailyLimit = (userRow?.reactivationLimitUntil && userRow.reactivationLimitUntil > new Date())
+      ? CBN_REACTIVATION_DAILY_LIMIT
+      : KYC_TIERS[tier].dailyLimit;
+    const { dailyLimit } = { dailyLimit: effectiveDailyLimit };
 
     const [walletRow] = await db
       .select({ id: wallets.id })

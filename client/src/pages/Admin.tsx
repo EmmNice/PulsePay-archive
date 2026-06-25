@@ -432,6 +432,16 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to unlock login.", variant: "destructive" }),
   });
 
+  const clearDeviceMutation = useMutation({
+    mutationFn: ({ userId }: { userId: string }) => apiRequest("POST", `/api/admin/users/${userId}/clear-device`),
+    onSuccess: () => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast({ title: "Device binding cleared", description: "User will complete enhanced verification on next login." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to clear device binding.", variant: "destructive" }),
+  });
+
   const kycOverrideMutation = useMutation({
     mutationFn: ({ userId, tier }: { userId: string; tier: number }) =>
       apiRequest("PATCH", `/api/admin/users/${userId}/kyc`, { kycTier: tier }),
@@ -1009,6 +1019,38 @@ export default function Admin() {
                               <RotateCcw className="w-3.5 h-3.5 mr-1" /> {unlockLoginMutation.isPending ? "Unlocking..." : "Unlock Login"}
                             </Button>
                           )}
+                        </div>
+                      )}
+
+                      {/* CBN Device Binding Override */}
+                      {userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.boundDeviceId || userDetail.user?.accountState === "PENDING_REACTIVATION") && (
+                        <div className="border-t border-border/50 pt-4 space-y-2">
+                          <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Device Binding (CBN)</p>
+                          {userDetail.user?.accountState === "PENDING_REACTIVATION" ? (
+                            <div className="px-3 py-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
+                              <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">⚠ Pending Reactivation</p>
+                              <p className="text-xs text-amber-600 dark:text-amber-500 mt-0.5">User will complete enhanced MFA on next login. A ₦20,000/day limit applies for 24 h after re-binding.</p>
+                            </div>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">Account is locked to a registered device. Clear to allow the user to bind a new device.</p>
+                          )}
+                          {userDetail.user?.reactivationLimitUntil && new Date(userDetail.user.reactivationLimitUntil) > new Date() && (
+                            <div className="px-3 py-2 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg">
+                              <p className="text-xs font-semibold text-blue-700 dark:text-blue-400">⏱ CBN 24 h Limit Active</p>
+                              <p className="text-xs text-blue-600 dark:text-blue-500 mt-0.5">₦20,000/day cap expires {new Date(userDetail.user.reactivationLimitUntil).toLocaleString("en-NG")}</p>
+                            </div>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="w-full border-amber-300 text-amber-700 hover:bg-amber-50 dark:text-amber-400 dark:border-amber-700 dark:hover:bg-amber-950/30"
+                            onClick={() => clearDeviceMutation.mutate({ userId: userDetail.user.id })}
+                            disabled={clearDeviceMutation.isPending}
+                            data-testid="admin-clear-device-btn"
+                          >
+                            <Smartphone className="w-3.5 h-3.5 mr-1" />
+                            {clearDeviceMutation.isPending ? "Clearing..." : "Clear Device Binding"}
+                          </Button>
                         </div>
                       )}
 
