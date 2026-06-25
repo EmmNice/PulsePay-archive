@@ -7,9 +7,10 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
+import { useWallet } from "@/hooks/use-wallet";
 import {
   PiggyBank, Plus, Lock, AlertTriangle, Loader2,
-  CheckCircle2, ChevronRight, Calendar, X, ChevronDown, Check
+  CheckCircle2, ChevronRight, Calendar, X, ChevronDown, Check, Wallet
 } from "lucide-react";
 import { format, formatDistanceToNow } from "date-fns";
 
@@ -47,6 +48,8 @@ function isLockActive(v: VaultSaving): boolean {
 export default function Vault() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { data: walletData } = useWallet();
+  const walletBalance = parseFloat(walletData?.balance ?? "0");
   const [view, setView] = useState<ViewState>({ screen: "home" });
   const [depositAmt, setDepositAmt] = useState("");
   const [newName, setNewName] = useState("");
@@ -182,6 +185,10 @@ export default function Vault() {
   /* ── DEPOSIT SCREEN ── */
   if (view.screen === "deposit") {
     const v = view.vault;
+    const depositParsed = parseFloat(depositAmt) || 0;
+    const balanceAfter = walletBalance - depositParsed;
+    const insufficient = depositParsed > 0 && depositParsed > walletBalance;
+
     return (
       <Layout>
         <div className="max-w-md mx-auto">
@@ -190,6 +197,27 @@ export default function Vault() {
           </button>
           <h2 className="text-xl font-bold mb-1">Add to Vault</h2>
           <p className="text-sm text-muted-foreground mb-6">{v.name}</p>
+
+          {/* Live wallet balance card */}
+          <div className="rounded-2xl border border-border/60 bg-card divide-y divide-border/40 mb-5">
+            <div className="flex items-center justify-between px-4 py-3.5">
+              <div className="flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-muted-foreground" />
+                <span className="text-sm text-muted-foreground">Available Balance</span>
+              </div>
+              <span className="font-bold text-sm">
+                ₦{walletBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+              </span>
+            </div>
+            {depositParsed > 0 && (
+              <div className="flex items-center justify-between px-4 py-3.5 bg-muted/30">
+                <span className="text-sm text-muted-foreground">Balance after deposit</span>
+                <span className={`font-bold text-sm ${insufficient ? "text-destructive" : "text-foreground"}`}>
+                  ₦{Math.max(0, balanceAfter).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+            )}
+          </div>
 
           <div className="space-y-4">
             <div className="space-y-1">
@@ -203,6 +231,12 @@ export default function Vault() {
                 className="h-12 text-base"
                 data-testid="input-deposit-amount"
               />
+              {insufficient && (
+                <p className="text-xs text-destructive font-medium flex items-center gap-1.5 mt-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  Amount exceeds your available balance
+                </p>
+              )}
             </div>
             <div className="flex gap-2">
               {[500, 1000, 5000, 10000].map((amt) => (
@@ -217,8 +251,8 @@ export default function Vault() {
             </div>
             <Button
               className="w-full h-11"
-              disabled={!depositAmt || parseFloat(depositAmt) <= 0 || depositMutation.isPending}
-              onClick={() => depositMutation.mutate({ id: v.id, amount: parseFloat(depositAmt) })}
+              disabled={!depositAmt || depositParsed <= 0 || insufficient || depositMutation.isPending}
+              onClick={() => depositMutation.mutate({ id: v.id, amount: depositParsed })}
               data-testid="button-confirm-deposit"
             >
               {depositMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}

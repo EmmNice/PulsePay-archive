@@ -2575,13 +2575,56 @@ export async function registerRoutes(
       const parsed = parseFloat(amount);
       if (!parsed || parsed <= 0) return res.status(400).json({ message: "Valid amount required" });
 
-      // Verify vault belongs to user
-      const [vault] = await db.select().from(vaultSavings).where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId)));
-      if (!vault) return res.status(404).json({ message: "Vault not found" });
+      // Atomic: wallet debit + vault credit in ONE transaction — prevents partial failures
+      const updated = await db.transaction(async (tx) => {
+        // Verify vault belongs to user and is open
+        const [vault] = await tx.select().from(vaultSavings).where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId), eq(vaultSavings.isBroken, false)));
+        if (!vault) throw new Error("Vault not found or already closed");
 
-      const wallet = await getOrCreateWallet(userId);
-      await storage.debitWallet(wallet.id, parsed, `Deposit to vault: ${vault.name}`, "vault_deposit");
-      const updated = await storage.depositToVault(vaultId, parsed);
+        // Get or create wallet
+        let [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, userId));
+        if (!wallet) {
+          [wallet] = await tx.insert(wallets).values({ userId, balance: "0.00", currency: "NGN" }).returning();
+        }
+
+        // Lock wallet row and debit
+        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
+        const [updatedWallet] = await tx
+          .update(wallets)
+          .set({ balance: sql`${wallets.balance} - ${parsed.toFixed(2)}::numeric` })
+          .where(sql`${wallets.id} = ${wallet.id} AND ${wallets.balance} >= ${parsed.toFixed(2)}::numeric`)
+          .returning();
+        if (!updatedWallet) {
+          const [w] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.id, wallet.id));
+          const avail = w ? parseFloat(w.balance).toLocaleString("en-NG") : "0";
+          throw new Error(`Insufficient balance. Available: ₦${avail}`);
+        }
+
+        // Record debit transaction
+        await tx.insert(transactions).values({
+          fromWalletId: wallet.id,
+          toWalletId: null,
+          amount: parsed.toFixed(2),
+          type: "vault_deposit",
+          status: "completed",
+          note: `Deposit to vault: ${vault.name}`,
+        });
+
+        // Credit the vault
+        const [updatedVault] = await tx
+          .update(vaultSavings)
+          .set({ savedAmount: sql`${vaultSavings.savedAmount} + ${parsed.toFixed(2)}::numeric` })
+          .where(eq(vaultSavings.id, vaultId))
+          .returning();
+
+        // Auto-complete if target reached
+        if (parseFloat(updatedVault.savedAmount) >= parseFloat(updatedVault.targetAmount)) {
+          const [completed] = await tx.update(vaultSavings).set({ isCompleted: true }).where(eq(vaultSavings.id, vaultId)).returning();
+          return completed;
+        }
+        return updatedVault;
+      });
+
       res.json(updated);
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
