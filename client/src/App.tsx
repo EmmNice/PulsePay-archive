@@ -33,7 +33,6 @@ import { useAuth } from "@/hooks/use-auth";
 import { useEffect, useState, Component } from "react";
 import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
-import { AiChatWidget } from "@/components/AiChatWidget";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -153,7 +152,6 @@ function Router() {
 }
 
 function GlobalProviders({ children }: { children: ReactNode }) {
-  const { isAuthenticated, user } = useAuth();
   const [lockedState, setLockedState] = useState<{ open: boolean; lockedUntil?: string; isManuallyLocked?: boolean }>({ open: false });
 
   useEffect(() => {
@@ -168,10 +166,6 @@ function GlobalProviders({ children }: { children: ReactNode }) {
   return (
     <>
       {children}
-      <AiChatWidget
-        isAuthenticated={isAuthenticated}
-        userName={user?.firstName || undefined}
-      />
       <AccountLockedModal
         open={lockedState.open}
         onClose={() => setLockedState({ open: false })}

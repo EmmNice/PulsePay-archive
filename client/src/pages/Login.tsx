@@ -87,7 +87,7 @@ export default function Login() {
           <div className="flex items-center gap-2 sm:gap-3">
             <button
               className="w-9 h-9 rounded-full flex items-center justify-center bg-muted hover:bg-muted/80 transition-colors"
-              onClick={() => window.dispatchEvent(new CustomEvent("openPulseAssist"))}
+              onClick={() => navigate("/support")}
               aria-label="PulseAssist AI Chat"
               data-testid="button-pulseassist-login"
             >
@@ -121,7 +121,7 @@ export default function Login() {
                   </Link>
                   <button
                     className="text-xs text-primary hover:underline flex items-center gap-1"
-                    onClick={() => window.dispatchEvent(new CustomEvent("openPulseAssist"))}
+                    onClick={() => navigate("/support")}
                     data-testid="button-login-blocked-ai"
                   >
                     <MessageCircle className="w-3 h-3" />Ask PulseAssist

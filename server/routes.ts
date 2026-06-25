@@ -835,11 +835,19 @@ export async function registerRoutes(
     }
   });
 
-  // POST /api/chat/rooms — always create a fresh room (new ticket)
+  // POST /api/chat/rooms — create a fresh room with PulseAssist greeting
   app.post("/api/chat/rooms", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const [room] = await db.insert(chatRooms).values({ userId, status: "open" }).returning();
+      const [room] = await db.insert(chatRooms).values({ userId, status: "open", mode: "ai" }).returning();
+      await db.insert(chatMessages).values({
+        roomId: room.id,
+        senderId: "ai-assistant",
+        senderName: "PulseAssist",
+        isAdmin: false,
+        message: "👋 Hi! I'm **PulseAssist**, your PulsePay AI assistant.\n\nI can help you with airtime, data, transfers, KYC, Pulse Vault, virtual cards, and any questions about your account. What can I help you with today?",
+        isRead: true,
+      });
       res.json(room);
     } catch (e) {
       res.status(500).json({ message: "Failed to create chat room" });
@@ -889,6 +897,90 @@ export async function registerRoutes(
       res.json(updated);
     } catch (e) {
       res.status(500).json({ message: "Failed to reopen ticket" });
+    }
+  });
+
+  // POST /api/chat/rooms/:id/messages — unified AI + human message endpoint
+  app.post("/api/chat/rooms/:id/messages", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const roomId = parseInt(req.params.id);
+      const { message } = req.body;
+      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+
+      const [room] = await db.select().from(chatRooms)
+        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
+      if (!room) return res.status(403).json({ message: "Not found" });
+      if (room.status === "resolved") return res.status(400).json({ message: "Ticket is resolved" });
+
+      const [u] = await db.select({ firstName: users.firstName, lastName: users.lastName, email: users.email })
+        .from(users).where(eq(users.id, userId));
+      const userName = [u?.firstName, u?.lastName].filter(Boolean).join(" ") || u?.email || "User";
+
+      const [userMsg] = await db.insert(chatMessages).values({
+        roomId, senderId: userId, senderName: userName, isAdmin: false,
+        message: message.trim(), isRead: false,
+      }).returning();
+
+      await db.update(chatRooms).set({ updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
+
+      if (room.mode === "ai") {
+        // User explicitly requests human
+        const wantsHuman = /\b(human|agent|live agent|real person|live chat|talk to someone|speak to someone|connect me to|escalate|supervisor|manager)\b/i.test(message);
+        if (wantsHuman) {
+          await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
+          const [sysMsg] = await db.insert(chatMessages).values({
+            roomId, senderId: "system", senderName: "System", isAdmin: false, isRead: true,
+            message: "🔄 You've been connected to a live support agent. Our team will respond shortly — typical wait is under 10 minutes.",
+          }).returning();
+          return res.json({ userMessage: userMsg, aiMessage: sysMsg, handover: true, mode: "human" });
+        }
+
+        // Get AI context
+        const context = u ? `User: ${u.firstName || "User"}, KYC Tier: 0` : undefined;
+        const aiText = await askAssistant(message.trim(), context, true);
+        const aiWantsHandover = /I('ll| will) (connect|transfer|escalate) you|transferring you to|live agent|human support|our (support )?team will (be with|assist|help) you/i.test(aiText);
+
+        const [aiMsg] = await db.insert(chatMessages).values({
+          roomId, senderId: "ai-assistant", senderName: "PulseAssist", isAdmin: false, isRead: true,
+          message: aiText,
+        }).returning();
+
+        if (aiWantsHandover) {
+          await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
+          await db.insert(chatMessages).values({
+            roomId, senderId: "system", senderName: "System", isAdmin: false, isRead: true,
+            message: "🔄 You've been connected to a live support agent. Our team will respond shortly.",
+          });
+        }
+        return res.json({ userMessage: userMsg, aiMessage: aiMsg, handover: aiWantsHandover, mode: aiWantsHandover ? "human" : "ai" });
+      }
+
+      // Human mode — message saved, WS server will broadcast
+      return res.json({ userMessage: userMsg, mode: "human" });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to send message" });
+    }
+  });
+
+  // POST /api/chat/rooms/:id/handover — explicit human agent request
+  app.post("/api/chat/rooms/:id/handover", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const roomId = parseInt(req.params.id);
+      const [room] = await db.select().from(chatRooms)
+        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
+      if (!room) return res.status(403).json({ message: "Not found" });
+      if (room.mode === "human") return res.json({ mode: "human" });
+
+      await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
+      await db.insert(chatMessages).values({
+        roomId, senderId: "system", senderName: "System", isAdmin: false, isRead: true,
+        message: "🔄 You've been connected to a live support agent. Our team typically responds within a few minutes. You can also reach us at support@pulsepay.ng.",
+      });
+      res.json({ mode: "human" });
+    } catch (e) {
+      res.status(500).json({ message: "Failed to request handover" });
     }
   });
 

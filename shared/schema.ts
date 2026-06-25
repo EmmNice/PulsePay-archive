@@ -123,7 +123,8 @@ export const chatRooms = pgTable("chat_rooms", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull().references(() => users.id),
   status: text("status").default("open").notNull(),
-  title: text("title"), // AI-generated conversation title
+  mode: text("mode").default("ai").notNull(), // 'ai' | 'human'
+  title: text("title"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

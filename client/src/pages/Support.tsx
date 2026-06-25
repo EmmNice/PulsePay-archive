@@ -21,7 +21,7 @@ import {
   ExternalLink, Mail, MessageSquare, CheckCircle2,
   Wifi, WifiOff, Clock, Phone, ChevronLeft, History,
   RotateCcw, PlusCircle, AlertCircle, MessageCircle,
-  ArrowRight, List, XCircle,
+  ArrowRight, List, XCircle, Sparkles, Loader2,
 } from "lucide-react";
 
 // ── Helpers ──────────────────────────────────────────────────
@@ -363,7 +363,19 @@ function TicketHistoryView({
   );
 }
 
-// ── Chat View (live + read-only for resolved) ──────────────────
+// Simple markdown renderer for AI messages (bold only)
+function renderAiText(text: string) {
+  return text.split('\n').map((line, li) => (
+    <span key={li}>
+      {li > 0 && <br />}
+      {line.split(/\*\*([^*]+)\*\*/).map((part, i) =>
+        i % 2 === 1 ? <strong key={i}>{part}</strong> : part
+      )}
+    </span>
+  ));
+}
+
+// ── Chat View (AI-first + live human handover) ─────────────────
 function ChatView({
   user, roomId, rooms, onBack, onStartNewChat, onReopen, onRoomsRefresh,
 }: {
@@ -379,10 +391,12 @@ function ChatView({
   const room = rooms.find(r => r.id === roomId);
   const isResolved = room?.status === "resolved";
   const isActive = !isResolved;
+  const roomMode: "ai" | "human" = (room?.mode as any) ?? "ai";
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [adminTyping, setAdminTyping] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
   const [msgsLoaded, setMsgsLoaded] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -392,32 +406,26 @@ function ChatView({
 
   const { connected, joinRoom, sendMessage, sendTyping, addHandler } = useChat(userId, userName, false);
 
-  // Load message history via REST (works for both active and resolved tickets)
-  const { data: restMessages } = useQuery<ChatMessage[]>({
+  // Load message history via REST
+  const { data: restMessages, refetch: refetchMessages } = useQuery<ChatMessage[]>({
     queryKey: ["/api/chat/rooms", roomId, "messages"],
     queryFn: () => fetch(`/api/chat/rooms/${roomId}/messages`).then(r => r.json()),
     refetchInterval: isActive ? 5000 : false,
   });
 
   useEffect(() => {
-    if (restMessages) {
-      setMessages(restMessages);
-      setMsgsLoaded(true);
-    }
+    if (restMessages) { setMessages(restMessages); setMsgsLoaded(true); }
   }, [restMessages]);
 
-  // Join room via WS for live chat
+  // Join room via WS only in human mode
   useEffect(() => {
-    if (connected && roomId && isActive) joinRoom(roomId);
-  }, [connected, roomId, isActive, joinRoom]);
+    if (connected && roomId && isActive && roomMode === "human") joinRoom(roomId);
+  }, [connected, roomId, isActive, roomMode, joinRoom]);
 
-  // Handle WS events
+  // Handle WS events (human mode admin messages)
   useEffect(() => {
     return addHandler((msg) => {
-      if (msg.type === "history" && msg.roomId === roomId) {
-        setMessages(msg.messages);
-        setMsgsLoaded(true);
-      }
+      if (msg.type === "history" && msg.roomId === roomId) { setMessages(msg.messages); setMsgsLoaded(true); }
       if (msg.type === "message" && msg.message.roomId === roomId) {
         setMessages(prev => prev.find(m => m.id === msg.message.id) ? prev : [...prev, msg.message]);
       }
@@ -431,17 +439,44 @@ function ChatView({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, adminTyping]);
+  }, [messages, adminTyping, aiLoading]);
 
-  const handleSend = () => {
-    if (!input.trim() || !roomId || !connected) return;
-    sendMessage(roomId, input.trim());
+  const handleSend = async () => {
+    const text = input.trim();
+    if (!text || aiLoading) return;
+    if (roomMode === "human" && !connected) return;
     setInput("");
+
+    if (roomMode === "ai") {
+      setAiLoading(true);
+      try {
+        const res = await apiRequest("POST", `/api/chat/rooms/${roomId}/messages`, { message: text });
+        const data = await res.json();
+        await refetchMessages();
+        if (data.handover) await onRoomsRefresh();
+      } catch {
+        toast({ title: "Error", description: "Could not send message. Please try again.", variant: "destructive" });
+      } finally {
+        setAiLoading(false);
+      }
+    } else {
+      sendMessage(roomId, text);
+    }
   };
 
   const handleTyping = (value: string) => {
     setInput(value);
-    if (roomId && connected) sendTyping(roomId);
+    if (roomMode === "human" && roomId && connected) sendTyping(roomId);
+  };
+
+  const handleRequestHuman = async () => {
+    try {
+      await apiRequest("POST", `/api/chat/rooms/${roomId}/handover`);
+      await refetchMessages();
+      await onRoomsRefresh();
+    } catch {
+      toast({ title: "Error", description: "Could not connect to agent.", variant: "destructive" });
+    }
   };
 
   const cfg = statusConfig(room?.status || "open");
@@ -461,23 +496,24 @@ function ChatView({
         </div>
 
         {/* Chat panel */}
-        <div
-          className="bg-card border border-border/60 rounded-2xl overflow-hidden flex flex-col"
-          style={{ height: "calc(100vh - 260px)", minHeight: "420px" }}
-        >
+        <div className="bg-card border border-border/60 rounded-2xl overflow-hidden flex flex-col" style={{ height: "calc(100vh - 260px)", minHeight: "420px" }}>
+
           {/* Chat header */}
           <div className="flex items-center gap-3 px-4 py-3 border-b border-border/50 bg-muted/30 shrink-0">
-            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white shrink-0">
-              <HeadphonesIcon className="w-4 h-4" />
+            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0 ${roomMode === "ai" ? "bg-gradient-to-br from-violet-500 to-indigo-600" : "bg-gradient-to-br from-primary to-accent"}`}>
+              {roomMode === "ai" ? <Sparkles className="w-4 h-4" /> : <HeadphonesIcon className="w-4 h-4" />}
             </div>
             <div className="flex-1 min-w-0">
-              <p className="font-semibold text-sm">PulsePay Support</p>
+              <p className="font-semibold text-sm">{roomMode === "ai" ? "PulseAssist" : "PulsePay Support"}</p>
               {isActive ? (
                 <div className="flex items-center gap-1.5 mt-0.5">
-                  {connected
-                    ? <><Wifi className="w-3 h-3 text-green-500" /><span className="text-[11px] text-green-600 dark:text-green-400">Online</span></>
-                    : <><WifiOff className="w-3 h-3 text-muted-foreground" /><span className="text-[11px] text-muted-foreground">Connecting…</span></>
-                  }
+                  {roomMode === "ai" ? (
+                    <><span className="w-2 h-2 rounded-full bg-violet-500 animate-pulse" /><span className="text-[11px] text-violet-600 dark:text-violet-400">AI Assistant · always on</span></>
+                  ) : connected ? (
+                    <><Wifi className="w-3 h-3 text-green-500" /><span className="text-[11px] text-green-600 dark:text-green-400">Live agent · online</span></>
+                  ) : (
+                    <><WifiOff className="w-3 h-3 text-muted-foreground" /><span className="text-[11px] text-muted-foreground">Connecting…</span></>
+                  )}
                 </div>
               ) : (
                 <span className="text-[11px] text-muted-foreground">This ticket is closed</span>
@@ -488,27 +524,31 @@ function ChatView({
           {/* Messages area */}
           <div className="flex-1 overflow-y-auto p-4 space-y-3 flex flex-col">
             {!msgsLoaded ? (
-              <div className="flex-1 flex items-center justify-center text-muted-foreground">
-                <p className="text-sm">Loading conversation…</p>
-              </div>
-            ) : messages.length === 0 ? (
-              <div className="flex-1 flex flex-col items-center justify-center text-center text-muted-foreground py-12">
-                <div className="w-14 h-14 rounded-full bg-primary/10 flex items-center justify-center mb-3">
-                  <HeadphonesIcon className="w-6 h-6 text-primary" />
-                </div>
-                <p className="font-semibold text-sm">Start a conversation</p>
-                <p className="text-xs mt-1 max-w-xs">Send a message and our support team will reply as soon as possible.</p>
-              </div>
+              <div className="flex-1 flex items-center justify-center"><p className="text-sm text-muted-foreground">Loading conversation…</p></div>
             ) : (
               <>
                 {messages.map((msg) => {
-                  const isSystem = msg.senderName === "System";
+                  const isSystem = msg.senderId === "system" || msg.senderName === "System";
+                  const isAi = msg.senderId === "ai-assistant";
                   if (isSystem) {
                     return (
                       <div key={msg.id} className="flex justify-center" data-testid={`msg-system-${msg.id}`}>
-                        <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-orange-50 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-800/50 max-w-[85%]">
-                          <AlertCircle className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                          <p className="text-xs text-orange-700 dark:text-orange-300">{msg.message}</p>
+                        <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/50 max-w-[90%]">
+                          <AlertCircle className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                          <p className="text-xs text-blue-700 dark:text-blue-300">{msg.message}</p>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (isAi) {
+                    return (
+                      <div key={msg.id} className="flex gap-2" data-testid={`msg-${msg.id}`}>
+                        <div className="w-7 h-7 rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center text-white shrink-0 mt-auto">
+                          <Sparkles className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="px-3.5 py-2.5 rounded-2xl rounded-tl-sm max-w-[78%] break-words bg-muted">
+                          <p className="text-sm leading-relaxed">{renderAiText(msg.message)}</p>
+                          <p className="text-[10px] mt-1 text-muted-foreground">PulseAssist · {msg.createdAt ? format(new Date(msg.createdAt), "h:mm a") : ""}</p>
                         </div>
                       </div>
                     );
@@ -527,10 +567,24 @@ function ChatView({
                     </div>
                   );
                 })}
-                {adminTyping && (
+
+                {/* Typing indicators */}
+                {aiLoading && (
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center text-white shrink-0">
+                      <Sparkles className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="bg-muted px-3 py-2.5 rounded-2xl rounded-tl-sm flex gap-1 items-center">
+                      <span className="w-1.5 h-1.5 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:0ms]" />
+                      <span className="w-1.5 h-1.5 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:150ms]" />
+                      <span className="w-1.5 h-1.5 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:300ms]" />
+                    </div>
+                  </div>
+                )}
+                {adminTyping && roomMode === "human" && (
                   <div className="flex items-center gap-2">
                     <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0">S</div>
-                    <div className="bg-muted px-3 py-2 rounded-2xl rounded-tl-sm flex gap-1 items-center">
+                    <div className="bg-muted px-3 py-2.5 rounded-2xl rounded-tl-sm flex gap-1 items-center">
                       <span className="w-1.5 h-1.5 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:0ms]" />
                       <span className="w-1.5 h-1.5 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:150ms]" />
                       <span className="w-1.5 h-1.5 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:300ms]" />
@@ -542,12 +596,12 @@ function ChatView({
             )}
           </div>
 
-          {/* Input bar or resolved actions */}
+          {/* Footer */}
           {isResolved ? (
             <div className="px-4 py-4 border-t border-border/50 bg-muted/20 shrink-0">
               <div className="flex items-center gap-2 mb-3">
                 <XCircle className="w-4 h-4 text-green-600" />
-                <p className="text-sm font-semibold text-foreground">This ticket has been resolved</p>
+                <p className="text-sm font-semibold">This ticket has been resolved</p>
               </div>
               <p className="text-xs text-muted-foreground mb-4">Need more help? Choose an option below:</p>
               <div className="grid grid-cols-2 gap-2">
@@ -570,19 +624,31 @@ function ChatView({
               </div>
             </div>
           ) : (
-            <div className="px-4 py-3 border-t border-border/50 flex gap-2 shrink-0">
-              <Input
-                placeholder="Type your message…"
-                value={input}
-                onChange={(e) => handleTyping(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
-                disabled={!connected}
-                className="bg-background"
-                data-testid="input-support-chat"
-              />
-              <Button size="icon" onClick={handleSend} disabled={!input.trim() || !connected} data-testid="btn-chat-send">
-                <Send className="w-4 h-4" />
-              </Button>
+            <div className="border-t border-border/50 shrink-0">
+              {roomMode === "ai" && (
+                <div className="px-4 pt-2.5 flex items-center justify-between">
+                  <span className="text-[11px] text-muted-foreground flex items-center gap-1">
+                    <Sparkles className="w-3 h-3 text-violet-500" />Powered by PulseAssist AI
+                  </span>
+                  <button onClick={handleRequestHuman} className="text-[11px] text-primary hover:underline flex items-center gap-1" data-testid="btn-request-human">
+                    <HeadphonesIcon className="w-3 h-3" />Talk to a human
+                  </button>
+                </div>
+              )}
+              <div className="px-4 py-3 flex gap-2">
+                <Input
+                  placeholder={roomMode === "ai" ? "Ask PulseAssist anything…" : "Type your message…"}
+                  value={input}
+                  onChange={(e) => handleTyping(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
+                  disabled={roomMode === "ai" ? aiLoading : !connected}
+                  className="bg-background"
+                  data-testid="input-support-chat"
+                />
+                <Button size="icon" onClick={handleSend} disabled={!input.trim() || (roomMode === "ai" ? aiLoading : !connected)} data-testid="btn-chat-send">
+                  {aiLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                </Button>
+              </div>
             </div>
           )}
         </div>
