@@ -121,30 +121,6 @@ export default function Dashboard() {
     <Layout>
       <div className="max-w-md mx-auto space-y-5">
 
-        {/* ── Greeting header ── */}
-        <motion.div
-          initial={{ opacity: 0, y: -8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35 }}
-          className="flex items-center justify-between pt-1"
-        >
-          <div>
-            <p className="text-xs text-muted-foreground font-medium">{getGreeting()},</p>
-            <p className="text-lg font-bold text-foreground leading-tight">
-              {firstName} 👋
-            </p>
-          </div>
-          <Link href="/notifications">
-            <button
-              className="w-9 h-9 rounded-full bg-card border border-border flex items-center justify-center shadow-sm hover:bg-muted/50 transition-colors"
-              data-testid="button-notifications"
-              aria-label="Notifications"
-            >
-              <Bell className="w-4 h-4 text-muted-foreground" />
-            </button>
-          </Link>
-        </motion.div>
-
         {/* ── 1. Wallet Balance Card ── */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}

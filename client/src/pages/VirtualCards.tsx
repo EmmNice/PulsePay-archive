@@ -8,10 +8,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import {
-  CreditCard, Plus, Loader2, Lock, Snowflake,
-  Eye, EyeOff, ArrowDownLeft, ArrowUpRight, Trash2,
-  X, ChevronRight, ShieldCheck, Wifi
+  CreditCard, Plus, Loader2, Snowflake,
+  Eye, EyeOff, ArrowDownLeft, ArrowUpRight,
+  ChevronRight, ShieldAlert, Settings, Bell, HelpCircle, Wifi
 } from "lucide-react";
 
 interface VirtualCard {
@@ -250,6 +251,8 @@ export default function VirtualCards() {
   const [withdrawAmt, setWithdrawAmt] = useState("");
   const [newCurrency, setNewCurrency] = useState<"USD" | "NGN">("USD");
   const [activeCardIdx, setActiveCardIdx] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [reportConfirm, setReportConfirm] = useState(false);
   const carouselRef = useRef<HTMLDivElement>(null);
 
   const handleCarouselScroll = () => {
@@ -485,16 +488,113 @@ export default function VirtualCards() {
 
               <Button
                 variant="ghost"
-                className="w-full h-11 text-destructive hover:text-destructive hover:bg-destructive/10"
-                onClick={() => terminateMutation.mutate(card.cardId)}
-                disabled={terminateMutation.isPending}
-                data-testid={`button-terminate-${card.id}`}
+                className="w-full h-11 text-muted-foreground hover:text-foreground"
+                onClick={() => { setReportConfirm(false); setSettingsOpen(true); }}
+                data-testid={`button-card-settings-${card.id}`}
               >
-                {terminateMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Trash2 className="w-4 h-4 mr-2" />}
-                Terminate Card
+                <Settings className="w-4 h-4 mr-2" />
+                Card Settings
               </Button>
             </div>
           )}
+
+          {/* ── Card Settings Sheet ── */}
+          <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
+            <SheetContent side="bottom" className="rounded-t-2xl pb-8">
+              <SheetHeader className="mb-4">
+                <SheetTitle className="text-base">Card Settings</SheetTitle>
+                <p className="text-xs text-muted-foreground">{card.maskedNumber} · {card.currency}</p>
+              </SheetHeader>
+
+              <div className="space-y-1">
+                {/* Freeze / Unfreeze */}
+                <button
+                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-muted transition-colors text-left"
+                  disabled={freezeMutation.isPending || card.status === "pending"}
+                  onClick={() => { freezeMutation.mutate(card.cardId); setSettingsOpen(false); }}
+                  data-testid="settings-freeze"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center shrink-0">
+                    <Snowflake className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="font-semibold text-sm">{frozen ? "Unfreeze Card" : "Freeze Card"}</p>
+                    <p className="text-xs text-muted-foreground">{frozen ? "Re-enable your card for transactions" : "Temporarily block all transactions on this card"}</p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-muted-foreground" />
+                </button>
+
+                {/* Transaction alerts */}
+                <button
+                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-muted transition-colors text-left"
+                  onClick={() => { setSettingsOpen(false); toast({ title: "Coming soon", description: "Transaction alerts settings will be available soon." }); }}
+                  data-testid="settings-alerts"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-green-100 dark:bg-green-900/30 flex items-center justify-center shrink-0">
+                    <Bell className="w-5 h-5 text-green-600 dark:text-green-400" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="font-semibold text-sm">Transaction Alerts</p>
+                    <p className="text-xs text-muted-foreground">Manage notification preferences for this card</p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-muted-foreground" />
+                </button>
+
+                {/* Report lost / stolen */}
+                <button
+                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-muted transition-colors text-left"
+                  onClick={() => setReportConfirm(true)}
+                  data-testid="settings-report-lost"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-red-100 dark:bg-red-900/30 flex items-center justify-center shrink-0">
+                    <ShieldAlert className="w-5 h-5 text-red-600 dark:text-red-400" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="font-semibold text-sm text-destructive">Report Card Lost / Stolen</p>
+                    <p className="text-xs text-muted-foreground">Permanently block this card and contact support</p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-muted-foreground" />
+                </button>
+
+                {/* Support */}
+                <button
+                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-muted transition-colors text-left"
+                  onClick={() => { setSettingsOpen(false); toast({ title: "Contact support", description: "Go to Support in the More tab to reach our team." }); }}
+                  data-testid="settings-support"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-muted flex items-center justify-center shrink-0">
+                    <HelpCircle className="w-5 h-5 text-muted-foreground" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="font-semibold text-sm">Card Support</p>
+                    <p className="text-xs text-muted-foreground">Get help with disputes, limits, and more</p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-muted-foreground" />
+                </button>
+              </div>
+
+              {/* Report Confirm Dialog */}
+              {reportConfirm && (
+                <div className="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-4 space-y-3">
+                  <p className="text-sm font-semibold text-destructive">Report this card as lost or stolen?</p>
+                  <p className="text-xs text-muted-foreground">This will permanently block the card. Any remaining balance will be returned to your wallet. This cannot be undone.</p>
+                  <div className="flex gap-2">
+                    <Button variant="outline" size="sm" className="flex-1" onClick={() => setReportConfirm(false)}>Cancel</Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      className="flex-1"
+                      disabled={terminateMutation.isPending}
+                      onClick={() => { terminateMutation.mutate(card.cardId); setSettingsOpen(false); setReportConfirm(false); }}
+                      data-testid="confirm-report-lost"
+                    >
+                      {terminateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Yes, Block Card"}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </SheetContent>
+          </Sheet>
         </div>
       </Layout>
     );

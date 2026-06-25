@@ -2385,6 +2385,8 @@ export async function registerRoutes(
         balance: card.balance,
         nameOnCard,
         status: card.status,
+        // Set lastMaintenanceDate to NOW so the first monthly fee is due 30 days from creation, not immediately
+        lastMaintenanceDate: new Date(),
       });
       res.json(dbCard);
     } catch (e: any) {
@@ -2399,7 +2401,7 @@ export async function registerRoutes(
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) return res.status(404).json({ message: "Card not found" });
 
-      if (allawee.allaweeEnabled) await allawee.freezeCard(cardId);
+      await cardAdapter.freezeCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "frozen" });
       res.json(updated);
     } catch (e: any) {
@@ -2414,7 +2416,7 @@ export async function registerRoutes(
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) return res.status(404).json({ message: "Card not found" });
 
-      if (allawee.allaweeEnabled) await allawee.unfreezeCard(cardId);
+      await cardAdapter.unfreezeCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "active" });
       res.json(updated);
     } catch (e: any) {
@@ -2429,7 +2431,7 @@ export async function registerRoutes(
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) return res.status(404).json({ message: "Card not found" });
 
-      if (allawee.allaweeEnabled) await allawee.terminateCard(cardId);
+      await cardAdapter.terminateCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "terminated" });
       res.json(updated);
     } catch (e: any) {
