@@ -627,13 +627,22 @@ function AuthenticatedSupport({ user }: { user: any }) {
   const [view, setView] = useState<"hub" | "chat" | "history">("hub");
   const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
   const [isCreating, setIsCreating] = useState(false);
+  const autoTriggered = useRef(false);
+  const autoChat = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("chat") === "ai";
 
-  const { data: rooms = [], refetch: refetchRooms } = useQuery<any[]>({
+  const { data: rooms = [], refetch: refetchRooms, isFetched } = useQuery<any[]>({
     queryKey: ["/api/chat/rooms"],
     refetchInterval: 15000,
   });
 
   const activeRoom = rooms.find((r: any) => ["open", "pending", "reopened"].includes(r.status));
+
+  // Auto-open AI chat when navigated from header icon (?chat=ai)
+  useEffect(() => {
+    if (!autoChat || !isFetched || autoTriggered.current) return;
+    autoTriggered.current = true;
+    handleLiveChat();
+  }, [isFetched]);
 
   const handleLiveChat = async () => {
     if (activeRoom) {

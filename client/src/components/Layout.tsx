@@ -20,7 +20,6 @@ import {
   Zap,
   Tv,
   Wallet,
-  MessageCircle,
   Shield,
 } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -146,9 +145,9 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                 className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors"
                 data-testid="button-ai-chat"
                 aria-label="PulseAssist AI Chat"
-                onClick={() => navigate("/support")}
+                onClick={() => navigate("/support?chat=ai")}
               >
-                <MessageCircle className="w-5 h-5 text-muted-foreground" />
+                <HeadphonesIcon className="w-5 h-5 text-muted-foreground" />
               </button>
               <button
                 className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors relative"
