@@ -2546,6 +2546,60 @@ export async function registerRoutes(
     }
   });
 
+  // ── Admin Integration Status ─────────────────────────────────────────────────
+  // GET /api/admin/integrations/status
+  // Live health snapshot of every third-party integration.
+  // Useful during sandbox testing to confirm each provider is wired up correctly.
+  app.get("/api/admin/integrations/status", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    const ipWhitelistEnabled = process.env.MONNIFY_IP_WHITELIST_ENABLED === "true";
+    const monnifyBaseUrl = process.env.MONNIFY_BASE_URL || "https://sandbox.monnify.com";
+    const isSandbox = !monnifyBaseUrl.includes("api.monnify.com");
+
+    // Non-blocking live ping to Allawee — confirms key is valid and API is reachable
+    let allaweeReachable: boolean | null = null;
+    let allaweeError: string | null = null;
+    if (allawee.allaweeEnabled) {
+      try {
+        // Fetch cards for an intentionally-nonexistent userId: a 404 still means the
+        // API key was accepted; any 401/403 means the key is wrong/revoked.
+        const r = await fetch(`${process.env.ALLAWEE_BASE_URL || "https://api.allawee.com"}/v1/cards?userId=_ping_`, {
+          headers: { Authorization: `Bearer ${process.env.ALLAWEE_API_KEY}` },
+          signal: AbortSignal.timeout(8000),
+        });
+        // 200 (empty list) or 404 (no cards) → key authenticated ✅
+        // 401 / 403 → key rejected ❌
+        allaweeReachable = r.status !== 401 && r.status !== 403;
+        if (!allaweeReachable) allaweeError = `API key rejected (HTTP ${r.status})`;
+      } catch (e: any) {
+        allaweeReachable = false;
+        allaweeError = e.message || "Network error";
+      }
+    }
+
+    res.json({
+      monnify: {
+        enabled: monnify.monnifyEnabled,
+        mode: isSandbox ? "sandbox" : "production",
+        baseUrl: monnifyBaseUrl,
+        webhookPath: "/api/webhooks/monnify",
+        ipWhitelistEnabled,
+        ipWhitelistNote: ipWhitelistEnabled
+          ? "Enforced — only Monnify IPs allowed"
+          : "OPEN — all IPs accepted (dev/sandbox mode)",
+      },
+      allawee: {
+        enabled: allawee.allaweeEnabled,
+        mockMode: !allawee.allaweeEnabled,
+        reachable: allaweeReachable,
+        error: allaweeError,
+      },
+      resend: {
+        enabled: !!process.env.RESEND_API_KEY,
+      },
+      environment: process.env.NODE_ENV || "development",
+    });
+  });
+
   // ── Admin Audit Trails ───────────────────────────────────────────────────────
 
   app.get("/api/admin/audit-trails", isAuthenticated, isAdminMiddleware, async (req, res) => {

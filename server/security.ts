@@ -149,18 +149,32 @@ export async function checkDuplicateInternalTransfer(
 }
 
 // ── Monnify Webhook IP Allowlist ──────────────────────────────────────────────
-
-// Official Monnify production webhook source IPs (from Monnify documentation).
-// Enable enforcement by setting MONNIFY_IP_WHITELIST_ENABLED=true in Secrets.
-// The HMAC-SHA512 signature check is the primary defence; IP allowlisting is
-// an additional layer that stops non-Monnify traffic before it even runs code.
+//
+// HOW IT WORKS
+// ────────────
+// By default this middleware is a NO-OP — every request passes through.
+// This means the Monnify Sandbox Simulator (and any test tool) can reach
+// POST /api/webhooks/monnify freely during development.
+//
+// To enable enforcement in production set the secret:
+//   MONNIFY_IP_WHITELIST_ENABLED = true
+//
+// The HMAC-SHA512 signature check is still the primary security layer;
+// IP allowlisting is defence-in-depth that rejects non-Monnify traffic
+// before any route code runs.
+//
+// Monnify source IPs (add new ones here as Monnify expands):
+//   Production : 35.242.133.146
+//   Sandbox    : 34.76.96.209, 34.105.124.196  (Google Cloud / sandbox nodes)
 const MONNIFY_ALLOWED_IPS = new Set([
-  "35.242.133.146", // Monnify production webhook IP
+  "35.242.133.146", // Monnify production
+  "34.76.96.209",   // Monnify sandbox node A
+  "34.105.124.196", // Monnify sandbox node B
 ]);
 
 export function monnifyIpAllowlist(req: Request, res: Response, next: NextFunction): void {
   if (process.env.MONNIFY_IP_WHITELIST_ENABLED !== "true") {
-    // Disabled by default — turn on in production via Secrets panel
+    // ✅ OPEN — allowlist disabled. All IPs accepted (dev + sandbox simulator mode).
     return next();
   }
   // Honour X-Forwarded-For when running behind a reverse proxy (Replit, etc.)

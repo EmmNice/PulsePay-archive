@@ -190,6 +190,15 @@ async function ensureSuperAdmin() {
   // Ensure super admin has correct DB flags set
   await ensureSuperAdmin();
 
+  // ── Integration status log ────────────────────────────────────────────────
+  const allaweeKey  = !!process.env.ALLAWEE_API_KEY;
+  const monnifyKey  = !!(process.env.MONNIFY_API_KEY && process.env.MONNIFY_SECRET_KEY && process.env.MONNIFY_CONTRACT_CODE);
+  const monnifySandbox = !(process.env.MONNIFY_BASE_URL || "").includes("api.monnify.com");
+  const ipWhitelist = process.env.MONNIFY_IP_WHITELIST_ENABLED === "true";
+  log(`Allawee: ${allaweeKey ? "✅ API key set (live mode)" : "⚠️  key missing (mock mode)"}`, "startup");
+  log(`Monnify: ${monnifyKey ? `✅ enabled — ${monnifySandbox ? "SANDBOX" : "PRODUCTION"}` : "⚠️  not configured (dev mode)"}`, "startup");
+  log(`Monnify webhook: POST /api/webhooks/monnify — IP whitelist ${ipWhitelist ? "ENFORCED" : "OPEN (sandbox/dev mode)"}`, "startup");
+
   await registerRoutes(httpServer, app);
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
