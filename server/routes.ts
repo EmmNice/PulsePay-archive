@@ -662,6 +662,26 @@ export async function registerRoutes(
   });
 
   // Admin: suspend / unsuspend a user
+  app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const { kycTier } = req.body;
+      if (typeof kycTier !== "number" || kycTier < 0 || kycTier > 3) {
+        return res.status(400).json({ message: "kycTier must be 0–3" });
+      }
+      const [updated] = await db
+        .update(users)
+        .set({ kycTier, updatedAt: new Date() })
+        .where(eq(users.id, userId))
+        .returning({ id: users.id, kycTier: users.kycTier });
+      if (!updated) return res.status(404).json({ message: "User not found" });
+      await auditLog(req, "ADMIN_KYC_OVERRIDE", "user", userId, { kycTier });
+      res.json({ success: true, kycTier: updated.kycTier });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
   app.patch("/api/admin/users/:userId/suspend", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const { userId } = req.params;

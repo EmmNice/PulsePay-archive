@@ -193,21 +193,46 @@ export default function Dashboard() {
         {/* ── 2. Promo Banner ── */}
         {activeBanner && (
           <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
-            <div
-              className="rounded-2xl p-4 flex items-start gap-3 shadow-sm"
-              style={{ backgroundColor: activeBanner.bgColor || "#6366f1", color: activeBanner.textColor || "#fff" }}
-              data-testid="active-banner"
-            >
-              <div className="flex-1 min-w-0">
+            {activeBanner.imageUrl ? (
+              <div className="rounded-2xl overflow-hidden shadow-md" data-testid="active-banner">
+                <div className="relative">
+                  <img
+                    src={activeBanner.imageUrl}
+                    alt={activeBanner.title || "Promo"}
+                    className="w-full object-cover"
+                    style={{ maxHeight: 180, minHeight: 100 }}
+                    onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
+                  />
+                  {(activeBanner.title || activeBanner.ctaText) && (
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent flex flex-col justify-end p-4">
+                      {activeBanner.title && <p className="text-white font-bold text-sm drop-shadow">{activeBanner.title}</p>}
+                      {activeBanner.message && <p className="text-white/80 text-xs mt-0.5 drop-shadow">{activeBanner.message}</p>}
+                      {activeBanner.ctaText && activeBanner.ctaUrl && (
+                        <a href={activeBanner.ctaUrl} target="_blank" rel="noopener noreferrer"
+                          className="inline-block mt-2 text-xs font-bold text-white bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full hover:bg-white/30 transition-colors self-start">
+                          {activeBanner.ctaText} →
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div
+                className="rounded-2xl p-4 shadow-sm"
+                style={{ backgroundColor: activeBanner.bgColor || "#6366f1", color: activeBanner.textColor || "#fff" }}
+                data-testid="active-banner"
+              >
                 <p className="font-bold text-sm">{activeBanner.title}</p>
                 <p className="text-xs mt-0.5 opacity-90">{activeBanner.message}</p>
                 {activeBanner.ctaText && activeBanner.ctaUrl && (
-                  <a href={activeBanner.ctaUrl} target="_blank" rel="noopener noreferrer" className="inline-block mt-2 text-xs font-semibold underline opacity-90">
+                  <a href={activeBanner.ctaUrl} target="_blank" rel="noopener noreferrer"
+                    className="inline-block mt-2 text-xs font-bold px-3 py-1 rounded-full bg-white/20 hover:bg-white/30 transition-colors">
                     {activeBanner.ctaText} →
                   </a>
                 )}
               </div>
-            </div>
+            )}
           </motion.div>
         )}
 

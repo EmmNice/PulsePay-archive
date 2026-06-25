@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
@@ -249,6 +249,20 @@ export default function VirtualCards() {
   const [fundAmt, setFundAmt] = useState("");
   const [withdrawAmt, setWithdrawAmt] = useState("");
   const [newCurrency, setNewCurrency] = useState<"USD" | "NGN">("USD");
+  const [activeCardIdx, setActiveCardIdx] = useState(0);
+  const carouselRef = useRef<HTMLDivElement>(null);
+
+  const handleCarouselScroll = () => {
+    const el = carouselRef.current;
+    if (!el) return;
+    const idx = Math.round(el.scrollLeft / el.clientWidth);
+    setActiveCardIdx(idx);
+  };
+  const scrollToCard = (idx: number) => {
+    const el = carouselRef.current;
+    if (!el) return;
+    el.scrollTo({ left: idx * el.clientWidth, behavior: "smooth" });
+  };
 
   const kycTier = (user as any)?.kycTier ?? 0;
   const canCreate = kycTier >= 1;
@@ -567,8 +581,8 @@ export default function VirtualCards() {
         )}
 
         {isLoading ? (
-          <div className="space-y-3">
-            {[1, 2].map((i) => <Skeleton key={i} className="h-28 rounded-2xl" />)}
+          <div className="space-y-4">
+            {[1, 2].map((i) => <Skeleton key={i} className="rounded-2xl aspect-[1.586/1] w-full" />)}
           </div>
         ) : safeCards.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-border bg-card p-10 flex flex-col items-center text-center gap-3">
@@ -581,33 +595,58 @@ export default function VirtualCards() {
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
-            {safeCards.map((card) => (
-              <button
-                key={card.id}
-                onClick={() => setView({ screen: "detail", card })}
-                className="w-full rounded-2xl border border-border/60 bg-card px-4 py-4 flex items-center gap-4 shadow-sm hover:shadow-md transition-shadow text-left"
-                data-testid={`card-row-${card.id}`}
-              >
-                {/* Mini card visual */}
-                <div className={`w-12 h-8 rounded-lg flex items-center justify-center shrink-0 ${card.currency === "USD" ? "bg-gradient-to-br from-[#1a1a2e] to-[#16213e]" : "bg-gradient-to-br from-[#0f3460] to-[#533483]"}`}>
-                  <CreditCard className="w-4 h-4 text-white/80" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-0.5">
-                    <p className="font-semibold text-sm text-foreground">{card.cardType} Card</p>
-                    <CurrencyBadge currency={card.currency} />
+          <div className="space-y-2">
+            {/* Swipeable card carousel */}
+            <div
+              ref={carouselRef}
+              className="flex overflow-x-auto snap-x snap-mandatory scrollbar-hide"
+              style={{ scrollbarWidth: "none" } as any}
+              onScroll={handleCarouselScroll}
+            >
+              {safeCards.map((card) => (
+                <div
+                  key={card.id}
+                  className="snap-start shrink-0 w-full"
+                  data-testid={`card-slide-${card.id}`}
+                >
+                  <div
+                    className="cursor-pointer"
+                    onClick={() => setView({ screen: "detail", card })}
+                  >
+                    <CardVisual card={card} showDetails={false} />
+                    <div className="mt-3 flex items-center justify-between px-1">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <p className="font-semibold text-sm">{card.cardType} Card</p>
+                          <CurrencyBadge currency={card.currency} />
+                        </div>
+                        <p className="text-xs text-muted-foreground font-mono mt-0.5">{card.maskedNumber || "•••• •••• •••• ••••"}</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-bold text-base">
+                          {card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance).toLocaleString()}
+                        </p>
+                        <StatusBadge status={card.status} />
+                      </div>
+                    </div>
                   </div>
-                  <p className="text-xs text-muted-foreground font-mono">{card.maskedNumber || "•••• •••• •••• ••••"}</p>
                 </div>
-                <div className="text-right shrink-0">
-                  <p className="font-bold text-sm text-foreground">
-                    {card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance).toLocaleString()}
-                  </p>
-                  <StatusBadge status={card.status} />
-                </div>
-              </button>
-            ))}
+              ))}
+            </div>
+
+            {/* Dot indicators */}
+            {safeCards.length > 1 && (
+              <div className="flex justify-center gap-1.5 pt-1">
+                {safeCards.map((_, i) => (
+                  <button
+                    key={i}
+                    onClick={() => scrollToCard(i)}
+                    className={`rounded-full transition-all duration-200 ${i === activeCardIdx ? "w-5 h-1.5 bg-primary" : "w-1.5 h-1.5 bg-muted-foreground/30"}`}
+                    data-testid={`card-dot-${i}`}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

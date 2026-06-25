@@ -197,7 +197,8 @@ export default function Admin() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", ctaText: "", ctaUrl: "" });
+  const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "" });
+  const [kycOverrideUserId, setKycOverrideUserId] = useState<string | null>(null);
 
   const controlMutation = useMutation({
     mutationFn: ({ key, value }: { key: string; value: string }) =>
@@ -390,6 +391,17 @@ export default function Admin() {
       toast({ title: "Login unlocked", description: "User can now sign in again." });
     },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to unlock login.", variant: "destructive" }),
+  });
+
+  const kycOverrideMutation = useMutation({
+    mutationFn: ({ userId, tier }: { userId: string; tier: number }) =>
+      apiRequest("PATCH", `/api/admin/users/${userId}/kyc`, { kycTier: tier }),
+    onSuccess: () => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast({ title: "KYC tier updated" });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update KYC tier.", variant: "destructive" }),
   });
 
   const permissionsMutation = useMutation({
@@ -959,6 +971,25 @@ export default function Admin() {
                           )}
                         </div>
                       )}
+
+                      {/* KYC Tier Override */}
+                      <div className="border-t border-border/50 pt-4 space-y-2">
+                        <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">KYC Tier Override</p>
+                        <div className="flex gap-1">
+                          {([0, 1, 2, 3] as const).map((tier) => (
+                            <button
+                              key={tier}
+                              onClick={() => kycOverrideMutation.mutate({ userId: userDetail.user.id, tier })}
+                              disabled={kycOverrideMutation.isPending}
+                              className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-colors ${(userDetail.user?.kycTier ?? 0) === tier ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-muted/80 text-foreground"}`}
+                              data-testid={`admin-kyc-tier-${tier}`}
+                            >
+                              T{tier}
+                            </button>
+                          ))}
+                        </div>
+                        {kycOverrideMutation.isPending && <p className="text-xs text-muted-foreground text-center">Updating...</p>}
+                      </div>
 
                       {/* Access Control Section */}
                       {userDetail.user?.id !== SUPER_ADMIN_ID && (
@@ -1814,6 +1845,10 @@ export default function Admin() {
                   <label className="text-xs font-medium text-muted-foreground mb-1 block">Message *</label>
                   <textarea value={newBanner.message} onChange={e => setNewBanner(b => ({ ...b, message: e.target.value }))} placeholder="Banner message" rows={2} className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-muted resize-none" data-testid="input-banner-message" />
                 </div>
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground mb-1 block">Image URL <span className="text-muted-foreground/60 font-normal">(optional — overrides background colour)</span></label>
+                  <input value={newBanner.imageUrl} onChange={e => setNewBanner(b => ({ ...b, imageUrl: e.target.value }))} placeholder="https://example.com/banner.jpg" className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-muted" data-testid="input-banner-image-url" />
+                </div>
                 <div className="grid grid-cols-3 gap-3">
                   <div>
                     <label className="text-xs font-medium text-muted-foreground mb-1 block">Background</label>
@@ -1836,11 +1871,21 @@ export default function Admin() {
                 </div>
                 {/* Preview */}
                 {newBanner.title && (
-                  <div className="rounded-xl p-4" style={{ backgroundColor: newBanner.bgColor, color: newBanner.textColor }}>
-                    <p className="font-bold text-sm">{newBanner.title}</p>
-                    <p className="text-xs mt-1 opacity-90">{newBanner.message}</p>
-                    {newBanner.ctaText && <span className="inline-block mt-2 text-xs font-semibold underline opacity-90">{newBanner.ctaText} →</span>}
-                  </div>
+                  newBanner.imageUrl ? (
+                    <div className="rounded-xl overflow-hidden relative">
+                      <img src={newBanner.imageUrl} alt="preview" className="w-full object-cover" style={{ maxHeight: 140 }} onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }} />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent flex flex-col justify-end p-3">
+                        <p className="text-white font-bold text-sm">{newBanner.title}</p>
+                        {newBanner.message && <p className="text-white/80 text-xs mt-0.5">{newBanner.message}</p>}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl p-4" style={{ backgroundColor: newBanner.bgColor, color: newBanner.textColor }}>
+                      <p className="font-bold text-sm">{newBanner.title}</p>
+                      <p className="text-xs mt-1 opacity-90">{newBanner.message}</p>
+                      {newBanner.ctaText && <span className="inline-block mt-2 text-xs font-semibold underline opacity-90">{newBanner.ctaText} →</span>}
+                    </div>
+                  )
                 )}
                 <Button onClick={() => createBannerMutation.mutate(newBanner)} disabled={!newBanner.title || !newBanner.message || createBannerMutation.isPending} data-testid="button-create-banner">
                   {createBannerMutation.isPending ? "Creating..." : "Create Banner"}

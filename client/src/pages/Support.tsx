@@ -41,50 +41,26 @@ function TicketStatusBadge({ status }: { status: string }) {
   );
 }
 
-// ── Info cards shown at the bottom ────────────────────────────
+// ── Legal links shown at the bottom ────────────────────────────
 function InfoCards() {
-  const policyItems = [
-    { icon: Wallet, title: "Wallet usage", text: "Funds in your wallet are for in-app services only: airtime, data, electricity, and bills." },
-    { icon: ShieldAlert, title: "Security notice", text: "Never share your password or OTP. PulsePay will never ask for your password." },
-    { icon: CircleHelp, title: "Common issues", text: "If your wallet is not updating, refresh the app or check transaction history." },
-  ];
   return (
-    <>
-      <Card className="border-none shadow-lg">
-        <CardHeader>
-          <CardTitle>Important Information</CardTitle>
-          <CardDescription>Wallet and account details</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-2">
-          {policyItems.map((item) => (
-            <div key={item.title} className="rounded-2xl border border-border/60 bg-muted/20 p-4">
-              <div className="flex items-center gap-2 mb-2">
-                <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center"><item.icon className="w-4 h-4" /></div>
-                <p className="font-semibold text-sm">{item.title}</p>
-              </div>
-              <p className="text-sm text-muted-foreground">{item.text}</p>
-            </div>
-          ))}
-        </CardContent>
-      </Card>
-      <Card className="border-none shadow-lg">
-        <CardHeader><CardTitle>Legal</CardTitle></CardHeader>
-        <CardContent className="grid gap-3 md:grid-cols-2">
-          <Link href="/terms" className="block">
-            <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-open-terms">
-              <div><p className="font-semibold text-sm">Terms of Service</p><p className="text-xs text-muted-foreground">Wallet use and restrictions</p></div>
-              <ExternalLink className="w-4 h-4 text-muted-foreground" />
-            </button>
-          </Link>
-          <Link href="/privacy" className="block">
-            <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-open-privacy">
-              <div><p className="font-semibold text-sm">Privacy Policy</p><p className="text-xs text-muted-foreground">What we collect and how we use it</p></div>
-              <ExternalLink className="w-4 h-4 text-muted-foreground" />
-            </button>
-          </Link>
-        </CardContent>
-      </Card>
-    </>
+    <Card className="border-none shadow-lg">
+      <CardHeader><CardTitle>Legal</CardTitle></CardHeader>
+      <CardContent className="grid gap-3 md:grid-cols-2">
+        <Link href="/terms" className="block">
+          <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-open-terms">
+            <div><p className="font-semibold text-sm">Terms of Service</p><p className="text-xs text-muted-foreground">View our terms and conditions</p></div>
+            <ExternalLink className="w-4 h-4 text-muted-foreground" />
+          </button>
+        </Link>
+        <Link href="/privacy" className="block">
+          <button className="w-full flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-open-privacy">
+            <div><p className="font-semibold text-sm">Privacy Policy</p><p className="text-xs text-muted-foreground">What we collect and how we use it</p></div>
+            <ExternalLink className="w-4 h-4 text-muted-foreground" />
+          </button>
+        </Link>
+      </CardContent>
+    </Card>
   );
 }
 

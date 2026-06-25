@@ -24,7 +24,19 @@ interface Beneficiary {
   recipientAccountName: string;
   recipientBankCode: string;
   recipientBankName: string;
+  transferType?: string;
+  useCount?: number;
   createdAt: string;
+}
+
+const AVATAR_COLORS = [
+  { bg: "#DBEAFE", text: "#1D4ED8" }, { bg: "#D1FAE5", text: "#065F46" },
+  { bg: "#FEF3C7", text: "#92400E" }, { bg: "#EDE9FE", text: "#5B21B6" },
+  { bg: "#FCE7F3", text: "#9D174D" }, { bg: "#DCFCE7", text: "#166534" },
+  { bg: "#FEE2E2", text: "#991B1B" }, { bg: "#E0E7FF", text: "#3730A3" },
+];
+function getAvatarColor(name: string) {
+  return AVATAR_COLORS[(name.charCodeAt(0) || 0) % AVATAR_COLORS.length];
 }
 interface BankTransfer {
   id: number; amount: string; fee: string; recipientBankName: string;
@@ -243,6 +255,11 @@ export default function Transfer() {
     setBeneficiarySearch("");
   };
 
+  const selectInternalBeneficiary = (b: Beneficiary) => {
+    setInternalAccountNumber(b.recipientAccountNumber);
+    // useEffect on internalAccountNumber triggers the user lookup automatically
+  };
+
   // ── External account auto-verify ─────────────────────────────────────────
   const verifyMutation = useMutation({
     mutationFn: async () => {
@@ -389,7 +406,42 @@ export default function Transfer() {
 
           {/* ── Internal Transfer ── */}
           <TabsContent value="internal" className="space-y-4 mt-4">
-            <Card>
+
+            {/* ── Recent Transfers (PulsePay users) ── */}
+            {(() => {
+              const internalBeneficiaries = beneficiaries.filter(b => b.transferType === "internal");
+              if (internalBeneficiaries.length === 0) return null;
+              return (
+                <div className="space-y-2.5">
+                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Recent Transfers</p>
+                  <div className="flex gap-4 overflow-x-auto pb-1 -mx-1 px-1 scrollbar-hide">
+                    {internalBeneficiaries.slice(0, 8).map((b) => {
+                      const colors = getAvatarColor(b.recipientAccountName);
+                      const firstName = b.recipientAccountName.split(" ")[0] || b.recipientAccountName;
+                      return (
+                        <button
+                          key={b.recipientAccountNumber}
+                          type="button"
+                          onClick={() => selectInternalBeneficiary(b)}
+                          className="flex flex-col items-center gap-1.5 shrink-0 w-14 group"
+                          data-testid={`avatar-internal-${b.recipientAccountNumber}`}
+                        >
+                          <div
+                            className="w-12 h-12 rounded-full flex items-center justify-center text-base font-bold shadow-md ring-2 ring-transparent group-hover:ring-primary/30 transition-all"
+                            style={{ backgroundColor: colors.bg, color: colors.text }}
+                          >
+                            {(firstName[0] ?? "?").toUpperCase()}
+                          </div>
+                          <p className="text-[11px] font-medium text-center leading-tight w-full truncate text-foreground">{firstName}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <Card className="shadow-sm rounded-2xl">
               <CardHeader><CardTitle className="text-base">Send to PulsePay User</CardTitle></CardHeader>
               <CardContent className="space-y-4">
 
@@ -487,94 +539,109 @@ export default function Transfer() {
               <CardContent className="space-y-4">
 
                 {/* ── Recent Recipients ── */}
-                {beneficiaries.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                        <Clock className="w-3.5 h-3.5" />
-                        Recent Recipients
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => { setShowAllBeneficiaries(!showAllBeneficiaries); setBeneficiarySearch(""); }}
-                        className="flex items-center gap-1 text-xs text-primary font-medium hover:underline"
-                        data-testid="button-toggle-all-beneficiaries"
-                      >
-                        {showAllBeneficiaries ? <><ChevronUp className="w-3 h-3" />Show less</> : <><ChevronDown className="w-3 h-3" />View all ({beneficiaries.length})</>}
-                      </button>
-                    </div>
-
-                    {/* Top-5 quick-select chips */}
-                    {!showAllBeneficiaries && (
-                      <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
-                        {beneficiaries.slice(0, 5).map((b) => (
+                {(() => {
+                  const externalBeneficiaries = beneficiaries.filter(b => b.transferType !== "internal");
+                  if (externalBeneficiaries.length === 0) return null;
+                  return (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Recent Recipients</p>
+                        {externalBeneficiaries.length > 6 && (
                           <button
-                            key={b.recipientAccountNumber}
                             type="button"
-                            onClick={() => selectBeneficiary(b)}
-                            className="flex flex-col items-center gap-1 shrink-0 p-2 rounded-xl border border-border/60 bg-muted/30 hover:bg-primary/5 hover:border-primary/30 transition-colors w-20"
-                            data-testid={`chip-beneficiary-${b.recipientAccountNumber}`}
+                            onClick={() => { setShowAllBeneficiaries(!showAllBeneficiaries); setBeneficiarySearch(""); }}
+                            className="flex items-center gap-1 text-xs text-primary font-medium hover:underline"
+                            data-testid="button-toggle-all-beneficiaries"
                           >
-                            <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold text-sm">
-                              {(b.recipientAccountName.split(" ")[0]?.[0] ?? "?").toUpperCase()}
-                            </div>
-                            <p className="text-[10px] font-medium text-center leading-tight line-clamp-2 text-foreground w-full">
-                              {b.recipientAccountName.split(" ")[0]}
-                            </p>
-                            <p className="text-[9px] text-muted-foreground truncate w-full text-center">{b.recipientBankName.replace(" Bank", "").replace(" MFB", "")}</p>
+                            {showAllBeneficiaries ? <><ChevronUp className="w-3 h-3" />Less</> : <><ChevronDown className="w-3 h-3" />All</>}
                           </button>
-                        ))}
+                        )}
                       </div>
-                    )}
 
-                    {/* Expanded list with search */}
-                    {showAllBeneficiaries && (
-                      <div className="space-y-2">
-                        <div className="relative">
-                          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
-                          <input
-                            className="w-full pl-8 pr-3 py-2 text-sm rounded-lg border border-border bg-background focus:outline-none focus:ring-1 focus:ring-primary/40"
-                            placeholder="Search by name or account number..."
-                            value={beneficiarySearch}
-                            onChange={(e) => setBeneficiarySearch(e.target.value)}
-                            data-testid="input-beneficiary-search"
-                          />
-                        </div>
-                        <div className="max-h-52 overflow-y-auto space-y-1.5 rounded-lg border border-border/50 p-1.5 bg-muted/20">
-                          {beneficiaries
-                            .filter((b) => {
-                              const q = beneficiarySearch.toLowerCase();
-                              return !q || b.recipientAccountName.toLowerCase().includes(q) || b.recipientAccountNumber.includes(q) || b.recipientBankName.toLowerCase().includes(q);
-                            })
-                            .map((b) => (
+                      {/* Avatar row */}
+                      {!showAllBeneficiaries && (
+                        <div className="flex gap-4 overflow-x-auto pb-1 -mx-1 px-1 scrollbar-hide">
+                          {externalBeneficiaries.slice(0, 8).map((b) => {
+                            const colors = getAvatarColor(b.recipientAccountName);
+                            const firstName = b.recipientAccountName.split(" ")[0] || b.recipientAccountName;
+                            const bankShort = b.recipientBankName.replace(" Bank", "").replace(" MFB", "").replace(" Limited", "");
+                            return (
                               <button
                                 key={b.recipientAccountNumber}
                                 type="button"
                                 onClick={() => selectBeneficiary(b)}
-                                className="w-full flex items-center gap-3 p-2.5 rounded-lg hover:bg-primary/5 hover:border-primary/20 border border-transparent transition-colors text-left"
-                                data-testid={`row-beneficiary-${b.recipientAccountNumber}`}
+                                className="flex flex-col items-center gap-1.5 shrink-0 w-14 group"
+                                data-testid={`avatar-beneficiary-${b.recipientAccountNumber}`}
                               >
-                                <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold text-xs shrink-0">
-                                  {(b.recipientAccountName.split(" ")[0]?.[0] ?? "?").toUpperCase()}
+                                <div
+                                  className="w-12 h-12 rounded-full flex items-center justify-center text-base font-bold shadow-md ring-2 ring-transparent group-hover:ring-primary/30 transition-all"
+                                  style={{ backgroundColor: colors.bg, color: colors.text }}
+                                >
+                                  {(firstName[0] ?? "?").toUpperCase()}
                                 </div>
-                                <div className="min-w-0 flex-1">
-                                  <p className="text-sm font-semibold truncate">{b.recipientAccountName}</p>
-                                  <p className="text-xs text-muted-foreground">{b.recipientBankName} · {b.recipientAccountNumber}</p>
-                                </div>
-                                <ArrowRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                                <p className="text-[11px] font-medium text-center leading-tight w-full truncate text-foreground">{firstName}</p>
+                                <p className="text-[10px] text-muted-foreground w-full truncate text-center">{bankShort}</p>
                               </button>
-                            ))}
-                          {beneficiaries.filter((b) => {
-                            const q = beneficiarySearch.toLowerCase();
-                            return !q || b.recipientAccountName.toLowerCase().includes(q) || b.recipientAccountNumber.includes(q) || b.recipientBankName.toLowerCase().includes(q);
-                          }).length === 0 && (
-                            <p className="text-xs text-muted-foreground text-center py-4">No recipients match your search.</p>
-                          )}
+                            );
+                          })}
                         </div>
-                      </div>
-                    )}
-                  </div>
-                )}
+                      )}
+
+                      {/* Expanded searchable list */}
+                      {showAllBeneficiaries && (
+                        <div className="space-y-2">
+                          <div className="relative">
+                            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
+                            <input
+                              className="w-full pl-8 pr-3 py-2 text-sm rounded-lg border border-border bg-background focus:outline-none focus:ring-1 focus:ring-primary/40"
+                              placeholder="Search by name or account number..."
+                              value={beneficiarySearch}
+                              onChange={(e) => setBeneficiarySearch(e.target.value)}
+                              data-testid="input-beneficiary-search"
+                            />
+                          </div>
+                          <div className="max-h-52 overflow-y-auto space-y-1.5 rounded-lg border border-border/50 p-1.5 bg-muted/20">
+                            {externalBeneficiaries
+                              .filter((b) => {
+                                const q = beneficiarySearch.toLowerCase();
+                                return !q || b.recipientAccountName.toLowerCase().includes(q) || b.recipientAccountNumber.includes(q) || b.recipientBankName.toLowerCase().includes(q);
+                              })
+                              .map((b) => {
+                                const colors = getAvatarColor(b.recipientAccountName);
+                                return (
+                                  <button
+                                    key={b.recipientAccountNumber}
+                                    type="button"
+                                    onClick={() => { selectBeneficiary(b); setShowAllBeneficiaries(false); }}
+                                    className="w-full flex items-center gap-3 p-2.5 rounded-lg hover:bg-primary/5 hover:border-primary/20 border border-transparent transition-colors text-left"
+                                    data-testid={`row-beneficiary-${b.recipientAccountNumber}`}
+                                  >
+                                    <div
+                                      className="w-9 h-9 rounded-full flex items-center justify-center font-bold text-sm shrink-0"
+                                      style={{ backgroundColor: colors.bg, color: colors.text }}
+                                    >
+                                      {(b.recipientAccountName.split(" ")[0]?.[0] ?? "?").toUpperCase()}
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-sm font-semibold truncate">{b.recipientAccountName}</p>
+                                      <p className="text-xs text-muted-foreground">{b.recipientBankName} · {b.recipientAccountNumber}</p>
+                                    </div>
+                                    <ArrowRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                                  </button>
+                                );
+                              })}
+                            {externalBeneficiaries.filter((b) => {
+                              const q = beneficiarySearch.toLowerCase();
+                              return !q || b.recipientAccountName.toLowerCase().includes(q) || b.recipientAccountNumber.includes(q) || b.recipientBankName.toLowerCase().includes(q);
+                            }).length === 0 && (
+                              <p className="text-xs text-muted-foreground text-center py-4">No recipients match your search.</p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div className="space-y-1">
                   <Label>Bank</Label>
