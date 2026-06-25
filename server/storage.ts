@@ -672,6 +672,8 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string }): Promise<AppBanner> {
+    // Deactivate any currently active banner so only one shows at a time
+    await db.update(appBanners).set({ isActive: false }).where(eq(appBanners.isActive, true));
     const [banner] = await db.insert(appBanners).values({
       title: data.title,
       message: data.message,
@@ -681,7 +683,7 @@ export class DatabaseStorage implements IStorage {
       ctaText: data.ctaText,
       ctaUrl: data.ctaUrl,
       createdBy: data.createdBy,
-      isActive: false,
+      isActive: true,
     }).returning();
     return banner;
   }
