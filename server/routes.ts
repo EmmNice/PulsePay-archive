@@ -1368,30 +1368,15 @@ export async function registerRoutes(
   // Bank list
   app.get("/api/transfers/banks", isAuthenticated, async (_req, res) => {
     try {
-      if (monnify.monnifyEnabled) {
-        const banks = await monnify.getBanks();
-        return res.json(banks);
+      if (!monnify.monnifyEnabled) {
+        return res.status(503).json({ message: "Bank list unavailable — payment provider not configured." });
       }
-      // Dev mode: return common Nigerian banks
-      res.json([
-        { name: "Access Bank", code: "044" },
-        { name: "GTBank", code: "058" },
-        { name: "First Bank", code: "011" },
-        { name: "Zenith Bank", code: "057" },
-        { name: "UBA", code: "033" },
-        { name: "Sterling Bank", code: "232" },
-        { name: "Wema Bank", code: "035" },
-        { name: "Stanbic IBTC", code: "221" },
-        { name: "Fidelity Bank", code: "070" },
-        { name: "FCMB", code: "214" },
-        { name: "Polaris Bank", code: "076" },
-        { name: "Kuda Bank", code: "090267" },
-        { name: "OPay", code: "100004" },
-        { name: "Palmpay", code: "100033" },
-        { name: "Moniepoint", code: "50515" },
-      ]);
+      // Live, dynamic list from Monnify GET /api/v1/banks (cached 24h server-side)
+      const banks = await monnify.getBanks();
+      res.json(banks);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      console.error("[Banks] Failed to fetch from Monnify:", e.message);
+      res.status(502).json({ message: "Could not load bank list from provider. Please try again." });
     }
   });
 

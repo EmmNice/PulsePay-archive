@@ -139,9 +139,31 @@ export interface MonnifyBank {
   transferUssdTemplate?: string;
 }
 
-export async function getBanks(): Promise<MonnifyBank[]> {
-  const data = await monnifyRequest("GET", "/api/v1/sdk/transactions/banks");
-  return Array.isArray(data) ? data : [];
+// In-memory cache for bank list (refreshed every 24h) — the list rarely changes
+let banksCache: { data: MonnifyBank[]; expiresAt: number } | null = null;
+const BANKS_CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours
+
+export async function getBanks(forceRefresh = false): Promise<MonnifyBank[]> {
+  if (!forceRefresh && banksCache && Date.now() < banksCache.expiresAt) {
+    return banksCache.data;
+  }
+
+  // Monnify official endpoint for the full list of supported banks
+  const data = await monnifyRequest("GET", "/api/v1/banks");
+  const banks: MonnifyBank[] = (Array.isArray(data) ? data : [])
+    .map((b: any) => ({
+      name: b.name,
+      code: b.code,
+      ussdTemplate: b.ussdTemplate,
+      baseUssdCode: b.baseUssdCode,
+      transferUssdTemplate: b.transferUssdTemplate,
+    }))
+    .filter((b: MonnifyBank) => b.name && b.code) // drop malformed entries
+    .sort((a: MonnifyBank, b: MonnifyBank) => a.name.localeCompare(b.name));
+
+  banksCache = { data: banks, expiresAt: Date.now() + BANKS_CACHE_TTL };
+  console.log(`[Monnify] Fetched ${banks.length} banks from /api/v1/banks (cached for 24h)`);
+  return banks;
 }
 
 export async function verifyBankAccount(accountNumber: string, bankCode: string): Promise<{ accountName: string; accountNumber: string; bankCode: string }> {

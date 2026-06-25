@@ -75,7 +75,7 @@ export default function Transfer() {
     }
   }, [internalAccountNumber]);
 
-  const { data: banks = [], isLoading: banksLoading } = useQuery<Bank[]>({
+  const { data: banks = [], isLoading: banksLoading, isError: banksError, refetch: refetchBanks } = useQuery<Bank[]>({
     queryKey: ["/api/transfers/banks"],
   });
 
@@ -275,6 +275,18 @@ export default function Transfer() {
                   <Label>Bank</Label>
                   {banksLoading ? (
                     <Skeleton className="h-10 w-full" />
+                  ) : banksError ? (
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive" data-testid="error-banks">
+                      <span>Couldn't load banks.</span>
+                      <button
+                        type="button"
+                        onClick={() => refetchBanks()}
+                        className="font-medium underline underline-offset-2"
+                        data-testid="button-retry-banks"
+                      >
+                        Retry
+                      </button>
+                    </div>
                   ) : (
                     <Select
                       value={selectedBank}
