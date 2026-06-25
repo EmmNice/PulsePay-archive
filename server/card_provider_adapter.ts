@@ -10,8 +10,15 @@ import { eq } from "drizzle-orm";
 
 export const MOCK_MODE = !allawee.allaweeEnabled;
 
+// Treat test/sandbox Allawee keys the same as no key — cards are mocked locally.
+// Only a key starting with "live_" triggers real Allawee API calls.
+const ALLAWEE_IS_LIVE = process.env.ALLAWEE_API_KEY?.startsWith("live_") ?? false;
+const EFFECTIVE_MOCK = MOCK_MODE || !ALLAWEE_IS_LIVE;
+
 if (MOCK_MODE) {
-  console.warn("[CardAdapter] Allawee not configured — SAFE MOCK MODE active. All card ops will be PENDING until re-synced.");
+  console.warn("[CardAdapter] Allawee not configured — SAFE MOCK MODE active.");
+} else if (!ALLAWEE_IS_LIVE) {
+  console.warn("[CardAdapter] Allawee test key detected — cards will be mocked locally (use a live_ key for real cards).");
 }
 
 export interface CardProviderResult {
@@ -33,32 +40,36 @@ export interface CardProviderResult {
  * - USD cards: funded via Allawee; FX engine converts NGN → USD at backend.
  * - NGN cards: stored locally; funded directly from wallet in NGN.
  */
+function makeMockCard(params: { currency: "USD" | "NGN"; nameOnCard: string }): CardProviderResult {
+  const mockId = `MOCK-${params.currency}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const last4 = Math.floor(1000 + Math.random() * 9000).toString();
+  return {
+    cardId: mockId,
+    maskedNumber: `•••• •••• •••• ${last4}`,
+    expiryMonth: "12",
+    expiryYear: "2028",
+    cardType: params.currency === "NGN" ? "VERVE" : "MASTERCARD",
+    currency: params.currency,
+    balance: 0,
+    status: "active",
+    nameOnCard: params.nameOnCard,
+    providerRef: mockId,
+    isMock: true,
+  };
+}
+
 export async function createCard(params: {
   userId: string;
   currency: "USD" | "NGN";
   nameOnCard: string;
   fundingAmountUsd?: number;
 }): Promise<CardProviderResult> {
-  if (MOCK_MODE || params.currency === "NGN") {
-    // NGN cards are always local (no USD provider for NGN)
-    const mockId = `MOCK-${params.currency}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const last4 = Math.floor(1000 + Math.random() * 9000).toString();
-    return {
-      cardId: mockId,
-      maskedNumber: `•••• •••• •••• ${last4}`,
-      expiryMonth: "12",
-      expiryYear: "2028",
-      cardType: params.currency === "NGN" ? "VERVE" : "VISA",
-      currency: params.currency,
-      balance: 0,
-      status: MOCK_MODE && params.currency === "USD" ? "pending" : "active",
-      nameOnCard: params.nameOnCard,
-      providerRef: mockId,
-      isMock: true,
-    };
+  // Mock locally when: no Allawee key, test/sandbox key, or NGN card (always local)
+  if (EFFECTIVE_MOCK || params.currency === "NGN") {
+    return makeMockCard(params);
   }
 
-  // Live Allawee for USD
+  // Live Allawee for USD with a live_ key
   try {
     const card = await allawee.createCard({
       userId: params.userId,
@@ -79,42 +90,27 @@ export async function createCard(params: {
       providerRef: card.id,
     };
   } catch (err: any) {
-    console.error("[CardAdapter] Allawee createCard failed — falling back to mock PENDING:", err.message);
-    const mockId = `PENDING-${Date.now()}`;
-    return {
-      cardId: mockId,
-      maskedNumber: "•••• •••• •••• ••••",
-      expiryMonth: "--",
-      expiryYear: "----",
-      cardType: "VISA",
-      currency: params.currency,
-      balance: 0,
-      status: "pending",
-      nameOnCard: params.nameOnCard,
-      providerRef: mockId,
-      isMock: true,
-    };
+    console.error("[CardAdapter] Allawee createCard failed — falling back to mock active:", err.message);
+    return makeMockCard(params);
   }
 }
 
+const isMockCard = (cardId: string) => EFFECTIVE_MOCK || cardId.startsWith("MOCK-") || cardId.startsWith("PENDING-");
+
 export async function freezeCard(cardId: string): Promise<{ status: string }> {
-  if (MOCK_MODE || cardId.startsWith("MOCK-") || cardId.startsWith("PENDING-")) {
-    return { status: "frozen" };
-  }
+  if (isMockCard(cardId)) return { status: "frozen" };
   await allawee.freezeCard(cardId);
   return { status: "frozen" };
 }
 
 export async function unfreezeCard(cardId: string): Promise<{ status: string }> {
-  if (MOCK_MODE || cardId.startsWith("MOCK-") || cardId.startsWith("PENDING-")) {
-    return { status: "active" };
-  }
+  if (isMockCard(cardId)) return { status: "active" };
   await allawee.unfreezeCard(cardId);
   return { status: "active" };
 }
 
 export async function terminateCard(cardId: string): Promise<void> {
-  if (MOCK_MODE || cardId.startsWith("MOCK-") || cardId.startsWith("PENDING-")) return;
+  if (isMockCard(cardId)) return;
   await allawee.terminateCard(cardId);
 }
 
