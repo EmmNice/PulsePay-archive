@@ -1570,12 +1570,58 @@ export async function registerRoutes(
         }
       }
 
-      // ── Step 2: Idempotency guard ─────────────────────────────────────────────
+      const { eventType, eventData } = req.body;
+      const monnifyTxRef = (eventData?.transactionReference ?? eventData?.paymentReference ?? "") as string;
+
+      // ── Step 2: Pre-flight KYC balance cap check ──────────────────────────────
+      // Runs BEFORE the 200 ack. A non-2xx response here causes Monnify to reverse
+      // the payment and surface "Beneficiary account limit exceeded" on the sender's
+      // banking app — exactly how a real bank enforces account receiving limits.
+      // Tier 3 cap is unlimited (Number.MAX_SAFE_INTEGER → skip check).
+      if (eventType === "SUCCESSFUL_TRANSACTION") {
+        const paymentMethod: string = eventData?.paymentMethod ?? "";
+        const productType: string  = eventData?.product?.type ?? "";
+        const isInboundTransfer = paymentMethod === "ACCOUNT_TRANSFER" || productType === "RESERVED_ACCOUNT";
+
+        if (isInboundTransfer) {
+          const acctRef       = (eventData?.product?.reference ?? eventData?.accountReference ?? "") as string;
+          const incomingAmount = parseFloat(eventData?.amountPaid ?? eventData?.settledAmount ?? "0");
+
+          if (acctRef && incomingAmount > 0) {
+            const [va] = await db.select().from(virtualAccounts).where(eq(virtualAccounts.accountReference, acctRef));
+            if (va) {
+              const wallet    = await storage.getWallet(va.userId);
+              const [userRec] = await db
+                .select({ kycTier: users.kycTier })
+                .from(users)
+                .where(eq(users.id, va.userId));
+              const kycTier  = userRec?.kycTier ?? 0;
+              const CAPS: Record<number, number> = {
+                0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER,
+              };
+              const cap        = CAPS[kycTier] ?? 20_000;
+              const currentBal = Number(wallet?.balance ?? 0);
+
+              if (cap !== Number.MAX_SAFE_INTEGER && currentBal + incomingAmount > cap) {
+                console.log(
+                  `[Monnify Webhook] REJECTED — Tier ${kycTier} cap ₦${cap.toLocaleString()} exceeded. ` +
+                  `Balance: ₦${currentBal.toLocaleString()}, Incoming: ₦${incomingAmount.toLocaleString()}.`,
+                );
+                // Non-2xx → Monnify reverses the payment → sender sees "Beneficiary account limit exceeded"
+                return res.status(422).json({
+                  success: false,
+                  message: "Beneficiary account limit exceeded. Recipient must upgrade KYC tier to receive this amount.",
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // ── Step 3: Idempotency guard ─────────────────────────────────────────────
       // INSERT with status='pending' using the UNIQUE(provider, event_ref)
       // constraint as a DB-level mutex. Duplicate events are caught here
       // and acknowledged immediately without any wallet mutation.
-      const { eventType, eventData } = req.body;
-      const monnifyTxRef = (eventData?.transactionReference ?? eventData?.paymentReference ?? "") as string;
       let webhookLogId: number | null = null;
 
       if (monnifyTxRef) {
@@ -1690,37 +1736,13 @@ export async function registerRoutes(
             return;
           }
 
-          const [userRecord] = await db.select().from(users).where(eq(users.id, va.userId));
-          const kycTier: number = userRecord?.kycTier ?? 0;
-          const MONNIFY_BALANCE_CAPS: Record<number, number> = {
-            0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER,
-          };
-          const balanceCap = MONNIFY_BALANCE_CAPS[kycTier] ?? 50_000;
-          const currentBalance = Number(wallet.balance);
-          const allowedCredit = Math.max(0, Math.min(amountPaid, balanceCap - currentBalance));
-          const heldAmount = amountPaid - allowedCredit;
+          // Balance cap was already validated synchronously before the 200 ack (Step 2 above).
+          // If we reach here, the full amount is safe to credit.
+          // creditWallet is already atomic (db.transaction + SELECT FOR UPDATE).
+          const note = `Bank transfer received from ${customerName}`;
+          await storage.creditWallet(wallet.id, amountPaid, note, "funding");
 
-          if (allowedCredit <= 0) {
-            console.warn(
-              `[Monnify Webhook] Balance cap (Tier ${kycTier}, ₦${balanceCap}) already hit for user ${va.userId}. ` +
-              `Incoming ₦${amountPaid} fully held — user must upgrade KYC.`,
-            );
-            await markLog("skipped");
-            return;
-          }
-
-          const note = heldAmount > 0
-            ? `Bank transfer credited (${customerName}) [₦${heldAmount.toLocaleString("en-NG")} held — upgrade KYC to receive full amount]`
-            : `Bank transfer credited (${customerName})`;
-
-          // creditWallet is already atomic (db.transaction + SELECT FOR UPDATE)
-          await storage.creditWallet(wallet.id, allowedCredit, note, "funding");
-
-          console.log(
-            `[Monnify Webhook] ✅ Credited ₦${allowedCredit} to user ${va.userId} ` +
-            `(Tier ${kycTier}, cap ₦${balanceCap})` +
-            (heldAmount > 0 ? ` | ₦${heldAmount} held (KYC cap)` : ""),
-          );
+          console.log(`[Monnify Webhook] ✅ Credited ₦${amountPaid} to user ${va.userId}`);
           await markLog("processed");
 
         } catch (e: any) {
@@ -1737,6 +1759,38 @@ export async function registerRoutes(
   });
 
   // ── Transfer Routes ─────────────────────────────────────────────────────────
+
+  // GET /api/transfers/beneficiaries — recent successful external transfer recipients
+  // Deduplicated by account number, sorted by most recent. Used for quick-select on Transfer screen.
+  app.get("/api/transfers/beneficiaries", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const rows = await db
+        .select({
+          recipientAccountNumber: bankTransfers.recipientAccountNumber,
+          recipientAccountName:   bankTransfers.recipientAccountName,
+          recipientBankCode:      bankTransfers.recipientBankCode,
+          recipientBankName:      bankTransfers.recipientBankName,
+          createdAt:              bankTransfers.createdAt,
+        })
+        .from(bankTransfers)
+        .where(and(eq(bankTransfers.userId, userId), eq(bankTransfers.status, "completed")))
+        .orderBy(desc(bankTransfers.createdAt))
+        .limit(100);
+
+      // Deduplicate by account number — keep the most recent occurrence
+      const seen = new Set<string>();
+      const beneficiaries = rows.filter((r) => {
+        if (seen.has(r.recipientAccountNumber)) return false;
+        seen.add(r.recipientAccountNumber);
+        return true;
+      }).slice(0, 20);
+
+      res.json(beneficiaries);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to load beneficiaries" });
+    }
+  });
 
   // Internal transfer (wallet-to-wallet)
   app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, async (req: any, res) => {
