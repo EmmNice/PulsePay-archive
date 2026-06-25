@@ -1719,7 +1719,11 @@ export async function registerRoutes(
       if (!user) return res.status(404).json({ message: "User not found" });
 
       const accountReference = `PP-${userId.slice(0, 8)}-${Date.now()}`;
-      const fullName = `${user.firstName || ""} ${user.lastName || ""}`.trim();
+      // Full account name: Surname FirstName MiddleName (standard CBN format)
+      const surnamePart = (user as any).lastName || "";
+      const firstPart = user.firstName || "";
+      const middlePart = (user as any).middleName || "";
+      const fullName = [surnamePart, firstPart, middlePart].filter(Boolean).join(" ").trim();
       const accountName = fullName ? `PP / ${fullName}` : "PP User";
       const customerEmail = user.email || `${userId}@pulsepay.app`;
 
@@ -1731,8 +1735,9 @@ export async function registerRoutes(
           customerName: accountName,
         });
 
-        // Store primary account + all accounts
-        const primaryAcct = result.accounts?.[0];
+        // Store primary account + all accounts — prefer Wema Bank (035) as primary
+        const accounts = result.accounts ?? [];
+        const primaryAcct = accounts.find((a: any) => a.bankCode === "035" || a.bankName?.toLowerCase().includes("wema")) ?? accounts[0];
         if (!primaryAcct) return res.status(500).json({ message: "Monnify returned no accounts" });
 
         const va = await storage.createVirtualAccount({

@@ -13,11 +13,12 @@ import { Logo } from "@/components/Logo";
 import { motion, AnimatePresence } from "framer-motion";
 
 const signupSchema = z.object({
+  lastName: z.string().min(1, "Surname is required").max(50),
   firstName: z.string().min(1, "First name is required").max(50),
-  lastName: z.string().max(50).optional(),
+  middleName: z.string().max(50).optional().or(z.literal("")),
   email: z.string().email("Enter a valid email address"),
   phone: z.string().min(10, "Enter a valid phone number").max(15).optional().or(z.literal("")),
-  password: z.string().min(6, "Password must be at least 6 characters"),
+  password: z.string().min(8, "Password must be at least 8 characters"),
   confirmPassword: z.string(),
 }).refine((d) => d.password === d.confirmPassword, {
   message: "Passwords do not match",
@@ -140,7 +141,7 @@ export default function Signup() {
 
   const form = useForm<SignupForm>({
     resolver: zodResolver(signupSchema),
-    defaultValues: { firstName: "", lastName: "", email: "", phone: "", password: "", confirmPassword: "" },
+    defaultValues: { lastName: "", firstName: "", middleName: "", email: "", phone: "", password: "", confirmPassword: "" },
   });
 
   const signupMutation = useMutation({
@@ -206,12 +207,12 @@ export default function Signup() {
                 <div className="grid grid-cols-2 gap-3">
                   <FormField
                     control={form.control}
-                    name="firstName"
+                    name="lastName"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>First name</FormLabel>
+                        <FormLabel>Surname</FormLabel>
                         <FormControl>
-                          <Input data-testid="input-first-name" placeholder="John" {...field} />
+                          <Input data-testid="input-last-name" placeholder="Doe" autoCapitalize="words" {...field} />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -219,18 +220,35 @@ export default function Signup() {
                   />
                   <FormField
                     control={form.control}
-                    name="lastName"
+                    name="firstName"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>Last name</FormLabel>
+                        <FormLabel>First name</FormLabel>
                         <FormControl>
-                          <Input data-testid="input-last-name" placeholder="Doe" {...field} />
+                          <Input data-testid="input-first-name" placeholder="John" autoCapitalize="words" {...field} />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
                     )}
                   />
                 </div>
+
+                <FormField
+                  control={form.control}
+                  name="middleName"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Middle name{" "}
+                        <span className="text-muted-foreground font-normal text-xs">(optional)</span>
+                      </FormLabel>
+                      <FormControl>
+                        <Input data-testid="input-middle-name" placeholder="James" autoCapitalize="words" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
                 <FormField
                   control={form.control}

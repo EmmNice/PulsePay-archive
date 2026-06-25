@@ -24,10 +24,10 @@ export function registerLocalAuthRoutes(app: Express) {
   // Sign up — rate-limited: 10 auth attempts / 15 min + 5 new registrations / hour per IP
   app.post("/api/auth/signup", authLimiter, registrationLimiter, async (req: any, res) => {
     try {
-      const { email, password, firstName, lastName, phone } = req.body;
+      const { email, password, firstName, lastName, middleName, phone } = req.body;
 
-      if (!email || !password || !firstName) {
-        return res.status(400).json({ message: "Email, password, and first name are required" });
+      if (!email || !password || !firstName || !lastName) {
+        return res.status(400).json({ message: "Email, password, surname and first name are required" });
       }
 
       // Strong password policy: min 8 chars, at least 1 letter, 1 number
@@ -56,7 +56,8 @@ export function registerLocalAuthRoutes(app: Express) {
         id,
         email: email.toLowerCase().trim(),
         firstName: firstName.trim(),
-        lastName: lastName?.trim() || null,
+        lastName: lastName.trim(),
+        middleName: middleName?.trim() || null,
         phone: phone?.trim() || null,
         passwordHash,
         authProvider: "local",
