@@ -88,10 +88,13 @@ export default function Dashboard() {
   const balanceStr = showBalance
     ? `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     : "₦ •••••";
-  const balanceFontClass =
-    balance >= 10_000_000 ? "text-3xl" :
-    balance >= 1_000_000 ? "text-[2rem]" :
-    "text-[2.6rem]";
+  // Scale font size by formatted string length so long numbers never overflow
+  const balanceFontClass = !showBalance
+    ? "text-2xl"
+    : balanceStr.length <= 9  ? "text-[1.75rem]"  // up to ₦9,999.99
+    : balanceStr.length <= 12 ? "text-2xl"         // ₦10k – ₦999k  (most users)
+    : balanceStr.length <= 15 ? "text-xl"          // ₦1M – ₦9.9M
+    : "text-lg";                                   // ₦10M+
 
   const accountNumber = virtualAccount?.accountNumber;
   const bankName = virtualAccount?.bankName || "Wema Bank";
