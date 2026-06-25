@@ -62,6 +62,8 @@ export default function KYC() {
   const [city, setCity] = useState("");
   const [state, setState] = useState("");
   const [docType, setDocType] = useState("UTILITY_BILL");
+  const [nin, setNin] = useState("");
+  const [tier2Method, setTier2Method] = useState<"address" | "nin">("address");
   const [docFile, setDocFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -109,6 +111,23 @@ export default function KYC() {
     },
     onError: (e: any) => {
       toast({ title: "Submission failed", description: e.message, variant: "destructive" });
+    },
+  });
+
+  const ninMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/kyc/nin", { nin });
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/kyc/status"] });
+      if (refetchUser) refetchUser();
+      toast({ title: "NIN Verified!", description: data.message || "Tier 2 unlocked successfully." });
+      setNin("");
+    },
+    onError: (e: any) => {
+      toast({ title: "NIN verification failed", description: e.message, variant: "destructive" });
     },
   });
 
@@ -291,78 +310,123 @@ export default function KYC() {
             ) : (
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Step 2 — Address Verification (Tier 2)</CardTitle>
-                  <CardDescription>Submit your address and a supporting document to unlock maximum limits and USD cards.</CardDescription>
+                  <CardTitle className="text-base">Step 2 — Tier 2 Verification</CardTitle>
+                  <CardDescription>Choose a verification method to unlock premium limits and USD cards.</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  {allaweeStatus === "PENDING" && (
-                    <div className="flex items-start gap-2 p-3 rounded-xl bg-blue-50 dark:bg-blue-900/20 text-xs text-blue-700 dark:text-blue-300">
-                      <Loader2 className="w-4 h-4 mt-0.5 shrink-0 animate-spin" />
-                      <span>Your Allawee profile is being set up. Please wait a moment before submitting your address.</span>
-                    </div>
+                  {/* Method toggle */}
+                  <div className="flex rounded-xl border overflow-hidden">
+                    <button
+                      className={`flex-1 py-2 text-sm font-medium transition-colors ${tier2Method === "address" ? "bg-primary text-primary-foreground" : "bg-muted/40 text-muted-foreground hover:bg-muted"}`}
+                      onClick={() => setTier2Method("address")}
+                      data-testid="tab-address-verification"
+                    >
+                      Address Verification
+                    </button>
+                    <button
+                      className={`flex-1 py-2 text-sm font-medium transition-colors ${tier2Method === "nin" ? "bg-primary text-primary-foreground" : "bg-muted/40 text-muted-foreground hover:bg-muted"}`}
+                      onClick={() => setTier2Method("nin")}
+                      data-testid="tab-nin-verification"
+                    >
+                      NIN Verification
+                    </button>
+                  </div>
+
+                  {tier2Method === "address" ? (
+                    <>
+                      <div className="space-y-1">
+                        <Label>Street Address</Label>
+                        <Input
+                          placeholder="123 Broad Street"
+                          value={address}
+                          onChange={(e) => setAddress(e.target.value)}
+                          data-testid="input-address"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <Label>City</Label>
+                          <Input
+                            placeholder="Lagos"
+                            value={city}
+                            onChange={(e) => setCity(e.target.value)}
+                            data-testid="input-city"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label>State</Label>
+                          <Select value={state} onValueChange={setState}>
+                            <SelectTrigger data-testid="select-state">
+                              <SelectValue placeholder="Select state" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {NG_STATES.map((s) => (
+                                <SelectItem key={s} value={s}>{s}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <Label>Document Type</Label>
+                        <Select value={docType} onValueChange={setDocType}>
+                          <SelectTrigger data-testid="select-doc-type">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="UTILITY_BILL">Utility Bill</SelectItem>
+                            <SelectItem value="BANK_STATEMENT">Bank Statement</SelectItem>
+                            <SelectItem value="GOVERNMENT_ID">Government ID</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="flex items-start gap-2 p-3 rounded-xl bg-muted/50 text-xs text-muted-foreground">
+                        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-primary/60" />
+                        <span>Verification via Allawee (CBN licensed). In production, takes 1–3 business days. In sandbox/test mode, approves instantly.</span>
+                      </div>
+                      <Button
+                        className="w-full"
+                        disabled={!address || !city || !state || tier2Mutation.isPending}
+                        onClick={() => tier2Mutation.mutate()}
+                        data-testid="button-submit-address"
+                      >
+                        {tier2Mutation.isPending ? (
+                          <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Submitting...</>
+                        ) : (
+                          <><ShieldCheck className="w-4 h-4 mr-2" /> Submit Address</>
+                        )}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="space-y-1">
+                        <Label>NIN (11 digits)</Label>
+                        <Input
+                          placeholder="12345678901"
+                          maxLength={11}
+                          value={nin}
+                          onChange={(e) => setNin(e.target.value.replace(/\D/g, ""))}
+                          data-testid="input-nin"
+                        />
+                      </div>
+                      <div className="flex items-start gap-2 p-3 rounded-xl bg-muted/50 text-xs text-muted-foreground">
+                        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-primary/60" />
+                        <span>Your NIN is verified via Paystack. We do not store your NIN — only your verification status. Approves instantly.</span>
+                      </div>
+                      <Button
+                        className="w-full"
+                        disabled={nin.length !== 11 || ninMutation.isPending}
+                        onClick={() => ninMutation.mutate()}
+                        data-testid="button-verify-nin"
+                      >
+                        {ninMutation.isPending ? (
+                          <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Verifying...</>
+                        ) : (
+                          <><ShieldCheck className="w-4 h-4 mr-2" /> Verify NIN</>
+                        )}
+                      </Button>
+                    </>
                   )}
-                  <div className="space-y-1">
-                    <Label>Street Address</Label>
-                    <Input
-                      placeholder="123 Broad Street"
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      data-testid="input-address"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <Label>City</Label>
-                      <Input
-                        placeholder="Lagos"
-                        value={city}
-                        onChange={(e) => setCity(e.target.value)}
-                        data-testid="input-city"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label>State</Label>
-                      <Select value={state} onValueChange={setState}>
-                        <SelectTrigger data-testid="select-state">
-                          <SelectValue placeholder="Select state" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {NG_STATES.map((s) => (
-                            <SelectItem key={s} value={s}>{s}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <Label>Document Type</Label>
-                    <Select value={docType} onValueChange={setDocType}>
-                      <SelectTrigger data-testid="select-doc-type">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="UTILITY_BILL">Utility Bill</SelectItem>
-                        <SelectItem value="BANK_STATEMENT">Bank Statement</SelectItem>
-                        <SelectItem value="GOVERNMENT_ID">Government ID</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="flex items-start gap-2 p-3 rounded-xl bg-muted/50 text-xs text-muted-foreground">
-                    <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-primary/60" />
-                    <span>Verification is handled by Allawee (licensed by CBN). Review typically takes 1–3 business days.</span>
-                  </div>
-                  <Button
-                    className="w-full"
-                    disabled={!address || !city || !state || tier2Mutation.isPending || allaweeStatus === "PENDING"}
-                    onClick={() => tier2Mutation.mutate()}
-                    data-testid="button-submit-address"
-                  >
-                    {tier2Mutation.isPending ? (
-                      <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Submitting...</>
-                    ) : (
-                      <><ShieldCheck className="w-4 h-4 mr-2" /> Submit for Tier 2 Verification</>
-                    )}
-                  </Button>
                 </CardContent>
               </Card>
             )}

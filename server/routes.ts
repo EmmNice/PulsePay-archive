@@ -1426,17 +1426,32 @@ export async function registerRoutes(
       if (!user) return res.status(404).json({ message: "User not found" });
       if (user.kycTier < 1) return res.status(400).json({ message: "Complete Tier 1 (BVN verification) first" });
       if (user.kycTier >= 2) return res.status(400).json({ message: "Already at Tier 2" });
-      if (!user.allaweeCustomerId) return res.status(400).json({ message: "Allawee profile not yet created. Please retry in a few minutes." });
 
       const { address, city, state, documentType, documentUrl } = req.body;
       if (!address || !city || !state) return res.status(400).json({ message: "Address, city and state are required" });
 
-      if (allawee.allaweeEnabled) {
-        await allawee.verifyCustomerAddress({
-          customerId: user.allaweeCustomerId,
-          address, city, state, documentType, documentUrl,
-        });
+      // Sandbox mode: Allawee key is not a live key → auto-approve immediately for testing
+      const allaweeIsLive = process.env.ALLAWEE_API_KEY?.startsWith("live_") ?? false;
+
+      if (!allaweeIsLive) {
+        // Sandbox/test: skip Allawee call and allaweeCustomerId check, upgrade directly
+        await db.update(users).set({
+          kycTier: 2,
+          allaweeStatus: "VERIFIED",
+          address: `${address}, ${city}, ${state}`,
+          updatedAt: new Date(),
+        }).where(eq(users.id, userId));
+        console.log(`[KYC Address] Sandbox auto-approved Tier 2 for user ${userId}`);
+        return res.json({ success: true, message: "Address verified. Tier 2 unlocked!", kycTier: 2 });
       }
+
+      // Production: require Allawee customer profile from Tier 1 step
+      if (!user.allaweeCustomerId) return res.status(400).json({ message: "Allawee profile not yet created. Please retry in a few minutes." });
+
+      await allawee.verifyCustomerAddress({
+        customerId: user.allaweeCustomerId,
+        address, city, state, documentType, documentUrl,
+      });
 
       await db.update(users).set({
         allaweeStatus: "PENDING_ADDRESS",
