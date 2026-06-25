@@ -64,10 +64,10 @@ app.use((req, res, next) => {
     const duration = Date.now() - start;
     if (path.startsWith("/api")) {
       let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
+      // Suppress full response body logging in production — prevents leaking PII/tokens in server logs
+      if (capturedJsonResponse && process.env.NODE_ENV !== "production") {
         logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
       }
-
       log(logLine);
     }
   });
@@ -205,6 +205,10 @@ async function ensureSuperAdmin() {
 }
 
 (async () => {
+  // Validate all required environment variables — crashes process in production if critical vars missing
+  const { validateEnvironment } = await import("./startup-validation");
+  validateEnvironment();
+
   // Ensure new DB columns exist (idempotent)
   await ensureNewColumns();
 
@@ -231,10 +235,12 @@ async function ensureSuperAdmin() {
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
-
+    const isProd = process.env.NODE_ENV === "production";
+    // In production: never expose internal error details or stack traces for 5xx responses
+    const message = isProd && status >= 500 ? "Internal Server Error" : (err.message || "Internal Server Error");
     res.status(status).json({ message });
-    throw err;
+    // Re-throw only in development for better debugging (Vite/TSX catches it)
+    if (!isProd) throw err;
   });
 
   // importantly only setup vite in development and after

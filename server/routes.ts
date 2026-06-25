@@ -36,6 +36,8 @@ import {
 } from "./security";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import { runVerificationSuite } from "./verification";
+import { requireMutableTx, TerminalStateError, OwnershipError } from "./tx-guard";
+import { runAuditSuite } from "./audit-suite";
 import {
   enforceKycLimits,
   encryptPii,
@@ -878,7 +880,7 @@ export async function registerRoutes(
   });
 
   // Admin: update transaction status
-  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, requireMutableTx(), async (req, res) => {
     try {
       const { status } = req.body;
       if (!["pending", "completed", "failed"].includes(status)) {
@@ -892,6 +894,15 @@ export async function registerRoutes(
       if (!tx) return res.status(404).json({ message: "Transaction not found" });
       res.json(tx);
     } catch (e: any) {
+      if (e instanceof TerminalStateError) {
+        await logSecurityEvent("terminal_state_violation", {
+          userId: String((req as any).user?.id ?? (req as any).session?.userId ?? ""),
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: e.message,
+        }).catch(() => {});
+        return res.status(409).json({ message: e.message, code: "TERMINAL_STATE" });
+      }
       res.status(500).json({ message: e.message || "Failed to update transaction" });
     }
   });
@@ -949,7 +960,15 @@ export async function registerRoutes(
 
       const hashed = await bcrypt.hash(newPassword, 10);
       await db.update(users).set({ passwordHash: hashed, updatedAt: new Date() }).where(eq(users.id, userId));
-      res.json({ message: "Password updated successfully" });
+
+      // Force-logout all OTHER active sessions — except the current device (user stays logged in here)
+      try {
+        const currentSid = (req as any).session?.id ?? "";
+        await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid != ${currentSid}`);
+        await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId} AND session_token != ${currentSid}`);
+      } catch (_) {}
+
+      res.json({ message: "Password updated successfully. All other devices have been signed out." });
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Failed to change password" });
     }
@@ -3262,6 +3281,14 @@ export async function registerRoutes(
   app.get("/api/admin/security/verify", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
     try {
       const report = await runVerificationSuite();
+      res.json(report);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // 22-point security audit suite (super-admin only)
+  app.get("/api/admin/security/audit", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+    try {
+      const report = await runAuditSuite();
       res.json(report);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });

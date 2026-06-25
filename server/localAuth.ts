@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { db } from "./db";
 import { users } from "@shared/models/auth";
 import { passwordResetTokens, activeSessions } from "@shared/schema";
-import { eq, and, gt } from "drizzle-orm";
+import { eq, and, gt, sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { sendEmail, welcomeEmailHtml, passwordResetEmailHtml } from "./email";
 import { authLimiter, registrationLimiter } from "./security";
@@ -231,7 +231,13 @@ export function registerLocalAuthRoutes(app: Express) {
       await db.update(users).set({ passwordHash: hashed, updatedAt: new Date() }).where(eq(users.id, record.userId));
       await db.update(passwordResetTokens).set({ used: true }).where(eq(passwordResetTokens.id, record.id));
 
-      res.json({ message: "Password reset successfully." });
+      // Force-logout ALL sessions for this user — password was reset, so every active device must re-authenticate
+      try {
+        await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${record.userId}`);
+        await db.delete(activeSessions).where(eq(activeSessions.userId, record.userId));
+      } catch (_) {}
+
+      res.json({ message: "Password reset successfully. Please log in with your new password." });
     } catch (err: any) {
       console.error("Reset password error:", err);
       res.status(500).json({ message: "Something went wrong. Please try again." });

@@ -2,6 +2,10 @@
  * PulsePay Security Telemetry
  * Logs security-relevant events to the security_events table.
  * All calls are non-blocking — telemetry must never crash the app.
+ *
+ * For critical/high severity events:
+ *   • Logs prominently to server console
+ *   • Sends email alert to ADMIN_EMAIL (if RESEND_API_KEY is set)
  */
 
 import { db } from "./db";
@@ -21,6 +25,7 @@ export type SecurityEventType =
   | "session_expired"
   | "idor_attempt"
   | "password_policy_violation"
+  | "terminal_state_violation"
   | "session_revoked";
 
 export type Severity = "low" | "medium" | "high" | "critical";
@@ -39,8 +44,47 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   session_expired: "low",
   idor_attempt: "critical",
   password_policy_violation: "low",
+  terminal_state_violation: "high",
   session_revoked: "low",
 };
+
+async function sendCriticalAlert(type: SecurityEventType, severity: Severity, options: {
+  userId?: string | null;
+  ipAddress?: string | null;
+  details?: string;
+  endpoint?: string;
+}) {
+  const adminEmail = process.env.ADMIN_EMAIL;
+  if (!adminEmail || !process.env.RESEND_API_KEY) return;
+  try {
+    const { sendEmail } = await import("./email");
+    await sendEmail({
+      to: adminEmail,
+      subject: `[PulsePay 🚨 ${severity.toUpperCase()}] Security event: ${type}`,
+      html: `
+        <div style="font-family:sans-serif;max-width:560px;margin:0 auto">
+          <h2 style="color:${severity === "critical" ? "#dc2626" : "#ea580c"}">
+            ${severity === "critical" ? "🚨" : "⚠️"} PulsePay Security Alert — ${severity.toUpperCase()}
+          </h2>
+          <table style="width:100%;border-collapse:collapse;font-size:14px">
+            <tr><td style="padding:6px 0;color:#6b7280;width:120px">Event type</td><td style="padding:6px 0;font-weight:600">${type}</td></tr>
+            <tr><td style="padding:6px 0;color:#6b7280">Severity</td><td style="padding:6px 0;font-weight:600;color:${severity === "critical" ? "#dc2626" : "#ea580c"}">${severity.toUpperCase()}</td></tr>
+            <tr><td style="padding:6px 0;color:#6b7280">IP address</td><td style="padding:6px 0">${options.ipAddress ?? "unknown"}</td></tr>
+            <tr><td style="padding:6px 0;color:#6b7280">Endpoint</td><td style="padding:6px 0">${options.endpoint ?? "N/A"}</td></tr>
+            <tr><td style="padding:6px 0;color:#6b7280">User ID</td><td style="padding:6px 0">${options.userId ?? "N/A"}</td></tr>
+            <tr><td style="padding:6px 0;color:#6b7280">Details</td><td style="padding:6px 0">${options.details ?? "No details"}</td></tr>
+            <tr><td style="padding:6px 0;color:#6b7280">Time</td><td style="padding:6px 0">${new Date().toISOString()}</td></tr>
+          </table>
+          <p style="font-size:12px;color:#9ca3af;margin-top:24px">
+            Log in to the PulsePay Admin Console → Security tab to view the full event log.
+          </p>
+        </div>
+      `,
+    });
+  } catch (_) {
+    // Non-blocking — alert failure must never crash the app
+  }
+}
 
 export async function logSecurityEvent(
   type: SecurityEventType,
@@ -52,10 +96,13 @@ export async function logSecurityEvent(
     endpoint?: string;
   } = {}
 ): Promise<void> {
+  const severity = options.severity ?? SEVERITY_MAP[type] ?? "low";
+
+  // Persist to DB
   try {
     await db.insert(securityEvents).values({
       type,
-      severity: options.severity ?? SEVERITY_MAP[type] ?? "low",
+      severity,
       userId: options.userId ?? null,
       ipAddress: options.ipAddress ?? null,
       details: options.details ?? null,
@@ -63,6 +110,18 @@ export async function logSecurityEvent(
     });
   } catch (err) {
     console.error("[SecurityTelemetry] Failed to log event:", err);
+  }
+
+  // Prominent console output for critical / high events
+  if (severity === "critical" || severity === "high") {
+    console.error(
+      `[SECURITY ${severity.toUpperCase()}] ${type}` +
+      ` | IP: ${options.ipAddress ?? "?"}` +
+      ` | User: ${options.userId ?? "?"}` +
+      ` | ${options.details ?? ""}`
+    );
+    // Non-blocking email alert to admin
+    sendCriticalAlert(type, severity, options).catch(() => {});
   }
 }
 

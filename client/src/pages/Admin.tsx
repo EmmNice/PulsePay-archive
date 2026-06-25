@@ -220,6 +220,22 @@ export default function Admin() {
     }
   };
 
+  const [auditSuiteResult, setAuditSuiteResult] = useState<any>(null);
+  const [auditSuiteRunning, setAuditSuiteRunning] = useState(false);
+
+  const runAuditSuite = async () => {
+    setAuditSuiteRunning(true);
+    try {
+      const res = await apiRequest("GET", "/api/admin/security/audit");
+      const data = await res.json();
+      setAuditSuiteResult(data);
+    } catch (e: any) {
+      toast({ title: "Audit failed", description: e.message, variant: "destructive" });
+    } finally {
+      setAuditSuiteRunning(false);
+    }
+  };
+
   const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "" });
   const [kycOverrideUserId, setKycOverrideUserId] = useState<string | null>(null);
 
@@ -2119,6 +2135,108 @@ export default function Admin() {
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+            </div>
+
+            {/* 22-Point Audit Suite */}
+            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h3 className="font-semibold flex items-center gap-2"><ClipboardList className="w-4 h-4 text-blue-500" />Security Audit Suite</h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">22-point audit across config, transactions, RBAC, sessions, and telemetry.</p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={runAuditSuite}
+                  disabled={auditSuiteRunning}
+                  data-testid="button-run-audit"
+                  className="shrink-0 gap-2"
+                >
+                  {auditSuiteRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                  {auditSuiteRunning ? "Running…" : "Run Audit"}
+                </Button>
+              </div>
+              {auditSuiteResult && (
+                <div className="space-y-3">
+                  {/* Summary bar */}
+                  <div className="flex items-center gap-3 flex-wrap text-xs font-semibold">
+                    {auditSuiteResult.summary.critical > 0 && (
+                      <span className="flex items-center gap-1 text-red-600 dark:text-red-400">
+                        <AlertCircle className="w-3.5 h-3.5" />{auditSuiteResult.summary.critical} critical
+                      </span>
+                    )}
+                    {auditSuiteResult.summary.high > 0 && (
+                      <span className="flex items-center gap-1 text-orange-600 dark:text-orange-400">
+                        <AlertCircle className="w-3.5 h-3.5" />{auditSuiteResult.summary.high} high
+                      </span>
+                    )}
+                    {auditSuiteResult.summary.medium > 0 && (
+                      <span className="flex items-center gap-1 text-yellow-600 dark:text-yellow-400">
+                        <AlertCircle className="w-3.5 h-3.5" />{auditSuiteResult.summary.medium} medium
+                      </span>
+                    )}
+                    {auditSuiteResult.summary.low > 0 && (
+                      <span className="flex items-center gap-1 text-muted-foreground">
+                        <AlertCircle className="w-3.5 h-3.5" />{auditSuiteResult.summary.low} low
+                      </span>
+                    )}
+                    <span className="flex items-center gap-1 text-green-600 dark:text-green-400">
+                      <CheckCircle2 className="w-3.5 h-3.5" />{auditSuiteResult.summary.passed} passed
+                    </span>
+                    <span className="text-muted-foreground font-normal ml-auto">
+                      {auditSuiteResult.summary.passed}/{auditSuiteResult.summary.total} checks · {auditSuiteResult.environment} · {format(new Date(auditSuiteResult.runAt), "HH:mm:ss")}
+                    </span>
+                  </div>
+                  {/* Findings grouped by severity */}
+                  {(["critical","high","medium","low"] as const).map(sev => {
+                    const sevFindings = auditSuiteResult.findings.filter((f: any) => !f.passed && f.severity === sev);
+                    if (!sevFindings.length) return null;
+                    const sevColors: Record<string, string> = {
+                      critical: "bg-red-50 border-red-200 dark:bg-red-900/10 dark:border-red-800/40",
+                      high: "bg-orange-50 border-orange-200 dark:bg-orange-900/10 dark:border-orange-800/40",
+                      medium: "bg-yellow-50 border-yellow-200 dark:bg-yellow-900/10 dark:border-yellow-800/40",
+                      low: "bg-muted/50 border-border",
+                    };
+                    const badgeColors: Record<string, string> = {
+                      critical: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
+                      high: "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400",
+                      medium: "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400",
+                      low: "bg-muted text-muted-foreground",
+                    };
+                    return (
+                      <div key={sev} className="space-y-1.5">
+                        {sevFindings.map((f: any, i: number) => (
+                          <div key={i} className={`flex items-start gap-3 px-3 py-2.5 rounded-xl border text-sm ${sevColors[sev]}`} data-testid={`audit-finding-${sev}-${i}`}>
+                            <span className={`text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${badgeColors[sev]}`}>{sev}</span>
+                            <div className="flex-1 min-w-0">
+                              <p className="font-medium text-xs">{f.check}</p>
+                              <p className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">{f.details}</p>
+                            </div>
+                            <span className="text-[10px] text-muted-foreground shrink-0 mt-0.5 uppercase">{f.category}</span>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })}
+                  {/* Passed checks (collapsed list) */}
+                  <details className="group">
+                    <summary className="text-xs text-muted-foreground cursor-pointer hover:text-foreground select-none">
+                      Show {auditSuiteResult.findings.filter((f: any) => f.passed).length} passed checks
+                    </summary>
+                    <div className="space-y-1.5 mt-2">
+                      {auditSuiteResult.findings.filter((f: any) => f.passed).map((f: any, i: number) => (
+                        <div key={i} className="flex items-start gap-3 px-3 py-2 rounded-xl border bg-green-50 border-green-200 dark:bg-green-900/10 dark:border-green-800/40 text-sm" data-testid={`audit-passed-${i}`}>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-green-500 shrink-0 mt-0.5" />
+                          <div className="flex-1 min-w-0">
+                            <p className="font-medium text-xs">{f.check}</p>
+                            <p className="text-[11px] text-muted-foreground mt-0.5">{f.details}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
                 </div>
               )}
             </div>
