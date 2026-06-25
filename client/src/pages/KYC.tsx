@@ -32,14 +32,14 @@ const TIERS = [
     label: "Address Verified",
     color: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
     description: "Premium — USD cards & higher limits.",
-    features: ["Everything in Tier 1", "USD virtual cards", "₦200k daily limit", "Premium support"],
+    features: ["Everything in Tier 1", "USD virtual cards", "₦200k daily limit", "Higher transfer limits"],
   },
   {
     tier: 3,
     label: "Ultimate",
     color: "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400",
     description: "Unlimited — maximum limits & features.",
-    features: ["Everything in Tier 2", "₦2M daily limit", "No balance cap", "Priority support"],
+    features: ["Everything in Tier 2", "₦2M daily limit", "No balance cap", "Full account access"],
   },
 ];
 
