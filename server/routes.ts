@@ -1,6 +1,8 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { randomBytes } from "crypto";
+import path from "path";
+import fs from "fs";
 import { storage } from "./storage";
 import { db } from "./db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs } from "@shared/schema";
@@ -31,6 +33,16 @@ import {
   verifyAllaweeSignature,
   monnifyIpAllowlist,
 } from "./security";
+import {
+  enforceKycLimits,
+  encryptPii,
+  generateDocToken,
+  verifyDocToken,
+  kycUpload,
+  KYC_UPLOAD_DIR,
+  KYC_TIERS,
+  verifyNinWithPaystack,
+} from "./kyc";
 
 // Helper: fetch user email+name for notifications (non-blocking)
 async function notifyUser(userId: string, subject: string, html: string) {
@@ -251,7 +263,7 @@ export async function registerRoutes(
     res.json(txs);
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -285,7 +297,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
@@ -317,7 +329,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -521,7 +533,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -671,7 +683,7 @@ export async function registerRoutes(
         const [userRecord] = await db.select().from(users).where(eq(users.id, userId));
         const kycTier: number = userRecord?.kycTier ?? 0;
         const ADMIN_BALANCE_CAPS: Record<number, number> = {
-          0: 50_000, 1: 150_000, 2: 800_000, 3: 5_000_000,
+          0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER,
         };
         const balanceCap = ADMIN_BALANCE_CAPS[kycTier] ?? 50_000;
         const currentBalance = Number(wallet.balance);
@@ -1086,9 +1098,10 @@ export async function registerRoutes(
         verificationMessage = "BVN verified (dev mode — Monnify not configured).";
       }
 
-      // Update user KYC tier
+      // Update user KYC tier (encrypt BVN before storing)
       await db.update(users).set({
         bvnVerified: true,
+        bvnEncrypted: encryptPii(bvn),
         kycTier: 1,
         dateOfBirth,
         updatedAt: new Date(),
@@ -1107,11 +1120,14 @@ export async function registerRoutes(
     const [user] = await db.select({
       kycTier: users.kycTier,
       bvnVerified: users.bvnVerified,
+      ninVerified: users.ninVerified,
       monnifyStatus: users.monnifyStatus,
       allaweeStatus: users.allaweeStatus,
       kycRejectionReason: users.kycRejectionReason,
+      kycStatus: users.kycStatus,
+      kycDocPath: users.kycDocPath,
     }).from(users).where(eq(users.id, userId));
-    res.json(user || { kycTier: 0, bvnVerified: false });
+    res.json(user || { kycTier: 0, bvnVerified: false, ninVerified: false });
   });
 
   // POST /api/kyc/tier1 — BVN verify → Monnify account → fire-and-forget Allawee customer creation
@@ -1145,9 +1161,10 @@ export async function registerRoutes(
         monnifyVerified = true;
       }
 
-      // Step 2: Set monnify_status = VERIFIED and kycTier = 1
+      // Step 2: Set monnify_status = VERIFIED and kycTier = 1 (encrypt BVN)
       await db.update(users).set({
         bvnVerified: true,
+        bvnEncrypted: encryptPii(bvn),
         kycTier: 1,
         monnifyStatus: "VERIFIED",
         dateOfBirth,
@@ -1216,6 +1233,175 @@ export async function registerRoutes(
     } catch (e: any) {
       console.error("[KYC Address] Error:", e);
       res.status(500).json({ message: e.message || "Address verification failed" });
+    }
+  });
+
+  // ── KYC Tier 2: NIN Verification ─────────────────────────────────────────
+
+  // POST /api/kyc/nin — Verify NIN via Paystack (upgrades user to Tier 2)
+  // Requires Tier 1 (BVN verified). Needs PAYSTACK_SECRET_KEY env secret in production.
+  // In dev mode (no key set), auto-approves with a console warning.
+  app.post("/api/kyc/nin", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) return res.status(404).json({ message: "User not found" });
+      if (user.kycTier < 1) return res.status(400).json({ message: "Complete Tier 1 (BVN verification) first" });
+      if (user.kycTier >= 2) return res.status(400).json({ message: "Already at Tier 2 or higher" });
+
+      const { nin } = req.body;
+      if (!nin || typeof nin !== "string" || !/^\d{11}$/.test(nin.trim())) {
+        return res.status(400).json({ message: "NIN must be exactly 11 digits" });
+      }
+
+      const result = await verifyNinWithPaystack(nin.trim());
+      if (!result.verified) return res.status(400).json({ message: result.message || "NIN verification failed" });
+
+      await db.update(users).set({
+        ninVerified: true,
+        ninEncrypted: encryptPii(nin.trim()),
+        kycTier: 2,
+        updatedAt: new Date(),
+      }).where(eq(users.id, userId));
+
+      console.log(`[KYC] NIN verified → Tier 2 for user ${userId}`);
+      res.json({ success: true, message: result.message, kycTier: 2 });
+    } catch (e: any) {
+      console.error("[KYC NIN] Error:", e);
+      res.status(500).json({ message: e.message || "NIN verification failed" });
+    }
+  });
+
+  // ── KYC Tier 3: Proof-of-Address Document Upload ──────────────────────────
+
+  // POST /api/kyc/address/upload — Upload proof-of-address doc (Tier 3, admin review required)
+  // Requires Tier 2 (NIN verified). Accepted: JPG, PNG, PDF, WebP ≤ 5 MB.
+  app.post("/api/kyc/address/upload", isAuthenticated, checkSuspension, (req: any, res: any, next: any) => {
+    kycUpload.single("document")(req, res, (err: any) => {
+      if (err) return res.status(400).json({ message: err.message || "File upload failed" });
+      next();
+    });
+  }, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) return res.status(404).json({ message: "User not found" });
+      if (user.kycTier < 2) return res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" });
+      if (user.kycTier >= 3) return res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" });
+      if (user.kycStatus === "PENDING_REVIEW") {
+        return res.status(400).json({ message: "Address document already submitted — awaiting admin review" });
+      }
+      if (!req.file) return res.status(400).json({ message: "No document file uploaded" });
+
+      await db.update(users).set({
+        kycStatus: "PENDING_REVIEW",
+        kycDocPath: req.file.filename,
+        updatedAt: new Date(),
+      }).where(eq(users.id, userId));
+
+      console.log(`[KYC Tier3] Address doc uploaded by user ${userId}: ${req.file.filename}`);
+      res.json({ success: true, message: "Address document submitted. An admin will review it within 24 hours." });
+    } catch (e: any) {
+      console.error("[KYC Upload] Error:", e);
+      res.status(500).json({ message: e.message || "Upload failed" });
+    }
+  });
+
+  // GET /api/kyc/docs/:token — Stream KYC document via 60-second HMAC-signed token
+  // Token is generated by /api/admin/kyc/docs/generate/:userId (admin-only endpoint).
+  // The token IS the auth — no session cookie required — safe because it expires in 60 s.
+  app.get("/api/kyc/docs/:token", async (req: any, res) => {
+    try {
+      const claim = verifyDocToken(req.params.token);
+      if (!claim) return res.status(401).json({ message: "Invalid or expired document token" });
+      const docFile = path.join(KYC_UPLOAD_DIR, path.basename(claim.docPath));
+      if (!fs.existsSync(docFile)) return res.status(404).json({ message: "Document not found" });
+      res.sendFile(docFile);
+    } catch (e: any) {
+      res.status(500).json({ message: "Failed to serve document" });
+    }
+  });
+
+  // ── Admin: KYC Tier 3 Review ──────────────────────────────────────────────
+
+  // GET /api/admin/kyc/pending — List users awaiting Tier 3 address document review
+  app.get("/api/admin/kyc/pending", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const pending = await db.select({
+        id: users.id,
+        email: users.email,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        kycTier: users.kycTier,
+        kycStatus: users.kycStatus,
+        kycDocPath: users.kycDocPath,
+        createdAt: users.createdAt,
+        updatedAt: users.updatedAt,
+      }).from(users).where(eq(users.kycStatus, "PENDING_REVIEW"));
+      res.json(pending);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to load pending KYC reviews" });
+    }
+  });
+
+  // GET /api/admin/kyc/docs/generate/:userId — Issue 60-second signed URL for an uploaded KYC doc
+  app.get("/api/admin/kyc/docs/generate/:userId", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const [user] = await db.select({ kycDocPath: users.kycDocPath }).from(users).where(eq(users.id, userId));
+      if (!user?.kycDocPath) return res.status(404).json({ message: "No document on file for this user" });
+      const token = generateDocToken(userId, user.kycDocPath);
+      res.json({ token, url: `/api/kyc/docs/${token}`, expiresInSeconds: 60 });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to generate doc token" });
+    }
+  });
+
+  // POST /api/admin/kyc/review — Approve or reject a Tier 3 KYC submission
+  // Body: { userId: string, action: "APPROVE" | "REJECT", reason?: string }
+  app.post("/api/admin/kyc/review", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const adminId = getUserId(req);
+      const { userId, action, reason } = req.body;
+      if (!userId || !action) return res.status(400).json({ message: "userId and action are required" });
+      if (!["APPROVE", "REJECT"].includes(action)) {
+        return res.status(400).json({ message: "action must be APPROVE or REJECT" });
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) return res.status(404).json({ message: "User not found" });
+      if (user.kycStatus !== "PENDING_REVIEW") {
+        return res.status(400).json({ message: "User has no pending KYC review" });
+      }
+
+      if (action === "APPROVE") {
+        await db.update(users).set({
+          kycTier: 3,
+          kycStatus: "APPROVED",
+          kycReviewedBy: adminId,
+          kycReviewedAt: new Date(),
+          kycRejectionReason: null,
+          updatedAt: new Date(),
+        }).where(eq(users.id, userId));
+        await auditLog(req, "KYC_TIER3_APPROVE", "user", userId, { reviewedBy: adminId });
+        console.log(`[KYC] Admin ${adminId} approved Tier 3 for user ${userId}`);
+        res.json({ success: true, message: "KYC approved — user upgraded to Tier 3", kycTier: 3 });
+      } else {
+        if (!reason) return res.status(400).json({ message: "Rejection reason is required" });
+        await db.update(users).set({
+          kycStatus: "REJECTED",
+          kycRejectionReason: reason,
+          kycReviewedBy: adminId,
+          kycReviewedAt: new Date(),
+          updatedAt: new Date(),
+        }).where(eq(users.id, userId));
+        await auditLog(req, "KYC_TIER3_REJECT", "user", userId, { reason, reviewedBy: adminId });
+        console.log(`[KYC] Admin ${adminId} rejected Tier 3 for user ${userId}: ${reason}`);
+        res.json({ success: true, message: "KYC rejected" });
+      }
+    } catch (e: any) {
+      console.error("[Admin KYC Review] Error:", e);
+      res.status(500).json({ message: e.message || "Review failed" });
     }
   });
 
@@ -1507,7 +1693,7 @@ export async function registerRoutes(
           const [userRecord] = await db.select().from(users).where(eq(users.id, va.userId));
           const kycTier: number = userRecord?.kycTier ?? 0;
           const MONNIFY_BALANCE_CAPS: Record<number, number> = {
-            0: 50_000, 1: 150_000, 2: 800_000, 3: 5_000_000,
+            0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER,
           };
           const balanceCap = MONNIFY_BALANCE_CAPS[kycTier] ?? 50_000;
           const currentBalance = Number(wallet.balance);
@@ -1553,7 +1739,7 @@ export async function registerRoutes(
   // ── Transfer Routes ─────────────────────────────────────────────────────────
 
   // Internal transfer (wallet-to-wallet)
-  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, async (req: any, res) => {
+  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, async (req: any, res) => {
     try {
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
@@ -1685,21 +1871,24 @@ export async function registerRoutes(
   });
 
   // KYC tier daily outflow limits (₦/day) and max wallet balance (₦)
+  // These MUST match KYC_TIERS in server/kyc.ts — enforceKycLimits middleware
+  // enforces them on all financial routes. Values here are used only for the
+  // external-transfer-specific daily limit check until full middleware coverage.
   const TIER_DAILY_LIMITS: Record<number, number> = {
-    0: 0,        // No bank transfers for unverified users
-    1: 100_000,  // ₦100k/day for Tier 1 (BVN verified)
-    2: 500_000,
+    0: 3_000,
+    1: 50_000,
+    2: 200_000,
     3: 2_000_000,
   };
   const TIER_BALANCE_LIMITS: Record<number, number> = {
-    0: 50_000,
-    1: 150_000,
-    2: 800_000,
-    3: 2_000_000,
+    0: 20_000,
+    1: 300_000,
+    2: 500_000,
+    3: Number.MAX_SAFE_INTEGER,
   };
 
   // External transfer
-  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, async (req: any, res) => {
+  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -1740,15 +1929,7 @@ export async function registerRoutes(
         return res.status(429).json(DUPLICATE_RESPONSE);
       }
 
-      // Enforce KYC tier daily limit
-      const dailyLimit = TIER_DAILY_LIMITS[kycTier] ?? TIER_DAILY_LIMITS[1];
-      const todaySpent = await storage.getDailySpending(wallet.id);
-      if (todaySpent + total > dailyLimit) {
-        const remaining = Math.max(0, dailyLimit - todaySpent);
-        return res.status(403).json({
-          message: `Daily transfer limit of ₦${dailyLimit.toLocaleString()} reached. You have ₦${remaining.toLocaleString()} left today. Complete NIN verification to increase limits.`,
-        });
-      }
+      // Daily limit now enforced by enforceKycLimits middleware upstream
 
       // Get bank name from bank code
       const bankName = req.body.bankName || accountNumber;

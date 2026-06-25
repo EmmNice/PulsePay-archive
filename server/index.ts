@@ -143,6 +143,14 @@ async function ensureNewColumns() {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS allawee_status VARCHAR`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS allawee_customer_id VARCHAR`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_rejection_reason TEXT`,
+    // KYC Tier 2/3 columns
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS nin_verified BOOLEAN NOT NULL DEFAULT false`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS bvn_encrypted TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS nin_encrypted TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_status VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_doc_path TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_reviewed_by TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_reviewed_at TIMESTAMPTZ`,
     // Chat room title and mode
     `ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS title TEXT`,
     `ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'ai'`,

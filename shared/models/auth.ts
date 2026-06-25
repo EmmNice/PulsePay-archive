@@ -32,15 +32,24 @@ export const users = pgTable("users", {
   canUseWallet: boolean("can_use_wallet").default(true).notNull(),
   restrictionReason: text("restriction_reason"),
   // KYC / identity verification
-  kycTier: integer("kyc_tier").default(0).notNull(), // 0=unverified, 1=BVN verified, 2=full KYC
+  kycTier: integer("kyc_tier").default(0).notNull(), // 0=Basic 1=BVN 2=NIN 3=Address verified
   bvnVerified: boolean("bvn_verified").default(false).notNull(),
+  ninVerified: boolean("nin_verified").default(false).notNull(),
   dateOfBirth: varchar("date_of_birth"), // YYYY-MM-DD, used for BVN matching
   address: text("address"),
+  // Encrypted PII (AES-256-GCM — see server/kyc.ts encryptPii/decryptPii)
+  bvnEncrypted: text("bvn_encrypted"),   // encrypted BVN — NEVER log plain text
+  ninEncrypted: text("nin_encrypted"),   // encrypted NIN — NEVER log plain text
   // KYC pipeline statuses
   monnifyStatus: varchar("monnify_status"), // null | PENDING | VERIFIED | FAILED
   allaweeStatus: varchar("allawee_status"), // null | PENDING | PENDING_ADDRESS | APPROVED | FAILED
   allaweeCustomerId: varchar("allawee_customer_id"), // Allawee customer profile ID
-  kycRejectionReason: text("kyc_rejection_reason"), // why tier 2 was rejected
+  kycRejectionReason: text("kyc_rejection_reason"), // why KYC was rejected
+  // Tier 3 address document review
+  kycStatus: varchar("kyc_status"),         // null | PENDING_REVIEW | APPROVED | REJECTED
+  kycDocPath: text("kyc_doc_path"),         // server-side filename of uploaded proof-of-address
+  kycReviewedBy: text("kyc_reviewed_by"),   // admin user ID who approved/rejected
+  kycReviewedAt: timestamp("kyc_reviewed_at"), // timestamp of admin review
   // Monnify virtual account reference (one per user)
   monnifyAccountReference: varchar("monnify_account_reference"),
   // Transfer PIN security (bcrypt-hashed, 4-digit)

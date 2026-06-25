@@ -125,16 +125,26 @@ export interface BvnMatchResult {
   matchStatus: string; // "FULL_MATCH" | "PARTIAL_MATCH" | "NO_MATCH"
 }
 
+// Converts YYYY-MM-DD → DD-MMM-YYYY as required by Monnify's BVN endpoint.
+// e.g. "2003-06-23" → "23-Jun-2003"
+const MONTH_ABBR = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+function formatBvnDate(isoDate: string): string {
+  const d = new Date(isoDate + "T00:00:00Z");
+  if (isNaN(d.getTime())) throw new Error(`Invalid date format: ${isoDate}. Use YYYY-MM-DD`);
+  return `${String(d.getUTCDate()).padStart(2, "0")}-${MONTH_ABBR[d.getUTCMonth()]}-${d.getUTCFullYear()}`;
+}
+
 export async function verifyBvn(params: {
   bvn: string;
   name: string;
-  dateOfBirth: string; // YYYY-MM-DD
+  dateOfBirth: string; // Accepts YYYY-MM-DD — converted internally to DD-MMM-YYYY
   mobileNo: string;
 }): Promise<BvnMatchResult> {
-  return monnifyRequest("POST", "/api/v1/kyc/bvn/match", {
+  // Monnify's correct BVN details-match endpoint (replaces deprecated /api/v1/kyc/bvn/match)
+  return monnifyRequest("POST", "/api/v1/vas/bvn-details-match", {
     bvn: params.bvn,
     name: params.name,
-    dateOfBirth: params.dateOfBirth,
+    dateOfBirth: formatBvnDate(params.dateOfBirth), // DD-MMM-YYYY e.g. "23-Jun-2003"
     mobileNo: params.mobileNo,
   });
 }

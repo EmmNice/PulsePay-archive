@@ -4,7 +4,7 @@
 - [Wallet atomicity](wallet-engine.md) — debitWallet and creditWallet use SELECT FOR UPDATE inside db.transaction to prevent double-spend
 - [Monnify webhook payload](monnify-webhook.md) — accountReference lives at eventData.product.reference (not eventData.accountReference) for reserved accounts
 - [Monnify base URL](monnify-env.md) — defaults to sandbox.monnify.com always; set MONNIFY_BASE_URL=https://api.monnify.com explicitly for production
-- [KYC tier limits](kyc-limits.md) — TIER_DAILY_LIMITS enforces daily outflow; TIER_BALANCE_LIMITS (T0:50k T1:150k T2:800k T3:5M) enforced in Monnify webhook + admin credit route
+- [KYC tier limits](kyc-limits.md) — KYC_TIERS in server/kyc.ts is authoritative (T0:₦3k/₦20k T1:₦50k/₦300k T2:₦200k/₦500k T3:₦2M/unlimited); enforceKycLimits middleware on all 6 financial routes; BVN/NIN encrypted AES-256-GCM (KYC_ENCRYPTION_KEY secret); NIN via Paystack (PAYSTACK_SECRET_KEY); Tier 3 = address doc upload → admin review → /api/admin/kyc/review APPROVE/REJECT; doc streaming via 60s HMAC token /api/kyc/docs/:token
 - [Virtual accounts schema](virtual-accounts-schema.md) — column is account_reference (snake_case); db:push needs interactive input for renames; use tsx ALTER TABLE ADD COLUMN IF NOT EXISTS instead
 - [Layout redesign](layout-redesign.md) — Sidebar removed; bottom nav 5 tabs (Home/History/Transfer/Cards/More) + profile bottom sheet. Sheet needs SheetTitle (sr-only) for Radix a11y.
 - [Virtual card system](virtual-cards-system.md) — card_provider_adapter.ts (safe mock mode); card_transactions + card_settings tables; FX engine: final_rate = base_rate + markup_rate; Admin "Card Settings" tab (super-admin only) edits rates live.
