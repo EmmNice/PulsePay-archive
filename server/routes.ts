@@ -2767,10 +2767,16 @@ export async function registerRoutes(
   app.post("/api/admin/banners", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl } = req.body;
-      if (!title || !message) return res.status(400).json({ message: "title and message are required" });
+      if (!imageUrl && !title) return res.status(400).json({ message: "Either an image or a title is required." });
       const adminId = getUserId(req);
-      const banner = await storage.createBanner({ title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, createdBy: adminId });
-      await auditLog(req, "BANNER_CREATE", "banner", String(banner.id), { title });
+      const banner = await storage.createBanner({
+        title: title || "",
+        message: message || "",
+        bgColor: bgColor || "#6366f1",
+        textColor: textColor || "#ffffff",
+        imageUrl, ctaText, ctaUrl, createdBy: adminId,
+      });
+      await auditLog(req, "BANNER_CREATE", "banner", String(banner.id), { title: title || "(image banner)" });
       res.status(201).json(banner);
     } catch (e: any) {
       res.status(500).json({ message: e.message });

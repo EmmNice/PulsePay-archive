@@ -92,6 +92,202 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+// ── Image compression utility ─────────────────────────────────────────────────
+async function compressImageToBase64(file: File, maxWidth = 1400, quality = 0.85): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const ratio = Math.min(1, maxWidth / img.width);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * ratio);
+      canvas.height = Math.round(img.height * ratio);
+      canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL("image/jpeg", quality));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Image load failed")); };
+    img.src = url;
+  });
+}
+
+// ── Banners Tab Component ─────────────────────────────────────────────────────
+function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBannerMutation, activateBannerMutation, deactivateBannersMutation, deleteBannerMutation }: {
+  banners: any[] | undefined;
+  bannersLoading: boolean;
+  newBanner: any;
+  setNewBanner: (fn: (b: any) => any) => void;
+  createBannerMutation: any;
+  activateBannerMutation: any;
+  deactivateBannersMutation: any;
+  deleteBannerMutation: any;
+}) {
+  const { toast } = useToast();
+  const [compressing, setCompressing] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast({ title: "Please select an image file (JPG, PNG, etc.)", variant: "destructive" });
+      return;
+    }
+    setCompressing(true);
+    try {
+      const base64 = await compressImageToBase64(file);
+      setNewBanner((b: any) => ({ ...b, imageUrl: base64, previewUrl: base64 }));
+    } catch {
+      toast({ title: "Could not process image — try a different file.", variant: "destructive" });
+    } finally {
+      setCompressing(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    const fakeEvent = { target: { files: [file] } } as any;
+    await handleFileChange(fakeEvent);
+  };
+
+  return (
+    <div className="space-y-5 max-w-2xl">
+      <div>
+        <h2 className="text-xl font-bold">Marketing Banners</h2>
+        <p className="text-sm text-muted-foreground">Upload promo images shown to all users on the dashboard.</p>
+      </div>
+
+      {/* Upload form */}
+      <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
+        <h3 className="font-semibold">Upload New Banner</h3>
+
+        {/* Image drop zone */}
+        <div
+          className={`relative border-2 border-dashed rounded-xl transition-colors cursor-pointer ${newBanner.previewUrl ? "border-border/40 p-0 overflow-hidden" : "border-border/60 hover:border-primary/50 p-8 text-center"}`}
+          onDragOver={e => e.preventDefault()}
+          onDrop={handleDrop}
+          onClick={() => !newBanner.previewUrl && fileRef.current?.click()}
+          data-testid="banner-upload-zone"
+        >
+          {newBanner.previewUrl ? (
+            <div className="relative">
+              <img src={newBanner.previewUrl} alt="Banner preview" className="w-full object-cover rounded-xl" style={{ maxHeight: 200 }} />
+              <button
+                onClick={e => { e.stopPropagation(); setNewBanner((b: any) => ({ ...b, imageUrl: "", previewUrl: "" })); }}
+                className="absolute top-2 right-2 w-7 h-7 bg-black/60 hover:bg-black/80 text-white rounded-full flex items-center justify-center transition-colors"
+                data-testid="button-remove-banner-image"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : compressing ? (
+            <div className="flex flex-col items-center gap-2 py-4">
+              <Loader2 className="w-8 h-8 animate-spin text-primary" />
+              <p className="text-sm font-medium text-muted-foreground">Compressing image…</p>
+            </div>
+          ) : (
+            <>
+              <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto mb-3">
+                <Megaphone className="w-6 h-6 text-primary" />
+              </div>
+              <p className="font-semibold text-sm text-foreground">Drop your banner image here</p>
+              <p className="text-xs text-muted-foreground mt-1">or click to browse — JPG, PNG, WebP · any size</p>
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="mt-3 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors"
+                data-testid="button-pick-banner-image"
+              >
+                Choose Image
+              </button>
+            </>
+          )}
+        </div>
+        <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFileChange} data-testid="input-banner-file" />
+
+        {/* Optional CTA */}
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs font-medium text-muted-foreground mb-1 block">Link Text <span className="font-normal opacity-60">(optional)</span></label>
+            <Input value={newBanner.ctaText} onChange={e => setNewBanner((b: any) => ({ ...b, ctaText: e.target.value }))} placeholder="e.g. Learn More" data-testid="input-banner-cta" />
+          </div>
+          <div>
+            <label className="text-xs font-medium text-muted-foreground mb-1 block">Link URL <span className="font-normal opacity-60">(optional)</span></label>
+            <Input value={newBanner.ctaUrl} onChange={e => setNewBanner((b: any) => ({ ...b, ctaUrl: e.target.value }))} placeholder="https://..." data-testid="input-banner-cta-url" />
+          </div>
+        </div>
+
+        <Button
+          onClick={() => {
+            if (!newBanner.imageUrl) return toast({ title: "Upload an image first.", variant: "destructive" });
+            createBannerMutation.mutate({ imageUrl: newBanner.imageUrl, ctaText: newBanner.ctaText, ctaUrl: newBanner.ctaUrl });
+          }}
+          disabled={!newBanner.previewUrl || createBannerMutation.isPending || compressing}
+          className="w-full"
+          data-testid="button-create-banner"
+        >
+          {createBannerMutation.isPending ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Uploading…</> : "Publish Banner"}
+        </Button>
+      </div>
+
+      {/* Existing banners */}
+      {bannersLoading ? (
+        <div className="space-y-3">{[...Array(2)].map((_, i) => <Skeleton key={i} className="h-32 rounded-2xl" />)}</div>
+      ) : (banners ?? []).length === 0 ? (
+        <div className="text-center py-12 text-muted-foreground">
+          <Megaphone className="w-10 h-10 mx-auto mb-2 opacity-30" />
+          <p className="text-sm">No banners yet. Upload one above.</p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-semibold text-sm text-muted-foreground">{banners!.length} banner{banners!.length !== 1 ? "s" : ""}</h3>
+            <Button variant="outline" size="sm" onClick={() => deactivateBannersMutation.mutate()} disabled={deactivateBannersMutation.isPending} data-testid="button-deactivate-all">
+              Hide All
+            </Button>
+          </div>
+          {banners!.map((banner: any) => (
+            <div key={banner.id} className={`bg-card border rounded-2xl overflow-hidden ${banner.isActive ? "border-green-400 ring-1 ring-green-400/30" : "border-border/60"}`} data-testid={`banner-row-${banner.id}`}>
+              {/* Thumbnail */}
+              {banner.imageUrl ? (
+                <img src={banner.imageUrl} alt="Banner" className="w-full object-cover" style={{ maxHeight: 140, minHeight: 80 }} />
+              ) : (
+                <div className="h-20 flex items-center justify-center" style={{ backgroundColor: banner.bgColor || "#6366f1" }}>
+                  <p className="text-white font-bold text-sm px-4 text-center">{banner.title}</p>
+                </div>
+              )}
+              {/* Actions */}
+              <div className="px-4 py-3 flex items-center justify-between bg-muted/30">
+                <div className="flex items-center gap-2">
+                  {banner.isActive ? (
+                    <span className="text-xs font-bold text-green-600 bg-green-100 px-2 py-0.5 rounded-full">● LIVE</span>
+                  ) : (
+                    <span className="text-xs text-muted-foreground font-medium">Hidden</span>
+                  )}
+                  {banner.ctaUrl && <span className="text-[10px] text-muted-foreground truncate max-w-[120px]">{banner.ctaUrl}</span>}
+                </div>
+                <div className="flex gap-2">
+                  {!banner.isActive && (
+                    <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => activateBannerMutation.mutate(banner.id)} disabled={activateBannerMutation.isPending} data-testid={`button-activate-${banner.id}`}>
+                      <Eye className="w-3 h-3" /> Show
+                    </Button>
+                  )}
+                  <Button size="sm" variant="outline" className="h-7 text-xs text-destructive border-destructive/30 hover:bg-destructive/10" onClick={() => deleteBannerMutation.mutate(banner.id)} disabled={deleteBannerMutation.isPending} data-testid={`button-delete-banner-${banner.id}`}>
+                    <Trash2 className="w-3 h-3" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Admin() {
   const { user, logout } = useAuth();
   const { toast } = useToast();
@@ -243,7 +439,7 @@ export default function Admin() {
     }
   };
 
-  const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "" });
+  const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "" });
   const [kycOverrideUserId, setKycOverrideUserId] = useState<string | null>(null);
 
   const controlMutation = useMutation({
@@ -255,7 +451,7 @@ export default function Admin() {
 
   const createBannerMutation = useMutation({
     mutationFn: (data: any) => apiRequest("POST", "/api/admin/banners", data),
-    onSuccess: () => { refetchBanners(); setNewBanner({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "" }); toast({ title: "Banner created" }); },
+    onSuccess: () => { refetchBanners(); setNewBanner({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "" }); toast({ title: "Banner created" }); },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 
@@ -1921,116 +2117,16 @@ export default function Admin() {
 
         {/* ── Marketing Banners Tab ── */}
         {tab === "banners" && (
-          <div className="space-y-5">
-            <div>
-              <h2 className="text-xl font-bold">Marketing Banners</h2>
-              <p className="text-sm text-muted-foreground">Create banners shown to all users on the dashboard.</p>
-            </div>
-
-            {/* Create banner form */}
-            <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
-              <h3 className="font-semibold">Create New Banner</h3>
-              <div className="grid gap-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-medium text-muted-foreground mb-1 block">Title *</label>
-                    <input value={newBanner.title} onChange={e => setNewBanner(b => ({ ...b, title: e.target.value }))} placeholder="Banner title" className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-muted" data-testid="input-banner-title" />
-                  </div>
-                  <div>
-                    <label className="text-xs font-medium text-muted-foreground mb-1 block">CTA Text</label>
-                    <input value={newBanner.ctaText} onChange={e => setNewBanner(b => ({ ...b, ctaText: e.target.value }))} placeholder="e.g. Learn More" className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-muted" data-testid="input-banner-cta" />
-                  </div>
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-muted-foreground mb-1 block">Message *</label>
-                  <textarea value={newBanner.message} onChange={e => setNewBanner(b => ({ ...b, message: e.target.value }))} placeholder="Banner message" rows={2} className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-muted resize-none" data-testid="input-banner-message" />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-muted-foreground mb-1 block">Image URL <span className="text-muted-foreground/60 font-normal">(optional — overrides background colour)</span></label>
-                  <input value={newBanner.imageUrl} onChange={e => setNewBanner(b => ({ ...b, imageUrl: e.target.value }))} placeholder="https://example.com/banner.jpg" className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-muted" data-testid="input-banner-image-url" />
-                </div>
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className="text-xs font-medium text-muted-foreground mb-1 block">Background</label>
-                    <div className="flex items-center gap-2">
-                      <input type="color" value={newBanner.bgColor} onChange={e => setNewBanner(b => ({ ...b, bgColor: e.target.value }))} className="w-8 h-8 rounded cursor-pointer border-0" />
-                      <span className="text-xs text-muted-foreground">{newBanner.bgColor}</span>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="text-xs font-medium text-muted-foreground mb-1 block">Text Color</label>
-                    <div className="flex items-center gap-2">
-                      <input type="color" value={newBanner.textColor} onChange={e => setNewBanner(b => ({ ...b, textColor: e.target.value }))} className="w-8 h-8 rounded cursor-pointer border-0" />
-                      <span className="text-xs text-muted-foreground">{newBanner.textColor}</span>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="text-xs font-medium text-muted-foreground mb-1 block">CTA URL</label>
-                    <input value={newBanner.ctaUrl} onChange={e => setNewBanner(b => ({ ...b, ctaUrl: e.target.value }))} placeholder="https://..." className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-muted" />
-                  </div>
-                </div>
-                {/* Preview */}
-                {newBanner.title && (
-                  newBanner.imageUrl ? (
-                    <div className="rounded-xl overflow-hidden relative">
-                      <img src={newBanner.imageUrl} alt="preview" className="w-full object-cover" style={{ maxHeight: 140 }} onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }} />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent flex flex-col justify-end p-3">
-                        <p className="text-white font-bold text-sm">{newBanner.title}</p>
-                        {newBanner.message && <p className="text-white/80 text-xs mt-0.5">{newBanner.message}</p>}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="rounded-xl p-4" style={{ backgroundColor: newBanner.bgColor, color: newBanner.textColor }}>
-                      <p className="font-bold text-sm">{newBanner.title}</p>
-                      <p className="text-xs mt-1 opacity-90">{newBanner.message}</p>
-                      {newBanner.ctaText && <span className="inline-block mt-2 text-xs font-semibold underline opacity-90">{newBanner.ctaText} →</span>}
-                    </div>
-                  )
-                )}
-                <Button onClick={() => createBannerMutation.mutate(newBanner)} disabled={!newBanner.title || !newBanner.message || createBannerMutation.isPending} data-testid="button-create-banner">
-                  {createBannerMutation.isPending ? "Creating..." : "Create Banner"}
-                </Button>
-              </div>
-            </div>
-
-            {/* Existing banners list */}
-            {bannersLoading ? (
-              <div className="space-y-3">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-24 rounded-2xl" />)}</div>
-            ) : (banners ?? []).length === 0 ? (
-              <div className="text-center py-12 text-muted-foreground"><Megaphone className="w-10 h-10 mx-auto mb-2 opacity-30" /><p className="text-sm">No banners created yet.</p></div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-semibold text-sm text-muted-foreground">{banners!.length} banner(s)</h3>
-                  <Button variant="outline" size="sm" onClick={() => deactivateBannersMutation.mutate()} disabled={deactivateBannersMutation.isPending} data-testid="button-deactivate-all">Deactivate All</Button>
-                </div>
-                {banners!.map((banner: any) => (
-                  <div key={banner.id} className={`bg-card border rounded-2xl overflow-hidden ${banner.isActive ? "border-green-400" : "border-border/60"}`} data-testid={`banner-row-${banner.id}`}>
-                    <div className="p-3 h-20 flex flex-col justify-center" style={{ backgroundColor: banner.bgColor || "#6366f1", color: banner.textColor || "#fff" }}>
-                      <p className="font-bold text-sm">{banner.title}</p>
-                      <p className="text-xs opacity-90 line-clamp-1">{banner.message}</p>
-                    </div>
-                    <div className="px-4 py-3 flex items-center justify-between bg-muted/30">
-                      <div className="flex items-center gap-2">
-                        {banner.isActive && <span className="text-xs font-bold text-green-600 bg-green-100 px-2 py-0.5 rounded-full">ACTIVE</span>}
-                        <span className="text-xs text-muted-foreground">{format(new Date(banner.createdAt), "MMM d, yyyy")}</span>
-                      </div>
-                      <div className="flex gap-2">
-                        {!banner.isActive && (
-                          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => activateBannerMutation.mutate(banner.id)} disabled={activateBannerMutation.isPending} data-testid={`button-activate-${banner.id}`}>
-                            <Eye className="w-3 h-3 mr-1" /> Activate
-                          </Button>
-                        )}
-                        <Button size="sm" variant="outline" className="h-7 text-xs text-destructive border-destructive/30 hover:bg-destructive/10" onClick={() => deleteBannerMutation.mutate(banner.id)} disabled={deleteBannerMutation.isPending} data-testid={`button-delete-banner-${banner.id}`}>
-                          <Trash2 className="w-3 h-3" />
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <BannersTab
+            banners={banners}
+            bannersLoading={bannersLoading}
+            newBanner={newBanner}
+            setNewBanner={setNewBanner}
+            createBannerMutation={createBannerMutation}
+            activateBannerMutation={activateBannerMutation}
+            deactivateBannersMutation={deactivateBannersMutation}
+            deleteBannerMutation={deleteBannerMutation}
+          />
         )}
 
         {/* ── Revenue Analytics Tab ── */}
