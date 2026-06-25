@@ -66,6 +66,7 @@ export default function KYC() {
 
   const allaweeStatus = kycStatus?.allaweeStatus;
   const kycRejectionReason = kycStatus?.kycRejectionReason;
+  const kycStatusValue = kycStatus?.kycStatus;
 
   const tier1Mutation = useMutation({
     mutationFn: async () => {
@@ -235,7 +236,7 @@ export default function KYC() {
                   </div>
                 </CardContent>
               </Card>
-            ) : allaweeStatus === "FAILED" ? (
+            ) : kycStatusValue === "REJECTED" ? (
               <Card className="border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20">
                 <CardContent className="pt-4 pb-4 space-y-2">
                   <div className="flex items-center gap-3">

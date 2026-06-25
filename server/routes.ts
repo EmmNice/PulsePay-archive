@@ -1404,8 +1404,9 @@ export async function registerRoutes(
             }).where(eq(users.id, userId));
             console.log(`[KYC Tier1] Allawee customer created: ${customer.id} for user ${userId}`);
           } catch (err: any) {
-            console.error(`[KYC Tier1] Allawee customer creation failed for ${userId}:`, err.message);
-            await db.update(users).set({ allaweeStatus: "FAILED" }).where(eq(users.id, userId));
+            // Background prep step — do NOT mark as FAILED (that's reserved for admin rejections).
+            // The customer will be created lazily when the user submits Tier 2.
+            console.warn(`[KYC Tier1] Allawee customer prep failed for ${userId} (will retry at Tier 2):`, err.message);
           }
         });
       }
