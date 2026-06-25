@@ -9,7 +9,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import {
   PiggyBank, Plus, Lock, AlertTriangle, Loader2,
-  CheckCircle2, ChevronRight, TrendingUp, Calendar, X
+  CheckCircle2, ChevronRight, Calendar, X, ChevronDown, Check
 } from "lucide-react";
 import { format, formatDistanceToNow } from "date-fns";
 
@@ -51,8 +51,28 @@ export default function Vault() {
   const [depositAmt, setDepositAmt] = useState("");
   const [newName, setNewName] = useState("");
   const [newTarget, setNewTarget] = useState("");
-  const [newLockDays, setNewLockDays] = useState("0");
+  const [lockOption, setLockOption] = useState<"flexible" | "30" | "90" | "180" | "custom">("flexible");
+  const [customDate, setCustomDate] = useState("");
+  const [showLockDropdown, setShowLockDropdown] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+
+  const LOCK_OPTIONS = [
+    { id: "flexible" as const, label: "Flexible (No Lock)" },
+    { id: "30" as const, label: "30 Days (1 Month)" },
+    { id: "90" as const, label: "90 Days (3 Months)" },
+    { id: "180" as const, label: "180 Days (6 Months)" },
+    { id: "custom" as const, label: "Custom Duration (Calendar Picker)" },
+  ];
+
+  const getLockDays = () => {
+    if (lockOption === "flexible") return 0;
+    if (lockOption === "custom") {
+      if (!customDate) return 0;
+      const diff = Math.ceil((new Date(customDate).getTime() - Date.now()) / 86400000);
+      return Math.max(1, diff);
+    }
+    return parseInt(lockOption);
+  };
 
   const { data: vaults = [], isLoading } = useQuery<VaultSaving[]>({ queryKey: ["/api/vault"] });
   const safeVaults = Array.isArray(vaults) ? vaults : [];
@@ -65,7 +85,7 @@ export default function Vault() {
       queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
       toast({ title: "Vault created!" });
       setShowCreate(false);
-      setNewName(""); setNewTarget(""); setNewLockDays("0");
+      setNewName(""); setNewTarget(""); setLockOption("flexible"); setCustomDate("");
     },
     onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
   });
@@ -250,7 +270,7 @@ export default function Vault() {
               <div className="mb-4">
                 <div className="flex justify-between text-xs text-muted-foreground mb-1.5">
                   <span>{progress.toFixed(0)}% of goal</span>
-                  <span className="flex items-center gap-1"><TrendingUp className="w-3 h-3" />{v.interestRate}% p.a.</span>
+                  <span>{v.isLocked ? "Locked vault" : "Flexible vault"}</span>
                 </div>
                 <div className="h-1.5 rounded-full bg-muted overflow-hidden">
                   <div
@@ -370,17 +390,60 @@ export default function Vault() {
               <Label>Target Amount (₦)</Label>
               <Input type="number" placeholder="100,000" value={newTarget} onChange={(e) => setNewTarget(e.target.value)} />
             </div>
-            <div className="space-y-1">
-              <Label>Lock Period (days)</Label>
-              <Input type="number" placeholder="0 = no lock" min="0" value={newLockDays} onChange={(e) => setNewLockDays(e.target.value)} />
-              <p className="text-xs text-muted-foreground">
-                Locked vaults earn <strong>{activeVaults[0]?.interestRate ?? "7"}% p.a.</strong> interest. Early break incurs 2.5% penalty.
+            <div className="space-y-1.5">
+              <Label>Lock Period</Label>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowLockDropdown(!showLockDropdown)}
+                  className="w-full flex items-center justify-between h-10 px-3 rounded-md border border-input bg-background text-sm hover:border-primary/40 transition-colors"
+                  data-testid="button-lock-period"
+                >
+                  <span className={lockOption === "flexible" ? "text-foreground" : "text-foreground font-medium"}>
+                    {LOCK_OPTIONS.find(o => o.id === lockOption)?.label}
+                  </span>
+                  <ChevronDown className={`w-4 h-4 text-muted-foreground transition-transform duration-200 ${showLockDropdown ? "rotate-180" : ""}`} />
+                </button>
+
+                {showLockDropdown && (
+                  <div className="absolute top-full left-0 right-0 z-50 mt-1 rounded-xl border border-border bg-card shadow-xl overflow-hidden">
+                    {LOCK_OPTIONS.map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => { setLockOption(opt.id); setShowLockDropdown(false); }}
+                        className={`w-full flex items-center justify-between px-4 py-3 text-sm transition-colors text-left ${lockOption === opt.id ? "bg-primary/8 text-primary font-semibold" : "hover:bg-muted/60"}`}
+                        data-testid={`option-lock-${opt.id}`}
+                      >
+                        <span>{opt.label}</span>
+                        {lockOption === opt.id && <Check className="w-4 h-4 text-primary shrink-0" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {lockOption === "custom" && (
+                <Input
+                  type="date"
+                  min={new Date(Date.now() + 86400000).toISOString().split("T")[0]}
+                  value={customDate}
+                  onChange={(e) => setCustomDate(e.target.value)}
+                  className="mt-1.5"
+                  data-testid="input-custom-date"
+                />
+              )}
+
+              <p className={`text-xs leading-relaxed ${lockOption === "flexible" ? "text-muted-foreground" : "text-amber-600 dark:text-amber-400"}`}>
+                {lockOption === "flexible"
+                  ? "Flexible vault. Stash or withdraw your money anytime for free."
+                  : "Locked vault. Breaking this vault before the maturity date will incur a 2.5% early break penalty."}
               </p>
             </div>
             <Button
               className="w-full"
-              disabled={!newName || !newTarget || createMutation.isPending}
-              onClick={() => createMutation.mutate({ name: newName, targetAmount: parseFloat(newTarget), lockDays: parseInt(newLockDays) || 0 })}
+              disabled={!newName || !newTarget || (lockOption === "custom" && !customDate) || createMutation.isPending}
+              onClick={() => createMutation.mutate({ name: newName, targetAmount: parseFloat(newTarget), lockDays: getLockDays() })}
               data-testid="button-create-vault"
             >
               {createMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
@@ -401,7 +464,7 @@ export default function Vault() {
             </div>
             <div>
               <p className="font-semibold text-sm">No vaults yet</p>
-              <p className="text-xs text-muted-foreground mt-1">Create a savings vault and start earning 7% p.a. interest.</p>
+              <p className="text-xs text-muted-foreground mt-1">Create your first vault to start saving towards your goals.</p>
             </div>
           </div>
         ) : (

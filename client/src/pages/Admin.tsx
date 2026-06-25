@@ -14,7 +14,7 @@ import {
   PlusCircle, MinusCircle, Phone, Mail, CalendarDays,
   Ban, Undo2, CornerUpLeft, RefreshCw,
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
-  BarChart3, DollarSign, Activity, TrendingDown,
+  BarChart3, DollarSign, Activity, TrendingDown, Loader2,
 } from "lucide-react";
 import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
@@ -209,7 +209,7 @@ export default function Admin() {
 
   const createBannerMutation = useMutation({
     mutationFn: (data: any) => apiRequest("POST", "/api/admin/banners", data),
-    onSuccess: () => { refetchBanners(); setNewBanner({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", ctaText: "", ctaUrl: "" }); toast({ title: "Banner created" }); },
+    onSuccess: () => { refetchBanners(); setNewBanner({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "" }); toast({ title: "Banner created" }); },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 

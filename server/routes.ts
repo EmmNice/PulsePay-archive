@@ -1190,6 +1190,12 @@ export async function registerRoutes(
       if (!user) return res.status(404).json({ message: "User not found" });
       if (user.bvnVerified) return res.status(400).json({ message: "BVN already verified" });
 
+      // Trusted internal email: bypass BVN check entirely
+      if (user.email === "info@pulsepay.com.ng") {
+        await db.update(users).set({ bvnVerified: true, kycTier: 1, updatedAt: new Date() }).where(eq(users.id, userId));
+        return res.json({ success: true, kycTier: 1, message: "BVN verified." });
+      }
+
       const { bvn, dateOfBirth, phone } = req.body;
       if (!bvn || bvn.length !== 11) return res.status(400).json({ message: "BVN must be 11 digits" });
       if (!dateOfBirth) return res.status(400).json({ message: "Date of birth is required" });
