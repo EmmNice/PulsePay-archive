@@ -117,6 +117,11 @@ export default function Admin() {
   const [tab, setTab] = useState<AdminTab>("overview");
   const [search, setSearch] = useState("");
   const [adminMembersSearch, setAdminMembersSearch] = useState("");
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<"admin" | "super_admin">("admin");
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [inviteError, setInviteError] = useState("");
+  const [inviteSuccess, setInviteSuccess] = useState("");
   const [supportFilter, setSupportFilter] = useState<SupportFilter>("all");
   const [supportSubTab, setSupportSubTab] = useState<SupportSubTab>("public");
   const [liveChatFilter, setLiveChatFilter] = useState<ChatTicketFilter>("all");
@@ -257,6 +262,36 @@ export default function Admin() {
     },
     onError: () => toast({ title: "Error", description: "Could not update role.", variant: "destructive" }),
   });
+
+  const { data: adminInvitesList = [], refetch: refetchInvites } = useQuery<any[]>({
+    queryKey: ["/api/admin/invites"],
+    enabled: isSuperAdmin && tab === "admin-members",
+  });
+
+  const revokeInviteMutation = useMutation({
+    mutationFn: (id: number) => apiRequest("DELETE", `/api/admin/invites/${id}`, {}),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/admin/invites"] }); toast({ title: "Invitation revoked" }); },
+    onError: () => toast({ title: "Error", description: "Could not revoke invitation.", variant: "destructive" }),
+  });
+
+  async function handleSendInvite(e: React.FormEvent) {
+    e.preventDefault();
+    setInviteError(""); setInviteSuccess("");
+    if (!inviteEmail) return;
+    setInviteLoading(true);
+    try {
+      const res = await apiRequest("POST", "/api/admin/invites", { email: inviteEmail, role: inviteRole });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Failed to send invitation");
+      setInviteSuccess(`Invitation sent to ${inviteEmail}`);
+      setInviteEmail("");
+      refetchInvites();
+    } catch (err: any) {
+      setInviteError(err.message || "Failed to send invitation");
+    } finally {
+      setInviteLoading(false);
+    }
+  }
 
   // ── User Detail Panel ─────────────────────────────────────────
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
@@ -1336,10 +1371,86 @@ export default function Admin() {
                 </div>
               </div>
 
+              {/* ── Invite New Admin ── */}
+              <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+                <div className="p-5 border-b border-border/50">
+                  <h2 className="font-bold text-base">Invite New Admin</h2>
+                  <p className="text-xs text-muted-foreground mt-1">Send a secure invite link via email. The recipient sets their own password.</p>
+                </div>
+                <div className="p-5 space-y-3">
+                  <form onSubmit={handleSendInvite} className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                      <input
+                        type="email"
+                        required
+                        value={inviteEmail}
+                        onChange={e => { setInviteEmail(e.target.value); setInviteError(""); setInviteSuccess(""); }}
+                        placeholder="colleague@example.com"
+                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                        data-testid="input-invite-email"
+                      />
+                    </div>
+                    <select
+                      value={inviteRole}
+                      onChange={e => setInviteRole(e.target.value as "admin" | "super_admin")}
+                      className="px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 shrink-0"
+                      data-testid="select-invite-role"
+                    >
+                      <option value="admin">Admin</option>
+                      <option value="super_admin">Super Admin</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={inviteLoading || !inviteEmail}
+                      className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0"
+                      data-testid="button-send-invite"
+                    >
+                      {inviteLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                      {inviteLoading ? "Sending…" : "Send Invite"}
+                    </button>
+                  </form>
+                  {inviteSuccess && <p className="text-xs text-green-600 font-medium flex items-center gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" />{inviteSuccess}</p>}
+                  {inviteError && <p className="text-xs text-red-600 font-medium flex items-center gap-1.5"><AlertCircle className="w-3.5 h-3.5" />{inviteError}</p>}
+                </div>
+
+                {/* Pending invitations list */}
+                {adminInvitesList.filter(i => !i.usedAt && new Date(i.expiresAt) > new Date()).length > 0 && (
+                  <div className="border-t border-border/50">
+                    <div className="px-5 py-3 border-b border-border/30">
+                      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Pending Invitations</p>
+                    </div>
+                    <div className="divide-y divide-border/40">
+                      {adminInvitesList.filter(i => !i.usedAt && new Date(i.expiresAt) > new Date()).map((inv: any) => (
+                        <div key={inv.id} className="flex items-center gap-3 px-5 py-3">
+                          <div className="w-8 h-8 rounded-full bg-amber-100 flex items-center justify-center shrink-0">
+                            <Mail className="w-4 h-4 text-amber-600" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-medium truncate">{inv.email}</p>
+                            <p className="text-xs text-muted-foreground">
+                              {inv.role === "super_admin" ? "Super Admin" : "Admin"} · expires {new Date(inv.expiresAt).toLocaleDateString()}
+                            </p>
+                          </div>
+                          <button
+                            onClick={() => revokeInviteMutation.mutate(inv.id)}
+                            disabled={revokeInviteMutation.isPending}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-100 text-red-700 hover:bg-red-200 transition-colors disabled:opacity-50"
+                            data-testid={`btn-revoke-invite-${inv.id}`}
+                          >
+                            Revoke
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Search for User to Grant Admin */}
               <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
                 <div className="p-5 border-b border-border/50">
-                  <h2 className="font-bold text-base mb-3">Grant Admin to User</h2>
+                  <h2 className="font-bold text-base mb-3">Grant Admin to Existing User</h2>
                   <p className="text-xs text-muted-foreground mb-3">Search by email to find and grant admin access</p>
                   <div className="relative">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />

@@ -253,3 +253,38 @@ export function bankTransferEmailHtml(opts: {
     </div>
   </td></tr>`);
 }
+
+export function adminInviteEmailHtml(opts: { inviterName: string; email: string; role: string; inviteLink: string; expiresIn: string }): string {
+  const { inviterName, email, role, inviteLink, expiresIn } = opts;
+  const roleName = role === "super_admin" ? "Super Administrator" : "Administrator";
+  const roleBadge = role === "super_admin" ? "Super Admin" : "Admin";
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"/><style>
+    body{margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}
+    .wrap{max-width:520px;margin:40px auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,.07);}
+    .hdr{background:#1e2d4a;padding:32px;text-align:center;}
+    .hdr-logo{color:#fff;font-size:20px;font-weight:700;letter-spacing:-.5px;}
+    .hdr-logo span{color:#818cf8;}
+    .body{padding:32px;}
+    .badge{display:inline-block;background:#eef2ff;color:#4f46e5;border-radius:999px;font-size:11px;font-weight:700;padding:4px 12px;letter-spacing:.5px;text-transform:uppercase;margin-bottom:18px;}
+    h2{margin:0 0 10px;font-size:22px;color:#0f172a;font-weight:700;}
+    p{margin:0 0 16px;color:#475569;font-size:15px;line-height:1.65;}
+    .cta{display:block;margin:24px 0;padding:15px 24px;background:#4f46e5;color:#fff !important;border-radius:12px;text-align:center;font-weight:700;font-size:15px;text-decoration:none;}
+    .cta:hover{background:#4338ca;}
+    .note{font-size:13px;color:#94a3b8;line-height:1.6;}
+    .ftr{padding:20px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;text-align:center;}
+  </style></head><body>
+    <div class="wrap">
+      <div class="hdr"><div class="hdr-logo">⚡ Pulse<span>Pay</span></div></div>
+      <div class="body">
+        <div class="badge">${roleBadge} Invitation</div>
+        <h2>You've been invited to the Admin Console</h2>
+        <p>Hi there,</p>
+        <p><strong>${inviterName}</strong> has invited <strong>${email}</strong> to join the <strong>PulsePay Admin Console</strong> as a <strong>${roleName}</strong>.</p>
+        <p>Click the button below to set your password and activate your admin account:</p>
+        <a href="${inviteLink}" class="cta">Accept Invitation &amp; Set Password →</a>
+        <p class="note">This invitation expires in <strong>${expiresIn}</strong>. If you were not expecting this, you can safely ignore this email — no account will be created.</p>
+      </div>
+      <div class="ftr">PulsePay Admin · Secure Access · Sent to ${email}</div>
+    </div>
+  </body></html>`;
+}

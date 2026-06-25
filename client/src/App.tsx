@@ -18,6 +18,7 @@ import Support from "@/pages/Support";
 import AddFunds from "@/pages/AddFunds";
 import Admin from "@/pages/Admin";
 import AdminLogin from "@/pages/AdminLogin";
+import AcceptAdminInvite from "@/pages/AcceptAdminInvite";
 import Profile from "@/pages/Profile";
 import ForgotPassword from "@/pages/ForgotPassword";
 import ResetPassword from "@/pages/ResetPassword";
@@ -143,6 +144,7 @@ function Router() {
       <Route path="/vault"><ProtectedRoute component={Vault} /></Route>
       <Route path="/kyc"><ProtectedRoute component={KYC} /></Route>
       <Route path="/admin-login" component={AdminLogin} />
+      <Route path="/admin/accept-invite" component={AcceptAdminInvite} />
       <Route path="/admin"><ProtectedRoute component={Admin} /></Route>
       <Route path="/profile"><ProtectedRoute component={Profile} /></Route>
       <Route path="/settings"><ProtectedRoute component={Settings} /></Route>

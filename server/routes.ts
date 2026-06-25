@@ -6,7 +6,7 @@ import fs from "fs";
 import { storage } from "./storage";
 import { db } from "./db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs } from "@shared/schema";
-import { eq, desc, and, sql, gte } from "drizzle-orm";
+import { eq, desc, and, sql, gte, isNull, gt } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth } from "./replit_integrations/auth";
@@ -21,9 +21,9 @@ import * as monnify from "./monnify";
 import * as allawee from "./allawee";
 import { registerChatRoutes } from "./replit_integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
-import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions } from "@shared/schema";
+import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, adminInvites, savedBeneficiaries } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
-import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml } from "./email";
+import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml } from "./email";
 import {
   financialLimiter,
   checkDuplicateUtilityTx,
@@ -451,10 +451,32 @@ export async function registerRoutes(
   // --- Admin Routes ---
   const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
 
+  const ADMIN_SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+
   const isAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
+
+    // Super-admin bypass — always permitted
+    if (userId === SUPER_ADMIN_ID) {
+      (req.session as any).adminLastActivity = Date.now();
+      return next();
+    }
+
+    // Enforce 2FA verification for non-super-admins
+    if (!(req.session as any).adminOtpVerified) {
+      return res.status(401).json({ message: "2FA verification required. Please log in via the admin console.", code: "ADMIN_2FA_REQUIRED" });
+    }
+
+    // Session timeout: 30 min of inactivity
+    const lastActivity = (req.session as any).adminLastActivity as number | undefined;
+    if (lastActivity && Date.now() - lastActivity > ADMIN_SESSION_TIMEOUT_MS) {
+      (req.session as any).adminOtpVerified = false;
+      delete (req.session as any).adminLastActivity;
+      return res.status(401).json({ message: "Admin session expired. Please log in again.", code: "ADMIN_SESSION_EXPIRED" });
+    }
+    (req.session as any).adminLastActivity = Date.now();
+
     const userRecord = await storage.getUserById(userId);
     if (!userRecord?.isAdmin) return res.status(403).json({ message: "Forbidden" });
     next();
@@ -463,10 +485,88 @@ export async function registerRoutes(
   const isSuperAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    if (userId === SUPER_ADMIN_ID) return next();
     const userRecord = await storage.getUserById(userId);
     if (!userRecord?.isSuperAdmin) return res.status(403).json({ message: "You do not have permission to access this section." });
     next();
   };
+
+  // ── Admin Invite System ──────────────────────────────────────────────────────
+
+  app.post("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { email, role } = req.body;
+      if (!email || !role) return res.status(400).json({ message: "Email and role are required" });
+      if (!["admin", "super_admin"].includes(role)) return res.status(400).json({ message: "Invalid role" });
+      const invitedBy = getUserId(req);
+      const inviterRecord = await storage.getUserById(invitedBy);
+      const inviterName = `${inviterRecord?.firstName || ""} ${inviterRecord?.lastName || ""}`.trim() || "The Admin Team";
+      const normalizedEmail = email.toLowerCase().trim();
+      const [existingAdmin] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.email, normalizedEmail));
+      if (existingAdmin?.isAdmin || existingAdmin?.isSuperAdmin) {
+        return res.status(409).json({ message: "This user already has admin access." });
+      }
+      await db.update(adminInvites).set({ usedAt: new Date() }).where(and(eq(adminInvites.email, normalizedEmail), isNull(adminInvites.usedAt)));
+      const token = randomBytes(32).toString("hex");
+      const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000);
+      await db.insert(adminInvites).values({ email: normalizedEmail, role, token, invitedBy, expiresAt });
+      const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol;
+      const host = (req.headers["x-forwarded-host"] as string) || req.get("host");
+      const inviteLink = `${proto}://${host}/admin/accept-invite?token=${token}`;
+      sendEmail({ to: normalizedEmail, subject: "You've been invited to PulsePay Admin Console", html: adminInviteEmailHtml({ inviterName, email: normalizedEmail, role, inviteLink, expiresIn: "48 hours" }) }).catch(() => {});
+      res.json({ message: "Invitation sent", inviteLink });
+    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to send invitation" }); }
+  });
+
+  app.get("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+    try {
+      const invites = await db.select().from(adminInvites).orderBy(desc(adminInvites.createdAt)).limit(100);
+      res.json(invites);
+    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to load invitations" }); }
+  });
+
+  app.delete("/api/admin/invites/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      await db.update(adminInvites).set({ usedAt: new Date() }).where(eq(adminInvites.id, parseInt(req.params.id)));
+      res.json({ message: "Invitation revoked" });
+    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to revoke invitation" }); }
+  });
+
+  // Public: verify invite token
+  app.get("/api/admin/invites/verify/:token", async (req: any, res) => {
+    try {
+      const [invite] = await db.select().from(adminInvites).where(and(eq(adminInvites.token, req.params.token), gt(adminInvites.expiresAt, new Date())));
+      if (!invite) return res.status(404).json({ message: "This invitation link is invalid or has expired." });
+      if (invite.usedAt) return res.status(410).json({ message: "This invitation has already been used." });
+      res.json({ valid: true, email: invite.email, role: invite.role });
+    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to verify invitation" }); }
+  });
+
+  // Public: accept invite — create/upgrade user with admin role
+  app.post("/api/admin/invites/accept", async (req: any, res) => {
+    try {
+      const { token, password, firstName, lastName } = req.body;
+      if (!token || !password) return res.status(400).json({ message: "Token and password are required" });
+      if (password.length < 8) return res.status(400).json({ message: "Password must be at least 8 characters" });
+      const [invite] = await db.select().from(adminInvites).where(and(eq(adminInvites.token, token), gt(adminInvites.expiresAt, new Date())));
+      if (!invite) return res.status(404).json({ message: "Invalid or expired invitation link." });
+      if (invite.usedAt) return res.status(410).json({ message: "This invitation has already been used." });
+      const passwordHash = await bcrypt.hash(password, 12);
+      const isNewSuperAdmin = invite.role === "super_admin";
+      const [existingUser] = await db.select().from(users).where(eq(users.email, invite.email));
+      if (existingUser) {
+        await db.update(users).set({ passwordHash, isAdmin: true, isSuperAdmin: isNewSuperAdmin, ...(firstName ? { firstName } : {}), ...(lastName ? { lastName } : {}) }).where(eq(users.id, existingUser.id));
+      } else {
+        const newUserId = `admin_${randomBytes(8).toString("hex")}`;
+        await db.insert(users).values({ id: newUserId, email: invite.email, firstName: firstName || "Admin", lastName: lastName || "", passwordHash, isAdmin: true, isSuperAdmin: isNewSuperAdmin, authProvider: "local" });
+        await storage.createWallet(newUserId);
+      }
+      await db.update(adminInvites).set({ usedAt: new Date() }).where(eq(adminInvites.id, invite.id));
+      res.json({ message: "Account activated. You can now log in to the admin console." });
+    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to accept invitation" }); }
+  });
+
+  // ── End Admin Invite System ──────────────────────────────────────────────────
 
   app.get("/api/admin/stats", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const stats = await storage.getAdminStats();
@@ -1761,33 +1861,23 @@ export async function registerRoutes(
 
   // ── Transfer Routes ─────────────────────────────────────────────────────────
 
-  // GET /api/transfers/beneficiaries — recent successful external transfer recipients
-  // Deduplicated by account number, sorted by most recent. Used for quick-select on Transfer screen.
+  // GET /api/transfers/beneficiaries — saved beneficiaries for quick-select on Transfer screen
   app.get("/api/transfers/beneficiaries", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const rows = await db
-        .select({
-          recipientAccountNumber: bankTransfers.recipientAccountNumber,
-          recipientAccountName:   bankTransfers.recipientAccountName,
-          recipientBankCode:      bankTransfers.recipientBankCode,
-          recipientBankName:      bankTransfers.recipientBankName,
-          createdAt:              bankTransfers.createdAt,
-        })
-        .from(bankTransfers)
-        .where(and(eq(bankTransfers.userId, userId), eq(bankTransfers.status, "completed")))
-        .orderBy(desc(bankTransfers.createdAt))
-        .limit(100);
-
-      // Deduplicate by account number — keep the most recent occurrence
-      const seen = new Set<string>();
-      const beneficiaries = rows.filter((r) => {
-        if (seen.has(r.recipientAccountNumber)) return false;
-        seen.add(r.recipientAccountNumber);
-        return true;
-      }).slice(0, 20);
-
-      res.json(beneficiaries);
+      const rows = await db.select().from(savedBeneficiaries)
+        .where(eq(savedBeneficiaries.userId, userId))
+        .orderBy(desc(savedBeneficiaries.lastUsedAt))
+        .limit(50);
+      res.json(rows.map(r => ({
+        recipientAccountNumber: r.accountNumber,
+        recipientAccountName: r.accountName,
+        recipientBankCode: r.bankCode,
+        recipientBankName: r.bankName,
+        transferType: r.transferType,
+        useCount: r.useCount,
+        createdAt: r.lastUsedAt,
+      })));
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to load beneficiaries" });
     }
@@ -1871,6 +1961,14 @@ export async function registerRoutes(
           subject: `🎉 You received ${formatAmount(parsed)} from ${senderName}`,
           html: transferReceivedEmailHtml({ firstName: recipientName, amount: parsed, senderName, note: note || "", newBalance: recipientNewBalance }),
         }).catch(() => {});
+      }
+
+      // Upsert recipient as saved beneficiary (non-blocking)
+      const [recipientVA] = await db.select({ accountNumber: virtualAccounts.accountNumber }).from(virtualAccounts).where(eq(virtualAccounts.userId, toUserId)).limit(1);
+      if (recipientVA?.accountNumber) {
+        db.insert(savedBeneficiaries).values({ userId: senderId, accountNumber: recipientVA.accountNumber, accountName: recipientName, bankCode: "pulsepay", bankName: "PulsePay", transferType: "internal", lastUsedAt: new Date(), useCount: 1 })
+          .onConflictDoUpdate({ target: [savedBeneficiaries.userId, savedBeneficiaries.accountNumber], set: { accountName: recipientName, bankCode: "pulsepay", bankName: "PulsePay", transferType: "internal", lastUsedAt: new Date(), useCount: sql`${savedBeneficiaries.useCount} + 1` } })
+          .catch(() => {});
       }
 
       const internalRef = `PP-INT-${new Date().getFullYear()}-${randomBytes(8).toString("hex").toUpperCase()}`;
@@ -2079,6 +2177,11 @@ export async function registerRoutes(
           }),
         }).catch(() => {});
       }
+
+      // Upsert recipient as saved beneficiary (non-blocking)
+      db.insert(savedBeneficiaries).values({ userId, accountNumber, accountName, bankCode: bankCode || "external", bankName: bankName || accountNumber, transferType: "external", lastUsedAt: new Date(), useCount: 1 })
+        .onConflictDoUpdate({ target: [savedBeneficiaries.userId, savedBeneficiaries.accountNumber], set: { accountName, bankCode: bankCode || "external", bankName: bankName || accountNumber, transferType: "external", lastUsedAt: new Date(), useCount: sql`${savedBeneficiaries.useCount} + 1` } })
+        .catch(() => {});
 
       const externalRef = capturedExternalRef ?? `PP-EXT-${new Date().getFullYear()}-${transfer.id.toString().padStart(8, "0")}`;
       res.json({

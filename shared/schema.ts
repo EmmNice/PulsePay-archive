@@ -284,6 +284,35 @@ export const webhookLogs = pgTable("webhook_logs", {
 }));
 export type WebhookLog = typeof webhookLogs.$inferSelect;
 
+// ── Admin Invites ─────────────────────────────────────────────────────────────
+export const adminInvites = pgTable("admin_invites", {
+  id: serial("id").primaryKey(),
+  email: text("email").notNull(),
+  role: text("role").notNull().default("admin"),
+  token: text("token").notNull().unique(),
+  invitedBy: text("invited_by").notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+  expiresAt: timestamp("expires_at").notNull(),
+  usedAt: timestamp("used_at"),
+});
+export type AdminInvite = typeof adminInvites.$inferSelect;
+
+// ── Saved Beneficiaries ───────────────────────────────────────────────────────
+export const savedBeneficiaries = pgTable("saved_beneficiaries", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  accountNumber: text("account_number").notNull(),
+  accountName: text("account_name").notNull(),
+  bankCode: text("bank_code").notNull().default("internal"),
+  bankName: text("bank_name").notNull().default("PulsePay"),
+  transferType: text("transfer_type").notNull().default("external"),
+  lastUsedAt: timestamp("last_used_at").defaultNow(),
+  useCount: integer("use_count").notNull().default(1),
+}, (t) => ({
+  uniqueUserAccount: uniqueIndex("saved_beneficiaries_user_account_idx").on(t.userId, t.accountNumber),
+}));
+export type SavedBeneficiary = typeof savedBeneficiaries.$inferSelect;
+
 // ── Types ─────────────────────────────────────────────────────────────────────
 export type Wallet = typeof wallets.$inferSelect;
 export type Transaction = typeof transactions.$inferSelect;
