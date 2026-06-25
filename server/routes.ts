@@ -19,6 +19,14 @@ import { getControlBool, getControlNumber, seedDefaultControls } from "./control
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml } from "./email";
+import {
+  financialLimiter,
+  checkDuplicateUtilityTx,
+  checkDuplicateExternalTransfer,
+  checkDuplicateInternalTransfer,
+  DUPLICATE_RESPONSE,
+  verifyAllaweeSignature,
+} from "./security";
 
 // Helper: fetch user email+name for notifications (non-blocking)
 async function notifyUser(userId: string, subject: string, html: string) {
@@ -219,7 +227,7 @@ export async function registerRoutes(
     res.json(txs);
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -227,6 +235,10 @@ export async function registerRoutes(
       const discountedAmount = parseFloat((amount * 0.95).toFixed(2));
 
       const wallet = await getOrCreateWallet(userId);
+      // Duplicate guard: block identical phone + amount within 120 s
+      if (await checkDuplicateUtilityTx(wallet.id, discountedAmount, input.phoneNumber, "airtime")) {
+        return res.status(429).json(DUPLICATE_RESPONSE);
+      }
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
         discountedAmount,
@@ -249,13 +261,17 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
       const amount = parseFloat(input.amount);
 
       const wallet = await getOrCreateWallet(userId);
+      // Duplicate guard: block identical phone + amount within 120 s
+      if (await checkDuplicateUtilityTx(wallet.id, amount, input.phoneNumber, "data")) {
+        return res.status(429).json(DUPLICATE_RESPONSE);
+      }
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
         amount,
@@ -277,7 +293,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -289,6 +305,10 @@ export async function registerRoutes(
                     Math.floor(1000 + Math.random() * 9000);
 
       const wallet = await getOrCreateWallet(userId);
+      // Duplicate guard: block identical meter + amount within 120 s
+      if (await checkDuplicateUtilityTx(wallet.id, amount, input.meterNumber, "electricity")) {
+        return res.status(429).json(DUPLICATE_RESPONSE);
+      }
       const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`;
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, amount, desc, "electricity");
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
@@ -462,13 +482,17 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
       const amount = parseFloat(input.amount);
 
       const wallet = await getOrCreateWallet(userId);
+      // Duplicate guard: block identical smartcard + amount within 120 s
+      if (await checkDuplicateUtilityTx(wallet.id, amount, input.smartcardNumber, "cable")) {
+        return res.status(429).json(DUPLICATE_RESPONSE);
+      }
       const desc = `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`;
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, amount, desc, "cable");
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
@@ -1077,6 +1101,13 @@ export async function registerRoutes(
   // POST /api/webhooks/allawee — Allawee webhook for KYC approval / rejection
   app.post("/api/webhooks/allawee", async (req: any, res) => {
     try {
+      // HMAC-SHA256 signature verification — Allawee sends hex digest in x-allawee-signature
+      const sigHeader = (req.headers["x-allawee-signature"] ?? req.headers["x-webhook-signature"]) as string | undefined;
+      if (!sigHeader || !verifyAllaweeSignature(req.rawBody as Buffer, sigHeader)) {
+        console.warn("[Allawee Webhook] Rejected — missing or invalid signature");
+        return res.status(401).json({ message: "Invalid webhook signature" });
+      }
+
       const { event, data } = req.body;
       console.log(`[Allawee Webhook] event=${event}`, JSON.stringify(data).slice(0, 200));
 
@@ -1210,16 +1241,23 @@ export async function registerRoutes(
       const monnifySecret = process.env.MONNIFY_SECRET_KEY;
       if (monnify.monnifyEnabled && monnifySecret) {
         const signature = req.headers["monnify-signature"] as string | undefined;
-        if (signature && req.rawBody) {
-          const crypto = await import("crypto");
-          const computed = crypto
-            .createHmac("sha512", monnifySecret)
-            .update(req.rawBody as Buffer)
-            .digest("hex");
-          if (computed !== signature) {
-            console.warn("[Monnify Webhook] Signature mismatch — request ignored");
-            return res.status(200).json({ success: false, message: "Invalid signature" });
-          }
+        if (!signature || !req.rawBody) {
+          console.warn("[Monnify Webhook] Rejected — missing signature or raw body");
+          return res.status(401).json({ success: false, message: "Missing webhook signature" });
+        }
+        const crypto = await import("crypto");
+        const computed = crypto
+          .createHmac("sha512", monnifySecret)
+          .update(req.rawBody as Buffer)
+          .digest("hex");
+        // Timing-safe comparison to prevent timing attacks
+        let valid = false;
+        try {
+          valid = crypto.timingSafeEqual(Buffer.from(computed, "hex"), Buffer.from(signature, "hex"));
+        } catch { valid = false; }
+        if (!valid) {
+          console.warn("[Monnify Webhook] Signature mismatch — request rejected");
+          return res.status(401).json({ success: false, message: "Invalid webhook signature" });
         }
       }
 
@@ -1297,7 +1335,7 @@ export async function registerRoutes(
   // ── Transfer Routes ─────────────────────────────────────────────────────────
 
   // Internal transfer (wallet-to-wallet)
-  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), async (req: any, res) => {
+  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, async (req: any, res) => {
     try {
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
@@ -1312,6 +1350,11 @@ export async function registerRoutes(
       const senderWallet = await getOrCreateWallet(senderId);
       const recipientWallet = await storage.getWallet(toUserId);
       if (!recipientWallet) return res.status(404).json({ message: "Recipient wallet not found" });
+
+      // Duplicate guard: same sender → same recipient, same amount within 120 s
+      if (await checkDuplicateInternalTransfer(senderWallet.id, recipientWallet.id, parsed)) {
+        return res.status(429).json(DUPLICATE_RESPONSE);
+      }
 
       // Atomic: debit sender, credit recipient
       let senderNewBalance = 0;
@@ -1413,7 +1456,7 @@ export async function registerRoutes(
   };
 
   // External transfer
-  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), async (req: any, res) => {
+  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -1435,6 +1478,11 @@ export async function registerRoutes(
       const TRANSFER_FEE = 10;
       const total = parsed + TRANSFER_FEE;
       const wallet = await getOrCreateWallet(userId);
+
+      // Duplicate guard: same account number + amount within 120 s
+      if (await checkDuplicateExternalTransfer(userId, parsed, accountNumber)) {
+        return res.status(429).json(DUPLICATE_RESPONSE);
+      }
 
       // Enforce KYC tier daily limit
       const dailyLimit = TIER_DAILY_LIMITS[kycTier] ?? TIER_DAILY_LIMITS[1];
@@ -1493,6 +1541,7 @@ export async function registerRoutes(
               destinationBankCode: bankCode,
               destinationAccountNumber: accountNumber,
               sourceAccountNumber: sourceAccount,
+              idempotencyKey: `PP-XFER-${transfer.id}`, // Stable: prevents double-debit on retries
             });
             await storage.updateBankTransferStatus(transfer.id, result.status === "SUCCESS" ? "completed" : "pending", result.transactionReference);
           }

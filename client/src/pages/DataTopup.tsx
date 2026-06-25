@@ -12,6 +12,10 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
 import { Wifi, Wallet } from "lucide-react";
+import { useState } from "react";
+import { ApiError } from "@/lib/queryClient";
+import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
+import { useLocation } from "wouter";
 
 const dataPlans = {
   MTN: [
@@ -47,6 +51,8 @@ type DataForm = z.infer<typeof dataSchema>;
 export default function DataTopup() {
   const { data: wallet } = useWallet();
   const { toast } = useToast();
+  const [, navigate] = useLocation();
+  const [showDuplicateModal, setShowDuplicateModal] = useState(false);
   
   const form = useForm<DataForm>({
     resolver: zodResolver(dataSchema),
@@ -83,6 +89,10 @@ export default function DataTopup() {
       form.reset();
     },
     onError: (error: Error) => {
+      if (error instanceof ApiError && error.code === "DUPLICATE_TRANSACTION") {
+        setShowDuplicateModal(true);
+        return;
+      }
       toast({
         title: "Failed",
         description: error.message,
@@ -193,6 +203,12 @@ export default function DataTopup() {
           </CardContent>
         </Card>
       </div>
+
+      <DuplicateTransactionModal
+        open={showDuplicateModal}
+        onClose={() => setShowDuplicateModal(false)}
+        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
+      />
     </Layout>
   );
 }

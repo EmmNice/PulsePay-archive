@@ -42,14 +42,24 @@ async function getToken(): Promise<string> {
   return token;
 }
 
-async function monnifyRequest<T = any>(method: string, path: string, body?: object): Promise<T> {
+async function monnifyRequest<T = any>(
+  method: string,
+  path: string,
+  body?: object,
+  options?: { idempotencyKey?: string },
+): Promise<T> {
   const token = await getToken();
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+  };
+  // Idempotency-Key prevents duplicate payouts on retries (POST only)
+  if (options?.idempotencyKey && method !== "GET") {
+    headers["Idempotency-Key"] = options.idempotencyKey;
+  }
   const res = await fetch(`${MONNIFY_BASE_URL}${path}`, {
     method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
+    headers,
     body: body ? JSON.stringify(body) : undefined,
   });
 
@@ -190,16 +200,22 @@ export async function sendMoney(params: {
   destinationAccountNumber: string;
   currency?: string;
   sourceAccountNumber: string;
+  idempotencyKey?: string; // Stable key to prevent double-debit on retries
 }): Promise<DisbursementResult> {
-  return monnifyRequest("POST", "/api/v1/disbursements/single", {
-    amount: params.amount,
-    reference: params.reference,
-    narration: params.narration,
-    destinationBankCode: params.destinationBankCode,
-    destinationAccountNumber: params.destinationAccountNumber,
-    currency: params.currency ?? "NGN",
-    sourceAccountNumber: params.sourceAccountNumber,
-  });
+  return monnifyRequest(
+    "POST",
+    "/api/v1/disbursements/single",
+    {
+      amount: params.amount,
+      reference: params.reference,
+      narration: params.narration,
+      destinationBankCode: params.destinationBankCode,
+      destinationAccountNumber: params.destinationAccountNumber,
+      currency: params.currency ?? "NGN",
+      sourceAccountNumber: params.sourceAccountNumber,
+    },
+    { idempotencyKey: params.idempotencyKey },
+  );
 }
 
 export async function getDisbursementStatus(reference: string): Promise<DisbursementResult> {

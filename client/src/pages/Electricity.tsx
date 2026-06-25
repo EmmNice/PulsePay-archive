@@ -12,6 +12,9 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
 import { Zap, Wallet } from "lucide-react";
+import { ApiError } from "@/lib/queryClient";
+import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
+import { useLocation } from "wouter";
 import { useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 
@@ -40,6 +43,8 @@ export default function Electricity() {
   const { data: wallet } = useWallet();
   const { toast } = useToast();
   const [successToken, setSuccessToken] = useState<string | null>(null);
+  const [, navigate] = useLocation();
+  const [showDuplicateModal, setShowDuplicateModal] = useState(false);
   
   const form = useForm<ElectricityForm>({
     resolver: zodResolver(electricitySchema),
@@ -80,6 +85,10 @@ export default function Electricity() {
       form.reset();
     },
     onError: (error: Error) => {
+      if (error instanceof ApiError && error.code === "DUPLICATE_TRANSACTION") {
+        setShowDuplicateModal(true);
+        return;
+      }
       toast({
         title: "Failed",
         description: error.message,
@@ -210,6 +219,12 @@ export default function Electricity() {
           </DialogContent>
         </Dialog>
       </div>
+
+      <DuplicateTransactionModal
+        open={showDuplicateModal}
+        onClose={() => setShowDuplicateModal(false)}
+        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
+      />
     </Layout>
   );
 }

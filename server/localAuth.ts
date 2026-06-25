@@ -7,14 +7,15 @@ import { passwordResetTokens } from "@shared/schema";
 import { eq, and, gt } from "drizzle-orm";
 import { storage } from "./storage";
 import { sendEmail, welcomeEmailHtml, passwordResetEmailHtml } from "./email";
+import { authLimiter } from "./security";
 
 function generateId() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
 export function registerLocalAuthRoutes(app: Express) {
-  // Sign up
-  app.post("/api/auth/signup", async (req: any, res) => {
+  // Sign up — rate-limited: 10 attempts per 15 minutes per IP
+  app.post("/api/auth/signup", authLimiter, async (req: any, res) => {
     try {
       const { email, password, firstName, lastName, phone } = req.body;
 
@@ -72,8 +73,8 @@ export function registerLocalAuthRoutes(app: Express) {
     }
   });
 
-  // Login
-  app.post("/api/auth/login", async (req: any, res) => {
+  // Login — rate-limited: 10 attempts per 15 minutes per IP
+  app.post("/api/auth/login", authLimiter, async (req: any, res) => {
     try {
       const { email, password } = req.body;
       if (!email || !password) {

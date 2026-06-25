@@ -1,14 +1,27 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
 
+/** Enriched error that carries the server's `code`, HTTP `status`, and optional `waitSeconds`. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly code?: string,
+    public readonly status?: number,
+    public readonly waitSeconds?: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;
     try {
       const json = JSON.parse(text);
-      throw new Error(json.message || text);
+      throw new ApiError(json.message || text, json.code, res.status, json.waitSeconds);
     } catch (e) {
       if (e instanceof SyntaxError) {
-        throw new Error(text);
+        throw new ApiError(text, undefined, res.status);
       }
       throw e;
     }

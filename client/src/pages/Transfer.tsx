@@ -9,7 +9,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, ApiError } from "@/lib/queryClient";
+import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
+import { useLocation } from "wouter";
 import { ArrowRight, Loader2, CheckCircle, Users, Building2, X } from "lucide-react";
 import { format } from "date-fns";
 
@@ -32,6 +34,8 @@ interface ResolvedUser {
 export default function Transfer() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [, navigate] = useLocation();
+  const [showDuplicateModal, setShowDuplicateModal] = useState(false);
 
   // ── Internal transfer state ──────────────────────────────────────────────
   const [internalAccountNumber, setInternalAccountNumber] = useState("");
@@ -122,6 +126,10 @@ export default function Transfer() {
       setInternalAccountNumber("");
     },
     onError: (e: any) => {
+      if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") {
+        setShowDuplicateModal(true);
+        return;
+      }
       toast({ title: "Transfer failed", description: e.message, variant: "destructive" });
     },
   });
@@ -144,6 +152,10 @@ export default function Transfer() {
       setNarration("");
     },
     onError: (e: any) => {
+      if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") {
+        setShowDuplicateModal(true);
+        return;
+      }
       toast({ title: "Transfer failed", description: e.message, variant: "destructive" });
     },
   });
@@ -408,6 +420,12 @@ export default function Transfer() {
           )}
         </div>
       </div>
+
+      <DuplicateTransactionModal
+        open={showDuplicateModal}
+        onClose={() => setShowDuplicateModal(false)}
+        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
+      />
     </Layout>
   );
 }

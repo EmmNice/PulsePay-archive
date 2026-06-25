@@ -12,6 +12,10 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
 import { Smartphone, Wallet } from "lucide-react";
+import { useState } from "react";
+import { ApiError } from "@/lib/queryClient";
+import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
+import { useLocation } from "wouter";
 
 const airtimeSchema = z.object({
   network: z.enum(['MTN', 'Glo', 'Airtel', '9mobile']),
@@ -24,6 +28,8 @@ type AirtimeForm = z.infer<typeof airtimeSchema>;
 export default function Airtime() {
   const { data: wallet } = useWallet();
   const { toast } = useToast();
+  const [, navigate] = useLocation();
+  const [showDuplicateModal, setShowDuplicateModal] = useState(false);
   
   const form = useForm<AirtimeForm>({
     resolver: zodResolver(airtimeSchema),
@@ -55,6 +61,10 @@ export default function Airtime() {
       form.reset();
     },
     onError: (error: Error) => {
+      if (error instanceof ApiError && error.code === "DUPLICATE_TRANSACTION") {
+        setShowDuplicateModal(true);
+        return;
+      }
       toast({
         title: "Failed",
         description: error.message,
@@ -154,6 +164,12 @@ export default function Airtime() {
 
         {/* Balance check removed for direct pay simulation */}
       </div>
+
+      <DuplicateTransactionModal
+        open={showDuplicateModal}
+        onClose={() => setShowDuplicateModal(false)}
+        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
+      />
     </Layout>
   );
 }

@@ -12,6 +12,10 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
 import { Tv, Wallet } from "lucide-react";
+import { useState } from "react";
+import { ApiError } from "@/lib/queryClient";
+import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
+import { useLocation } from "wouter";
 
 const cablePlans = {
   DSTV: [
@@ -47,6 +51,8 @@ type CableForm = z.infer<typeof cableSchema>;
 export default function CableTV() {
   const { data: wallet } = useWallet();
   const { toast } = useToast();
+  const [, navigate] = useLocation();
+  const [showDuplicateModal, setShowDuplicateModal] = useState(false);
   
   const form = useForm<CableForm>({
     resolver: zodResolver(cableSchema),
@@ -83,6 +89,10 @@ export default function CableTV() {
       form.reset();
     },
     onError: (error: Error) => {
+      if (error instanceof ApiError && error.code === "DUPLICATE_TRANSACTION") {
+        setShowDuplicateModal(true);
+        return;
+      }
       toast({
         title: "Failed",
         description: error.message,
@@ -192,6 +202,12 @@ export default function CableTV() {
           </CardContent>
         </Card>
       </div>
+
+      <DuplicateTransactionModal
+        open={showDuplicateModal}
+        onClose={() => setShowDuplicateModal(false)}
+        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
+      />
     </Layout>
   );
 }

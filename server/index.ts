@@ -5,9 +5,13 @@ import { createServer } from "http";
 import { db } from "./db";
 import { sql, eq } from "drizzle-orm";
 import { users } from "@shared/models/auth";
+import { generalApiLimiter } from "./security";
 
 const app = express();
 const httpServer = createServer(app);
+
+// Trust the first proxy layer (required for correct IP in rate limiters on Replit)
+app.set("trust proxy", 1);
 
 declare module "http" {
   interface IncomingMessage {
@@ -24,6 +28,9 @@ app.use(
 );
 
 app.use(express.urlencoded({ extended: false }));
+
+// General API rate limit — 120 req/min per IP across all /api/ routes
+app.use("/api/", generalApiLimiter);
 
 export function log(message: string, source = "express") {
   const formattedTime = new Date().toLocaleTimeString("en-US", {
