@@ -2,22 +2,21 @@ FROM node:20-slim AS builder
 
 WORKDIR /app
 
-# Force development mode so npm installs ALL deps including devDependencies
-# (tsx and vite are devDeps — required to run the build script)
-ENV NODE_ENV=development
-
 COPY package*.json ./
-RUN npm install
+
+# --production=false forces ALL deps (including devDependencies) to install
+# regardless of NODE_ENV or NPM_CONFIG_PRODUCTION environment variables.
+# tsx and vite are devDeps needed to run the build script.
+RUN npm install --production=false
 
 COPY . .
+
 RUN npm run build
 
 # ── Production image ──────────────────────────────────────────────────────────
 FROM node:20-slim
 
 WORKDIR /app
-
-ENV NODE_ENV=production
 
 COPY package*.json ./
 RUN npm install --omit=dev
