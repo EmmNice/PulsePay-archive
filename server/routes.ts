@@ -6,7 +6,7 @@ import fs from "fs";
 import { storage } from "./storage";
 import { db } from "./db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions } from "@shared/schema";
-import { eq, desc, and, sql, gte, isNull, gt } from "drizzle-orm";
+import { eq, desc, and, sql, gte, isNull, gt, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth } from "./replit_integrations/auth";
@@ -3481,10 +3481,18 @@ export async function registerRoutes(
 
         for (const card of allCards) {
           try {
-            // ── Monthly maintenance fee ($1 = ~₦1600) ───────────────────────
+            // ── Calendar billing: anchor to card creation date ───────────────
+            // First 30 days are free. After that, charge once per 30-day cycle.
+            // This is idempotent — safe to run multiple times per day.
+            const cardCreatedAt = new Date(card.createdAt);
+            const msSinceCreation = now.getTime() - cardCreatedAt.getTime();
+            const daysSinceCreation = Math.floor(msSinceCreation / (24 * 60 * 60 * 1000));
+            const currentCycle = Math.floor(daysSinceCreation / 30); // 0 = free first 30 days
+            if (currentCycle < 1) continue; // Skip — card is still in the free period
+
+            const thisCycleStart = new Date(cardCreatedAt.getTime() + currentCycle * 30 * 24 * 60 * 60 * 1000);
             const lastFee = card.lastMaintenanceDate ? new Date(card.lastMaintenanceDate) : null;
-            const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-            const needsFeeCharge = !lastFee || lastFee < monthAgo;
+            const needsFeeCharge = !lastFee || lastFee < thisCycleStart;
 
             if (needsFeeCharge) {
               const feeNGN = FX_RATE_NGN_PER_USD; // $1 monthly fee
@@ -3574,10 +3582,20 @@ export async function registerRoutes(
       }
     }
 
-    // Run once on boot, then every 24 hours
-    runCardMaintenance();
-    setInterval(runCardMaintenance, 24 * 60 * 60 * 1000);
-    console.log("[CardMaint] Maintenance cron started — running daily");
+    // Schedule at 2 AM daily — NEVER run on boot to prevent double-charging on restart
+    function scheduleDailyAt2AM() {
+      const now = new Date();
+      const next2AM = new Date(now);
+      next2AM.setHours(2, 0, 0, 0);
+      if (next2AM <= now) next2AM.setDate(next2AM.getDate() + 1);
+      const msUntil = next2AM.getTime() - now.getTime();
+      setTimeout(() => {
+        runCardMaintenance();
+        setInterval(runCardMaintenance, 24 * 60 * 60 * 1000);
+      }, msUntil);
+      console.log(`[CardMaint] Maintenance cron scheduled — next run at ${next2AM.toISOString()}`);
+    }
+    scheduleDailyAt2AM();
   })();
 
   // ── Admin 2FA OTP ──────────────────────────────────────────────────────────
@@ -3950,6 +3968,110 @@ export async function registerRoutes(
         await Promise.all(allUsers.map(u => storage.createNotification({ userId: u.id, title: data.title, body: data.body, type: data.type })));
         res.json({ ok: true, sent: allUsers.length });
       }
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── User: Card Transactions (card-specific, isolated from main wallet feed) ──
+  app.get("/api/cards/:cardId/transactions", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const cardId = parseInt(req.params.cardId);
+      if (isNaN(cardId)) return res.status(400).json({ message: "Invalid cardId" });
+      const [card] = await db.select({ id: virtualCards.id, userId: virtualCards.userId }).from(virtualCards).where(eq(virtualCards.id, cardId));
+      if (!card || card.userId !== userId) return res.status(403).json({ message: "Card not found" });
+      const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, cardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
+      res.json(txs);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Admin: Monnify Inflow Tracking ────────────────────────────────────────────
+  app.get("/api/admin/monnify/inflows", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const days = parseInt(String(req.query.days ?? "30"));
+      const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+      // Inflows are funding transactions with monnify/virtual-account as provider
+      const inflows = await db.select({
+        id: transactions.id,
+        userId: transactions.userId,
+        amount: transactions.amount,
+        type: transactions.type,
+        status: transactions.status,
+        note: transactions.note,
+        providerRef: transactions.providerRef,
+        createdAt: transactions.createdAt,
+      })
+        .from(transactions)
+        .where(and(
+          inArray(transactions.type, ["funding", "topup"]),
+          gte(transactions.createdAt, since),
+          eq(transactions.status, "completed")
+        ))
+        .orderBy(desc(transactions.createdAt))
+        .limit(200);
+
+      const totalInflow = inflows.reduce((s, t) => s + parseFloat(t.amount), 0);
+      const uniqueUsers = new Set(inflows.map(t => t.userId)).size;
+
+      res.json({ inflows, summary: { total: totalInflow, count: inflows.length, uniqueUsers, days } });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Admin: Velocity Limits (read + update) ────────────────────────────────────
+  // Piggybacks on the bank_controls table — keys: max_daily_transfer_ngn, max_single_transfer_ngn
+  app.get("/api/admin/velocity", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const velKeys = ["max_daily_transfer_ngn", "max_single_transfer_ngn", "min_transfer_ngn", "max_add_funds_daily_ngn"];
+      const rows = await db.select().from(bankControls).where(inArray(bankControls.key, velKeys));
+      res.json(rows);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  app.patch("/api/admin/velocity", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { key, value } = z.object({ key: z.string(), value: z.string() }).parse(req.body);
+      const velKeys = ["max_daily_transfer_ngn", "max_single_transfer_ngn", "min_transfer_ngn", "max_add_funds_daily_ngn"];
+      if (!velKeys.includes(key)) return res.status(400).json({ message: "Not a velocity-limit key" });
+      if (isNaN(parseFloat(value)) || parseFloat(value) <= 0) return res.status(400).json({ message: "Value must be a positive number" });
+      await db.update(bankControls).set({ value, updatedAt: new Date() }).where(eq(bankControls.key, key));
+      await auditLog(req, "VELOCITY_UPDATE", "system", key, { value });
+      res.json({ success: true, key, value });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Admin: Provider Float / Balance Monitor ───────────────────────────────────
+  app.get("/api/admin/provider-float", isAuthenticated, isFinanceAdminMiddleware, async (_req, res) => {
+    try {
+      // Total funds users hold across all wallets
+      const walletRows = await db.select({ balance: wallets.balance }).from(wallets);
+      const totalUserFunds = walletRows.reduce((s, w) => s + parseFloat(w.balance), 0);
+
+      // Total inflows (funding) vs outflows (transfers out) in the last 30 days
+      const since30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const recentTxs = await db.select({ type: transactions.type, amount: transactions.amount }).from(transactions).where(and(gte(transactions.createdAt, since30), eq(transactions.status, "completed")));
+
+      const totalInflows30d = recentTxs.filter(t => ["funding", "topup"].includes(t.type)).reduce((s, t) => s + parseFloat(t.amount), 0);
+      const totalOutflows30d = recentTxs.filter(t => ["transfer_out", "withdrawal"].includes(t.type)).reduce((s, t) => s + parseFloat(t.amount), 0);
+      const cardFees30d = recentTxs.filter(t => t.type === "card_maintenance_fee").reduce((s, t) => s + parseFloat(t.amount), 0);
+
+      // Total wallet balances by currency
+      const userWallets = await db.select({ balance: wallets.balance, currency: wallets.currency }).from(wallets);
+      const ngnWallets = userWallets.filter(w => w.currency !== "USD");
+      const usdWallets = userWallets.filter(w => w.currency === "USD");
+      const totalNGN = ngnWallets.reduce((s, w) => s + parseFloat(w.balance), 0);
+      const totalUSD = usdWallets.reduce((s, w) => s + parseFloat(w.balance), 0);
+
+      res.json({
+        totalUserFunds,
+        totalNGN,
+        totalUSD,
+        totalInflows30d,
+        totalOutflows30d,
+        cardFees30d,
+        netFlow30d: totalInflows30d - totalOutflows30d,
+        walletCount: walletRows.length,
+        timestamp: new Date().toISOString(),
+      });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 

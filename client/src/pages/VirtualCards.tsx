@@ -9,11 +9,13 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { format } from "date-fns";
 import {
   CreditCard, Plus, Loader2, Snowflake,
   Eye, EyeOff, ArrowDownLeft, ArrowUpRight,
   ChevronRight, ShieldAlert, Settings, Bell, BellOff, HelpCircle, Wifi,
-  X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw
+  X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw,
+  History
 } from "lucide-react";
 
 interface VirtualCard {
@@ -22,12 +24,14 @@ interface VirtualCard {
   maskedNumber?: string;
   expiryMonth?: string;
   expiryYear?: string;
+  cvv?: string;
   cardType: string;
   currency: string;
   balance: string;
   nameOnCard?: string;
   status: string;
   alertsEnabled: boolean;
+  createdAt?: string;
 }
 
 function CurrencyBadge({ currency }: { currency: string }) {
@@ -108,16 +112,7 @@ function EMVChip() {
   );
 }
 
-function NetworkLogo({ cardType }: { cardType: string }) {
-  if (cardType === "MASTERCARD") return <MastercardLogo size={30} />;
-  if (cardType === "VISA") return (
-    <span className="text-white font-extrabold italic text-xl tracking-tight" style={{ fontFamily: "serif", textShadow: "0 1px 2px rgba(0,0,0,0.4)" }}>
-      VISA
-    </span>
-  );
-  if (cardType === "VERVE") return (
-    <span className="text-white font-bold text-xs tracking-widest uppercase">VERVE</span>
-  );
+function NetworkLogo({ cardType: _ }: { cardType: string }) {
   return <MastercardLogo size={30} />;
 }
 
@@ -126,15 +121,22 @@ function CardVisual({ card, showDetails }: { card: VirtualCard; showDetails: boo
   const terminated = card.status === "terminated";
   const pending = card.status === "pending";
 
+  const isUsd = card.currency === "USD";
   const pan = showDetails && card.maskedNumber ? card.maskedNumber : "•••• •••• •••• ••••";
   const expiry = showDetails && card.expiryMonth && card.expiryYear
     ? `${card.expiryMonth}/${card.expiryYear}` : "MM/YY";
+  const cvvDisplay = showDetails ? (card.cvv || "•••") : "•••";
+
+  // NGN = deep indigo/purple premium, USD = dark emerald/navy premium
+  const activeBg = isUsd
+    ? "linear-gradient(145deg, #0a1628 0%, #0d2137 25%, #071824 50%, #0f2a3a 75%, #051018 100%)"
+    : "linear-gradient(145deg, #1e1b4b 0%, #2d2a6e 25%, #1a1740 50%, #24206a 75%, #111028 100%)";
 
   const cardBg = terminated
     ? "linear-gradient(145deg, #4a4a4a 0%, #2d2d2d 40%, #3a3a3a 70%, #1a1a1a 100%)"
     : frozen
     ? "linear-gradient(145deg, #2a3040 0%, #1a2030 40%, #252f40 70%, #141c2e 100%)"
-    : "linear-gradient(145deg, #1c1c1e 0%, #2a2a2e 25%, #1a1a1e 50%, #232328 75%, #111113 100%)";
+    : activeBg;
 
   return (
     <div
@@ -211,12 +213,12 @@ function CardVisual({ card, showDetails }: { card: VirtualCard; showDetails: boo
           {pan}
         </div>
 
-        {/* Row 4: Cardholder / Expiry (left) + Network logo (right) */}
+        {/* Row 4: Cardholder / Expiry / CVV (left) + Network logo (right) */}
         <div className="flex items-end justify-between">
-          <div className="flex gap-6">
+          <div className="flex gap-5">
             <div>
               <p className="text-white/40 text-[8px] uppercase tracking-[0.14em] mb-0.5">Card Holder</p>
-              <p className="text-white text-xs font-semibold tracking-wide truncate max-w-[110px]"
+              <p className="text-white text-xs font-semibold tracking-wide truncate max-w-[90px]"
                 style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
                 {card.nameOnCard || "—"}
               </p>
@@ -226,6 +228,13 @@ function CardVisual({ card, showDetails }: { card: VirtualCard; showDetails: boo
               <p className="text-white text-xs font-mono font-semibold"
                 style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
                 {expiry}
+              </p>
+            </div>
+            <div>
+              <p className="text-white/40 text-[8px] uppercase tracking-[0.14em] mb-0.5">CVV</p>
+              <p className="text-white text-xs font-mono font-semibold"
+                style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
+                {cvvDisplay}
               </p>
             </div>
           </div>
@@ -503,6 +512,19 @@ export default function VirtualCards() {
       if (view.screen === "detail") setView({ screen: "detail", card: { ...view.card, alertsEnabled: data.alertsEnabled } });
     },
     onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+  });
+
+  // ── Card Transaction History (card-specific, not shown on dashboard) ───────
+  const detailCardId = view.screen === "detail" ? view.card.cardId : null;
+  const { data: cardHistory = [], isLoading: cardHistoryLoading } = useQuery<any[]>({
+    queryKey: ["/api/cards", detailCardId, "transactions"],
+    queryFn: async () => {
+      const r = await fetch(`/api/cards/${detailCardId}/transactions`, { credentials: "include" });
+      if (!r.ok) return [];
+      return r.json();
+    },
+    enabled: !!detailCardId,
+    staleTime: 30_000,
   });
 
   // ── Merchant Token Management ──────────────────────────────────────────────
@@ -875,6 +897,55 @@ export default function VirtualCards() {
               </Button>
             </div>
           )}
+
+          {/* ── Card Transaction History ── */}
+          <div className="rounded-2xl border border-border/60 bg-card overflow-hidden">
+            <div className="flex items-center gap-2 px-4 py-3 border-b border-border/50">
+              <History className="w-4 h-4 text-primary" />
+              <h3 className="font-bold text-sm">Card History</h3>
+              <span className="ml-auto text-[10px] text-muted-foreground">This card only</span>
+            </div>
+            {cardHistoryLoading ? (
+              <div className="divide-y divide-border/40">
+                {[1, 2, 3].map(i => <div key={i} className="flex items-center gap-3 px-4 py-3"><Skeleton className="w-8 h-8 rounded-xl" /><div className="flex-1 space-y-1.5"><Skeleton className="h-3 w-32" /><Skeleton className="h-2.5 w-20" /></div><Skeleton className="h-4 w-16" /></div>)}
+              </div>
+            ) : (cardHistory as any[]).length === 0 ? (
+              <div className="px-4 py-8 text-center text-sm text-muted-foreground">
+                <History className="w-8 h-8 mx-auto mb-2 opacity-30" />
+                No transactions yet
+              </div>
+            ) : (
+              <div className="divide-y divide-border/40 max-h-72 overflow-y-auto">
+                {(cardHistory as any[]).map((tx: any) => {
+                  const isCredit = tx.type === "CREDIT" || tx.type === "FUNDING";
+                  const isFee = tx.type === "FEE";
+                  const sign = isCredit ? "+" : "−";
+                  const color = isCredit ? "text-green-600" : isFee ? "text-amber-600" : "text-red-600";
+                  const bgColor = isCredit ? "bg-green-100 dark:bg-green-900/30" : isFee ? "bg-amber-100 dark:bg-amber-900/30" : "bg-red-100 dark:bg-red-900/30";
+                  const iconColor = isCredit ? "text-green-600" : isFee ? "text-amber-600" : "text-red-600";
+                  return (
+                    <div key={tx.id} className="flex items-center gap-3 px-4 py-3" data-testid={`card-history-${tx.id}`}>
+                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${bgColor}`}>
+                        <span className={`text-sm font-bold ${iconColor}`}>{sign}</span>
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-medium truncate">{tx.description || tx.type}</p>
+                        <p className="text-xs text-muted-foreground">{tx.createdAt ? format(new Date(tx.createdAt), "MMM d, yyyy · h:mm a") : ""}</p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className={`text-sm font-bold ${color}`}>
+                          {sign}{tx.currency === "USD" ? "$" : "₦"}{Math.abs(parseFloat(tx.amount)).toFixed(2)}
+                        </p>
+                        <p className={`text-[10px] font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>
+                          {tx.status}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           {/* ── Card Settings Sheet ── */}
           <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>

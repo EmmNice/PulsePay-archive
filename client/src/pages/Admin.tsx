@@ -57,6 +57,266 @@ function StatCard({ icon: Icon, label, value, color, sub }: { icon: any; label: 
   );
 }
 
+// ── Admin Profile Settings Panel ─────────────────────────────────────────────
+function AdminProfilePanel({ user }: { user: any }) {
+  const { toast } = useToast();
+  const [firstName, setFirstName] = useState(user?.firstName || "");
+  const [lastName, setLastName] = useState(user?.lastName || "");
+  const [phone, setPhone] = useState(user?.phone || "");
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async () => {
+    if (!firstName.trim()) { toast({ title: "First name is required", variant: "destructive" }); return; }
+    setSaving(true);
+    try {
+      const r = await apiRequest("PATCH", "/api/auth/profile", { firstName: firstName.trim(), lastName: lastName.trim(), phone: phone.trim() || undefined });
+      if (!r.ok) { const e = await r.json(); throw new Error(e.message); }
+      toast({ title: "Profile updated", description: "Your admin profile has been saved." });
+      queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+    } catch (e: any) {
+      toast({ title: "Error", description: e.message, variant: "destructive" });
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <div className="bg-card border border-border/60 rounded-2xl overflow-hidden" data-testid="admin-profile-panel">
+      <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
+        <UserCheck className="w-4 h-4 text-primary" />
+        <h3 className="font-bold text-sm">My Admin Profile</h3>
+        <span className="ml-auto text-[10px] text-muted-foreground">{user?.email}</span>
+      </div>
+      <div className="p-5 space-y-4">
+        <div className="flex items-center gap-4">
+          <div className="w-14 h-14 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-xl shrink-0">
+            {(firstName?.[0] || user?.email?.[0] || "?").toUpperCase()}
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold">{firstName} {lastName}</p>
+            <p className="text-sm text-muted-foreground">{user?.isSuperAdmin ? "Super Admin" : user?.isFinanceAdmin ? "Finance Admin" : user?.isSupportAdmin ? "Support Admin" : user?.isCardAdmin ? "Card Admin" : "Admin"}</p>
+          </div>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-muted-foreground">First Name</label>
+            <input
+              value={firstName}
+              onChange={e => setFirstName(e.target.value)}
+              placeholder="First name"
+              className="w-full px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+              data-testid="input-admin-firstname"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-muted-foreground">Last Name</label>
+            <input
+              value={lastName}
+              onChange={e => setLastName(e.target.value)}
+              placeholder="Last name"
+              className="w-full px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+              data-testid="input-admin-lastname"
+            />
+          </div>
+          <div className="space-y-1.5 sm:col-span-2">
+            <label className="text-xs font-semibold text-muted-foreground">Phone Number (optional)</label>
+            <input
+              value={phone}
+              onChange={e => setPhone(e.target.value)}
+              placeholder="+2348012345678"
+              className="w-full px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+              data-testid="input-admin-phone"
+            />
+          </div>
+        </div>
+        <button
+          onClick={handleSave}
+          disabled={saving}
+          className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:bg-primary/90 disabled:opacity-50 transition-colors"
+          data-testid="btn-save-admin-profile"
+        >
+          {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserCheck className="w-4 h-4" />}
+          {saving ? "Saving…" : "Save Profile"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── Monnify Inflow Tracking Panel ────────────────────────────────────────────
+function MonnifyInflowPanel() {
+  const [days, setDays] = useState(30);
+  const { data, isLoading, refetch } = useQuery<any>({
+    queryKey: ["/api/admin/monnify/inflows", days],
+    queryFn: async () => {
+      const r = await fetch(`/api/admin/monnify/inflows?days=${days}`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load");
+      return r.json();
+    },
+  });
+
+  return (
+    <div className="bg-card border border-border/60 rounded-2xl overflow-hidden" data-testid="monnify-inflow-panel">
+      <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3 flex-wrap">
+        <ArrowDownLeft className="w-4 h-4 text-green-500" />
+        <h3 className="font-bold text-sm">Monnify Inflow Tracking</h3>
+        <div className="flex gap-1.5 ml-auto">
+          {[7, 30, 90].map(d => (
+            <button key={d} onClick={() => { setDays(d); setTimeout(refetch, 50); }}
+              className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors ${days === d ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border hover:bg-muted"}`}
+              data-testid={`inflow-days-${d}`}
+            >{d}d</button>
+          ))}
+        </div>
+      </div>
+      {isLoading ? (
+        <div className="p-4 space-y-2">{[1,2,3].map(i => <Skeleton key={i} className="h-12 rounded-xl" />)}</div>
+      ) : data ? (
+        <>
+          <div className="grid grid-cols-3 gap-3 p-4">
+            {[
+              { label: "Total Inflow", value: `₦${(data.summary.total / 1000).toFixed(1)}k`, color: "text-green-600" },
+              { label: "Transactions", value: data.summary.count.toLocaleString(), color: "text-blue-600" },
+              { label: "Unique Users", value: data.summary.uniqueUsers.toLocaleString(), color: "text-purple-600" },
+            ].map(({ label, value, color }) => (
+              <div key={label} className="bg-muted/40 rounded-xl p-3 text-center">
+                <p className={`text-lg font-bold ${color}`}>{value}</p>
+                <p className="text-[10px] text-muted-foreground mt-0.5">{label}</p>
+              </div>
+            ))}
+          </div>
+          {data.inflows.length > 0 && (
+            <div className="px-4 pb-4">
+              <div className="rounded-xl border border-border/40 overflow-hidden">
+                <div className="divide-y divide-border/40 max-h-60 overflow-y-auto">
+                  {data.inflows.slice(0, 20).map((t: any) => (
+                    <div key={t.id} className="flex items-center gap-3 px-4 py-2.5" data-testid={`inflow-row-${t.id}`}>
+                      <div className="w-7 h-7 rounded-lg bg-green-100 flex items-center justify-center shrink-0">
+                        <ArrowDownLeft className="w-3.5 h-3.5 text-green-600" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-medium truncate">{t.note || t.type}</p>
+                        <p className="text-[10px] text-muted-foreground">{t.createdAt ? format(new Date(t.createdAt), "MMM d, HH:mm") : ""} · User {t.userId}</p>
+                      </div>
+                      <span className="text-xs font-bold text-green-600 shrink-0">+₦{parseFloat(t.amount).toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+// ── Float Monitor Panel (Super Admin) ────────────────────────────────────────
+function FloatMonitorPanel() {
+  const { data, isLoading, refetch } = useQuery<any>({
+    queryKey: ["/api/admin/provider-float"],
+    staleTime: 60_000,
+  });
+
+  return (
+    <div className="bg-card border border-border/60 rounded-2xl overflow-hidden" data-testid="float-monitor-panel">
+      <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
+        <Wallet className="w-4 h-4 text-blue-500" />
+        <h3 className="font-bold text-sm">Provider Float Monitor</h3>
+        <span className="text-[10px] px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-semibold ml-auto">Super Admin</span>
+        <button onClick={() => refetch()} className="p-1 hover:bg-muted rounded-lg transition-colors" title="Refresh" data-testid="btn-float-refresh">
+          <RefreshCw className="w-3.5 h-3.5 text-muted-foreground" />
+        </button>
+      </div>
+      {isLoading ? (
+        <div className="p-4 space-y-2">{[1,2,3].map(i => <Skeleton key={i} className="h-16 rounded-xl" />)}</div>
+      ) : data ? (
+        <div className="p-4 space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            {[
+              { label: "Total NGN Balances", value: `₦${(data.totalNGN / 1000).toFixed(2)}k`, color: "text-foreground", bg: "bg-muted/40" },
+              { label: "Total USD Balances", value: `$${data.totalUSD.toFixed(2)}`, color: "text-blue-600", bg: "bg-blue-50 dark:bg-blue-900/10" },
+              { label: "30-Day Inflows", value: `₦${(data.totalInflows30d / 1000).toFixed(1)}k`, color: "text-green-600", bg: "bg-green-50 dark:bg-green-900/10" },
+              { label: "30-Day Outflows", value: `₦${(data.totalOutflows30d / 1000).toFixed(1)}k`, color: "text-red-600", bg: "bg-red-50 dark:bg-red-900/10" },
+              { label: "Net Flow (30d)", value: `${data.netFlow30d >= 0 ? "+" : ""}₦${(data.netFlow30d / 1000).toFixed(1)}k`, color: data.netFlow30d >= 0 ? "text-green-600" : "text-red-600", bg: "bg-muted/40" },
+              { label: "Card Fees (30d)", value: `₦${(data.cardFees30d / 1000).toFixed(2)}k`, color: "text-amber-600", bg: "bg-amber-50 dark:bg-amber-900/10" },
+            ].map(({ label, value, color, bg }) => (
+              <div key={label} className={`${bg} rounded-xl p-3`}>
+                <p className={`text-base font-bold ${color}`}>{value}</p>
+                <p className="text-[10px] text-muted-foreground mt-0.5">{label}</p>
+              </div>
+            ))}
+          </div>
+          <p className="text-[10px] text-muted-foreground text-right">
+            {data.walletCount} wallets · as of {data.timestamp ? format(new Date(data.timestamp), "HH:mm:ss") : "—"}
+          </p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// ── Velocity Limits Panel (Super Admin) ──────────────────────────────────────
+function VelocityLimitsPanel() {
+  const { toast } = useToast();
+  const { data: velLimits = [], isLoading: velLoading, refetch: velRefetch } = useQuery<any[]>({
+    queryKey: ["/api/admin/velocity"],
+  });
+  const velMutation = useMutation({
+    mutationFn: async ({ key, value }: { key: string; value: string }) => {
+      const r = await apiRequest("PATCH", "/api/admin/velocity", { key, value });
+      if (!r.ok) { const e = await r.json(); throw new Error(e.message); }
+      return r.json();
+    },
+    onSuccess: () => { velRefetch(); toast({ title: "Velocity limit updated" }); },
+    onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  const labelMap: Record<string, { label: string; hint: string }> = {
+    max_daily_transfer_ngn: { label: "Max Daily Transfer (₦)", hint: "Total outgoing per user per day" },
+    max_single_transfer_ngn: { label: "Max Single Transfer (₦)", hint: "Ceiling for a single send" },
+    min_transfer_ngn: { label: "Min Transfer (₦)", hint: "Minimum allowed transfer amount" },
+    max_add_funds_daily_ngn: { label: "Max Daily Add Funds (₦)", hint: "Max top-up per user per day" },
+  };
+
+  return (
+    <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+      <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
+        <SlidersHorizontal className="w-4 h-4 text-amber-500" />
+        <h3 className="font-bold text-sm">Velocity Limits</h3>
+        <span className="text-[10px] px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full font-semibold ml-auto">Super Admin</span>
+      </div>
+      <div className="p-4 space-y-3">
+        {velLoading ? (
+          <div className="space-y-2">{[1, 2, 3, 4].map(i => <Skeleton key={i} className="h-16 rounded-xl" />)}</div>
+        ) : velLimits.length === 0 ? (
+          <p className="text-sm text-muted-foreground text-center py-6">No velocity-limit controls found. Ensure bank_controls table has keys: max_daily_transfer_ngn, max_single_transfer_ngn, min_transfer_ngn, max_add_funds_daily_ngn.</p>
+        ) : (
+          velLimits.map((ctrl: any) => {
+            const info = labelMap[ctrl.key] ?? { label: ctrl.key, hint: "" };
+            return (
+              <div key={ctrl.key} className="flex items-center gap-4 bg-muted/30 rounded-xl px-4 py-3" data-testid={`vel-limit-${ctrl.key}`}>
+                <div className="flex-1 min-w-0">
+                  <p className="font-semibold text-sm">{info.label}</p>
+                  <p className="text-xs text-muted-foreground">{info.hint}</p>
+                  {ctrl.updatedAt && <p className="text-[10px] text-muted-foreground">Updated {format(new Date(ctrl.updatedAt), "MMM d, yyyy HH:mm")}</p>}
+                </div>
+                <input
+                  type="number"
+                  defaultValue={ctrl.value}
+                  min={0}
+                  step={1000}
+                  onBlur={(e) => { if (e.target.value !== ctrl.value && parseFloat(e.target.value) > 0) velMutation.mutate({ key: ctrl.key, value: e.target.value }); }}
+                  className="w-32 border border-border rounded-lg px-3 py-1.5 text-sm bg-background text-center font-mono shrink-0"
+                  data-testid={`input-vel-${ctrl.key}`}
+                />
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
 function getTxIcon(type: string) {
   if (type === "airtime") return Smartphone;
   if (type === "data") return Wifi;
@@ -1810,6 +2070,9 @@ export default function Admin() {
         {tab === "admin-members" && (
           isSuperAdmin ? (
             <div className="space-y-4">
+              {/* Admin Profile Settings — available to all admins */}
+              <AdminProfilePanel user={user} />
+
               {/* Current Admins List */}
               <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
                 <div className="p-5 border-b border-border/50">
@@ -1983,15 +2246,17 @@ export default function Admin() {
               </div>
             </div>
           ) : (
-            <div className="flex items-center justify-center py-16">
-              <div className="bg-card border border-border/60 rounded-2xl p-8 max-w-sm w-full text-center space-y-4">
-                <div className="w-14 h-14 rounded-full bg-red-100 flex items-center justify-center mx-auto">
-                  <X className="w-6 h-6 text-red-600" />
+            <div className="space-y-4">
+              {/* Non-super-admins can still manage their own profile */}
+              <AdminProfilePanel user={user} />
+              <div className="bg-muted/40 border border-border/50 rounded-2xl p-5 flex items-start gap-4">
+                <div className="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center shrink-0">
+                  <Shield className="w-5 h-5 text-amber-600" />
                 </div>
-                <h3 className="font-bold text-lg">Access Denied</h3>
-                <p className="text-sm text-muted-foreground">You do not have permission to access this section.</p>
-                <p className="text-xs text-muted-foreground">Only Super Admin can manage admin roles.</p>
-                <button onClick={() => navigateToTab("overview")} className="w-full px-4 py-2.5 rounded-lg bg-primary text-primary-foreground font-semibold text-sm hover:bg-primary/90" data-testid="button-admin-access-denied-back">Go back to Overview</button>
+                <div>
+                  <p className="font-semibold text-sm">Admin Role Management is Super Admin Only</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">Only the Super Admin can invite, grant, or revoke admin roles. Contact your Super Admin to manage team access.</p>
+                </div>
               </div>
             </div>
           )
@@ -2134,7 +2399,7 @@ export default function Admin() {
 
         {/* ── Kill Switches / Controls Tab ── */}
         {tab === "controls" && (
-          <div className="space-y-4">
+          <div className="space-y-6">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-xl font-bold">Kill Switches & Controls</h2>
@@ -2182,6 +2447,9 @@ export default function Admin() {
                 })}
               </div>
             )}
+
+            {/* ── Velocity Limits (Super Admin only) ── */}
+            {isSuperAdmin && <VelocityLimitsPanel />}
           </div>
         )}
 
@@ -2661,6 +2929,12 @@ export default function Admin() {
                 )}
               </>
             ) : null}
+
+            {/* ── Monnify Inflow Tracking ── */}
+            <MonnifyInflowPanel />
+
+            {/* ── Provider Float Monitor ── */}
+            {isSuperAdmin && <FloatMonitorPanel />}
           </div>
         )}
 

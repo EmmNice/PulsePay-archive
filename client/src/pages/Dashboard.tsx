@@ -185,7 +185,9 @@ export default function Dashboard() {
   });
 
   const balance = Number((walletData as any)?.balance ?? 0);
-  const recentTxs = (transactions as any[])?.slice(0, 6) ?? [];
+  // Card-specific transactions (funding, withdrawal, fees) are shown only in Card Details, not here
+  const CARD_TX_TYPES = ["card_funding", "card_withdrawal", "card_maintenance_fee"];
+  const recentTxs = (transactions as any[])?.filter((t: any) => !CARD_TX_TYPES.includes(t.type)).slice(0, 6) ?? [];
 
   const balanceStr = showBalance
     ? `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`

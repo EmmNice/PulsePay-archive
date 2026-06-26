@@ -288,6 +288,12 @@ function TicketHistoryView({
   onBack: () => void;
   onOpenTicket: (id: number) => void;
 }) {
+  const [historyTab, setHistoryTab] = useState<"active" | "past">("active");
+  const ACTIVE_STATUSES = ["open", "pending", "reopened"];
+  const activeRooms = rooms.filter(r => ACTIVE_STATUSES.includes(r.status || "open"));
+  const pastRooms = rooms.filter(r => !ACTIVE_STATUSES.includes(r.status || "open"));
+  const displayed = historyTab === "active" ? activeRooms : pastRooms;
+
   return (
     <Layout>
       <div className="max-w-2xl mx-auto space-y-4">
@@ -299,15 +305,47 @@ function TicketHistoryView({
           <p className="text-muted-foreground text-sm">All your support conversations</p>
         </div>
 
-        {rooms.length === 0 ? (
+        {/* Active / Past tabs */}
+        <div className="flex gap-1 bg-muted/50 rounded-xl p-1">
+          <button
+            onClick={() => setHistoryTab("active")}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-semibold transition-all ${historyTab === "active" ? "bg-card shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+            data-testid="btn-tickets-active"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            Active
+            {activeRooms.length > 0 && <span className="bg-primary text-primary-foreground text-[10px] font-bold px-1.5 py-0.5 rounded-full">{activeRooms.length}</span>}
+          </button>
+          <button
+            onClick={() => setHistoryTab("past")}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-semibold transition-all ${historyTab === "past" ? "bg-card shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+            data-testid="btn-tickets-past"
+          >
+            <History className="w-3.5 h-3.5" />
+            Past
+            {pastRooms.length > 0 && <span className="bg-muted-foreground/20 text-muted-foreground text-[10px] font-bold px-1.5 py-0.5 rounded-full">{pastRooms.length}</span>}
+          </button>
+        </div>
+
+        {displayed.length === 0 ? (
           <div className="bg-card border border-border/60 rounded-2xl p-12 text-center">
-            <List className="w-12 h-12 mx-auto mb-3 opacity-30" />
-            <p className="font-semibold">No tickets yet</p>
-            <p className="text-sm text-muted-foreground mt-1">Start a live chat to create your first support ticket.</p>
+            {historyTab === "active" ? (
+              <>
+                <MessageCircle className="w-12 h-12 mx-auto mb-3 opacity-30" />
+                <p className="font-semibold">No active tickets</p>
+                <p className="text-sm text-muted-foreground mt-1">Start a live chat to open a new support ticket.</p>
+              </>
+            ) : (
+              <>
+                <History className="w-12 h-12 mx-auto mb-3 opacity-30" />
+                <p className="font-semibold">No past tickets</p>
+                <p className="text-sm text-muted-foreground mt-1">Resolved tickets will appear here.</p>
+              </>
+            )}
           </div>
         ) : (
           <div className="space-y-2">
-            {rooms.map((room) => {
+            {displayed.map((room) => {
               const cfg = statusConfig(room.status || "open");
               return (
                 <button
@@ -316,8 +354,8 @@ function TicketHistoryView({
                   className="w-full flex items-center gap-4 bg-card border border-border/60 rounded-2xl p-4 text-left hover:border-primary/40 hover:bg-primary/5 transition-all"
                   data-testid={`btn-ticket-${room.id}`}
                 >
-                  <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
-                    <MessageCircle className="w-5 h-5 text-primary" />
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${historyTab === "active" ? "bg-primary/10" : "bg-muted"}`}>
+                    <MessageCircle className={`w-5 h-5 ${historyTab === "active" ? "text-primary" : "text-muted-foreground"}`} />
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-0.5">

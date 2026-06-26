@@ -18,6 +18,11 @@ export interface BankControlDefaults {
   transfer_fee_percent: number;
   maintenance_mode: boolean;
   maintenance_message: string;
+  // Velocity limits
+  max_daily_transfer_ngn: number;
+  max_single_transfer_ngn: number;
+  min_transfer_ngn: number;
+  max_add_funds_daily_ngn: number;
 }
 
 const DEFAULTS: BankControlDefaults = {
@@ -32,6 +37,11 @@ const DEFAULTS: BankControlDefaults = {
   transfer_fee_percent: 0.5,
   maintenance_mode: false,
   maintenance_message: "PulsePay is under maintenance. Please check back soon.",
+  // Velocity limits — CBN-aligned defaults
+  max_daily_transfer_ngn: 1000000,      // ₦1M daily cap
+  max_single_transfer_ngn: 500000,      // ₦500k per transaction
+  min_transfer_ngn: 100,                // ₦100 minimum
+  max_add_funds_daily_ngn: 5000000,     // ₦5M daily funding cap
 };
 
 export async function getControl(key: keyof BankControlDefaults): Promise<string> {
