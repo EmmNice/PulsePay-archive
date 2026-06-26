@@ -12,7 +12,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import {
   CreditCard, Plus, Loader2, Snowflake,
   Eye, EyeOff, ArrowDownLeft, ArrowUpRight,
-  ChevronRight, ShieldAlert, Settings, Bell, HelpCircle, Wifi,
+  ChevronRight, ShieldAlert, Settings, Bell, BellOff, HelpCircle, Wifi,
   X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw
 } from "lucide-react";
 
@@ -27,6 +27,7 @@ interface VirtualCard {
   balance: string;
   nameOnCard?: string;
   status: string;
+  alertsEnabled: boolean;
 }
 
 function CurrencyBadge({ currency }: { currency: string }) {
@@ -459,7 +460,7 @@ export default function VirtualCards() {
       apiRequest("POST", `/api/cards/${cardId}/${safeCards.find((c) => c.cardId === cardId)?.status === "frozen" ? "unfreeze" : "freeze"}`).then((r) => r.json()),
     onSuccess: (updated) => {
       invalidate();
-      toast({ title: updated.status === "frozen" ? "Card frozen" : "Card unfrozen" });
+      if (updated.alertsEnabled) toast({ title: updated.status === "frozen" ? "Card frozen" : "Card unfrozen" });
       if (view.screen === "detail") setView({ screen: "detail", card: updated });
     },
     onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
@@ -476,7 +477,7 @@ export default function VirtualCards() {
       apiRequest("POST", `/api/cards/${cardId}/fund`, { amountNgn: amount }).then((r) => r.json()),
     onSuccess: (updated) => {
       invalidate();
-      toast({ title: "Card funded!" });
+      if (updated.alertsEnabled) toast({ title: "Card funded!" });
       setFundAmt("");
       setView({ screen: "detail", card: updated });
     },
@@ -488,9 +489,18 @@ export default function VirtualCards() {
       apiRequest("POST", `/api/cards/${cardId}/withdraw`, { amountUsd: amount }).then((r) => r.json()),
     onSuccess: (updated) => {
       invalidate();
-      toast({ title: "Withdrawn to wallet" });
+      if (updated.alertsEnabled !== false) toast({ title: "Withdrawn to wallet" });
       setWithdrawAmt("");
       setView({ screen: "detail", card: updated });
+    },
+    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+  });
+
+  const alertsMutation = useMutation({
+    mutationFn: (cardId: string) => apiRequest("PATCH", `/api/cards/${cardId}/alerts`).then((r) => r.json()),
+    onSuccess: (data, cardId) => {
+      invalidate();
+      if (view.screen === "detail") setView({ screen: "detail", card: { ...view.card, alertsEnabled: data.alertsEnabled } });
     },
     onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
   });
@@ -903,23 +913,43 @@ export default function VirtualCards() {
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>
 
-                {/* Transaction alerts — active */}
-                <div
-                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl bg-green-50 dark:bg-green-900/10 border border-green-200/60 dark:border-green-800/40"
+                {/* Transaction Alerts — real toggle, scoped to this card only */}
+                <button
+                  className={`w-full flex items-center gap-3 px-3 py-3.5 rounded-xl border transition-colors text-left ${
+                    card.alertsEnabled
+                      ? "bg-green-50 dark:bg-green-900/10 border-green-200/60 dark:border-green-800/40"
+                      : "bg-muted/40 border-border/60"
+                  }`}
                   data-testid="settings-alerts"
+                  onClick={() => alertsMutation.mutate(card.cardId)}
+                  disabled={alertsMutation.isPending}
                 >
-                  <div className="w-10 h-10 rounded-xl bg-green-100 dark:bg-green-900/30 flex items-center justify-center shrink-0">
-                    <Bell className="w-5 h-5 text-green-600 dark:text-green-400" />
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    card.alertsEnabled ? "bg-green-100 dark:bg-green-900/30" : "bg-muted"
+                  }`}>
+                    <Bell className={`w-5 h-5 ${card.alertsEnabled ? "text-green-600 dark:text-green-400" : "text-muted-foreground"}`} />
                   </div>
                   <div className="flex-1">
                     <div className="flex items-center gap-2">
                       <p className="font-semibold text-sm">Transaction Alerts</p>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400 uppercase tracking-wide">Active</span>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${
+                        card.alertsEnabled
+                          ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400"
+                          : "bg-muted text-muted-foreground"
+                      }`}>
+                        {card.alertsEnabled ? "Active" : "Off"}
+                      </span>
                     </div>
-                    <p className="text-xs text-muted-foreground">You'll be notified for every fund, withdrawal &amp; status change</p>
+                    <p className="text-xs text-muted-foreground">
+                      {card.alertsEnabled
+                        ? "You'll see alerts for fund, withdrawal & status changes on this card"
+                        : "Alerts are off — activity is still logged in your card history"}
+                    </p>
                   </div>
-                  <CheckCircle2 className="w-4 h-4 text-green-600 dark:text-green-400 shrink-0" />
-                </div>
+                  {card.alertsEnabled
+                    ? <CheckCircle2 className="w-4 h-4 text-green-600 dark:text-green-400 shrink-0" />
+                    : <BellOff className="w-4 h-4 text-muted-foreground shrink-0" />}
+                </button>
 
                 {/* Report lost / stolen */}
                 <button

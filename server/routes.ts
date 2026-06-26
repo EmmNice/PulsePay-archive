@@ -1730,14 +1730,7 @@ export async function registerRoutes(
           description,
         });
 
-        // Notify user of card spend
-        const amtDisplay = currency === "USD" ? `$${rawAmount.toFixed(2)}` : `₦${rawAmount.toLocaleString("en-NG")}`;
-        storage.createNotification({
-          userId: card.userId,
-          title: "Card Transaction 💳",
-          body: `${amtDisplay} was spent from your ${currency} card ···${card.maskedNumber?.slice(-4) ?? "****"}. ${description}`,
-          type: "info",
-        }).catch(() => {});
+        // Card spend is recorded in card_transactions above — no global bell notification
 
         console.log(`[Allawee Webhook] Card spend: ${cardIdFromEvent} −${rawAmount} ${currency}`);
       }
@@ -2440,7 +2433,6 @@ export async function registerRoutes(
         status: card.status,
         lastMaintenanceDate: new Date(),
       });
-      storage.createNotification({ userId, title: "Virtual Card Created 🎉", body: `Your ${normalizedCurrency} virtual card ending in ${card.maskedNumber?.slice(-4) ?? "****"} is ready to use.`, type: "success" }).catch(() => {});
       res.json(dbCard);
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to create card" });
@@ -2456,7 +2448,6 @@ export async function registerRoutes(
 
       await cardAdapter.freezeCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "frozen" });
-      storage.createNotification({ userId, title: "Card Frozen ❄️", body: `Your card ···${card.maskedNumber?.slice(-4)} has been frozen. No transactions will go through until you unfreeze it.`, type: "info" }).catch(() => {});
       res.json(updated);
     } catch (e: any) {
       res.status(500).json({ message: e.message });
@@ -2472,7 +2463,6 @@ export async function registerRoutes(
 
       await cardAdapter.unfreezeCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "active" });
-      storage.createNotification({ userId, title: "Card Unfrozen ✓", body: `Your card ···${card.maskedNumber?.slice(-4)} is now active and ready for transactions.`, type: "success" }).catch(() => {});
       res.json(updated);
     } catch (e: any) {
       res.status(500).json({ message: e.message });
@@ -2489,6 +2479,21 @@ export async function registerRoutes(
       await cardAdapter.terminateCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "terminated" });
       res.json(updated);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // PATCH /api/cards/:cardId/alerts — toggle per-card Transaction Alerts preference
+  app.patch("/api/cards/:cardId/alerts", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) return res.status(404).json({ message: "Card not found" });
+      const next = !card.alertsEnabled;
+      const updated = await storage.updateVirtualCard(cardId, { alertsEnabled: next });
+      res.json({ alertsEnabled: updated?.alertsEnabled ?? next });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -2514,8 +2519,6 @@ export async function registerRoutes(
         await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
         const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + credited).toFixed(2) as any });
         await db.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
-        storage.createNotification({ userId, title: "Card Funded ✓", body: `₦${credited.toLocaleString("en-NG")} added to your NGN card ···${card.maskedNumber?.slice(-4)}.`, type: "success" }).catch(() => {});
-        storage.createNotification({ userId, title: "Wallet Debited 💳", body: `₦${credited.toLocaleString("en-NG")} was deducted from your wallet to fund your NGN card ···${card.maskedNumber?.slice(-4)}.`, type: "info" }).catch(() => {});
         return res.json(updated);
       }
 
@@ -2530,8 +2533,6 @@ export async function registerRoutes(
       const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + amountUsd).toFixed(2) as any });
       await storage.recordRevenue("fx_spread", fxProfit, cardId, `FX spread on card funding (rate: ${effectiveRate.toFixed(2)})`);
       await db.insert(cardTransactions).values({ cardId, userId, amount: String(amountUsd), currency: "USD", type: "CREDIT", status: "SUCCESS", description: `Fund from ₦${parseFloat(amountNgn).toLocaleString()} at rate ${effectiveRate.toFixed(2)}` });
-      storage.createNotification({ userId, title: "Card Funded ✓", body: `$${amountUsd.toFixed(2)} added to your USD card ···${card.maskedNumber?.slice(-4)} (₦${parseFloat(amountNgn).toLocaleString("en-NG")} at rate ${effectiveRate.toFixed(2)}).`, type: "success" }).catch(() => {});
-      storage.createNotification({ userId, title: "Wallet Debited 💳", body: `₦${parseFloat(amountNgn).toLocaleString("en-NG")} was deducted from your wallet to fund your USD card ···${card.maskedNumber?.slice(-4)}.`, type: "info" }).catch(() => {});
       res.json(updated);
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
@@ -2564,7 +2565,6 @@ export async function registerRoutes(
       const newBalance = parseFloat((parseFloat(card.balance) - amount).toFixed(4));
       const updated = await storage.updateVirtualCard(cardId, { balance: newBalance.toFixed(2) as any });
       await db.insert(cardTransactions).values({ cardId: card.cardId, userId, amount: String(amount), currency, type: "DEBIT", status: "SUCCESS", description: `Withdraw to wallet — ₦${amountNgn.toLocaleString()} received` });
-      storage.createNotification({ userId, title: "Card Withdrawal ✓", body: `${currency === "USD" ? `$${amount.toFixed(2)}` : `₦${amount.toLocaleString("en-NG")}`} withdrawn from card ···${last4}. ₦${amountNgn.toLocaleString("en-NG")} added to your wallet.`, type: "success" }).catch(() => {});
       res.json({ card: updated, amountNgn });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
@@ -2714,14 +2714,6 @@ export async function registerRoutes(
         endpoint: req.path,
         details: `User ${userId} revoked merchant token for "${result.merchantName}" on card ${card.maskedNumber?.slice(-4) ?? "••••"}`,
       });
-
-      // In-app notification
-      storage.createNotification({
-        userId,
-        title: "Merchant Access Revoked",
-        body: `${result.merchantName} can no longer charge this card. Any active subscriptions with them have been cancelled.`,
-        type: "info",
-      }).catch(() => {});
 
       res.json({ success: true, merchantName: result.merchantName });
     } catch (e: any) {
@@ -2958,14 +2950,7 @@ export async function registerRoutes(
         providerRef: tx.providerRef,
       });
 
-      // Notify user
-      const amtDisplay = tx.currency === "USD" ? `$${parseFloat(tx.amount).toFixed(2)} (≈₦${amountNgn.toLocaleString("en-NG")})` : `₦${amountNgn.toLocaleString("en-NG")}`;
-      storage.createNotification({
-        userId: tx.userId,
-        title: "Card Transaction Reversed ✓",
-        body: `${amtDisplay} has been credited back to your wallet. Reason: ${reason}`,
-        type: "success",
-      }).catch(() => {});
+      // Reversal recorded in card_transactions and wallet credit above — no global bell notification
 
       await auditLog(req, "CARD_REVERSAL", "card_transaction", id, { originalTx: tx.id, amountNgn, reason, adminId });
       await logCardAdminView(req, tx.userId, `manual reversal of card tx #${id}: ${reason}`);
