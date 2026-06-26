@@ -1,4 +1,4 @@
-FROM node:20-alpine
+FROM node:20-slim
 
 WORKDIR /app
 
@@ -6,11 +6,9 @@ COPY package*.json ./
 
 RUN npm install
 
-ENV PATH /app/node_modules/.bin:$PATH
-
 COPY . .
 
-RUN tsx script/build.ts
+RUN ./node_modules/.bin/tsx script/build.ts
 
 EXPOSE 5000
 
