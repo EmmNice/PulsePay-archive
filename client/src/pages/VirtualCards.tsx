@@ -247,16 +247,26 @@ interface MerchantToken {
   createdAt: string;
 }
 
-// Merchant brand colour map — shown as the left avatar background
+// Merchant brand colour map — shown as the left avatar background.
+// `emoji` is a decorative character for known brands.
+// Unknown merchants (not in this map) fall back to a generic icon avatar.
 const MERCHANT_COLORS: Record<string, { bg: string; text: string; emoji: string }> = {
   "netflix.com":  { bg: "#E50914", text: "#fff", emoji: "▶" },
   "spotify.com":  { bg: "#1DB954", text: "#fff", emoji: "♫" },
   "openai.com":   { bg: "#10a37f", text: "#fff", emoji: "✦" },
-  "apple.com":    { bg: "#555", text: "#fff", emoji: "" },
+  "apple.com":    { bg: "#1c1c1e", text: "#fff", emoji: "" },
   "canva.com":    { bg: "#7D2AE7", text: "#fff", emoji: "✏" },
 };
-function merchantBrand(token: MerchantToken) {
-  return MERCHANT_COLORS[token.merchantId] ?? { bg: "#3b82f6", text: "#fff", emoji: token.merchantName[0].toUpperCase() };
+
+// Returns brand data for known merchants, or a generic neutral style for unknowns.
+// `isGeneric: true` signals the UI to render a Lucide icon instead of an emoji char.
+function merchantBrand(token: MerchantToken): {
+  bg: string; text: string; emoji: string; isGeneric?: boolean;
+} {
+  const known = MERCHANT_COLORS[token.merchantId];
+  if (known) return known;
+  // Generic fallback — slate avatar with a card/link icon
+  return { bg: "#64748b", text: "#fff", emoji: "", isGeneric: true };
 }
 
 type ViewState =
@@ -580,12 +590,14 @@ export default function VirtualCards() {
                     className="bg-card border border-border/60 rounded-2xl p-4 flex items-center gap-4"
                     data-testid={`merchant-token-${token.id}`}
                   >
-                    {/* Brand avatar */}
+                    {/* Brand avatar — known merchants get their branded emoji, unknowns get a generic link icon */}
                     <div
                       className="w-12 h-12 rounded-xl flex items-center justify-center text-lg font-bold shrink-0"
                       style={{ background: brand.bg, color: brand.text }}
                     >
-                      {brand.emoji || token.merchantName[0].toUpperCase()}
+                      {brand.isGeneric
+                        ? <Link2 className="w-5 h-5" style={{ color: brand.text }} />
+                        : brand.emoji || token.merchantName[0].toUpperCase()}
                     </div>
 
                     {/* Info */}
@@ -632,7 +644,9 @@ export default function VirtualCards() {
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 rounded-xl flex items-center justify-center text-lg font-bold shrink-0"
                   style={{ background: merchantBrand(revokeTarget).bg, color: merchantBrand(revokeTarget).text }}>
-                  {merchantBrand(revokeTarget).emoji || revokeTarget.merchantName[0].toUpperCase()}
+                  {merchantBrand(revokeTarget).isGeneric
+                    ? <Link2 className="w-5 h-5" style={{ color: merchantBrand(revokeTarget).text }} />
+                    : merchantBrand(revokeTarget).emoji || revokeTarget.merchantName[0].toUpperCase()}
                 </div>
                 <div className="flex-1">
                   <p className="font-bold">Revoke {revokeTarget.merchantName}?</p>
