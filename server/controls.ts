@@ -23,6 +23,8 @@ export interface BankControlDefaults {
   max_single_transfer_ngn: number;
   min_transfer_ngn: number;
   max_add_funds_daily_ngn: number;
+  // Float alert threshold (USD) — triggers low-balance email/badge when provider float drops below
+  float_alert_threshold_usd: number;
 }
 
 const DEFAULTS: BankControlDefaults = {
@@ -42,6 +44,8 @@ const DEFAULTS: BankControlDefaults = {
   max_single_transfer_ngn: 500000,      // ₦500k per transaction
   min_transfer_ngn: 100,                // ₦100 minimum
   max_add_funds_daily_ngn: 5000000,     // ₦5M daily funding cap
+  // Float monitoring
+  float_alert_threshold_usd: 1000,      // Alert when card provider float < $1,000
 };
 
 export async function getControl(key: keyof BankControlDefaults): Promise<string> {

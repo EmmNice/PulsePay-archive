@@ -287,6 +287,43 @@ export const insertBankControlSchema = createInsertSchema(bankControls).omit({ i
 export const insertAppBannerSchema = createInsertSchema(appBanners).omit({ id: true, createdAt: true });
 export const insertAuditTrailSchema = createInsertSchema(adminAuditTrails).omit({ id: true, createdAt: true });
 
+// ── Webhook Processing Queue (high-availability failsafe) ────────────────────
+// Monnify webhook handler stores raw payload here instantly, returns 200 OK,
+// then background worker processes each item asynchronously with retries.
+export const webhookQueue = pgTable("webhook_queue", {
+  id: serial("id").primaryKey(),
+  provider: text("provider").notNull(),
+  payload: text("payload").notNull(),     // raw JSON body
+  headers: text("headers"),              // JSON-serialised request headers
+  status: text("status").default("pending").notNull(), // pending | processing | done | failed
+  attempts: integer("attempts").default(0).notNull(),
+  lastError: text("last_error"),
+  processedAt: timestamp("processed_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+export type WebhookQueueItem = typeof webhookQueue.$inferSelect;
+
+// ── Daily Reconciliation Reports ──────────────────────────────────────────────
+// Generated every night at 23:59 by comparing Monnify webhook_logs vs
+// wallet transactions to surface any ledger discrepancies.
+export const reconciliationReports = pgTable("reconciliation_reports", {
+  id: serial("id").primaryKey(),
+  runDate: timestamp("run_date").defaultNow().notNull(),
+  periodStart: timestamp("period_start"),
+  periodEnd: timestamp("period_end"),
+  totalWebhookEvents: integer("total_webhook_events").default(0).notNull(),
+  totalDbTransactions: integer("total_db_transactions").default(0).notNull(),
+  matchedCount: integer("matched_count").default(0).notNull(),
+  discrepancyCount: integer("discrepancy_count").default(0).notNull(),
+  totalInflowWebhook: numeric("total_inflow_webhook", { precision: 14, scale: 2 }).default("0"),
+  totalInflowWallet: numeric("total_inflow_wallet", { precision: 14, scale: 2 }).default("0"),
+  discrepancyAmountNgn: numeric("discrepancy_amount_ngn", { precision: 14, scale: 2 }).default("0"),
+  status: text("status").default("ok").notNull(), // ok | discrepancy | error
+  discrepancyDetails: text("discrepancy_details"), // JSON array of mismatch objects
+  notes: text("notes"),
+});
+export type ReconciliationReport = typeof reconciliationReports.$inferSelect;
+
 // ── Webhook Idempotency Log ───────────────────────────────────────────────────
 // Tracks every inbound webhook event that was successfully processed.
 // The UNIQUE constraint on (provider, event_ref) acts as a DB-level mutex

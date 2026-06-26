@@ -12,7 +12,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
 import { useLocation } from "wouter";
-import { ArrowRight, Loader2, CheckCircle2, Users, Building2, X, Share2, Download, Clock, ChevronDown, ChevronUp, Search } from "lucide-react";
+import { ArrowRight, Loader2, CheckCircle2, Users, Building2, X, Share2, Download, Clock, ChevronDown, ChevronUp, Search, Copy, BadgeCheck } from "lucide-react";
 import { format } from "date-fns";
 import { useAuth } from "@/hooks/use-auth";
 import { PinSetupModal } from "@/components/PinSetupModal";
@@ -68,14 +68,17 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
     `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const receiptLines = [
-    "── PulsePay Transfer Receipt ──",
+    "─────────────────────────────",
+    "     PulsePay Transfer Receipt",
+    "─────────────────────────────",
     `Reference:   ${receipt.reference}`,
     `Type:        ${receipt.type}`,
     `Amount:      ${formatCurrency(receipt.amount)}`,
     `Recipient:   ${receipt.recipient}`,
     `Destination: ${receipt.destination}`,
     `Date & Time: ${format(new Date(receipt.timestamp), "dd MMM yyyy, h:mm a")}`,
-    "",
+    `Status:      SUCCESSFUL ✓`,
+    "─────────────────────────────",
     "Powered by PulsePay · pulsepay.ng",
   ].join("\n");
 
@@ -86,6 +89,11 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
       await navigator.clipboard.writeText(receiptLines);
       toast({ title: "Copied!", description: "Receipt copied to clipboard." });
     }
+  };
+
+  const handleCopyRef = async () => {
+    await navigator.clipboard.writeText(receipt.reference);
+    toast({ title: "Reference copied" });
   };
 
   const handleDownload = () => {
@@ -100,69 +108,138 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
     URL.revokeObjectURL(url);
   };
 
+  const typeLabel: Record<string, string> = {
+    internal: "PulsePay Transfer",
+    external: "Bank Transfer",
+    vault: "Vault Savings",
+    airtime: "Airtime",
+    data: "Data Topup",
+    electricity: "Electricity",
+    cable: "Cable TV",
+  };
+
   return (
     <Layout>
-      <div className="max-w-md mx-auto flex flex-col items-center gap-6 pb-10">
-        {/* Hero */}
-        <div className="flex flex-col items-center gap-4 pt-6">
-          <div className="w-24 h-24 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center shadow-lg">
-            <CheckCircle2 className="w-12 h-12 text-green-600 dark:text-green-400" />
+      <div className="max-w-md mx-auto flex flex-col items-center gap-5 pb-10">
+
+        {/* ── Hero Badge ── */}
+        <div className="flex flex-col items-center gap-3 pt-6">
+          {/* Animated success ring */}
+          <div className="relative">
+            <div className="w-24 h-24 rounded-full bg-gradient-to-br from-green-400 to-emerald-500 flex items-center justify-center shadow-xl shadow-green-500/25">
+              <CheckCircle2 className="w-12 h-12 text-white" />
+            </div>
+            <div className="absolute inset-0 rounded-full bg-green-400/20 animate-ping" style={{ animationDuration: "2s", animationIterationCount: 3 }} />
           </div>
-          <div className="text-center">
-            <h1 className="text-2xl font-bold text-foreground">Transfer Successful</h1>
-            <p className="text-4xl font-extrabold text-foreground mt-2" data-testid="text-success-amount">
-              ₦{receipt.amount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          <div className="text-center space-y-1">
+            <div className="flex items-center justify-center gap-1.5">
+              <BadgeCheck className="w-4 h-4 text-green-500" />
+              <p className="text-sm font-semibold text-green-600 dark:text-green-400">Transfer Successful</p>
+            </div>
+            <p className="text-4xl font-black text-foreground tracking-tight" data-testid="text-success-amount">
+              {formatCurrency(receipt.amount)}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              sent to <span className="font-semibold text-foreground">{receipt.recipient.split(" ")[0]}</span>
             </p>
           </div>
         </div>
 
-        {/* Receipt card */}
-        <div className="w-full bg-card border border-border/60 rounded-2xl overflow-hidden shadow-md" data-testid="card-receipt">
-          <div className="bg-primary/5 px-5 py-3 border-b border-border/50">
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Transaction Receipt</p>
+        {/* ── Premium Receipt Card ── */}
+        <div className="w-full overflow-hidden rounded-3xl shadow-lg border border-border/40" data-testid="card-receipt"
+          style={{ background: "linear-gradient(135deg, hsl(var(--card)) 0%, hsl(var(--muted)/0.3) 100%)" }}>
+
+          {/* Card top band */}
+          <div className="bg-gradient-to-r from-primary to-primary/70 px-5 py-3 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-5 h-5 rounded-full bg-white/25 flex items-center justify-center">
+                <CheckCircle2 className="w-3 h-3 text-white" />
+              </div>
+              <p className="text-xs font-bold text-white uppercase tracking-widest">Receipt</p>
+            </div>
+            <span className="text-[10px] text-white/80 font-semibold bg-white/15 px-2 py-0.5 rounded-full">
+              {typeLabel[receipt.type] || receipt.type}
+            </span>
           </div>
-          <div className="px-5 py-4 space-y-4">
+
+          {/* Dashed divider (mimics physical receipt) */}
+          <div className="relative">
+            <div className="absolute left-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 -translate-x-1/2" />
+            <div className="absolute right-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 translate-x-1/2" />
+            <div className="mx-4 border-t-2 border-dashed border-border/60" />
+          </div>
+
+          <div className="px-5 py-4 space-y-3.5">
             {[
-              { label: "Transaction Type", value: receipt.type, testId: "text-receipt-type" },
-              { label: "Recipient",        value: receipt.recipient, testId: "text-receipt-recipient" },
-              { label: "Destination",      value: receipt.destination, testId: "text-receipt-destination" },
-              { label: "Reference ID",     value: receipt.reference, testId: "text-receipt-reference" },
-              { label: "Date & Time",      value: format(new Date(receipt.timestamp), "dd MMM yyyy, h:mm a"), testId: "text-receipt-date" },
-            ].map(({ label, value, testId }) => (
+              { label: "Recipient", value: receipt.recipient, testId: "text-receipt-recipient" },
+              { label: "Destination", value: receipt.destination, testId: "text-receipt-destination" },
+              { label: "Date & Time", value: format(new Date(receipt.timestamp), "dd MMM yyyy · h:mm a"), testId: "text-receipt-date" },
+              { label: "Status", value: "✓ Successful", testId: "text-receipt-status", green: true },
+            ].map(({ label, value, testId, green }: any) => (
               <div key={label} className="flex items-start justify-between gap-4">
-                <span className="text-sm text-muted-foreground shrink-0">{label}</span>
-                <span className="text-sm font-semibold text-right break-all" data-testid={testId}>{value}</span>
+                <span className="text-xs text-muted-foreground shrink-0 pt-0.5">{label}</span>
+                <span className={`text-sm font-semibold text-right break-all ${green ? "text-green-600 dark:text-green-400" : "text-foreground"}`}
+                  data-testid={testId}>{value}</span>
               </div>
             ))}
           </div>
+
+          {/* Dashed divider bottom */}
+          <div className="relative">
+            <div className="absolute left-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 -translate-x-1/2" />
+            <div className="absolute right-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 translate-x-1/2" />
+            <div className="mx-4 border-t-2 border-dashed border-border/60" />
+          </div>
+
+          {/* Reference row with copy button */}
+          <div className="px-5 py-3 flex items-center justify-between gap-3">
+            <div className="flex-1 min-w-0">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider mb-0.5">Reference ID</p>
+              <p className="text-xs font-mono font-bold text-foreground truncate" data-testid="text-receipt-reference">
+                {receipt.reference}
+              </p>
+            </div>
+            <button
+              onClick={handleCopyRef}
+              className="flex items-center gap-1 text-xs text-primary font-semibold hover:underline shrink-0"
+              data-testid="button-copy-reference"
+            >
+              <Copy className="w-3 h-3" /> Copy
+            </button>
+          </div>
+
+          {/* Footer */}
+          <div className="bg-muted/30 px-5 py-2.5 border-t border-border/30 text-center">
+            <p className="text-[10px] text-muted-foreground">Powered by <span className="font-bold text-primary">PulsePay</span> · Secure Digital Wallet</p>
+          </div>
         </div>
 
-        {/* Actions */}
+        {/* ── Action Buttons ── */}
         <div className="w-full space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <Button
               variant="outline"
-              className="rounded-xl h-12 gap-2 font-semibold"
+              className="rounded-2xl h-12 gap-2 font-semibold border-border/60"
               onClick={handleShare}
               data-testid="button-share-receipt"
             >
-              <Share2 className="w-4 h-4" />Share Receipt
+              <Share2 className="w-4 h-4" /> Share
             </Button>
             <Button
               variant="outline"
-              className="rounded-xl h-12 gap-2 font-semibold"
+              className="rounded-2xl h-12 gap-2 font-semibold border-border/60"
               onClick={handleDownload}
               data-testid="button-download-receipt"
             >
-              <Download className="w-4 h-4" />Download
+              <Download className="w-4 h-4" /> Download
             </Button>
           </div>
           <Button
-            className="w-full rounded-xl h-12 font-bold"
+            className="w-full rounded-2xl h-12 font-bold shadow-md"
             onClick={onHome}
             data-testid="button-back-home"
           >
-            Back to Home
+            Done
           </Button>
         </div>
       </div>

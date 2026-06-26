@@ -15,7 +15,7 @@ import {
   Ban, Undo2, CornerUpLeft, RefreshCw,
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
   BarChart3, DollarSign, Activity, TrendingDown, Loader2,
-  Bell, SendHorizonal, Users2, Info, AlertTriangle,
+  Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
 } from "lucide-react";
 import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
@@ -211,16 +211,37 @@ function MonnifyInflowPanel() {
 
 // ── Float Monitor Panel (Super Admin) ────────────────────────────────────────
 function FloatMonitorPanel() {
+  const { toast } = useToast();
   const { data, isLoading, refetch } = useQuery<any>({
     queryKey: ["/api/admin/provider-float"],
     staleTime: 60_000,
   });
+  const [threshold, setThreshold] = React.useState("1000");
+  const [saving, setSaving] = React.useState(false);
+
+  const handleSaveThreshold = async () => {
+    setSaving(true);
+    try {
+      const r = await apiRequest("PATCH", "/api/admin/float-threshold", { threshold: parseFloat(threshold) });
+      if (!r.ok) { const e = await r.json(); throw new Error(e.message); }
+      toast({ title: "Threshold saved", description: `Alert will trigger when float drops below $${threshold}` });
+    } catch (e: any) {
+      toast({ title: "Error", description: e.message, variant: "destructive" });
+    } finally { setSaving(false); }
+  };
+
+  const isLow = data && parseFloat(threshold) > 0 && data.totalUSD < parseFloat(threshold);
 
   return (
-    <div className="bg-card border border-border/60 rounded-2xl overflow-hidden" data-testid="float-monitor-panel">
+    <div className={`bg-card border rounded-2xl overflow-hidden ${isLow ? "border-red-300 dark:border-red-700" : "border-border/60"}`} data-testid="float-monitor-panel">
       <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
         <Wallet className="w-4 h-4 text-blue-500" />
         <h3 className="font-bold text-sm">Provider Float Monitor</h3>
+        {isLow && (
+          <span className="text-[10px] px-2 py-0.5 bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 rounded-full font-bold animate-pulse ml-1">
+            ⚠ LOW BALANCE
+          </span>
+        )}
         <span className="text-[10px] px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-semibold ml-auto">Super Admin</span>
         <button onClick={() => refetch()} className="p-1 hover:bg-muted rounded-lg transition-colors" title="Refresh" data-testid="btn-float-refresh">
           <RefreshCw className="w-3.5 h-3.5 text-muted-foreground" />
@@ -230,10 +251,18 @@ function FloatMonitorPanel() {
         <div className="p-4 space-y-2">{[1,2,3].map(i => <Skeleton key={i} className="h-16 rounded-xl" />)}</div>
       ) : data ? (
         <div className="p-4 space-y-3">
+          {isLow && (
+            <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-3">
+              <p className="text-sm font-bold text-red-700 dark:text-red-400">🚨 Float below alert threshold!</p>
+              <p className="text-xs text-red-600 dark:text-red-500 mt-0.5">
+                Current: ${data.totalUSD.toFixed(2)} · Threshold: ${threshold} · Shortfall: ${(parseFloat(threshold) - data.totalUSD).toFixed(2)}
+              </p>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             {[
               { label: "Total NGN Balances", value: `₦${(data.totalNGN / 1000).toFixed(2)}k`, color: "text-foreground", bg: "bg-muted/40" },
-              { label: "Total USD Balances", value: `$${data.totalUSD.toFixed(2)}`, color: "text-blue-600", bg: "bg-blue-50 dark:bg-blue-900/10" },
+              { label: "Total USD (Provider Float)", value: `$${data.totalUSD.toFixed(2)}`, color: isLow ? "text-red-600" : "text-blue-600", bg: isLow ? "bg-red-50 dark:bg-red-900/10" : "bg-blue-50 dark:bg-blue-900/10" },
               { label: "30-Day Inflows", value: `₦${(data.totalInflows30d / 1000).toFixed(1)}k`, color: "text-green-600", bg: "bg-green-50 dark:bg-green-900/10" },
               { label: "30-Day Outflows", value: `₦${(data.totalOutflows30d / 1000).toFixed(1)}k`, color: "text-red-600", bg: "bg-red-50 dark:bg-red-900/10" },
               { label: "Net Flow (30d)", value: `${data.netFlow30d >= 0 ? "+" : ""}₦${(data.netFlow30d / 1000).toFixed(1)}k`, color: data.netFlow30d >= 0 ? "text-green-600" : "text-red-600", bg: "bg-muted/40" },
@@ -245,11 +274,98 @@ function FloatMonitorPanel() {
               </div>
             ))}
           </div>
+          {/* Alert threshold configuration */}
+          <div className="border border-border/50 rounded-xl p-3 space-y-2">
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Alert Threshold (USD)</p>
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground font-semibold">$</span>
+                <input
+                  type="number"
+                  value={threshold}
+                  onChange={e => setThreshold(e.target.value)}
+                  className="w-full pl-7 pr-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-1 focus:ring-primary"
+                  placeholder="1000"
+                  data-testid="input-float-threshold"
+                />
+              </div>
+              <Button size="sm" onClick={handleSaveThreshold} disabled={saving} className="rounded-lg text-xs px-4" data-testid="btn-save-float-threshold">
+                {saving ? "Saving…" : "Save"}
+              </Button>
+            </div>
+            <p className="text-[10px] text-muted-foreground">Alerts sent every 4 hours when float is below this amount</p>
+          </div>
           <p className="text-[10px] text-muted-foreground text-right">
             {data.walletCount} wallets · as of {data.timestamp ? format(new Date(data.timestamp), "HH:mm:ss") : "—"}
           </p>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+// ── Reconciliation Panel (Super Admin) ───────────────────────────────────────
+function ReconciliationPanel() {
+  const { data: reports = [], isLoading, refetch } = useQuery<any[]>({
+    queryKey: ["/api/admin/reconciliation"],
+    staleTime: 60_000,
+  });
+
+  const statusColor = (s: string) => {
+    if (s === "ok") return "text-green-600 bg-green-50 dark:bg-green-900/20 dark:text-green-400";
+    if (s === "discrepancy") return "text-red-600 bg-red-50 dark:bg-red-900/20 dark:text-red-400";
+    return "text-yellow-600 bg-yellow-50 dark:bg-yellow-900/20 dark:text-yellow-400";
+  };
+
+  return (
+    <div className="bg-card border border-border/60 rounded-2xl overflow-hidden" data-testid="reconciliation-panel">
+      <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
+        <CheckSquare className="w-4 h-4 text-purple-500" />
+        <h3 className="font-bold text-sm">Ledger Reconciliation Reports</h3>
+        <span className="text-[10px] px-2 py-0.5 bg-purple-100 text-purple-700 rounded-full font-semibold ml-auto">Super Admin</span>
+        <button onClick={() => refetch()} className="p-1 hover:bg-muted rounded-lg transition-colors" title="Refresh" data-testid="btn-reconcile-refresh">
+          <RefreshCw className="w-3.5 h-3.5 text-muted-foreground" />
+        </button>
+      </div>
+      <div className="p-4">
+        {isLoading ? (
+          <div className="space-y-2">{[1,2,3].map(i => <Skeleton key={i} className="h-14 rounded-xl" />)}</div>
+        ) : reports.length === 0 ? (
+          <div className="text-center py-8">
+            <CheckSquare className="w-10 h-10 mx-auto mb-2 text-muted-foreground/30" />
+            <p className="text-sm text-muted-foreground">No reports yet — runs daily at 23:59.</p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {reports.map((r: any) => (
+              <div key={r.id} className="flex items-start gap-3 p-3 bg-muted/30 rounded-xl" data-testid={`reconcile-report-${r.id}`}>
+                <div className={`mt-0.5 text-[10px] px-2 py-0.5 rounded-full font-bold whitespace-nowrap ${statusColor(r.status)}`}>
+                  {r.status.toUpperCase()}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold">
+                    {r.periodStart ? format(new Date(r.periodStart), "d MMM yyyy") : r.runDate ? format(new Date(r.runDate), "d MMM yyyy") : "—"}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {r.totalWebhookEvents} webhooks · {r.totalDbTransactions} DB txns ·{" "}
+                    {r.discrepancyCount > 0 ? (
+                      <span className="text-red-500 font-semibold">{r.discrepancyCount} mismatches</span>
+                    ) : (
+                      <span className="text-green-600">Clean ✓</span>
+                    )}
+                  </p>
+                  {r.notes && <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{r.notes}</p>}
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="text-xs font-semibold">₦{parseFloat(r.totalInflowWallet || "0").toLocaleString()}</p>
+                  <p className="text-[10px] text-muted-foreground">wallet credits</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="text-[10px] text-muted-foreground mt-3 text-center">Compares Monnify webhook events vs wallet transactions · daily cron at 23:59</p>
+      </div>
     </div>
   );
 }
@@ -1505,9 +1621,19 @@ export default function Admin() {
 
         {tab === "users" && (
           <div className="space-y-4">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <Input placeholder="Search by name or email..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" data-testid="admin-users-search" />
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                <Input placeholder="Search by name or email..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" data-testid="admin-users-search" />
+              </div>
+              <Button
+                variant="outline" size="sm"
+                className="gap-1.5 text-xs shrink-0 rounded-lg"
+                onClick={() => { const a = document.createElement("a"); a.href = "/api/admin/export?type=users"; a.download = ""; document.body.appendChild(a); a.click(); document.body.removeChild(a); }}
+                data-testid="btn-export-users-csv"
+              >
+                <FileDown className="w-3.5 h-3.5" /> Export CSV
+              </Button>
             </div>
 
             {selectedUserId ? (
@@ -1811,9 +1937,19 @@ export default function Admin() {
 
         {tab === "transactions" && (
           <div className="space-y-4">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <Input placeholder="Search..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" data-testid="admin-txs-search" />
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                <Input placeholder="Search..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" data-testid="admin-txs-search" />
+              </div>
+              <Button
+                variant="outline" size="sm"
+                className="gap-1.5 text-xs shrink-0 rounded-lg"
+                onClick={() => { const a = document.createElement("a"); a.href = "/api/admin/export?type=transactions&days=30"; a.download = ""; document.body.appendChild(a); a.click(); document.body.removeChild(a); }}
+                data-testid="btn-export-txs-csv"
+              >
+                <FileDown className="w-3.5 h-3.5" /> Export CSV
+              </Button>
             </div>
 
             {txsLoading ? (
@@ -2450,6 +2586,7 @@ export default function Admin() {
 
             {/* ── Velocity Limits (Super Admin only) ── */}
             {isSuperAdmin && <VelocityLimitsPanel />}
+            {isSuperAdmin && <ReconciliationPanel />}
           </div>
         )}
 
@@ -2826,9 +2963,19 @@ export default function Admin() {
         {/* ── Revenue Analytics Tab ── */}
         {tab === "revenue" && (
           <div className="space-y-5">
-            <div>
-              <h2 className="text-xl font-bold">Revenue Analytics</h2>
-              <p className="text-sm text-muted-foreground">Transaction volume, fees, and service breakdown for the last 30 days.</p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold">Revenue Analytics</h2>
+                <p className="text-sm text-muted-foreground">Transaction volume, fees, and service breakdown for the last 30 days.</p>
+              </div>
+              <Button
+                variant="outline" size="sm"
+                className="gap-1.5 text-xs shrink-0 rounded-lg mt-1"
+                onClick={() => { const a = document.createElement("a"); a.href = "/api/admin/export?type=revenue&days=30"; a.download = ""; document.body.appendChild(a); a.click(); document.body.removeChild(a); }}
+                data-testid="btn-export-revenue-csv"
+              >
+                <FileDown className="w-3.5 h-3.5" /> Export CSV
+              </Button>
             </div>
 
             {revenueLoading ? (

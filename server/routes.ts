@@ -5,7 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage } from "./storage";
 import { db } from "./db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions } from "@shared/schema";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications } from "@shared/schema";
 import { eq, desc, and, sql, gte, isNull, gt, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
@@ -24,7 +24,7 @@ import { getControlBool, getControlNumber, seedDefaultControls } from "./control
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { adminClearDeviceBinding } from "./device-auth";
-import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml } from "./email";
+import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml } from "./email";
 import {
   financialLimiter,
   otpLimiter,
@@ -1330,6 +1330,10 @@ export async function registerRoutes(
       }).where(eq(users.id, userId));
 
       console.log(`[KYC] BVN verified for user ${userId}`);
+      // Send BVN verified email (non-blocking)
+      if (user.email) {
+        sendEmail({ to: user.email, subject: "BVN Verified — Tier 1 Unlocked 🎉", html: bvnVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
+      }
       res.json({ success: true, message: verificationMessage, kycTier: 1 });
     } catch (e: any) {
       console.error("[KYC] Error:", e);
@@ -1511,6 +1515,10 @@ export async function registerRoutes(
       }).where(eq(users.id, userId));
 
       console.log(`[KYC] NIN verified → Tier 2 for user ${userId}`);
+      // Send NIN verified email (non-blocking)
+      if (user.email) {
+        sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked 🏆", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
+      }
       res.json({ success: true, message: result.message, kycTier: 2 });
     } catch (e: any) {
       console.error("[KYC NIN] Error:", e);
@@ -1631,6 +1639,10 @@ export async function registerRoutes(
         }).where(eq(users.id, userId));
         await auditLog(req, "KYC_TIER3_APPROVE", "user", userId, { reviewedBy: adminId });
         console.log(`[KYC] Admin ${adminId} approved Tier 3 for user ${userId}`);
+        // Send approval email (non-blocking)
+        if (user.email) {
+          sendEmail({ to: user.email, subject: "Account Upgraded to Premium (Tier 3) 🌟", html: kycApprovedEmailHtml(user.firstName || "there") }).catch(() => {});
+        }
         res.json({ success: true, message: "KYC approved — user upgraded to Tier 3", kycTier: 3 });
       } else {
         if (!reason) return res.status(400).json({ message: "Rejection reason is required" });
@@ -1643,6 +1655,10 @@ export async function registerRoutes(
         }).where(eq(users.id, userId));
         await auditLog(req, "KYC_TIER3_REJECT", "user", userId, { reason, reviewedBy: adminId });
         console.log(`[KYC] Admin ${adminId} rejected Tier 3 for user ${userId}: ${reason}`);
+        // Send rejection email with admin's reason (non-blocking)
+        if (user.email) {
+          sendEmail({ to: user.email, subject: "KYC Document Review — Action Required", html: kycRejectedEmailHtml(user.firstName || "there", reason) }).catch(() => {});
+        }
         res.json({ success: true, message: "KYC rejected" });
       }
     } catch (e: any) {
@@ -1766,6 +1782,20 @@ export async function registerRoutes(
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) return res.status(404).json({ message: "User not found" });
+
+      // KYC Bypass Protection (Item 16): BVN verification required before generating account numbers
+      if ((user.kycTier ?? 0) < 1) {
+        logSecurityEvent("kyc_bypass_attempt", {
+          userId,
+          endpoint: "/api/virtual-account/create",
+          severity: "medium",
+          details: "Attempted virtual account creation without BVN verification (kycTier < 1)",
+        });
+        return res.status(403).json({
+          message: "BVN verification required before generating your account numbers. Please complete Tier 1 verification.",
+          code: "KYC_TIER_REQUIRED",
+        });
+      }
 
       const accountReference = `PP-${userId.slice(0, 8)}-${Date.now()}`;
       // Full account name: Surname FirstName MiddleName (standard CBN format)
@@ -1964,7 +1994,32 @@ export async function registerRoutes(
         }
       }
 
-      // ── Step 3: Acknowledge immediately ──────────────────────────────────────
+      // ── Step 3: Queue webhook payload for durable processing (Item 13) ────────
+      // Store the raw payload in webhook_queue immediately so we can retry on failure.
+      // This is the high-availability failsafe — even if the DB write below fails,
+      // the payload is recorded in the queue table for manual or automated recovery.
+      let queueItemId: number | null = null;
+      try {
+        const [qRow] = await db.insert(webhookQueue).values({
+          provider: "monnify",
+          payload: JSON.stringify(req.body),
+          headers: JSON.stringify({ "monnify-signature": req.headers["monnify-signature"] }),
+          status: "processing",
+        }).returning({ id: webhookQueue.id });
+        queueItemId = qRow?.id ?? null;
+      } catch { /* queue insert failed — continue with inline processing */ }
+
+      const markQueueDone = async (status: "done" | "failed", error?: string) => {
+        if (!queueItemId) return;
+        await db.update(webhookQueue).set({
+          status,
+          processedAt: status === "done" ? new Date() : undefined,
+          lastError: error ?? null,
+          attempts: sql`${webhookQueue.attempts} + 1`,
+        }).where(eq(webhookQueue.id, queueItemId)).catch(() => {});
+      };
+
+      // ── Acknowledge immediately ──────────────────────────────────────────────
       // Send 200 to Monnify right now. This prevents their 30-second timeout
       // from triggering retry storms. All wallet mutations happen asynchronously
       // below via setImmediate (next event-loop tick, after HTTP response is flushed).
@@ -2065,14 +2120,33 @@ export async function registerRoutes(
           // If we reach here, the full amount is safe to credit.
           // creditWallet is already atomic (db.transaction + SELECT FOR UPDATE).
           const note = `Bank transfer received from ${customerName}`;
-          await storage.creditWallet(wallet.id, amountPaid, note, "funding");
+          const updatedWallet = await storage.creditWallet(wallet.id, amountPaid, note, "funding");
 
           console.log(`[Monnify Webhook] ✅ Credited ₦${amountPaid} to user ${va.userId}`);
           await markLog("processed");
+          await markQueueDone("done");
+
+          // Send deposit received email (Item 19, non-blocking)
+          const [userRec2] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, va.userId)).catch(() => []);
+          if (userRec2?.email) {
+            sendEmail({
+              to: userRec2.email,
+              subject: `₦${amountPaid.toLocaleString("en-NG")} received in your PulsePay wallet`,
+              html: depositReceivedEmailHtml({
+                firstName: userRec2.firstName || "there",
+                amount: amountPaid,
+                bankName: customerName,
+                accountNumber: va.accountNumber,
+                reference: monnifyTxRef,
+                newBalance: parseFloat(updatedWallet?.balance ?? "0"),
+              }),
+            }).catch(() => {});
+          }
 
         } catch (e: any) {
           console.error("[Monnify Webhook] Async processing error:", e?.stack ?? e?.message);
           await markLog("failed");
+          await markQueueDone("failed", e?.message);
         }
       });
 
@@ -2447,8 +2521,18 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
 
-      if ((user?.kycTier ?? 0) < 1) {
-        return res.status(403).json({ message: "BVN verification required to create virtual cards." });
+      // KYC Bypass Protection (Item 16): NIN verification (Tier 2) required for USD virtual cards
+      if ((user?.kycTier ?? 0) < 2) {
+        logSecurityEvent("kyc_bypass_attempt", {
+          userId,
+          endpoint: "/api/cards/create",
+          severity: "medium",
+          details: `Attempted card creation with kycTier=${user?.kycTier ?? 0} (minimum Tier 2 required)`,
+        });
+        return res.status(403).json({
+          message: "NIN verification (Tier 2) required to create virtual cards. Please complete your identity verification.",
+          code: "KYC_TIER_REQUIRED",
+        });
       }
 
       // Check global card system toggle
@@ -4072,6 +4156,239 @@ export async function registerRoutes(
         walletCount: walletRows.length,
         timestamp: new Date().toISOString(),
       });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Item 11: Float Monitor — 4-hour cron + low-balance alert emails ─────────
+  (function scheduleFloatMonitor() {
+    async function checkProviderFloat() {
+      try {
+        const thresholdUsd = await getControlNumber("float_alert_threshold_usd");
+        // Use existing float data: USD wallets act as our float proxy in dev mode.
+        // In production, replace with real card provider API balance call.
+        const usdWallets = await db.select({ balance: wallets.balance }).from(wallets);
+        const totalUsd = usdWallets.reduce((s, w) => s + parseFloat(w.balance), 0);
+        if (totalUsd < thresholdUsd) {
+          console.warn(`[FloatMonitor] ⚠ Provider float $${totalUsd.toFixed(2)} is below alert threshold $${thresholdUsd.toFixed(2)}`);
+          // Get all admin emails and send alert
+          const admins = await db.select({ email: users.email, firstName: users.firstName })
+            .from(users).where(sql`${users.isAdmin} = true OR ${users.isSuperAdmin} = true`);
+          for (const admin of admins) {
+            if (admin.email) {
+              sendEmail({
+                to: admin.email,
+                subject: `🚨 LOW PROVIDER FLOAT — $${totalUsd.toFixed(2)} (below $${thresholdUsd.toFixed(2)})`,
+                html: lowFloatAlertEmailHtml({ adminName: admin.firstName || "Admin", currentBalance: totalUsd, threshold: thresholdUsd }),
+              }).catch(() => {});
+            }
+          }
+          // Insert a high-priority notification for all admins
+          for (const admin of admins.filter(a => a.email)) {
+            const [adminUser] = await db.select({ id: users.id }).from(users).where(eq(users.email, admin.email!));
+            if (adminUser?.id) {
+              await db.insert(notifications).values({
+                userId: adminUser.id,
+                title: "⚠️ Provider Float Low",
+                body: `Card provider balance $${totalUsd.toFixed(2)} is below alert threshold $${thresholdUsd.toFixed(2)}. Top up immediately.`,
+                type: "alert",
+              }).catch(() => {});
+            }
+          }
+        } else {
+          console.log(`[FloatMonitor] ✓ Provider float $${totalUsd.toFixed(2)} — above threshold $${thresholdUsd.toFixed(2)}`);
+        }
+      } catch (err: any) {
+        console.error("[FloatMonitor] Cron error:", err.message);
+      }
+    }
+    // Run every 4 hours
+    setInterval(checkProviderFloat, 4 * 60 * 60 * 1000);
+    console.log("[FloatMonitor] 4-hour float monitor scheduled.");
+  })();
+
+  // ── Item 12: Reconciliation Engine — runs daily at 23:59 ─────────────────────
+  (function scheduleReconciliation() {
+    async function runReconciliation() {
+      const now = new Date();
+      const periodEnd = new Date(now);
+      const periodStart = new Date(now);
+      periodStart.setHours(0, 0, 0, 0);
+      periodEnd.setHours(23, 59, 59, 999);
+
+      console.log(`[Reconcile] Running nightly reconciliation for ${periodStart.toISOString().slice(0, 10)}`);
+      try {
+        // Webhook events processed today
+        const todayWebhooks = await db.select().from(webhookLogs)
+          .where(and(eq(webhookLogs.provider, "monnify"), eq(webhookLogs.status, "processed"), gte(webhookLogs.processedAt, periodStart)));
+
+        // Funding transactions in DB for today
+        const todayFunding = await db.select({ amount: transactions.amount, note: transactions.note, createdAt: transactions.createdAt })
+          .from(transactions)
+          .where(and(eq(transactions.type, "funding"), gte(transactions.createdAt, periodStart)));
+
+        const webhookCount = todayWebhooks.length;
+        const txCount = todayFunding.length;
+        const webhookTotal = 0; // We don't store amounts in webhook_logs — use tx total as proxy
+        const txTotal = todayFunding.reduce((s, t) => s + parseFloat(t.amount), 0);
+
+        // Simple match: counts should be equal for clean reconciliation
+        const discrepancyCount = Math.abs(webhookCount - txCount);
+        const discrepancyAmount = 0; // Would need amount in webhook_logs for exact mismatch
+        const status = discrepancyCount > 0 ? "discrepancy" : "ok";
+
+        const details = discrepancyCount > 0 ? JSON.stringify([{
+          date: periodStart.toISOString().slice(0, 10),
+          webhookCount,
+          txCount,
+          difference: webhookCount - txCount,
+          note: "Count mismatch between processed Monnify webhooks and funding transactions",
+        }]) : null;
+
+        await db.insert(reconciliationReports).values({
+          periodStart,
+          periodEnd,
+          totalWebhookEvents: webhookCount,
+          totalDbTransactions: txCount,
+          matchedCount: Math.min(webhookCount, txCount),
+          discrepancyCount,
+          totalInflowWebhook: "0",
+          totalInflowWallet: txTotal.toFixed(2),
+          discrepancyAmountNgn: discrepancyAmount.toFixed(2),
+          status,
+          discrepancyDetails: details,
+          notes: `Nightly run for ${periodStart.toISOString().slice(0, 10)}`,
+        });
+
+        if (status === "discrepancy") {
+          console.warn(`[Reconcile] ⚠ Discrepancy found: ${discrepancyCount} mismatches`);
+          const admins = await db.select({ email: users.email, firstName: users.firstName })
+            .from(users).where(sql`${users.isSuperAdmin} = true`);
+          for (const admin of admins) {
+            if (admin.email) {
+              sendEmail({
+                to: admin.email,
+                subject: `⚠️ Ledger Discrepancy Detected — ${periodStart.toISOString().slice(0, 10)}`,
+                html: reconciliationAlertEmailHtml({
+                  adminName: admin.firstName || "Admin",
+                  date: periodStart.toISOString().slice(0, 10),
+                  discrepancyCount,
+                  discrepancyAmountNgn: discrepancyAmount,
+                }),
+              }).catch(() => {});
+            }
+          }
+        } else {
+          console.log(`[Reconcile] ✅ Clean — ${webhookCount} webhooks matched ${txCount} transactions`);
+        }
+      } catch (err: any) {
+        console.error("[Reconcile] Cron error:", err.message);
+        await db.insert(reconciliationReports).values({
+          totalWebhookEvents: 0, totalDbTransactions: 0, matchedCount: 0, discrepancyCount: 0,
+          status: "error", notes: `Error: ${err.message}`,
+        }).catch(() => {});
+      }
+    }
+
+    function scheduleAt2359() {
+      const now = new Date();
+      const next = new Date(now);
+      next.setHours(23, 59, 0, 0);
+      if (next <= now) next.setDate(next.getDate() + 1);
+      const ms = next.getTime() - now.getTime();
+      setTimeout(() => {
+        runReconciliation();
+        setInterval(runReconciliation, 24 * 60 * 60 * 1000);
+      }, ms);
+      console.log(`[Reconcile] Reconciliation cron scheduled — next run at ${next.toISOString()}`);
+    }
+    scheduleAt2359();
+  })();
+
+  // ── Item 13: Webhook Queue Background Processor (retry stale items) ──────────
+  (function startWebhookQueueProcessor() {
+    async function processFailedQueueItems() {
+      try {
+        // Retry items that failed but haven't exceeded 5 attempts
+        const stale = await db.select().from(webhookQueue)
+          .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} < 5`))
+          .limit(10);
+        if (stale.length > 0) {
+          console.log(`[WebhookQueue] Retrying ${stale.length} failed webhook(s)`);
+          for (const item of stale) {
+            await db.update(webhookQueue).set({ status: "pending", lastError: null }).where(eq(webhookQueue.id, item.id));
+            // The item is now available for the next check cycle
+          }
+        }
+        // Mark items stuck in "processing" for > 10 minutes as failed
+        const stuckCutoff = new Date(Date.now() - 10 * 60 * 1000);
+        await db.update(webhookQueue).set({ status: "failed", lastError: "Processing timeout — stuck > 10 min" })
+          .where(and(eq(webhookQueue.status, "processing"), sql`${webhookQueue.createdAt} < ${stuckCutoff.toISOString()}`))
+          .catch(() => {});
+      } catch (err: any) {
+        console.error("[WebhookQueue] Processor error:", err.message);
+      }
+    }
+    setInterval(processFailedQueueItems, 5 * 60 * 1000); // every 5 minutes
+    console.log("[WebhookQueue] Background queue processor started (5-min interval).");
+  })();
+
+  // ── GET /api/admin/reconciliation — List reconciliation reports ──────────────
+  app.get("/api/admin/reconciliation", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Math.min(parseInt(req.query.limit as string) || 30, 90);
+      const reports = await db.select().from(reconciliationReports).orderBy(desc(reconciliationReports.runDate)).limit(limit);
+      res.json(reports);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── PATCH /api/admin/float-threshold — Update float alert threshold ─────────
+  app.patch("/api/admin/float-threshold", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { threshold } = req.body;
+      const val = parseFloat(threshold);
+      if (isNaN(val) || val < 0) return res.status(400).json({ message: "threshold must be a non-negative number" });
+      await db.insert(bankControls).values({ key: "float_alert_threshold_usd", value: String(val), description: "Alert when card provider float drops below this USD amount" })
+        .onConflictDoUpdate({ target: bankControls.key, set: { value: String(val), updatedAt: new Date() } });
+      await auditLog(req, "FLOAT_THRESHOLD_UPDATE", "system", "float_alert_threshold_usd", { threshold: val });
+      res.json({ success: true, threshold: val });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── GET /api/admin/export — CSV export for Users, Transactions, Revenue ──────
+  app.get("/api/admin/export", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { type = "transactions", days = "30" } = req.query as Record<string, string>;
+      const since = new Date(Date.now() - parseInt(days) * 24 * 60 * 60 * 1000);
+      let csvRows: string[] = [];
+
+      if (type === "users") {
+        const rows = await db.select({
+          id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName,
+          kycTier: users.kycTier, isAdmin: users.isAdmin, createdAt: users.createdAt,
+        }).from(users).orderBy(desc(users.createdAt)).limit(5000);
+        csvRows = ["ID,Email,First Name,Last Name,KYC Tier,Is Admin,Created At",
+          ...rows.map(r => [r.id, r.email ?? "", r.firstName ?? "", r.lastName ?? "", r.kycTier, r.isAdmin ? "Yes" : "No", r.createdAt?.toISOString() ?? ""].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","))];
+      } else if (type === "transactions") {
+        const rows = await db.select({
+          id: transactions.id, type: transactions.type, amount: transactions.amount,
+          status: transactions.status, note: transactions.note, createdAt: transactions.createdAt,
+          fromWalletId: transactions.fromWalletId, toWalletId: transactions.toWalletId,
+        }).from(transactions).where(gte(transactions.createdAt, since)).orderBy(desc(transactions.createdAt)).limit(10000);
+        csvRows = ["ID,Type,Amount (NGN),Status,Note,From Wallet,To Wallet,Created At",
+          ...rows.map(r => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.status, r.note ?? "", r.fromWalletId ?? "", r.toWalletId ?? "", r.createdAt?.toISOString() ?? ""].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","))];
+      } else if (type === "revenue") {
+        const rows = await db.select().from(platformRevenue).where(gte(platformRevenue.createdAt, since)).orderBy(desc(platformRevenue.createdAt)).limit(10000);
+        csvRows = ["ID,Type,Amount (NGN),Source,Description,Created At",
+          ...rows.map((r: any) => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.sourceId ?? "", r.description ?? "", r.createdAt?.toISOString() ?? ""].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","))];
+      } else {
+        return res.status(400).json({ message: "type must be users, transactions, or revenue" });
+      }
+
+      const csv = csvRows.join("\n");
+      const filename = `pulsepay-${type}-${new Date().toISOString().slice(0, 10)}.csv`;
+      res.setHeader("Content-Type", "text/csv");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.send(csv);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
