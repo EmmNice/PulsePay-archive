@@ -2385,9 +2385,9 @@ export async function registerRoutes(
         balance: card.balance,
         nameOnCard,
         status: card.status,
-        // Set lastMaintenanceDate to NOW so the first monthly fee is due 30 days from creation, not immediately
         lastMaintenanceDate: new Date(),
       });
+      storage.createNotification({ userId, title: "Virtual Card Created 🎉", body: `Your ${normalizedCurrency} virtual card ending in ${card.maskedNumber?.slice(-4) ?? "****"} is ready to use.`, type: "success" }).catch(() => {});
       res.json(dbCard);
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to create card" });
@@ -2403,6 +2403,7 @@ export async function registerRoutes(
 
       await cardAdapter.freezeCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "frozen" });
+      storage.createNotification({ userId, title: "Card Frozen ❄️", body: `Your card ···${card.maskedNumber?.slice(-4)} has been frozen. No transactions will go through until you unfreeze it.`, type: "info" }).catch(() => {});
       res.json(updated);
     } catch (e: any) {
       res.status(500).json({ message: e.message });
@@ -2418,6 +2419,7 @@ export async function registerRoutes(
 
       await cardAdapter.unfreezeCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "active" });
+      storage.createNotification({ userId, title: "Card Unfrozen ✓", body: `Your card ···${card.maskedNumber?.slice(-4)} is now active and ready for transactions.`, type: "success" }).catch(() => {});
       res.json(updated);
     } catch (e: any) {
       res.status(500).json({ message: e.message });
@@ -2459,6 +2461,7 @@ export async function registerRoutes(
         await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
         const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + credited).toFixed(2) as any });
         await db.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
+        storage.createNotification({ userId, title: "Card Funded ✓", body: `₦${credited.toLocaleString("en-NG")} added to your NGN card ···${card.maskedNumber?.slice(-4)}.`, type: "success" }).catch(() => {});
         return res.json(updated);
       }
 
@@ -2473,6 +2476,7 @@ export async function registerRoutes(
       const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + amountUsd).toFixed(2) as any });
       await storage.recordRevenue("fx_spread", fxProfit, cardId, `FX spread on card funding (rate: ${effectiveRate.toFixed(2)})`);
       await db.insert(cardTransactions).values({ cardId, userId, amount: String(amountUsd), currency: "USD", type: "CREDIT", status: "SUCCESS", description: `Fund from ₦${parseFloat(amountNgn).toLocaleString()} at rate ${effectiveRate.toFixed(2)}` });
+      storage.createNotification({ userId, title: "Card Funded ✓", body: `$${amountUsd.toFixed(2)} added to your USD card ···${card.maskedNumber?.slice(-4)} (₦${parseFloat(amountNgn).toLocaleString("en-NG")} at rate ${effectiveRate.toFixed(2)}).`, type: "success" }).catch(() => {});
       res.json(updated);
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
@@ -2505,9 +2509,87 @@ export async function registerRoutes(
       const newBalance = parseFloat((parseFloat(card.balance) - amount).toFixed(4));
       const updated = await storage.updateVirtualCard(cardId, { balance: newBalance.toFixed(2) as any });
       await db.insert(cardTransactions).values({ cardId: card.cardId, userId, amount: String(amount), currency, type: "DEBIT", status: "SUCCESS", description: `Withdraw to wallet — ₦${amountNgn.toLocaleString()} received` });
+      storage.createNotification({ userId, title: "Card Withdrawal ✓", body: `${currency === "USD" ? `$${amount.toFixed(2)}` : `₦${amount.toLocaleString("en-NG")}`} withdrawn from card ···${last4}. ₦${amountNgn.toLocaleString("en-NG")} added to your wallet.`, type: "success" }).catch(() => {});
       res.json({ card: updated, amountNgn });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── Paystack card funding ──────────────────────────────────────────────────
+
+  app.post("/api/paystack/initialize", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { amount } = req.body;
+      if (!amount || parseFloat(amount) < 100) return res.status(400).json({ message: "Minimum amount is ₦100" });
+
+      const paystackKey = process.env.PAYSTACK_SECRET_KEY;
+      if (!paystackKey) return res.status(503).json({ message: "Card payment is not configured" });
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user?.email) return res.status(400).json({ message: "Email required for card payment" });
+
+      const amountKobo = Math.round(parseFloat(amount) * 100);
+      const reference = `ppay_${userId.slice(0, 8)}_${Date.now()}`;
+
+      const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
+      const host = (req.headers["x-forwarded-host"] as string) || req.get("host") || "";
+      const callbackUrl = `${proto}://${host}/api/paystack/callback`;
+
+      const paystackRes = await fetch("https://api.paystack.co/transaction/initialize", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${paystackKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email: user.email,
+          amount: amountKobo,
+          reference,
+          callback_url: callbackUrl,
+          metadata: { userId, source: "pulsepay_wallet_funding" },
+        }),
+      });
+
+      const data = (await paystackRes.json()) as any;
+      if (!data.status) return res.status(400).json({ message: data.message || "Failed to initialize payment" });
+
+      res.json({ authorization_url: data.data.authorization_url, reference });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/paystack/callback", async (req: any, res) => {
+    try {
+      const ref = (req.query.reference || req.query.trxref) as string;
+      if (!ref) return res.redirect("/add-funds?error=missing_reference");
+
+      const paystackKey = process.env.PAYSTACK_SECRET_KEY;
+      if (!paystackKey) return res.redirect("/add-funds?error=not_configured");
+
+      const verifyRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(ref)}`, {
+        headers: { Authorization: `Bearer ${paystackKey}` },
+      });
+      const data = (await verifyRes.json()) as any;
+
+      if (!data.status || data.data?.status !== "success") {
+        return res.redirect("/add-funds?error=payment_failed");
+      }
+
+      const userId = data.data?.metadata?.userId as string;
+      if (!userId) return res.redirect("/add-funds?error=invalid_reference");
+
+      const amountNgn = Math.round(data.data.amount) / 100;
+      const wallet = await getOrCreateWallet(userId);
+      await storage.creditWallet(wallet.id, amountNgn, `Card payment — Paystack ref ${ref.slice(0, 16)}`, "topup");
+      storage.createNotification({ userId, title: "Wallet Funded ✓", body: `₦${amountNgn.toLocaleString("en-NG")} added to your wallet via card payment.`, type: "success" }).catch(() => {});
+
+      res.redirect("/add-funds?success=card&amount=" + amountNgn);
+    } catch (e: any) {
+      console.error("[Paystack callback]", e);
+      res.redirect("/add-funds?error=server_error");
     }
   });
 

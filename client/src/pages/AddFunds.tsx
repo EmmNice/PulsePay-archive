@@ -16,9 +16,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { format } from "date-fns";
 import { queryClient, apiRequest } from "@/lib/queryClient";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 
 interface BankAccount {
   bankName: string;
@@ -84,10 +85,136 @@ function AccountCard({ acct, isFirst }: { acct: BankAccount; isFirst: boolean })
   );
 }
 
+function PayWithCard({ walletId }: { walletId?: number }) {
+  const { toast } = useToast();
+  const [amount, setAmount] = useState("");
+  const quickAmounts = [1000, 2000, 5000, 10000, 20000, 50000];
+
+  const initMutation = useMutation({
+    mutationFn: async (amt: number) => {
+      const res = await apiRequest("POST", "/api/paystack/initialize", { amount: amt });
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      if (data.authorization_url) {
+        window.location.href = data.authorization_url;
+      } else {
+        toast({ title: "Error", description: "Could not open payment page", variant: "destructive" });
+      }
+    },
+    onError: (e: any) => {
+      toast({ title: "Payment failed", description: e.message || "Please try again", variant: "destructive" });
+    },
+  });
+
+  const handlePay = () => {
+    const amt = parseFloat(amount);
+    if (!amt || amt < 100) {
+      toast({ title: "Minimum ₦100", description: "Enter at least ₦100 to continue", variant: "destructive" });
+      return;
+    }
+    initMutation.mutate(amt);
+  };
+
+  return (
+    <div className="rounded-2xl border border-border/60 bg-card p-5 space-y-4">
+      <div className="flex items-center gap-3">
+        <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/20 flex items-center justify-center shrink-0">
+          <CreditCard className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+        </div>
+        <div>
+          <p className="font-semibold text-sm">Pay with Debit / Credit Card</p>
+          <p className="text-xs text-muted-foreground">Instant funding via Paystack — all Nigerian cards accepted</p>
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        <div className="relative">
+          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground font-semibold text-sm">₦</span>
+          <Input
+            type="number"
+            placeholder="Enter amount"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            className="pl-8 h-12 text-base font-semibold"
+            data-testid="input-card-amount"
+          />
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          {quickAmounts.map((amt) => (
+            <button
+              key={amt}
+              onClick={() => setAmount(String(amt))}
+              className={`py-2 rounded-xl border text-xs font-semibold transition-all ${
+                amount === String(amt)
+                  ? "border-primary bg-primary/10 text-primary"
+                  : "border-border/60 hover:bg-muted text-foreground"
+              }`}
+              data-testid={`btn-quick-${amt}`}
+            >
+              ₦{amt >= 1000 ? `${amt / 1000}k` : amt}
+            </button>
+          ))}
+        </div>
+
+        <Button
+          className="w-full h-11 bg-emerald-600 hover:bg-emerald-700 text-white"
+          onClick={handlePay}
+          disabled={!amount || parseFloat(amount) < 100 || initMutation.isPending}
+          data-testid="btn-pay-with-card"
+        >
+          {initMutation.isPending ? (
+            <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Opening payment...</>
+          ) : (
+            <><CreditCard className="w-4 h-4 mr-2" /> Pay ₦{amount ? Number(amount).toLocaleString("en-NG") : "0"}</>
+          )}
+        </Button>
+
+        <p className="text-[11px] text-center text-muted-foreground">
+          Secured by Paystack · 256-bit SSL encryption
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export default function AddFunds() {
   const { data: walletData, isLoading: walletLoading } = useWallet();
   const wallet = walletData as any;
   const { toast } = useToast();
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const success = params.get("success");
+    const error = params.get("error");
+    const amount = params.get("amount");
+
+    if (success === "card") {
+      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
+      toast({
+        title: "Payment successful! 🎉",
+        description: amount
+          ? `₦${Number(amount).toLocaleString("en-NG")} has been added to your wallet.`
+          : "Your wallet has been funded.",
+      });
+      window.history.replaceState({}, "", "/add-funds");
+    } else if (error) {
+      const msgs: Record<string, string> = {
+        payment_failed: "Payment was not completed. Please try again.",
+        missing_reference: "Invalid payment reference. Please try again.",
+        server_error: "Something went wrong. Contact support if your card was charged.",
+        not_configured: "Card payment is currently unavailable.",
+      };
+      toast({
+        title: "Payment not completed",
+        description: msgs[error] ?? "Please try again.",
+        variant: "destructive",
+      });
+      window.history.replaceState({}, "", "/add-funds");
+    }
+  }, []);
 
   const handleRefreshBalance = async () => {
     await queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
@@ -134,7 +261,7 @@ export default function AddFunds() {
         <div>
           <h1 className="text-2xl font-bold">Add Funds</h1>
           <p className="text-muted-foreground text-sm mt-1">
-            Fund your wallet by transferring to your dedicated account number below.
+            Choose how you'd like to fund your wallet.
           </p>
         </div>
 
@@ -165,6 +292,16 @@ export default function AddFunds() {
           >
             <RefreshCw className="w-4 h-4" />
           </button>
+        </div>
+
+        {/* Pay with Card (Paystack) */}
+        <PayWithCard walletId={wallet?.id} />
+
+        {/* Divider */}
+        <div className="flex items-center gap-3">
+          <div className="flex-1 h-px bg-border" />
+          <span className="text-xs text-muted-foreground font-medium">or transfer via bank</span>
+          <div className="flex-1 h-px bg-border" />
         </div>
 
         {/* Virtual Account Section */}

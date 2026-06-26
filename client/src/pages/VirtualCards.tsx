@@ -12,7 +12,8 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import {
   CreditCard, Plus, Loader2, Snowflake,
   Eye, EyeOff, ArrowDownLeft, ArrowUpRight,
-  ChevronRight, ShieldAlert, Settings, Bell, HelpCircle, Wifi
+  ChevronRight, ShieldAlert, Settings, Bell, HelpCircle, Wifi,
+  X, Lock, ShieldCheck, CheckCircle2
 } from "lucide-react";
 
 interface VirtualCard {
@@ -631,8 +632,19 @@ export default function VirtualCards() {
           <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
             <SheetContent side="bottom" className="rounded-t-2xl pb-8">
               <SheetHeader className="mb-4">
-                <SheetTitle className="text-base">Card Settings</SheetTitle>
-                <p className="text-xs text-muted-foreground">{card.maskedNumber} · {card.currency}</p>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <SheetTitle className="text-base">Card Settings</SheetTitle>
+                    <p className="text-xs text-muted-foreground">{card.maskedNumber} · {card.currency}</p>
+                  </div>
+                  <button
+                    onClick={() => setSettingsOpen(false)}
+                    className="w-8 h-8 rounded-full bg-muted flex items-center justify-center hover:bg-muted/70 transition-colors"
+                    data-testid="settings-close"
+                  >
+                    <X className="w-4 h-4 text-muted-foreground" />
+                  </button>
+                </div>
               </SheetHeader>
 
               <div className="space-y-1">
@@ -653,21 +665,23 @@ export default function VirtualCards() {
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>
 
-                {/* Transaction alerts */}
-                <button
-                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-muted transition-colors text-left"
-                  onClick={() => { setSettingsOpen(false); toast({ title: "Coming soon", description: "Transaction alerts settings will be available soon." }); }}
+                {/* Transaction alerts — active */}
+                <div
+                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl bg-green-50 dark:bg-green-900/10 border border-green-200/60 dark:border-green-800/40"
                   data-testid="settings-alerts"
                 >
                   <div className="w-10 h-10 rounded-xl bg-green-100 dark:bg-green-900/30 flex items-center justify-center shrink-0">
                     <Bell className="w-5 h-5 text-green-600 dark:text-green-400" />
                   </div>
                   <div className="flex-1">
-                    <p className="font-semibold text-sm">Transaction Alerts</p>
-                    <p className="text-xs text-muted-foreground">Manage notification preferences for this card</p>
+                    <div className="flex items-center gap-2">
+                      <p className="font-semibold text-sm">Transaction Alerts</p>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400 uppercase tracking-wide">Active</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">You'll be notified for every fund, withdrawal &amp; status change</p>
                   </div>
-                  <ChevronRight className="w-4 h-4 text-muted-foreground" />
-                </button>
+                  <CheckCircle2 className="w-4 h-4 text-green-600 dark:text-green-400 shrink-0" />
+                </div>
 
                 {/* Report lost / stolen */}
                 <button
