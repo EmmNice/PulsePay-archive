@@ -21,7 +21,7 @@ import * as monnify from "./monnify";
 import * as allawee from "./allawee";
 import { registerChatRoutes } from "./replit_integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
-import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, adminInvites, savedBeneficiaries } from "@shared/schema";
+import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { adminClearDeviceBinding } from "./device-auth";
 import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml } from "./email";
@@ -2671,6 +2671,223 @@ export async function registerRoutes(
   app.get("/api/admin/card-transactions", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const txs = await db.select().from(cardTransactions).orderBy(desc(cardTransactions.createdAt)).limit(200);
     res.json(txs);
+  });
+
+  // ── PCI DSS Card Compliance Infrastructure ──────────────────────────────────
+
+  /**
+   * maskPAN — PCI DSS Rule 3.3
+   * Returns BIN (first 6) + ****** + last 4.
+   * If we only have last 4 (our storage format), returns ••••••******XXXX.
+   * NEVER returns a full 16-digit PAN in any API response or log.
+   */
+  function maskPAN(raw: string | null | undefined): string {
+    if (!raw) return "••••••******••••";
+    const digits = raw.replace(/\D/g, "");
+    if (digits.length >= 13) {
+      // Full PAN — mask middle digits per PCI DSS
+      return `${digits.slice(0, 6)}******${digits.slice(-4)}`;
+    }
+    if (digits.length >= 4) {
+      return `••••••******${digits.slice(-4)}`;
+    }
+    return "••••••******••••";
+  }
+
+  /**
+   * Strips any sensitive fields from a card object before sending to frontend.
+   * Enforces PCI DSS — no CVV, no PIN, no full PAN.
+   */
+  function sanitizeCard(card: any): any {
+    if (!card) return card;
+    const { cvv, pin, fullPan, trackData, track1, track2, ...safe } = card;
+    return {
+      ...safe,
+      maskedNumber: maskPAN(card.maskedNumber || card.cardNumber || card.pan),
+    };
+  }
+
+  /**
+   * logCardAdminView — logs every admin view of card data to security_events.
+   * Required by CBN/PCI DSS audit trail rules.
+   */
+  async function logCardAdminView(req: any, targetUserId: string, detail?: string) {
+    const adminId = getUserId(req);
+    logSecurityEvent("admin_card_view", {
+      userId: adminId,
+      ipAddress: getClientIp(req),
+      endpoint: req.path,
+      details: `Admin ${adminId} viewed card data for user ${targetUserId}${detail ? ": " + detail : ""}`,
+    });
+  }
+
+  // ── Card Support Search (by txId | userId | rrn/providerRef) ─────────────
+  // PCI DSS: NO search by raw card number — only by system IDs
+  app.get("/api/admin/card-support/search", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const { q, type } = req.query as { q: string; type: string };
+      if (!q || q.trim().length < 3) return res.status(400).json({ message: "Query must be at least 3 characters." });
+
+      let txs: any[] = [];
+      let cards: any[] = [];
+
+      if (type === "userId" || type === "user") {
+        // Search by user ID — return all their card transactions + cards
+        txs = await db.select().from(cardTransactions).where(eq(cardTransactions.userId, q.trim())).orderBy(desc(cardTransactions.createdAt)).limit(50);
+        cards = await db.select().from(virtualCards).where(eq(virtualCards.userId, q.trim())).orderBy(desc(virtualCards.createdAt));
+        await logCardAdminView(req, q.trim(), `card support search by userId`);
+      } else if (type === "txId" || type === "id") {
+        // Search by system transaction ID
+        const txIdNum = parseInt(q.trim());
+        if (!isNaN(txIdNum)) {
+          txs = await db.select().from(cardTransactions).where(eq(cardTransactions.id, txIdNum));
+          if (txs.length > 0) {
+            cards = await db.select().from(virtualCards).where(eq(virtualCards.userId, txs[0].userId));
+            await logCardAdminView(req, txs[0].userId, `card support search by txId=${txIdNum}`);
+          }
+        }
+      } else if (type === "rrn" || type === "ref") {
+        // Search by aggregator RRN / providerRef
+        txs = await db.select().from(cardTransactions).where(eq(cardTransactions.providerRef, q.trim())).orderBy(desc(cardTransactions.createdAt)).limit(10);
+        if (txs.length > 0) {
+          cards = await db.select().from(virtualCards).where(eq(virtualCards.userId, txs[0].userId));
+          await logCardAdminView(req, txs[0].userId, `card support search by RRN=${q.trim()}`);
+        }
+      } else {
+        return res.status(400).json({ message: "Invalid search type. Use: userId | txId | rrn" });
+      }
+
+      // Apply PCI DSS masking to all card objects
+      const safeCards = cards.map(sanitizeCard);
+
+      // Fetch open disputes for these transactions
+      const txIds = txs.map(t => t.id).filter(Boolean);
+      let disputes: any[] = [];
+      if (txIds.length > 0) {
+        disputes = await db.select().from(cardChargebacks).where(sql`tx_id = ANY(${sql.raw(`ARRAY[${txIds.join(",")}]::integer[]`)}) OR user_id = ${txs[0]?.userId || ""}`).orderBy(desc(cardChargebacks.createdAt)).limit(20);
+      }
+
+      res.json({ transactions: txs, cards: safeCards, disputes });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Chargeback Dispute Management ─────────────────────────────────────────
+
+  // GET /api/admin/card-disputes — list disputes (filterable by status)
+  app.get("/api/admin/card-disputes", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const { status, userId } = req.query as { status?: string; userId?: string };
+      let query = db.select().from(cardChargebacks).$dynamic();
+      if (status) query = query.where(eq(cardChargebacks.status, status));
+      if (userId) query = query.where(eq(cardChargebacks.userId, userId));
+      const disputes = await query.orderBy(desc(cardChargebacks.createdAt)).limit(100);
+      res.json(disputes);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // POST /api/admin/card-disputes — initiate chargeback dispute query
+  app.post("/api/admin/card-disputes", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const adminId = getUserId(req);
+      const { userId, cardId, txId, rrn, providerRef, reason } = req.body;
+      if (!userId || !cardId || !reason) return res.status(400).json({ message: "userId, cardId, and reason are required." });
+
+      // Security log: admin initiated a dispute on behalf of a user
+      await logCardAdminView(req, userId, `chargeback initiated — reason: ${reason.slice(0, 100)}`);
+
+      const [adminUser] = await db.select({ email: users.email }).from(users).where(eq(users.id, adminId));
+      const [dispute] = await db.insert(cardChargebacks).values({
+        userId,
+        cardId,
+        txId: txId ? parseInt(txId) : null,
+        adminId,
+        adminEmail: adminUser?.email || null,
+        rrn: rrn || null,
+        providerRef: providerRef || null,
+        reason,
+        status: "OPEN",
+      }).returning();
+
+      await auditLog(req, "CHARGEBACK_INITIATED", "card_chargeback", String(dispute.id), {
+        userId, cardId, txId, rrn, providerRef, reason, adminId,
+      });
+
+      res.status(201).json(dispute);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // PATCH /api/admin/card-disputes/:id — update dispute status/notes (support admin)
+  app.patch("/api/admin/card-disputes/:id", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const { status, notes } = req.body;
+      const validStatuses = ["OPEN", "INVESTIGATING", "RESOLVED", "REJECTED"];
+      if (status && !validStatuses.includes(status)) return res.status(400).json({ message: "Invalid status." });
+
+      const updates: any = {};
+      if (status) { updates.status = status; if (status === "RESOLVED" || status === "REJECTED") updates.resolvedAt = new Date(); }
+      if (notes !== undefined) updates.notes = notes;
+      if (Object.keys(updates).length === 0) return res.status(400).json({ message: "Nothing to update." });
+
+      const [updated] = await db.update(cardChargebacks).set(updates).where(eq(cardChargebacks.id, parseInt(id))).returning();
+      await auditLog(req, "CHARGEBACK_UPDATED", "card_chargeback", id, { updates });
+      res.json(updated);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // POST /api/admin/card-transactions/:id/reverse — manual wallet credit (Finance Admin only)
+  // Used when aggregator confirms a failed-debit settlement error
+  app.post("/api/admin/card-transactions/:id/reverse", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const { reason } = req.body;
+      if (!reason) return res.status(400).json({ message: "Reversal reason is required." });
+      const adminId = getUserId(req);
+
+      const [tx] = await db.select().from(cardTransactions).where(eq(cardTransactions.id, parseInt(id)));
+      if (!tx) return res.status(404).json({ message: "Card transaction not found." });
+      if (tx.type === "REVERSAL") return res.status(400).json({ message: "This transaction is already a reversal." });
+
+      // Only reverse DEBIT transactions
+      if (tx.type !== "DEBIT" && tx.type !== "FEE") return res.status(400).json({ message: "Only DEBIT or FEE transactions can be reversed." });
+
+      const amountNgn = tx.currency === "USD"
+        ? parseFloat(tx.amount) * 1650  // Use approximate rate for reversals; production should pull live FX
+        : parseFloat(tx.amount);
+
+      // Credit back to user's wallet
+      const wallet = await getOrCreateWallet(tx.userId);
+      await storage.creditWallet(wallet.id, amountNgn, `Manual reversal: ${reason}`, "reversal");
+
+      // Record the reversal as a new card transaction entry
+      await db.insert(cardTransactions).values({
+        cardId: tx.cardId,
+        userId: tx.userId,
+        amount: tx.amount,
+        currency: tx.currency,
+        type: "REVERSAL",
+        status: "SUCCESS",
+        description: `Reversal of tx #${tx.id}: ${reason}`,
+        providerRef: tx.providerRef,
+      });
+
+      // Notify user
+      const amtDisplay = tx.currency === "USD" ? `$${parseFloat(tx.amount).toFixed(2)} (≈₦${amountNgn.toLocaleString("en-NG")})` : `₦${amountNgn.toLocaleString("en-NG")}`;
+      storage.createNotification({
+        userId: tx.userId,
+        title: "Card Transaction Reversed ✓",
+        body: `${amtDisplay} has been credited back to your wallet. Reason: ${reason}`,
+        type: "success",
+      }).catch(() => {});
+
+      await auditLog(req, "CARD_REVERSAL", "card_transaction", id, { originalTx: tx.id, amountNgn, reason, adminId });
+      await logCardAdminView(req, tx.userId, `manual reversal of card tx #${id}: ${reason}`);
+
+      res.json({ success: true, amountNgn, message: `₦${amountNgn.toLocaleString("en-NG")} credited to user wallet.` });
+    } catch (e: any) {
+      const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      res.status(status).json({ message: e.message });
+    }
   });
 
   // ── Vault Routes ────────────────────────────────────────────────────────────

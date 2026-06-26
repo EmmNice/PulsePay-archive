@@ -339,6 +339,21 @@ export default function Admin() {
   const [inviteRole, setInviteRole] = useState<"admin" | "super_admin" | "finance_admin" | "support_admin" | "card_admin">("admin");
   const [cardSupportUserId, setCardSupportUserId] = useState("");
   const [cardSupportUserInput, setCardSupportUserInput] = useState("");
+  // Card compliance dashboard state
+  const [cardSearchType, setCardSearchType] = useState<"userId" | "txId" | "rrn">("userId");
+  const [cardSearchQuery, setCardSearchQuery] = useState("");
+  const [cardSearchTriggered, setCardSearchTriggered] = useState("");
+  const [cardSearchTypeTriggered, setCardSearchTypeTriggered] = useState<"userId" | "txId" | "rrn">("userId");
+  const [showChargebackDialog, setShowChargebackDialog] = useState(false);
+  const [chargebackTxId, setChargebackTxId] = useState<number | null>(null);
+  const [chargebackCardId, setChargebackCardId] = useState("");
+  const [chargebackUserId, setChargebackUserId] = useState("");
+  const [chargebackRrn, setChargebackRrn] = useState("");
+  const [chargebackReason, setChargebackReason] = useState("");
+  const [showReversalConfirm, setShowReversalConfirm] = useState(false);
+  const [reversalTxTarget, setReversalTxTarget] = useState<any | null>(null);
+  const [reversalReason, setReversalReason] = useState("");
+  const [cardDisputeFilter, setCardDisputeFilter] = useState("ALL");
   const [inviteLoading, setInviteLoading] = useState(false);
   const [inviteError, setInviteError] = useState("");
   const [inviteSuccess, setInviteSuccess] = useState("");
@@ -425,6 +440,62 @@ export default function Admin() {
       return r.json();
     },
     enabled: tab === "cards" && !!cardSupportUserId,
+  });
+
+  // PCI DSS Card Compliance Search (by userId | txId | RRN)
+  const { data: cardSearchResults, isLoading: cardSearchLoading, refetch: refetchCardSearch } = useQuery<{
+    transactions: any[]; cards: any[]; disputes: any[];
+  }>({
+    queryKey: ["/api/admin/card-support/search", cardSearchTriggered, cardSearchTypeTriggered],
+    queryFn: async () => {
+      const r = await fetch(`/api/admin/card-support/search?q=${encodeURIComponent(cardSearchTriggered)}&type=${cardSearchTypeTriggered}`, { credentials: "include" });
+      if (!r.ok) { const e = await r.json(); throw new Error(e.message || "Search failed"); }
+      return r.json();
+    },
+    enabled: tab === "cards" && !!cardSearchTriggered,
+  });
+
+  // Card disputes list
+  const { data: cardDisputesData, isLoading: cardDisputesLoading, refetch: refetchDisputes } = useQuery<any[]>({
+    queryKey: ["/api/admin/card-disputes", cardDisputeFilter],
+    queryFn: async () => {
+      const params = cardDisputeFilter !== "ALL" ? `?status=${cardDisputeFilter}` : "";
+      const r = await fetch(`/api/admin/card-disputes${params}`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load disputes");
+      return r.json();
+    },
+    enabled: tab === "cards",
+  });
+
+  const initiateChargebackMutation = useMutation({
+    mutationFn: (data: any) => apiRequest("POST", "/api/admin/card-disputes", data),
+    onSuccess: () => {
+      setShowChargebackDialog(false);
+      setChargebackReason(""); setChargebackRrn(""); setChargebackTxId(null);
+      refetchDisputes();
+      refetchCardSearch();
+      toast({ title: "Dispute initiated", description: "Chargeback dispute query has been logged." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to initiate dispute.", variant: "destructive" }),
+  });
+
+  const updateDisputeMutation = useMutation({
+    mutationFn: ({ id, status, notes }: { id: number; status?: string; notes?: string }) =>
+      apiRequest("PATCH", `/api/admin/card-disputes/${id}`, { status, notes }),
+    onSuccess: () => { refetchDisputes(); toast({ title: "Dispute updated" }); },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  const cardReversalMutation = useMutation({
+    mutationFn: ({ txId, reason }: { txId: number; reason: string }) =>
+      apiRequest("POST", `/api/admin/card-transactions/${txId}/reverse`, { reason }),
+    onSuccess: (_, { txId }) => {
+      setShowReversalConfirm(false); setReversalTxTarget(null); setReversalReason("");
+      refetchCardSearch();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast({ title: "Reversal processed", description: "Wallet has been credited successfully." });
+    },
+    onError: (e: any) => toast({ title: "Reversal failed", description: e.message, variant: "destructive" }),
   });
 
   const cardSettingMutation = useMutation({
@@ -2114,102 +2185,236 @@ export default function Admin() {
           </div>
         )}
 
-        {/* ── Card Settings Tab ── */}
+        {/* ── Card Management & Compliance Tab ── */}
         {tab === "cards" && (
           <div className="space-y-6">
-            <div>
-              <h2 className="text-xl font-bold">{isSuperAdmin ? "Card System Settings" : "Card Support"}</h2>
-              <p className="text-sm text-muted-foreground">{isSuperAdmin ? "Control FX markup, fees, and card system availability." : "Look up user cards and card transactions for support."}</p>
+            {/* Header */}
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-xl font-bold">{isSuperAdmin ? "Card Management & Compliance" : "Card Support Console"}</h2>
+                <p className="text-sm text-muted-foreground">PCI DSS compliant — search by User ID, Transaction ID, or RRN only. Card credentials never displayed.</p>
+              </div>
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-xl">
+                <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
+                <p className="text-[10px] font-semibold text-amber-700">PCI DSS • CBN Compliant</p>
+              </div>
             </div>
 
-            {/* Card Support User Lookup — visible to all card-capable admins */}
-            <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
-              <h3 className="font-bold text-sm">User Card Lookup</h3>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={cardSupportUserInput}
-                  onChange={e => setCardSupportUserInput(e.target.value)}
-                  placeholder="Enter user ID or email to look up cards…"
-                  className="flex-1 px-3 py-2 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
-                  data-testid="input-card-support-user"
-                  onKeyDown={e => { if (e.key === "Enter") setCardSupportUserId(cardSupportUserInput.trim()); }}
-                />
-                <button
-                  onClick={() => setCardSupportUserId(cardSupportUserInput.trim())}
-                  className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 transition-colors"
-                  data-testid="btn-card-support-lookup"
-                >
-                  Look Up
-                </button>
-                {cardSupportUserId && (
-                  <button onClick={() => { setCardSupportUserId(""); setCardSupportUserInput(""); }} className="px-3 py-2 rounded-xl border border-border text-sm hover:bg-muted transition-colors" data-testid="btn-card-support-clear">
-                    Clear
+            {/* ── PCI DSS Compliant Search ── */}
+            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
+                <Search className="w-4 h-4 text-muted-foreground" />
+                <h3 className="font-bold text-sm">Complaint / Transaction Lookup</h3>
+                <span className="text-[10px] px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-semibold ml-auto">No raw card number search</span>
+              </div>
+              <div className="p-5 space-y-3">
+                <div className="flex gap-2 flex-wrap">
+                  {(["userId", "txId", "rrn"] as const).map(t => (
+                    <button key={t} onClick={() => setCardSearchType(t)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${cardSearchType === t ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border hover:bg-muted"}`}
+                      data-testid={`btn-search-type-${t}`}>
+                      {t === "userId" ? "By User ID" : t === "txId" ? "By Transaction ID" : "By RRN / Provider Ref"}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={cardSearchQuery}
+                    onChange={e => setCardSearchQuery(e.target.value)}
+                    placeholder={cardSearchType === "userId" ? "Enter user ID…" : cardSearchType === "txId" ? "Enter system transaction ID…" : "Enter RRN or aggregator reference…"}
+                    className="flex-1 px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                    data-testid="input-card-search"
+                    onKeyDown={e => { if (e.key === "Enter" && cardSearchQuery.trim()) { setCardSearchTriggered(cardSearchQuery.trim()); setCardSearchTypeTriggered(cardSearchType); } }}
+                  />
+                  <button
+                    onClick={() => { if (cardSearchQuery.trim()) { setCardSearchTriggered(cardSearchQuery.trim()); setCardSearchTypeTriggered(cardSearchType); } }}
+                    disabled={!cardSearchQuery.trim() || cardSearchLoading}
+                    className="px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 disabled:opacity-50 transition-colors flex items-center gap-2"
+                    data-testid="btn-card-search"
+                  >
+                    {cardSearchLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                    Search
                   </button>
+                  {cardSearchTriggered && (
+                    <button onClick={() => { setCardSearchTriggered(""); setCardSearchQuery(""); }} className="px-3 py-2.5 rounded-xl border border-border text-sm hover:bg-muted transition-colors" data-testid="btn-card-search-clear">
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {/* Search Results */}
+                {cardSearchTriggered && (
+                  <div className="space-y-4 pt-2 border-t border-border/40">
+                    {cardSearchLoading ? (
+                      <div className="space-y-2">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-14 rounded-xl" />)}</div>
+                    ) : !cardSearchResults ? null : (
+                      <>
+                        {/* Masked Card Details — PCI DSS: BIN + ****** + last 4 */}
+                        {cardSearchResults.cards.length > 0 && (
+                          <div>
+                            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Card Details (PCI Masked)</p>
+                            <div className="grid gap-2">
+                              {cardSearchResults.cards.map((card: any) => (
+                                <div key={card.id} className="bg-muted/40 border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-result-${card.id}`}>
+                                  <CreditCard className={`w-5 h-5 shrink-0 ${card.status === "frozen" ? "text-blue-500" : "text-green-500"}`} />
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-xs font-semibold font-mono tracking-wide">{card.maskedNumber}</p>
+                                    <p className="text-[10px] text-muted-foreground">{card.currency} · {card.cardType} · Exp {card.expiryMonth}/{card.expiryYear} · {card.nameOnCard}</p>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-xs font-semibold">{card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance || "0").toFixed(2)}</span>
+                                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${card.status === "frozen" ? "bg-blue-100 text-blue-700" : card.status === "active" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                                      {card.status.toUpperCase()}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Transaction Log */}
+                        <div>
+                          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Transaction Log ({cardSearchResults.transactions.length})</p>
+                          {cardSearchResults.transactions.length === 0 ? (
+                            <div className="text-center py-6 text-sm text-muted-foreground border border-dashed rounded-xl">No transactions found.</div>
+                          ) : (
+                            <div className="space-y-2 max-h-72 overflow-y-auto">
+                              {cardSearchResults.transactions.map((tx: any) => (
+                                <div key={tx.id} className="bg-card border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-tx-result-${tx.id}`}>
+                                  <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${tx.type === "CREDIT" ? "bg-green-100 text-green-700" : tx.type === "REVERSAL" ? "bg-purple-100 text-purple-700" : "bg-red-100 text-red-700"}`}>
+                                    {tx.type === "CREDIT" ? "+" : tx.type === "REVERSAL" ? "↩" : "−"}
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <p className="text-xs font-semibold truncate">{tx.description || tx.type}</p>
+                                      <span className="text-[10px] px-1.5 py-0.5 bg-muted rounded font-mono">#{tx.id}</span>
+                                    </div>
+                                    <div className="flex items-center gap-3 mt-0.5">
+                                      <p className="text-[10px] text-muted-foreground">{tx.createdAt ? format(new Date(tx.createdAt), "MMM d, HH:mm") : "—"}</p>
+                                      {tx.providerRef && <p className="text-[10px] font-mono text-muted-foreground">RRN: {tx.providerRef}</p>}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <div className="text-right">
+                                      <p className="text-sm font-bold">{tx.currency === "USD" ? "$" : "₦"}{parseFloat(tx.amount).toFixed(2)}</p>
+                                      <p className={`text-[10px] font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>{tx.status}</p>
+                                    </div>
+                                    <div className="flex flex-col gap-1">
+                                      <button
+                                        onClick={() => { setChargebackTxId(tx.id); setChargebackCardId(tx.cardId); setChargebackUserId(tx.userId); setChargebackRrn(tx.providerRef || ""); setShowChargebackDialog(true); }}
+                                        className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-amber-100 text-amber-700 hover:bg-amber-200 transition-colors whitespace-nowrap"
+                                        data-testid={`btn-chargeback-${tx.id}`}
+                                      >
+                                        Dispute
+                                      </button>
+                                      {(isSuperAdmin || user?.isFinanceAdmin) && tx.type === "DEBIT" && tx.status === "SUCCESS" && (
+                                        <button
+                                          onClick={() => { setReversalTxTarget(tx); setShowReversalConfirm(true); }}
+                                          className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-purple-100 text-purple-700 hover:bg-purple-200 transition-colors whitespace-nowrap"
+                                          data-testid={`btn-reverse-${tx.id}`}
+                                        >
+                                          Reverse
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Existing Disputes for this user */}
+                        {cardSearchResults.disputes.length > 0 && (
+                          <div>
+                            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Existing Disputes</p>
+                            <div className="space-y-2">
+                              {cardSearchResults.disputes.map((d: any) => (
+                                <div key={d.id} className="bg-amber-50 border border-amber-200/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`dispute-search-${d.id}`}>
+                                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-xs font-semibold truncate">{d.reason}</p>
+                                    <p className="text-[10px] text-muted-foreground">Tx#{d.txId} · RRN: {d.rrn || "—"} · by {d.adminEmail || d.adminId}</p>
+                                  </div>
+                                  <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold shrink-0 ${d.status === "RESOLVED" ? "bg-green-100 text-green-700" : d.status === "INVESTIGATING" ? "bg-blue-100 text-blue-700" : d.status === "REJECTED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
+                                    {d.status}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
-
-              {cardSupportUserId && (
-                <div className="space-y-4 pt-2">
-                  {/* User Cards */}
-                  <div>
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Virtual Cards</h4>
-                    {cardSupportCardsLoading ? (
-                      <div className="space-y-2">{[...Array(2)].map((_, i) => <Skeleton key={i} className="h-16 rounded-xl" />)}</div>
-                    ) : !cardSupportCards || cardSupportCards.length === 0 ? (
-                      <div className="text-center py-6 text-sm text-muted-foreground border border-dashed rounded-xl">No cards found for this user.</div>
-                    ) : (
-                      <div className="grid gap-2">
-                        {cardSupportCards.map((card: any) => (
-                          <div key={card.id} className="bg-muted/50 border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-support-card-${card.id}`}>
-                            <CreditCard className={`w-6 h-6 shrink-0 ${card.status === "frozen" ? "text-blue-500" : card.status === "active" ? "text-green-500" : "text-muted-foreground"}`} />
-                            <div className="flex-1 min-w-0">
-                              <p className="text-xs font-semibold">{card.currency} Card ···{card.maskedNumber?.slice(-4)}</p>
-                              <p className="text-[10px] text-muted-foreground">Balance: {card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance || "0").toFixed(2)}</p>
-                            </div>
-                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${card.status === "frozen" ? "bg-blue-100 text-blue-700" : card.status === "active" ? "bg-green-100 text-green-700" : "bg-muted text-muted-foreground"}`}>
-                              {card.status}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* User Card Transactions */}
-                  <div>
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Card Transactions</h4>
-                    {cardSupportTxsLoading ? (
-                      <div className="space-y-2">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-14 rounded-xl" />)}</div>
-                    ) : !cardSupportTxs || cardSupportTxs.length === 0 ? (
-                      <div className="text-center py-6 text-sm text-muted-foreground border border-dashed rounded-xl">No card transactions found.</div>
-                    ) : (
-                      <div className="space-y-2 max-h-64 overflow-y-auto">
-                        {cardSupportTxs.map((tx: any) => (
-                          <div key={tx.id} className="bg-card border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-support-tx-${tx.id}`}>
-                            <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${tx.type === "CREDIT" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-                              {tx.type === "CREDIT" ? "+" : "−"}
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <p className="text-xs font-semibold truncate">{tx.description || tx.type}</p>
-                              <p className="text-[10px] text-muted-foreground">{tx.createdAt ? format(new Date(tx.createdAt), "MMM d, HH:mm") : "—"}</p>
-                            </div>
-                            <div className="text-right shrink-0">
-                              <p className="text-sm font-bold">{tx.currency === "USD" ? "$" : "₦"}{parseFloat(tx.amount).toFixed(2)}</p>
-                              <p className={`text-[10px] font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>{tx.status}</p>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
             </div>
 
-            {/* Card Settings Controls — super-admin only */}
+            {/* ── Chargeback Disputes List ── */}
+            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3 flex-wrap">
+                <AlertCircle className="w-4 h-4 text-amber-500" />
+                <h3 className="font-bold text-sm">Chargeback Disputes</h3>
+                <div className="flex gap-1.5 ml-auto flex-wrap">
+                  {["ALL", "OPEN", "INVESTIGATING", "RESOLVED", "REJECTED"].map(s => (
+                    <button key={s} onClick={() => setCardDisputeFilter(s)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors ${cardDisputeFilter === s ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border hover:bg-muted"}`}
+                      data-testid={`filter-dispute-${s}`}>
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="p-4">
+                {cardDisputesLoading ? (
+                  <div className="space-y-2">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-16 rounded-xl" />)}</div>
+                ) : !cardDisputesData || cardDisputesData.length === 0 ? (
+                  <div className="text-center py-10 text-sm text-muted-foreground border border-dashed rounded-xl">
+                    <AlertCircle className="w-8 h-8 mx-auto mb-2 opacity-30" />
+                    No {cardDisputeFilter !== "ALL" ? cardDisputeFilter.toLowerCase() : ""} disputes found.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {cardDisputesData.map((d: any) => (
+                      <div key={d.id} className="border border-border/60 rounded-xl px-4 py-3 space-y-2" data-testid={`dispute-item-${d.id}`}>
+                        <div className="flex items-start gap-3">
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-xs font-bold">Dispute #{d.id}</p>
+                              {d.txId && <span className="text-[10px] font-mono bg-muted px-1.5 py-0.5 rounded">Tx#{d.txId}</span>}
+                              {d.rrn && <span className="text-[10px] font-mono bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded">RRN: {d.rrn}</span>}
+                            </div>
+                            <p className="text-xs text-muted-foreground mt-0.5 truncate">{d.reason}</p>
+                            <p className="text-[10px] text-muted-foreground">User: {d.userId} · by {d.adminEmail || d.adminId} · {d.createdAt ? format(new Date(d.createdAt), "MMM d, yyyy HH:mm") : "—"}</p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${d.status === "RESOLVED" ? "bg-green-100 text-green-700" : d.status === "INVESTIGATING" ? "bg-blue-100 text-blue-700" : d.status === "REJECTED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
+                              {d.status}
+                            </span>
+                          </div>
+                        </div>
+                        {d.notes && <p className="text-[10px] bg-muted/60 rounded-lg px-3 py-2 text-muted-foreground">{d.notes}</p>}
+                        <div className="flex gap-1.5 flex-wrap">
+                          {d.status === "OPEN" && <button onClick={() => updateDisputeMutation.mutate({ id: d.id, status: "INVESTIGATING" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-blue-100 text-blue-700 hover:bg-blue-200 transition-colors" data-testid={`dispute-investigate-${d.id}`}>Mark Investigating</button>}
+                          {d.status !== "RESOLVED" && <button onClick={() => updateDisputeMutation.mutate({ id: d.id, status: "RESOLVED" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-green-100 text-green-700 hover:bg-green-200 transition-colors" data-testid={`dispute-resolve-${d.id}`}>Mark Resolved</button>}
+                          {d.status === "OPEN" && <button onClick={() => updateDisputeMutation.mutate({ id: d.id, status: "REJECTED" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-red-100 text-red-700 hover:bg-red-200 transition-colors" data-testid={`dispute-reject-${d.id}`}>Reject</button>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* ── Super Admin: Card System Settings ── */}
             {isSuperAdmin && (
               <>
+                <div className="border-t border-border/50 pt-2">
+                  <h3 className="font-bold text-base mb-4">Card System Settings</h3>
+                </div>
                 {cardSettingsLoading ? (
                   <div className="space-y-3">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
                 ) : (
@@ -2233,62 +2438,105 @@ export default function Admin() {
                             {setting.updatedAt && <p className="text-[10px] text-muted-foreground mt-1">Last updated: {format(new Date(setting.updatedAt), "MMM d, yyyy HH:mm")}</p>}
                           </div>
                           {isBool ? (
-                            <button
-                              onClick={() => cardSettingMutation.mutate({ key: setting.key, value: String(!boolVal) })}
-                              disabled={cardSettingMutation.isPending}
-                              className="shrink-0"
-                              data-testid={`toggle-card-${setting.key}`}
-                            >
-                              {boolVal
-                                ? <ToggleRight className="w-10 h-10 text-green-500" />
-                                : <ToggleLeft className="w-10 h-10 text-red-400" />}
+                            <button onClick={() => cardSettingMutation.mutate({ key: setting.key, value: String(!boolVal) })} disabled={cardSettingMutation.isPending} className="shrink-0" data-testid={`toggle-card-${setting.key}`}>
+                              {boolVal ? <ToggleRight className="w-10 h-10 text-green-500" /> : <ToggleLeft className="w-10 h-10 text-red-400" />}
                             </button>
                           ) : (
-                            <div className="flex items-center gap-2 shrink-0">
-                              <input
-                                type="number"
-                                step="any"
-                                defaultValue={setting.value}
-                                onBlur={(e) => { if (e.target.value !== setting.value) cardSettingMutation.mutate({ key: setting.key, value: e.target.value }); }}
-                                className="w-28 border border-border rounded-lg px-2 py-1.5 text-sm bg-muted text-center"
-                                data-testid={`input-card-${setting.key}`}
-                              />
-                            </div>
+                            <input type="number" step="any" defaultValue={setting.value}
+                              onBlur={(e) => { if (e.target.value !== setting.value) cardSettingMutation.mutate({ key: setting.key, value: e.target.value }); }}
+                              className="w-28 border border-border rounded-lg px-2 py-1.5 text-sm bg-muted text-center shrink-0"
+                              data-testid={`input-card-${setting.key}`} />
                           )}
                         </div>
                       );
                     })}
                   </div>
                 )}
-
-                {/* Recent Card Transactions */}
-                <div>
-                  <h3 className="font-bold text-base mb-3">Recent Card Transactions</h3>
-                  {cardTxsLoading ? (
-                    <div className="space-y-2">{[...Array(4)].map((_, i) => <Skeleton key={i} className="h-14 rounded-xl" />)}</div>
-                  ) : (cardTxsData ?? []).length === 0 ? (
-                    <div className="text-center py-8 text-sm text-muted-foreground border border-dashed rounded-2xl">No card transactions yet.</div>
-                  ) : (
-                    <div className="space-y-2">
-                      {(cardTxsData ?? []).slice(0, 20).map((tx: any) => (
-                        <div key={tx.id} className="bg-card border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-tx-${tx.id}`}>
-                          <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${tx.type === "CREDIT" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-                            {tx.type === "CREDIT" ? "+" : "−"}
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="text-xs font-semibold truncate">{tx.description || tx.type}</p>
-                            <p className="text-[10px] text-muted-foreground font-mono">{tx.cardId?.slice(0, 16)}</p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <p className="text-sm font-bold">{tx.currency === "USD" ? "$" : "₦"}{parseFloat(tx.amount).toFixed(2)}</p>
-                            <p className={`text-[10px] font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>{tx.status}</p>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
               </>
+            )}
+
+            {/* ── Chargeback Initiation Dialog ── */}
+            {showChargebackDialog && (
+              <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={e => { if (e.target === e.currentTarget) setShowChargebackDialog(false); }}>
+                <div className="bg-card border border-border rounded-2xl p-6 w-full max-w-md space-y-4 shadow-xl">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center">
+                      <AlertCircle className="w-5 h-5 text-amber-600" />
+                    </div>
+                    <div>
+                      <h3 className="font-bold">Initiate Chargeback Dispute Query</h3>
+                      <p className="text-xs text-muted-foreground">This will be logged with your admin ID and the timestamp.</p>
+                    </div>
+                    <button onClick={() => setShowChargebackDialog(false)} className="ml-auto"><X className="w-4 h-4 text-muted-foreground" /></button>
+                  </div>
+                  <div className="space-y-3 text-sm">
+                    <div className="bg-muted/60 rounded-xl p-3 space-y-1 font-mono text-xs">
+                      {chargebackTxId && <p>Tx ID: <span className="font-bold">#{chargebackTxId}</span></p>}
+                      {chargebackRrn && <p>RRN: <span className="font-bold">{chargebackRrn}</span></p>}
+                      <p>User: <span className="font-bold">{chargebackUserId}</span></p>
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-muted-foreground block mb-1">RRN / Aggregator Reference</label>
+                      <input value={chargebackRrn} onChange={e => setChargebackRrn(e.target.value)} placeholder="e.g. 240601123456789" className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" data-testid="input-chargeback-rrn" />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-muted-foreground block mb-1">Dispute Reason <span className="text-red-500">*</span></label>
+                      <textarea value={chargebackReason} onChange={e => setChargebackReason(e.target.value)} placeholder="Describe the complaint / error (e.g. 'User debited ₦5,000 for purchase but merchant claims no settlement received')" rows={3} className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none" data-testid="input-chargeback-reason" />
+                    </div>
+                  </div>
+                  <div className="flex gap-2 pt-2">
+                    <button onClick={() => setShowChargebackDialog(false)} className="flex-1 px-4 py-2.5 rounded-xl border border-border text-sm font-semibold hover:bg-muted transition-colors">Cancel</button>
+                    <button
+                      onClick={() => initiateChargebackMutation.mutate({ userId: chargebackUserId, cardId: chargebackCardId, txId: chargebackTxId, rrn: chargebackRrn, reason: chargebackReason })}
+                      disabled={!chargebackReason.trim() || initiateChargebackMutation.isPending}
+                      className="flex-1 px-4 py-2.5 rounded-xl bg-amber-600 text-white text-sm font-semibold hover:bg-amber-700 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+                      data-testid="btn-confirm-chargeback"
+                    >
+                      {initiateChargebackMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                      Log Dispute
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ── Manual Reversal Confirm Dialog (Finance Admin / Super Admin only) ── */}
+            {showReversalConfirm && reversalTxTarget && (
+              <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={e => { if (e.target === e.currentTarget) { setShowReversalConfirm(false); setReversalTxTarget(null); } }}>
+                <div className="bg-card border border-border rounded-2xl p-6 w-full max-w-md space-y-4 shadow-xl">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-purple-100 flex items-center justify-center">
+                      <ArrowLeftRight className="w-5 h-5 text-purple-600" />
+                    </div>
+                    <div>
+                      <h3 className="font-bold">Manual Wallet Reversal</h3>
+                      <p className="text-xs text-muted-foreground">Finance Admin override — requires written justification.</p>
+                    </div>
+                    <button onClick={() => { setShowReversalConfirm(false); setReversalTxTarget(null); }} className="ml-auto"><X className="w-4 h-4 text-muted-foreground" /></button>
+                  </div>
+                  <div className="bg-purple-50 border border-purple-200 rounded-xl p-3 space-y-1 text-xs font-mono">
+                    <p>Tx <span className="font-bold">#{reversalTxTarget.id}</span> · {reversalTxTarget.currency} <span className="font-bold">{parseFloat(reversalTxTarget.amount).toFixed(2)}</span></p>
+                    <p>{reversalTxTarget.description}</p>
+                    <p className="text-muted-foreground">{reversalTxTarget.providerRef ? `RRN: ${reversalTxTarget.providerRef}` : "No provider ref"}</p>
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-muted-foreground block mb-1">Reversal Justification <span className="text-red-500">*</span></label>
+                    <textarea value={reversalReason} onChange={e => setReversalReason(e.target.value)} placeholder="e.g. 'Aggregator confirmed failed settlement — no funds received by merchant. Reversal authorised per ticket #REF-001'" rows={3} className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none" data-testid="input-reversal-reason" />
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={() => { setShowReversalConfirm(false); setReversalTxTarget(null); setReversalReason(""); }} className="flex-1 px-4 py-2.5 rounded-xl border border-border text-sm font-semibold hover:bg-muted transition-colors">Cancel</button>
+                    <button
+                      onClick={() => cardReversalMutation.mutate({ txId: reversalTxTarget.id, reason: reversalReason })}
+                      disabled={!reversalReason.trim() || cardReversalMutation.isPending}
+                      className="flex-1 px-4 py-2.5 rounded-xl bg-purple-600 text-white text-sm font-semibold hover:bg-purple-700 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+                      data-testid="btn-confirm-reversal"
+                    >
+                      {cardReversalMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                      Confirm Reversal
+                    </button>
+                  </div>
+                </div>
+              </div>
             )}
           </div>
         )}

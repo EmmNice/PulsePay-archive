@@ -203,6 +203,24 @@ export const cardTransactions = pgTable("card_transactions", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+// ── Card Chargeback Disputes ──────────────────────────────────────────────────
+// PCI DSS: disputes are looked up by txId / userId / RRN — never by raw card number
+export const cardChargebacks = pgTable("card_chargebacks", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  cardId: text("card_id").notNull(),
+  txId: integer("tx_id").references(() => cardTransactions.id),
+  adminId: text("admin_id").notNull(),
+  adminEmail: text("admin_email"),
+  rrn: text("rrn"),           // Retrieval Reference Number from aggregator
+  providerRef: text("provider_ref"), // Aggregator reference ID
+  reason: text("reason").notNull(),
+  status: text("status").default("OPEN").notNull(), // OPEN | INVESTIGATING | RESOLVED | REJECTED
+  notes: text("notes"),
+  resolvedAt: timestamp("resolved_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
 // ── Card Settings (admin-controlled FX and fees) ───────────────────────────
 export const cardSettings = pgTable("card_settings", {
   id: serial("id").primaryKey(),

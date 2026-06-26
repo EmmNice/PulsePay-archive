@@ -183,6 +183,22 @@ async function ensureNewColumns() {
       details TEXT,
       created_at TIMESTAMPTZ DEFAULT NOW()
     )`,
+    // Card chargeback disputes (PCI DSS — lookup by txId/userId/RRN, never by raw PAN)
+    `CREATE TABLE IF NOT EXISTS card_chargebacks (
+      id SERIAL PRIMARY KEY,
+      user_id VARCHAR NOT NULL,
+      card_id TEXT NOT NULL,
+      tx_id INTEGER,
+      admin_id TEXT NOT NULL,
+      admin_email TEXT,
+      rrn TEXT,
+      provider_ref TEXT,
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'OPEN',
+      notes TEXT,
+      resolved_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
     // Active sessions tracker table
     `CREATE TABLE IF NOT EXISTS active_sessions (
       id SERIAL PRIMARY KEY,
