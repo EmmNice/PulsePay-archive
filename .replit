@@ -51,7 +51,7 @@ expertMode = true
 
 [userenv.shared]
 ADMIN_USER_ID = "61037570"
-MONNIFY_API_KEY = "MK_TEST_3RFHTF3PX0"
 EMAIL_FROM = "PulsePay <info@pulsepay.com.ng>"
 ALLAWEE_API_KEY = "sk.test.J633maVl.rK48YiRmez4IQizhGa5LP1a4nHAwlUD1_x6TP_0Epo5ltymJ1qGbM5nnJplnG7gA"
 KYC_ENCRYPTION_KEY = "fb8217a9db3da3da79e191f51537578e162e4dcca1793b7e58eff5af327c3768"
+MONNIFY_BASE_URL = "https://api.monnify.com"
