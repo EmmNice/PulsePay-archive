@@ -13,7 +13,7 @@ import {
   CreditCard, Plus, Loader2, Snowflake,
   Eye, EyeOff, ArrowDownLeft, ArrowUpRight,
   ChevronRight, ShieldAlert, Settings, Bell, HelpCircle, Wifi,
-  X, Lock, ShieldCheck, CheckCircle2
+  X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw
 } from "lucide-react";
 
 interface VirtualCard {
@@ -235,11 +235,36 @@ function CardVisual({ card, showDetails }: { card: VirtualCard; showDetails: boo
   );
 }
 
+interface MerchantToken {
+  id: string;
+  merchantName: string;
+  merchantId: string;
+  category: string;
+  lastChargeDate: string;
+  lastChargeAmount: number;
+  currency: string;
+  status: "active" | "paused" | "revoked";
+  createdAt: string;
+}
+
+// Merchant brand colour map — shown as the left avatar background
+const MERCHANT_COLORS: Record<string, { bg: string; text: string; emoji: string }> = {
+  "netflix.com":  { bg: "#E50914", text: "#fff", emoji: "▶" },
+  "spotify.com":  { bg: "#1DB954", text: "#fff", emoji: "♫" },
+  "openai.com":   { bg: "#10a37f", text: "#fff", emoji: "✦" },
+  "apple.com":    { bg: "#555", text: "#fff", emoji: "" },
+  "canva.com":    { bg: "#7D2AE7", text: "#fff", emoji: "✏" },
+};
+function merchantBrand(token: MerchantToken) {
+  return MERCHANT_COLORS[token.merchantId] ?? { bg: "#3b82f6", text: "#fff", emoji: token.merchantName[0].toUpperCase() };
+}
+
 type ViewState =
   | { screen: "list" }
   | { screen: "detail"; card: VirtualCard }
   | { screen: "fund"; card: VirtualCard }
   | { screen: "withdraw"; card: VirtualCard }
+  | { screen: "merchants"; card: VirtualCard }
   | { screen: "create" };
 
 // ── PIN Gate ────────────────────────────────────────────────────────────────
@@ -376,6 +401,7 @@ export default function VirtualCards() {
   const [activeCardIdx, setActiveCardIdx] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reportConfirm, setReportConfirm] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState<MerchantToken | null>(null);
   const carouselRef = useRef<HTMLDivElement>(null);
 
   const hasPin = (user as any)?.hasPin ?? false;
@@ -458,6 +484,204 @@ export default function VirtualCards() {
     },
     onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
   });
+
+  // ── Merchant Token Management ──────────────────────────────────────────────
+  const activeCardId = view.screen === "merchants" ? view.card.cardId : null;
+
+  const { data: merchantTokens = [], isLoading: merchantsLoading, refetch: refetchMerchants } = useQuery<MerchantToken[]>({
+    queryKey: ["/api/cards", activeCardId, "merchant-tokens"],
+    queryFn: async () => {
+      const r = await fetch(`/api/cards/${activeCardId}/merchant-tokens`, { credentials: "include" });
+      if (!r.ok) { const e = await r.json(); throw new Error(e.message || "Failed to load merchant tokens"); }
+      return r.json();
+    },
+    enabled: !!activeCardId,
+    staleTime: 30_000,
+  });
+
+  const revokeMutation = useMutation({
+    mutationFn: async ({ cardId, tokenId }: { cardId: string; tokenId: string }) => {
+      const r = await apiRequest("DELETE", `/api/cards/${cardId}/merchant-tokens/${tokenId}`);
+      return r.json();
+    },
+    onSuccess: (data) => {
+      setRevokeTarget(null);
+      refetchMerchants();
+      toast({ title: "Access revoked", description: `${data.merchantName} can no longer charge this card.` });
+    },
+    onError: (e: any) => toast({ title: "Failed to revoke", description: e.message, variant: "destructive" }),
+  });
+
+  /* ── CONNECTED SUBSCRIPTIONS / MERCHANT CONTROLS SCREEN ── */
+  if (view.screen === "merchants") {
+    const card = view.card;
+    const activeTokens = merchantTokens.filter(t => t.status !== "revoked");
+
+    return (
+      <Layout>
+        <div className="max-w-md mx-auto space-y-5">
+          {/* Header */}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => { setView({ screen: "detail", card }); setSettingsOpen(false); }}
+              className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+              data-testid="button-back-from-merchants"
+            >
+              <ChevronRight className="w-4 h-4 rotate-180" /> Card Settings
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-xl font-bold">Connected Subscriptions</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">{card.maskedNumber} · {card.currency} card</p>
+            </div>
+            <button
+              onClick={() => refetchMerchants()}
+              className="w-9 h-9 rounded-xl bg-muted flex items-center justify-center hover:bg-muted/70 transition-colors"
+              data-testid="button-refresh-merchants"
+              title="Refresh"
+            >
+              <RefreshCw className="w-4 h-4 text-muted-foreground" />
+            </button>
+          </div>
+
+          {/* Info banner */}
+          <div className="flex gap-2.5 p-3.5 rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
+            <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+            <p className="text-xs text-blue-800 dark:text-blue-300 leading-relaxed">
+              These merchants have a saved billing authorisation on this card. Revoking access cancels their ability to charge you — but does <strong>not</strong> automatically cancel your subscription plan with them.
+            </p>
+          </div>
+
+          {/* Token List */}
+          {merchantsLoading ? (
+            <div className="space-y-3">
+              {[1, 2, 3].map(i => <Skeleton key={i} className="h-20 rounded-2xl" />)}
+            </div>
+          ) : activeTokens.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border bg-card p-10 flex flex-col items-center text-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-muted flex items-center justify-center">
+                <Link2 className="w-6 h-6 text-muted-foreground" />
+              </div>
+              <div>
+                <p className="font-semibold text-sm">No connected merchants</p>
+                <p className="text-xs text-muted-foreground mt-1">When you subscribe to a service using this card, it will appear here.</p>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {activeTokens.map(token => {
+                const brand = merchantBrand(token);
+                const daysSinceCharge = Math.floor((Date.now() - new Date(token.lastChargeDate).getTime()) / 86400000);
+                return (
+                  <div
+                    key={token.id}
+                    className="bg-card border border-border/60 rounded-2xl p-4 flex items-center gap-4"
+                    data-testid={`merchant-token-${token.id}`}
+                  >
+                    {/* Brand avatar */}
+                    <div
+                      className="w-12 h-12 rounded-xl flex items-center justify-center text-lg font-bold shrink-0"
+                      style={{ background: brand.bg, color: brand.text }}
+                    >
+                      {brand.emoji || token.merchantName[0].toUpperCase()}
+                    </div>
+
+                    {/* Info */}
+                    <div className="flex-1 min-w-0">
+                      <p className="font-semibold text-sm">{token.merchantName}</p>
+                      <p className="text-xs text-muted-foreground">{token.category}</p>
+                      <div className="flex items-center gap-3 mt-1.5">
+                        <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                          <Calendar className="w-3 h-3" />
+                          {daysSinceCharge === 0 ? "Today" : daysSinceCharge === 1 ? "Yesterday" : `${daysSinceCharge}d ago`}
+                        </span>
+                        <span className="text-[10px] font-semibold text-foreground">
+                          ${token.lastChargeAmount.toFixed(2)} {token.currency}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Revoke button */}
+                    <button
+                      onClick={() => setRevokeTarget(token)}
+                      className="shrink-0 px-3 py-2 rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-xs font-semibold hover:bg-red-100 dark:hover:bg-red-900/40 active:scale-95 transition-all"
+                      data-testid={`button-revoke-${token.id}`}
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <p className="text-center text-[10px] text-muted-foreground px-4">
+            Revoking a merchant token is logged to our secure audit system for your protection.
+          </p>
+        </div>
+
+        {/* ── Revoke Confirm Dialog ── */}
+        {revokeTarget && (
+          <div
+            className="fixed inset-0 bg-black/50 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4"
+            onClick={e => { if (e.target === e.currentTarget && !revokeMutation.isPending) setRevokeTarget(null); }}
+          >
+            <div className="bg-card border border-border rounded-t-2xl sm:rounded-2xl w-full sm:max-w-sm p-6 space-y-4 shadow-xl">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl flex items-center justify-center text-lg font-bold shrink-0"
+                  style={{ background: merchantBrand(revokeTarget).bg, color: merchantBrand(revokeTarget).text }}>
+                  {merchantBrand(revokeTarget).emoji || revokeTarget.merchantName[0].toUpperCase()}
+                </div>
+                <div className="flex-1">
+                  <p className="font-bold">Revoke {revokeTarget.merchantName}?</p>
+                  <p className="text-xs text-muted-foreground">Last charged ${revokeTarget.lastChargeAmount.toFixed(2)}</p>
+                </div>
+                {!revokeMutation.isPending && (
+                  <button onClick={() => setRevokeTarget(null)} className="text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
+                )}
+              </div>
+
+              <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-3 space-y-1">
+                <div className="flex items-center gap-2">
+                  <ShieldOff className="w-4 h-4 text-red-600 shrink-0" />
+                  <p className="text-xs font-semibold text-red-700 dark:text-red-400">What happens when you revoke:</p>
+                </div>
+                <ul className="text-xs text-red-700 dark:text-red-300 space-y-0.5 pl-6 list-disc">
+                  <li>{revokeTarget.merchantName} loses billing access to this card immediately</li>
+                  <li>Any future scheduled charges will be declined</li>
+                  <li>Your subscription plan is <strong>not</strong> automatically cancelled — do that in their app</li>
+                </ul>
+              </div>
+
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  className="flex-1"
+                  onClick={() => setRevokeTarget(null)}
+                  disabled={revokeMutation.isPending}
+                  data-testid="button-cancel-revoke"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="destructive"
+                  className="flex-1"
+                  disabled={revokeMutation.isPending}
+                  onClick={() => revokeMutation.mutate({ cardId: card.cardId, tokenId: revokeTarget.id })}
+                  data-testid="button-confirm-revoke"
+                >
+                  {revokeMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ShieldOff className="w-4 h-4 mr-2" />}
+                  Yes, Revoke Access
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Layout>
+    );
+  }
 
   /* ── FUND SCREEN ── */
   if (view.screen === "fund") {
@@ -695,6 +919,22 @@ export default function VirtualCards() {
                   <div className="flex-1">
                     <p className="font-semibold text-sm text-destructive">Report Card Lost / Stolen</p>
                     <p className="text-xs text-muted-foreground">Permanently block this card and contact support</p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-muted-foreground" />
+                </button>
+
+                {/* Connected Subscriptions / Merchant Controls */}
+                <button
+                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-muted transition-colors text-left"
+                  onClick={() => { setSettingsOpen(false); setView({ screen: "merchants", card }); }}
+                  data-testid="settings-merchant-controls"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-purple-900/30 flex items-center justify-center shrink-0">
+                    <Link2 className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="font-semibold text-sm">Connected Subscriptions</p>
+                    <p className="text-xs text-muted-foreground">Manage & revoke merchant billing access</p>
                   </div>
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>

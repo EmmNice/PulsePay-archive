@@ -140,3 +140,28 @@ export async function getCustomer(customerId: string): Promise<AllaweeCustomer> 
 export async function terminateCustomerCards(customerId: string): Promise<void> {
   await allaweeRequest("DELETE", `/v1/customers/${customerId}/cards`);
 }
+
+// ── Merchant Token Management ─────────────────────────────────────────────────
+// Merchant tokens are recurring billing authorizations stored by the card network.
+// PCI DSS: token IDs are non-sensitive references — safe to store and log.
+
+export interface MerchantToken {
+  id: string;             // Aggregator token reference
+  merchantName: string;   // Human-readable merchant name
+  merchantId: string;     // Aggregator merchant identifier
+  category: string;       // Entertainment | Music | Streaming | SaaS | Other
+  lastChargeDate: string; // ISO date of last successful charge
+  lastChargeAmount: number;
+  currency: string;       // USD | EUR | GBP
+  status: "active" | "paused" | "revoked";
+  createdAt: string;
+}
+
+export async function listMerchantTokens(cardId: string): Promise<MerchantToken[]> {
+  const data = await allaweeRequest("GET", `/v1/cards/${cardId}/linked-accounts`);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function revokeMerchantToken(cardId: string, tokenId: string): Promise<{ status: string }> {
+  return allaweeRequest("DELETE", `/v1/cards/${cardId}/linked-accounts/${tokenId}`);
+}

@@ -2673,6 +2673,93 @@ export async function registerRoutes(
     res.json(txs);
   });
 
+  // ── Merchant Token Management ────────────────────────────────────────────────
+  // Merchant tokens = recurring billing authorizations (e.g. Netflix, Spotify).
+  // PCI DSS: token IDs are non-sensitive — safe to log. Never log full PAN.
+
+  // GET /api/cards/:cardId/merchant-tokens — list connected merchants for a card
+  app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      // Ownership check — card must belong to the requesting user
+      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) return res.status(404).json({ message: "Card not found." });
+      if (card.status === "terminated") return res.status(400).json({ message: "Card is terminated." });
+
+      const tokens = await cardAdapter.getMerchantTokens(cardId);
+      res.json(tokens);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // DELETE /api/cards/:cardId/merchant-tokens/:tokenId — revoke a merchant token
+  // Can be called by the card owner OR by an admin (support override with adminOverride flag)
+  app.delete("/api/cards/:cardId/merchant-tokens/:tokenId", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId, tokenId } = req.params;
+
+      // Ownership check
+      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) return res.status(404).json({ message: "Card not found." });
+      if (card.status === "terminated") return res.status(400).json({ message: "Card is terminated." });
+      if (card.status === "frozen") return res.status(400).json({ message: "Unfreeze your card before revoking merchant access." });
+
+      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId);
+
+      // PCI DSS / CBN Security audit event — log masked merchant identity, never card credentials
+      logSecurityEvent("card_token_revoked", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        details: `User ${userId} revoked merchant token for "${result.merchantName}" on card ${card.maskedNumber?.slice(-4) ?? "••••"}`,
+      });
+
+      // In-app notification
+      storage.createNotification({
+        userId,
+        title: "Merchant Access Revoked",
+        body: `${result.merchantName} can no longer charge this card. Any active subscriptions with them have been cancelled.`,
+        type: "info",
+      }).catch(() => {});
+
+      res.json({ success: true, merchantName: result.merchantName });
+    } catch (e: any) {
+      const status = e.message?.includes("not found") ? 404 : 500;
+      res.status(status).json({ message: e.message });
+    }
+  });
+
+  // Admin support override: revoke a merchant token on behalf of a user
+  // Used when the user calls in — logs admin ID alongside user ID
+  app.delete("/api/admin/cards/:cardId/merchant-tokens/:tokenId", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const adminId = getUserId(req);
+      const { cardId, tokenId } = req.params;
+      const { targetUserId } = req.body;
+      if (!targetUserId) return res.status(400).json({ message: "targetUserId is required for admin override." });
+
+      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, targetUserId)));
+      if (!card) return res.status(404).json({ message: "Card not found for this user." });
+
+      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId);
+
+      // Security event: admin override with both admin ID and user ID
+      logSecurityEvent("card_token_revoked", {
+        userId: targetUserId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        details: `Admin ${adminId} revoked merchant token for "${result.merchantName}" on behalf of user ${targetUserId} (card ••••${card.maskedNumber?.slice(-4) ?? "••••"})`,
+      });
+
+      await auditLog(req, "ADMIN_MERCHANT_TOKEN_REVOKE", "virtual_card", cardId, {
+        adminId, targetUserId, tokenId, merchantName: result.merchantName,
+      });
+
+      res.json({ success: true, merchantName: result.merchantName });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
   // ── PCI DSS Card Compliance Infrastructure ──────────────────────────────────
 
   /**

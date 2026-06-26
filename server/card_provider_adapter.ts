@@ -168,3 +168,97 @@ export async function getCardTransactions(cardId: string): Promise<any[]> {
   if (MOCK_MODE || cardId.startsWith("MOCK-") || cardId.startsWith("PENDING-")) return [];
   try { return await allawee.getCardTransactions(cardId); } catch { return []; }
 }
+
+// ── Merchant Token Management ─────────────────────────────────────────────────
+
+// In-memory store for mock-revoked tokens (cleared on server restart — fine for dev/test)
+const revokedMockTokens = new Set<string>();
+
+// Realistic mock merchant data — presented when card is in mock mode
+const MOCK_MERCHANT_TOKENS: allawee.MerchantToken[] = [
+  {
+    id: "tok_netflix_001",
+    merchantName: "Netflix",
+    merchantId: "netflix.com",
+    category: "Entertainment",
+    lastChargeDate: new Date(Date.now() - 5 * 24 * 3600 * 1000).toISOString(),
+    lastChargeAmount: 7.99,
+    currency: "USD",
+    status: "active",
+    createdAt: new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString(),
+  },
+  {
+    id: "tok_spotify_002",
+    merchantName: "Spotify",
+    merchantId: "spotify.com",
+    category: "Music",
+    lastChargeDate: new Date(Date.now() - 12 * 24 * 3600 * 1000).toISOString(),
+    lastChargeAmount: 9.99,
+    currency: "USD",
+    status: "active",
+    createdAt: new Date(Date.now() - 180 * 24 * 3600 * 1000).toISOString(),
+  },
+  {
+    id: "tok_openai_003",
+    merchantName: "ChatGPT Plus",
+    merchantId: "openai.com",
+    category: "AI & Productivity",
+    lastChargeDate: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(),
+    lastChargeAmount: 20.00,
+    currency: "USD",
+    status: "active",
+    createdAt: new Date(Date.now() - 45 * 24 * 3600 * 1000).toISOString(),
+  },
+  {
+    id: "tok_apple_004",
+    merchantName: "Apple Music",
+    merchantId: "apple.com",
+    category: "Music",
+    lastChargeDate: new Date(Date.now() - 18 * 24 * 3600 * 1000).toISOString(),
+    lastChargeAmount: 3.99,
+    currency: "USD",
+    status: "active",
+    createdAt: new Date(Date.now() - 240 * 24 * 3600 * 1000).toISOString(),
+  },
+  {
+    id: "tok_canva_005",
+    merchantName: "Canva Pro",
+    merchantId: "canva.com",
+    category: "Design & Creative",
+    lastChargeDate: new Date(Date.now() - 28 * 24 * 3600 * 1000).toISOString(),
+    lastChargeAmount: 12.99,
+    currency: "USD",
+    status: "active",
+    createdAt: new Date(Date.now() - 60 * 24 * 3600 * 1000).toISOString(),
+  },
+];
+
+export async function getMerchantTokens(cardId: string): Promise<allawee.MerchantToken[]> {
+  if (isMockCard(cardId)) {
+    // Return mock tokens, excluding any that have been revoked this session
+    return MOCK_MERCHANT_TOKENS.filter(t => !revokedMockTokens.has(t.id));
+  }
+  try {
+    return await allawee.listMerchantTokens(cardId);
+  } catch (err: any) {
+    console.warn(`[CardAdapter] listMerchantTokens failed for ${cardId}:`, err.message);
+    return [];
+  }
+}
+
+export async function revokeMerchantToken(cardId: string, tokenId: string): Promise<{ success: boolean; merchantName: string }> {
+  const token = MOCK_MERCHANT_TOKENS.find(t => t.id === tokenId);
+  const merchantName = token?.merchantName ?? tokenId;
+
+  if (isMockCard(cardId)) {
+    revokedMockTokens.add(tokenId);
+    return { success: true, merchantName };
+  }
+
+  try {
+    await allawee.revokeMerchantToken(cardId, tokenId);
+    return { success: true, merchantName };
+  } catch (err: any) {
+    throw new Error(`Failed to revoke token for ${merchantName}: ${err.message}`);
+  }
+}
