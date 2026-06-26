@@ -2,15 +2,12 @@ FROM node:20-slim AS builder
 
 WORKDIR /app
 
-COPY package*.json ./
-
-# --production=false forces ALL deps (including devDependencies) to install
-# regardless of NODE_ENV or NPM_CONFIG_PRODUCTION environment variables.
-# tsx and vite are devDeps needed to run the build script.
-RUN npm install --production=false
+# Copy .npmrc first — it sets production=false so npm ALWAYS installs
+# devDependencies (tsx, vite) regardless of NODE_ENV or Railway env vars
+COPY .npmrc package*.json ./
+RUN npm install
 
 COPY . .
-
 RUN npm run build
 
 # ── Production image ──────────────────────────────────────────────────────────
