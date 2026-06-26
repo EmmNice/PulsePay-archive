@@ -35,7 +35,9 @@ export function getSession() {
     cookie: {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
-      sameSite: "strict" as const,
+      // When a cross-origin frontend (Vercel) is in use, cookies must be SameSite=None
+      // so the browser sends them with cross-origin credentialed requests.
+      sameSite: process.env.CORS_ORIGINS ? ("none" as const) : ("strict" as const),
       maxAge: sessionTtl,
     },
   });

@@ -13,6 +13,29 @@ const httpServer = createServer(app);
 // Trust the first proxy layer (required for correct IP in rate limiters on Replit)
 app.set("trust proxy", 1);
 
+// ── Cross-Origin Resource Sharing ─────────────────────────────────────────────
+// Allows the Vercel-hosted admin frontend (and any other approved origins) to
+// make credentialed requests to this Railway backend.
+// Set CORS_ORIGINS in Railway env vars, e.g.:
+//   CORS_ORIGINS=https://pulsepay-admin.vercel.app,https://admin.pulsepay.com.ng
+const _allowedOrigins = (process.env.CORS_ORIGINS ?? "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && _allowedOrigins.includes(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Access-Control-Allow-Methods", "GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With");
+    res.setHeader("Vary", "Origin");
+  }
+  if (req.method === "OPTIONS") return res.status(204).end();
+  next();
+});
+
 declare module "http" {
   interface IncomingMessage {
     rawBody: unknown;
