@@ -48,3 +48,9 @@ id = "fCT6eavhw3xqm4mokisLR"
 uri = "file://attached_assets/generated_videos/pulsepay_advert_60s.mp4"
 type = "video"
 title = "PulsePay — 60-Second Advert (with Voiceover & Music)"
+
+[[outputs]]
+id = "ftejFMYes1T10XY2xEUnN"
+uri = "file://attached_assets/generated_videos/pulsepay_advert_ui_60s.mp4"
+type = "video"
+title = "PulsePay — 60s Advert (Real App UI + Voiceover + Music)"
