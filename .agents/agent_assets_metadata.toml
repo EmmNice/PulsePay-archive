@@ -30,3 +30,21 @@ id = "OBvDqfzbrHee8eV1Uiqvr"
 uri = "file://attached_assets/generated_videos/pulsepay_security_kyc.mp4"
 type = "video"
 title = "🛡️ Clip 4 — Security & KYC (8s)"
+
+[[outputs]]
+id = "1LpDCdnLguOWhkL_t2jbj"
+uri = "file://attached_assets/generated_audio/pulsepay_advert_voiceover.mp3"
+type = "audio"
+title = "pulsepay_advert_voiceover"
+
+[[outputs]]
+id = "a333j-9wfdwkJlhudu-Jb"
+uri = "file://attached_assets/generated_audio/pulsepay_advert_music.mp3"
+type = "audio"
+title = "pulsepay_advert_music"
+
+[[outputs]]
+id = "fCT6eavhw3xqm4mokisLR"
+uri = "file://attached_assets/generated_videos/pulsepay_advert_60s.mp4"
+type = "video"
+title = "PulsePay — 60-Second Advert (with Voiceover & Music)"
