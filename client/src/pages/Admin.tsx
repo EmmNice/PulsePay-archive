@@ -336,7 +336,9 @@ export default function Admin() {
   const [search, setSearch] = useState("");
   const [adminMembersSearch, setAdminMembersSearch] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<"admin" | "super_admin">("admin");
+  const [inviteRole, setInviteRole] = useState<"admin" | "super_admin" | "finance_admin" | "support_admin" | "card_admin">("admin");
+  const [cardSupportUserId, setCardSupportUserId] = useState("");
+  const [cardSupportUserInput, setCardSupportUserInput] = useState("");
   const [inviteLoading, setInviteLoading] = useState(false);
   const [inviteError, setInviteError] = useState("");
   const [inviteSuccess, setInviteSuccess] = useState("");
@@ -355,6 +357,7 @@ export default function Admin() {
   const [adminAction, setAdminAction] = useState<"grant" | "revoke">("grant");
   const [searchResultUser, setSearchResultUser] = useState<any | null>(null);
   const isSuperAdmin = user?.isSuperAdmin === true;
+  const isCardAdmin = user?.isCardAdmin === true;
   const SUPER_ADMIN_ID = "61070832";
 
   // ── In-admin navigation depth tracker ─────────────────────────
@@ -396,12 +399,32 @@ export default function Admin() {
 
   const { data: cardSettingsData, isLoading: cardSettingsLoading, refetch: refetchCardSettings } = useQuery<any[]>({
     queryKey: ["/api/admin/card-settings"],
-    enabled: tab === "cards",
+    enabled: tab === "cards" && isSuperAdmin,
   });
 
   const { data: cardTxsData, isLoading: cardTxsLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/card-transactions"],
-    enabled: tab === "cards",
+    enabled: tab === "cards" && isSuperAdmin,
+  });
+
+  const { data: cardSupportCards, isLoading: cardSupportCardsLoading } = useQuery<any[]>({
+    queryKey: ["/api/admin/users", cardSupportUserId, "cards"],
+    queryFn: async () => {
+      const r = await fetch(`/api/admin/users/${cardSupportUserId}/cards`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load user cards");
+      return r.json();
+    },
+    enabled: tab === "cards" && !!cardSupportUserId,
+  });
+
+  const { data: cardSupportTxs, isLoading: cardSupportTxsLoading } = useQuery<any[]>({
+    queryKey: ["/api/admin/users", cardSupportUserId, "card-transactions"],
+    queryFn: async () => {
+      const r = await fetch(`/api/admin/users/${cardSupportUserId}/card-transactions`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load user card transactions");
+      return r.json();
+    },
+    enabled: tab === "cards" && !!cardSupportUserId,
   });
 
   const cardSettingMutation = useMutation({
@@ -698,6 +721,17 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update permissions.", variant: "destructive" }),
   });
 
+  const rbacMutation = useMutation({
+    mutationFn: ({ userId, updates }: { userId: string; updates: Record<string, boolean> }) =>
+      apiRequest("PATCH", `/api/admin/users/${userId}/rbac`, updates),
+    onSuccess: () => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast({ title: "RBAC updated", description: "Role permissions updated successfully." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update role.", variant: "destructive" }),
+  });
+
   const refundMutation = useMutation({
     mutationFn: (txId: number) => apiRequest("POST", `/api/admin/transactions/${txId}/refund`, {}),
     onSuccess: () => {
@@ -914,7 +948,7 @@ export default function Admin() {
     { key: "support", label: "Support", icon: HeadphonesIcon, count: stats?.totalSupportMessages },
     { key: "chat", label: "Live Chat", icon: MessageCircle, count: totalUnread || undefined },
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
-    ...(isSuperAdmin ? [{ key: "cards" as const, label: "Card Settings", icon: CreditCard }] : []),
+    ...(isSuperAdmin || isCardAdmin ? [{ key: "cards" as const, label: isSuperAdmin ? "Card Settings" : "Card Support", icon: CreditCard }] : []),
     { key: "banners", label: "Banners", icon: Megaphone },
     { key: "notifications", label: "Notifications", icon: Bell },
     { key: "audit", label: "Audit Log", icon: ClipboardList },
@@ -1307,6 +1341,37 @@ export default function Admin() {
                         </div>
                         {kycOverrideMutation.isPending && <p className="text-xs text-muted-foreground text-center">Updating...</p>}
                       </div>
+
+                      {/* RBAC Role Assignments — super-admin only */}
+                      {isSuperAdmin && userDetail.user?.id !== SUPER_ADMIN_ID && userDetail.user?.isAdmin && (
+                        <div className="border-t border-border/50 pt-4">
+                          <h4 className="text-sm font-bold mb-3">Role Permissions (RBAC)</h4>
+                          <div className="space-y-2">
+                            {[
+                              { key: "isFinanceAdmin", label: "Finance Admin", desc: "Revenue & balance adjustments" },
+                              { key: "isSupportAdmin", label: "Support Admin", desc: "Support chat & tickets" },
+                              { key: "isCardAdmin", label: "Card Admin", desc: "Card management & support" },
+                            ].map(({ key, label, desc }) => (
+                              <div key={key} className="flex items-center justify-between p-2 rounded-lg bg-muted/50">
+                                <div>
+                                  <p className="text-xs font-semibold">{label}</p>
+                                  <p className="text-[10px] text-muted-foreground">{desc}</p>
+                                </div>
+                                <button
+                                  onClick={() => rbacMutation.mutate({ userId: userDetail.user.id, updates: { [key]: !userDetail.user[key] } })}
+                                  disabled={rbacMutation.isPending}
+                                  className="shrink-0"
+                                  data-testid={`rbac-toggle-${key}`}
+                                >
+                                  {userDetail.user[key]
+                                    ? <ToggleRight className="w-8 h-8 text-green-500" />
+                                    : <ToggleLeft className="w-8 h-8 text-muted-foreground" />}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       {/* Access Control Section */}
                       {userDetail.user?.id !== SUPER_ADMIN_ID && (
@@ -1747,6 +1812,9 @@ export default function Admin() {
                     >
                       <option value="admin">Admin</option>
                       <option value="super_admin">Super Admin</option>
+                      <option value="finance_admin">Finance Admin</option>
+                      <option value="support_admin">Support Admin</option>
+                      <option value="card_admin">Card Admin</option>
                     </select>
                     <button
                       type="submit"
@@ -1777,7 +1845,7 @@ export default function Admin() {
                           <div className="flex-1 min-w-0">
                             <p className="text-sm font-medium truncate">{inv.email}</p>
                             <p className="text-xs text-muted-foreground">
-                              {inv.role === "super_admin" ? "Super Admin" : "Admin"} · expires {new Date(inv.expiresAt).toLocaleDateString()}
+                              {inv.role === "super_admin" ? "Super Admin" : inv.role === "finance_admin" ? "Finance Admin" : inv.role === "support_admin" ? "Support Admin" : inv.role === "card_admin" ? "Card Admin" : "Admin"} · expires {new Date(inv.expiresAt).toLocaleDateString()}
                             </p>
                           </div>
                           <button
@@ -2050,89 +2118,178 @@ export default function Admin() {
         {tab === "cards" && (
           <div className="space-y-6">
             <div>
-              <h2 className="text-xl font-bold">Card System Settings</h2>
-              <p className="text-sm text-muted-foreground">Control FX markup, fees, and card system availability.</p>
+              <h2 className="text-xl font-bold">{isSuperAdmin ? "Card System Settings" : "Card Support"}</h2>
+              <p className="text-sm text-muted-foreground">{isSuperAdmin ? "Control FX markup, fees, and card system availability." : "Look up user cards and card transactions for support."}</p>
             </div>
 
-            {/* Card Settings Controls */}
-            {cardSettingsLoading ? (
-              <div className="space-y-3">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
-            ) : (
-              <div className="grid gap-3">
-                {(cardSettingsData ?? []).map((setting: any) => {
-                  const isBool = setting.value === "true" || setting.value === "false";
-                  const boolVal = setting.value === "true";
-                  const labelMap: Record<string, string> = {
-                    fx_base_rate: "NGN/USD Base Exchange Rate",
-                    fx_markup_rate: "FX Markup Rate (spread)",
-                    card_creation_fee_ngn: "NGN Card Creation Fee (₦)",
-                    usd_card_creation_fee: "USD Card Creation Fee (₦)",
-                    is_card_system_enabled: "Card System Master Switch",
-                  };
-                  return (
-                    <div key={setting.key} className="bg-card border border-border/60 rounded-2xl p-4 flex items-center gap-4" data-testid={`card-setting-${setting.key}`}>
-                      <div className="flex-1 min-w-0">
-                        <p className="font-semibold text-sm">{labelMap[setting.key] || setting.key}</p>
-                        <p className="text-xs text-muted-foreground font-mono mt-0.5">{setting.key}</p>
-                        {setting.description && <p className="text-xs text-muted-foreground mt-0.5">{setting.description}</p>}
-                        {setting.updatedAt && <p className="text-[10px] text-muted-foreground mt-1">Last updated: {format(new Date(setting.updatedAt), "MMM d, yyyy HH:mm")}</p>}
-                      </div>
-                      {isBool ? (
-                        <button
-                          onClick={() => cardSettingMutation.mutate({ key: setting.key, value: String(!boolVal) })}
-                          disabled={cardSettingMutation.isPending}
-                          className="shrink-0"
-                          data-testid={`toggle-card-${setting.key}`}
-                        >
-                          {boolVal
-                            ? <ToggleRight className="w-10 h-10 text-green-500" />
-                            : <ToggleLeft className="w-10 h-10 text-red-400" />}
-                        </button>
-                      ) : (
-                        <div className="flex items-center gap-2 shrink-0">
-                          <input
-                            type="number"
-                            step="any"
-                            defaultValue={setting.value}
-                            onBlur={(e) => { if (e.target.value !== setting.value) cardSettingMutation.mutate({ key: setting.key, value: e.target.value }); }}
-                            className="w-28 border border-border rounded-lg px-2 py-1.5 text-sm bg-muted text-center"
-                            data-testid={`input-card-${setting.key}`}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+            {/* Card Support User Lookup — visible to all card-capable admins */}
+            <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
+              <h3 className="font-bold text-sm">User Card Lookup</h3>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={cardSupportUserInput}
+                  onChange={e => setCardSupportUserInput(e.target.value)}
+                  placeholder="Enter user ID or email to look up cards…"
+                  className="flex-1 px-3 py-2 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  data-testid="input-card-support-user"
+                  onKeyDown={e => { if (e.key === "Enter") setCardSupportUserId(cardSupportUserInput.trim()); }}
+                />
+                <button
+                  onClick={() => setCardSupportUserId(cardSupportUserInput.trim())}
+                  className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 transition-colors"
+                  data-testid="btn-card-support-lookup"
+                >
+                  Look Up
+                </button>
+                {cardSupportUserId && (
+                  <button onClick={() => { setCardSupportUserId(""); setCardSupportUserInput(""); }} className="px-3 py-2 rounded-xl border border-border text-sm hover:bg-muted transition-colors" data-testid="btn-card-support-clear">
+                    Clear
+                  </button>
+                )}
               </div>
-            )}
 
-            {/* Recent Card Transactions */}
-            <div>
-              <h3 className="font-bold text-base mb-3">Recent Card Transactions</h3>
-              {cardTxsLoading ? (
-                <div className="space-y-2">{[...Array(4)].map((_, i) => <Skeleton key={i} className="h-14 rounded-xl" />)}</div>
-              ) : (cardTxsData ?? []).length === 0 ? (
-                <div className="text-center py-8 text-sm text-muted-foreground border border-dashed rounded-2xl">No card transactions yet.</div>
-              ) : (
-                <div className="space-y-2">
-                  {(cardTxsData ?? []).slice(0, 20).map((tx: any) => (
-                    <div key={tx.id} className="bg-card border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-tx-${tx.id}`}>
-                      <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${tx.type === "CREDIT" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-                        {tx.type === "CREDIT" ? "+" : "−"}
+              {cardSupportUserId && (
+                <div className="space-y-4 pt-2">
+                  {/* User Cards */}
+                  <div>
+                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Virtual Cards</h4>
+                    {cardSupportCardsLoading ? (
+                      <div className="space-y-2">{[...Array(2)].map((_, i) => <Skeleton key={i} className="h-16 rounded-xl" />)}</div>
+                    ) : !cardSupportCards || cardSupportCards.length === 0 ? (
+                      <div className="text-center py-6 text-sm text-muted-foreground border border-dashed rounded-xl">No cards found for this user.</div>
+                    ) : (
+                      <div className="grid gap-2">
+                        {cardSupportCards.map((card: any) => (
+                          <div key={card.id} className="bg-muted/50 border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-support-card-${card.id}`}>
+                            <CreditCard className={`w-6 h-6 shrink-0 ${card.status === "frozen" ? "text-blue-500" : card.status === "active" ? "text-green-500" : "text-muted-foreground"}`} />
+                            <div className="flex-1 min-w-0">
+                              <p className="text-xs font-semibold">{card.currency} Card ···{card.maskedNumber?.slice(-4)}</p>
+                              <p className="text-[10px] text-muted-foreground">Balance: {card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance || "0").toFixed(2)}</p>
+                            </div>
+                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${card.status === "frozen" ? "bg-blue-100 text-blue-700" : card.status === "active" ? "bg-green-100 text-green-700" : "bg-muted text-muted-foreground"}`}>
+                              {card.status}
+                            </span>
+                          </div>
+                        ))}
                       </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-semibold truncate">{tx.description || tx.type}</p>
-                        <p className="text-[10px] text-muted-foreground font-mono">{tx.cardId?.slice(0, 16)}</p>
+                    )}
+                  </div>
+
+                  {/* User Card Transactions */}
+                  <div>
+                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Card Transactions</h4>
+                    {cardSupportTxsLoading ? (
+                      <div className="space-y-2">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-14 rounded-xl" />)}</div>
+                    ) : !cardSupportTxs || cardSupportTxs.length === 0 ? (
+                      <div className="text-center py-6 text-sm text-muted-foreground border border-dashed rounded-xl">No card transactions found.</div>
+                    ) : (
+                      <div className="space-y-2 max-h-64 overflow-y-auto">
+                        {cardSupportTxs.map((tx: any) => (
+                          <div key={tx.id} className="bg-card border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-support-tx-${tx.id}`}>
+                            <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${tx.type === "CREDIT" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                              {tx.type === "CREDIT" ? "+" : "−"}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <p className="text-xs font-semibold truncate">{tx.description || tx.type}</p>
+                              <p className="text-[10px] text-muted-foreground">{tx.createdAt ? format(new Date(tx.createdAt), "MMM d, HH:mm") : "—"}</p>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <p className="text-sm font-bold">{tx.currency === "USD" ? "$" : "₦"}{parseFloat(tx.amount).toFixed(2)}</p>
+                              <p className={`text-[10px] font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>{tx.status}</p>
+                            </div>
+                          </div>
+                        ))}
                       </div>
-                      <div className="text-right shrink-0">
-                        <p className="text-sm font-bold">{tx.currency === "USD" ? "$" : "₦"}{parseFloat(tx.amount).toFixed(2)}</p>
-                        <p className={`text-[10px] font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>{tx.status}</p>
-                      </div>
-                    </div>
-                  ))}
+                    )}
+                  </div>
                 </div>
               )}
             </div>
+
+            {/* Card Settings Controls — super-admin only */}
+            {isSuperAdmin && (
+              <>
+                {cardSettingsLoading ? (
+                  <div className="space-y-3">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
+                ) : (
+                  <div className="grid gap-3">
+                    {(cardSettingsData ?? []).map((setting: any) => {
+                      const isBool = setting.value === "true" || setting.value === "false";
+                      const boolVal = setting.value === "true";
+                      const labelMap: Record<string, string> = {
+                        fx_base_rate: "NGN/USD Base Exchange Rate",
+                        fx_markup_rate: "FX Markup Rate (spread)",
+                        card_creation_fee_ngn: "NGN Card Creation Fee (₦)",
+                        usd_card_creation_fee: "USD Card Creation Fee (₦)",
+                        is_card_system_enabled: "Card System Master Switch",
+                      };
+                      return (
+                        <div key={setting.key} className="bg-card border border-border/60 rounded-2xl p-4 flex items-center gap-4" data-testid={`card-setting-${setting.key}`}>
+                          <div className="flex-1 min-w-0">
+                            <p className="font-semibold text-sm">{labelMap[setting.key] || setting.key}</p>
+                            <p className="text-xs text-muted-foreground font-mono mt-0.5">{setting.key}</p>
+                            {setting.description && <p className="text-xs text-muted-foreground mt-0.5">{setting.description}</p>}
+                            {setting.updatedAt && <p className="text-[10px] text-muted-foreground mt-1">Last updated: {format(new Date(setting.updatedAt), "MMM d, yyyy HH:mm")}</p>}
+                          </div>
+                          {isBool ? (
+                            <button
+                              onClick={() => cardSettingMutation.mutate({ key: setting.key, value: String(!boolVal) })}
+                              disabled={cardSettingMutation.isPending}
+                              className="shrink-0"
+                              data-testid={`toggle-card-${setting.key}`}
+                            >
+                              {boolVal
+                                ? <ToggleRight className="w-10 h-10 text-green-500" />
+                                : <ToggleLeft className="w-10 h-10 text-red-400" />}
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <input
+                                type="number"
+                                step="any"
+                                defaultValue={setting.value}
+                                onBlur={(e) => { if (e.target.value !== setting.value) cardSettingMutation.mutate({ key: setting.key, value: e.target.value }); }}
+                                className="w-28 border border-border rounded-lg px-2 py-1.5 text-sm bg-muted text-center"
+                                data-testid={`input-card-${setting.key}`}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Recent Card Transactions */}
+                <div>
+                  <h3 className="font-bold text-base mb-3">Recent Card Transactions</h3>
+                  {cardTxsLoading ? (
+                    <div className="space-y-2">{[...Array(4)].map((_, i) => <Skeleton key={i} className="h-14 rounded-xl" />)}</div>
+                  ) : (cardTxsData ?? []).length === 0 ? (
+                    <div className="text-center py-8 text-sm text-muted-foreground border border-dashed rounded-2xl">No card transactions yet.</div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(cardTxsData ?? []).slice(0, 20).map((tx: any) => (
+                        <div key={tx.id} className="bg-card border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-tx-${tx.id}`}>
+                          <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${tx.type === "CREDIT" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                            {tx.type === "CREDIT" ? "+" : "−"}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-xs font-semibold truncate">{tx.description || tx.type}</p>
+                            <p className="text-[10px] text-muted-foreground font-mono">{tx.cardId?.slice(0, 16)}</p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="text-sm font-bold">{tx.currency === "USD" ? "$" : "₦"}{parseFloat(tx.amount).toFixed(2)}</p>
+                            <p className={`text-[10px] font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>{tx.status}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         )}
 

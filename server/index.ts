@@ -161,9 +161,10 @@ async function ensureNewColumns() {
     // Virtual card NSF tracking
     `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS nsf_day INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS last_maintenance_date TIMESTAMPTZ`,
-    // RBAC: Finance Admin + Support Admin roles
+    // RBAC: Finance Admin + Support Admin + Card Admin roles
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_finance_admin BOOLEAN NOT NULL DEFAULT false`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_support_admin BOOLEAN NOT NULL DEFAULT false`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_card_admin BOOLEAN NOT NULL DEFAULT false`,
     // CBN One-Account-One-Device enforcement
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS bound_device_id TEXT`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS account_state VARCHAR NOT NULL DEFAULT 'ACTIVE'`,

@@ -527,6 +527,17 @@ export async function registerRoutes(
     return res.status(403).json({ message: "Support Admin access required for this action." });
   };
 
+  // Card Admin: super-admin OR isAdmin OR isCardAdmin — allowed on card management + card support routes
+  const isCardAdminMiddleware = async (req: any, res: any, next: any) => {
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    if (userId === SUPER_ADMIN_ID) return next();
+    const userRecord = await storage.getUserById(userId);
+    if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isCardAdmin) return next();
+    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Card Admin required" });
+    return res.status(403).json({ message: "Card Admin access required for this action." });
+  };
+
   // ── Admin Invite System ──────────────────────────────────────────────────────
 
   app.post("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
@@ -591,11 +602,13 @@ export async function registerRoutes(
       const isNewSuperAdmin = invite.role === "super_admin";
       const isFinanceAdminRole = invite.role === "finance_admin";
       const isSupportAdminRole = invite.role === "support_admin";
+      const isCardAdminRole = invite.role === "card_admin";
       const roleFlags = {
         isAdmin: true,
         isSuperAdmin: isNewSuperAdmin,
         isFinanceAdmin: isFinanceAdminRole,
         isSupportAdmin: isSupportAdminRole,
+        isCardAdmin: isCardAdminRole,
       };
       const [existingUser] = await db.select().from(users).where(eq(users.email, invite.email));
       if (existingUser) {
@@ -1689,6 +1702,46 @@ export async function registerRoutes(
         console.log(`[Allawee Webhook] KYC rejected for user ${user.id}: ${reason}`);
       }
 
+      // Card spend / debit event — record transaction + notify user
+      if (event === "card.transaction.created" || event === "card.transaction.approved" || event === "card.debit" || event === "transaction.debit") {
+        const cardIdFromEvent = data?.cardId || data?.card_id || data?.card?.id;
+        const rawAmount = parseFloat(data?.amount || data?.amount_usd || data?.debitAmount || "0");
+        const currency = (data?.currency || "USD").toUpperCase();
+        const description = data?.description || data?.narration || data?.merchant || "Card purchase";
+
+        if (!cardIdFromEvent || rawAmount <= 0) return res.json({ ok: true });
+
+        const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardIdFromEvent));
+        if (!card) return res.json({ ok: true });
+
+        // Update card balance (deduct spend)
+        const currentBalance = parseFloat(card.balance);
+        const newBalance = Math.max(0, currentBalance - rawAmount);
+        await storage.updateVirtualCard(cardIdFromEvent, { balance: newBalance.toFixed(2) as any });
+
+        // Record card transaction
+        await db.insert(cardTransactions).values({
+          cardId: cardIdFromEvent,
+          userId: card.userId,
+          amount: String(rawAmount),
+          currency,
+          type: "DEBIT",
+          status: "SUCCESS",
+          description,
+        });
+
+        // Notify user of card spend
+        const amtDisplay = currency === "USD" ? `$${rawAmount.toFixed(2)}` : `₦${rawAmount.toLocaleString("en-NG")}`;
+        storage.createNotification({
+          userId: card.userId,
+          title: "Card Transaction 💳",
+          body: `${amtDisplay} was spent from your ${currency} card ···${card.maskedNumber?.slice(-4) ?? "****"}. ${description}`,
+          type: "info",
+        }).catch(() => {});
+
+        console.log(`[Allawee Webhook] Card spend: ${cardIdFromEvent} −${rawAmount} ${currency}`);
+      }
+
       res.json({ ok: true });
     } catch (e: any) {
       console.error("[Allawee Webhook] Error:", e);
@@ -2462,6 +2515,7 @@ export async function registerRoutes(
         const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + credited).toFixed(2) as any });
         await db.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
         storage.createNotification({ userId, title: "Card Funded ✓", body: `₦${credited.toLocaleString("en-NG")} added to your NGN card ···${card.maskedNumber?.slice(-4)}.`, type: "success" }).catch(() => {});
+        storage.createNotification({ userId, title: "Wallet Debited 💳", body: `₦${credited.toLocaleString("en-NG")} was deducted from your wallet to fund your NGN card ···${card.maskedNumber?.slice(-4)}.`, type: "info" }).catch(() => {});
         return res.json(updated);
       }
 
@@ -2477,6 +2531,7 @@ export async function registerRoutes(
       await storage.recordRevenue("fx_spread", fxProfit, cardId, `FX spread on card funding (rate: ${effectiveRate.toFixed(2)})`);
       await db.insert(cardTransactions).values({ cardId, userId, amount: String(amountUsd), currency: "USD", type: "CREDIT", status: "SUCCESS", description: `Fund from ₦${parseFloat(amountNgn).toLocaleString()} at rate ${effectiveRate.toFixed(2)}` });
       storage.createNotification({ userId, title: "Card Funded ✓", body: `$${amountUsd.toFixed(2)} added to your USD card ···${card.maskedNumber?.slice(-4)} (₦${parseFloat(amountNgn).toLocaleString("en-NG")} at rate ${effectiveRate.toFixed(2)}).`, type: "success" }).catch(() => {});
+      storage.createNotification({ userId, title: "Wallet Debited 💳", body: `₦${parseFloat(amountNgn).toLocaleString("en-NG")} was deducted from your wallet to fund your USD card ···${card.maskedNumber?.slice(-4)}.`, type: "info" }).catch(() => {});
       res.json(updated);
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
@@ -3437,11 +3492,11 @@ export async function registerRoutes(
 
   // ── RBAC Admin Role Management ────────────────────────────────────────────────
 
-  // PATCH /api/admin/users/:userId/rbac — set isFinanceAdmin / isSupportAdmin flags
+  // PATCH /api/admin/users/:userId/rbac — set isFinanceAdmin / isSupportAdmin / isCardAdmin flags
   app.patch("/api/admin/users/:userId/rbac", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
-      const { isFinanceAdmin, isSupportAdmin } = req.body;
+      const { isFinanceAdmin, isSupportAdmin, isCardAdmin } = req.body;
       const adminId = getUserId(req);
 
       const [target] = await db.select().from(users).where(eq(users.id, userId));
@@ -3451,11 +3506,30 @@ export async function registerRoutes(
       const updates: Record<string, boolean> = {};
       if (typeof isFinanceAdmin === "boolean") updates.isFinanceAdmin = isFinanceAdmin;
       if (typeof isSupportAdmin === "boolean") updates.isSupportAdmin = isSupportAdmin;
+      if (typeof isCardAdmin === "boolean") updates.isCardAdmin = isCardAdmin;
       if (Object.keys(updates).length === 0) return res.status(400).json({ message: "No valid RBAC flags provided." });
 
       await db.update(users).set(updates).where(eq(users.id, userId));
       await auditLog(req, "RBAC_UPDATE", "user", userId, { updates, updatedBy: adminId });
       res.json({ success: true, updates });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // GET /api/admin/users/:userId/cards — list user's virtual cards (card admin access)
+  app.get("/api/admin/users/:userId/cards", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const cards = await db.select().from(virtualCards).where(eq(virtualCards.userId, userId)).orderBy(desc(virtualCards.createdAt));
+      res.json(cards);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // GET /api/admin/users/:userId/card-transactions — list user's card txs (card admin access)
+  app.get("/api/admin/users/:userId/card-transactions", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.userId, userId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
+      res.json(txs);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
