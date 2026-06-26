@@ -1824,7 +1824,43 @@ export async function registerRoutes(
   });
 
   // Monnify webhook — credit wallet on successful transfer
+  // GET /api/webhooks/monnify/ping — connectivity test (no auth needed)
+  // Use this to confirm Monnify's simulator can reach the server before sending
+  // a real simulation. If this 200s, the URL is correct.
+  app.get("/api/webhooks/monnify/ping", (_req, res) => {
+    res.json({ ok: true, server: "pulsepay", timestamp: new Date().toISOString() });
+  });
+
   app.post("/api/webhooks/monnify", monnifyIpAllowlist, async (req: any, res) => {
+    // ── Receipt log (fires before EVERYTHING, even HMAC) ──────────────────────
+    // Lets us distinguish "webhook never arrived" from "webhook arrived but
+    // was rejected". Visible in both console and the webhook_logs table.
+    const receiptIp   = (req.headers["x-forwarded-for"] as string | undefined)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
+    const receiptEvt  = req.body?.eventType ?? "unknown";
+    const receiptRef  = req.body?.eventData?.transactionReference ?? req.body?.eventData?.paymentReference ?? "none";
+    const hasSig      = !!req.headers["monnify-signature"];
+    console.log(`[Monnify Webhook] ⬇ Received — event=${receiptEvt} ref=${receiptRef} ip=${receiptIp} sig=${hasSig}`);
+
+    // Insert a provisional "received" row so we can see the hit even if HMAC fails.
+    // The row is updated to "rejected" or "pending" below.
+    let receiptLogId: number | null = null;
+    if (receiptRef !== "none") {
+      try {
+        const [row] = await db.insert(webhookLogs).values({
+          provider: "monnify",
+          eventRef: `receipt_${receiptRef}`,
+          eventType: receiptEvt,
+          status: "received",
+        }).returning({ id: webhookLogs.id });
+        receiptLogId = row?.id ?? null;
+      } catch { /* duplicate receipt — already logged */ }
+    }
+
+    const markReceipt = async (status: string) => {
+      if (!receiptLogId) return;
+      await db.update(webhookLogs).set({ status }).where(eq(webhookLogs.id, receiptLogId)).catch(() => {});
+    };
+
     try {
       // ── Step 1: HMAC-SHA512 signature verification ───────────────────────────
       // Must happen synchronously before we acknowledge — rejecting forged
@@ -1835,6 +1871,7 @@ export async function registerRoutes(
         const signature = req.headers["monnify-signature"] as string | undefined;
         if (!signature || !req.rawBody) {
           console.warn("[Monnify Webhook] Rejected — missing signature or raw body");
+          await markReceipt("rejected_no_sig");
           return res.status(401).json({ success: false, message: "Missing webhook signature" });
         }
         const crypto = await import("crypto");
@@ -1848,10 +1885,12 @@ export async function registerRoutes(
         } catch { valid = false; }
         if (!valid) {
           console.warn("[Monnify Webhook] Signature mismatch — request rejected");
+          await markReceipt("rejected_bad_sig");
           logSecurityEvent("webhook_signature_fail", { ipAddress: getClientIp(req), endpoint: "/api/webhooks/monnify", details: "Monnify HMAC-SHA512 mismatch" });
           return res.status(401).json({ success: false, message: "Invalid webhook signature" });
         }
       }
+      await markReceipt("sig_ok");
 
       const { eventType, eventData } = req.body;
       const monnifyTxRef = (eventData?.transactionReference ?? eventData?.paymentReference ?? "") as string;
