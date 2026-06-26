@@ -1,5 +1,5 @@
 {
-  "installCommand": "npm ci --prefer-offline",
+  "installCommand": "npm install --ignore-scripts",
   "buildCommand": "npx vite build",
   "outputDirectory": "dist/public",
   "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
