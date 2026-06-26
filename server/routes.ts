@@ -1292,29 +1292,33 @@ export async function registerRoutes(
       let verificationPassed = false;
       let verificationMessage = "";
 
-      if (monnify.monnifyEnabled) {
+      if (monnify.monnifyEnabled && !monnify.monnifyIsSandbox) {
+        // ── PRODUCTION ONLY: strict NIBSS BVN match check ─────────────────────
+        // In sandbox mode we intentionally skip this call — Monnify sandbox does
+        // not support the BVN lookup endpoint, and strict matching would block
+        // all test accounts. Strict rules activate ONLY when MONNIFY_BASE_URL
+        // is explicitly set to https://api.monnify.com (production).
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
           const result = await monnify.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
           verificationPassed = ["FULL_MATCH", "PARTIAL_MATCH"].includes(result.matchStatus);
           if (!verificationPassed) {
-            return res.status(400).json({ message: `BVN verification failed: ${result.matchStatus}. Ensure name and date of birth match your BVN.` });
+            return res.status(400).json({ message: `BVN verification failed: ${result.matchStatus}. Ensure name and date of birth match your BVN record.` });
           }
           verificationMessage = "BVN verified successfully via NIBSS.";
         } catch (e: any) {
           console.error("[KYC] Monnify BVN verify error:", e.message);
-          // Monnify sandbox does not support the BVN details-match endpoint.
-          // Auto-approve in sandbox so testing isn't blocked.
-          if (monnify.monnifyIsSandbox) {
-            console.warn("[KYC] Sandbox mode — BVN endpoint unsupported, auto-approving");
-            verificationPassed = true;
-            verificationMessage = "BVN verified (sandbox mode).";
-          } else {
-            return res.status(400).json({ message: e.message || "BVN verification failed" });
-          }
+          return res.status(400).json({ message: e.message || "BVN verification failed" });
         }
+      } else if (monnify.monnifyEnabled && monnify.monnifyIsSandbox) {
+        // ── SANDBOX MODE: accept any valid 11-digit BVN without API call ──────
+        // Monnify sandbox environment does not support BVN lookup.
+        // Auto-approve so developers can generate test virtual accounts.
+        console.warn("[KYC] Sandbox mode — BVN validation bypassed, auto-approving (any 11-digit number accepted)");
+        verificationPassed = true;
+        verificationMessage = "BVN verified (sandbox — any 11-digit number accepted).";
       } else {
-        // Dev mode: auto-approve if BVN looks valid
+        // Dev mode: Monnify not configured at all
         console.warn("[KYC] Dev mode — auto-approving BVN verification (Monnify not configured)");
         verificationPassed = true;
         verificationMessage = "BVN verified (dev mode — Monnify not configured).";
@@ -1370,8 +1374,10 @@ export async function registerRoutes(
       if (!phone) return res.status(400).json({ message: "Phone number is required" });
 
       // Step 1: Verify BVN via Monnify
+      // PRODUCTION ONLY: strict NIBSS match. Sandbox: auto-approve any 11-digit BVN.
+      // Strict rules activate ONLY when MONNIFY_BASE_URL = https://api.monnify.com
       let monnifyVerified = false;
-      if (monnify.monnifyEnabled) {
+      if (monnify.monnifyEnabled && !monnify.monnifyIsSandbox) {
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
           const result = await monnify.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
@@ -1381,17 +1387,14 @@ export async function registerRoutes(
           }
         } catch (e: any) {
           console.error("[KYC Tier1] Monnify BVN verify error:", e.message);
-          // Monnify sandbox does not support the BVN details-match endpoint.
-          // Auto-approve in sandbox so testing isn't blocked.
-          if (monnify.monnifyIsSandbox) {
-            console.warn("[KYC Tier1] Sandbox mode — BVN endpoint unsupported, auto-approving");
-            monnifyVerified = true;
-          } else {
-            return res.status(400).json({ message: e.message || "BVN verification failed" });
-          }
+          return res.status(400).json({ message: e.message || "BVN verification failed" });
         }
+      } else if (monnify.monnifyEnabled && monnify.monnifyIsSandbox) {
+        // Sandbox: accept any valid 11-digit BVN — Monnify sandbox does not support BVN lookup
+        console.warn("[KYC Tier1] Sandbox mode — BVN bypass active (any 11-digit number accepted)");
+        monnifyVerified = true;
       } else {
-        console.warn("[KYC Tier1] Dev mode — auto-approving BVN");
+        console.warn("[KYC Tier1] Dev mode — auto-approving BVN (Monnify not configured)");
         monnifyVerified = true;
       }
 
@@ -1450,36 +1453,34 @@ export async function registerRoutes(
       const { address, city, state, documentType, documentUrl } = req.body;
       if (!address || !city || !state) return res.status(400).json({ message: "Address, city and state are required" });
 
-      // Sandbox mode: Allawee key is not a live key → auto-approve immediately for testing
+      // ── Tier 3 always requires admin review (sandbox AND production) ──────────
+      // We intentionally removed the sandbox auto-approve here so that the full
+      // admin review workflow operates identically in both environments.
+      // This lets admins test the complete PENDING_REVIEW → APPROVE/REJECT cycle
+      // on sandbox before going live.
       const allaweeIsLive = process.env.ALLAWEE_API_KEY?.startsWith("live_") ?? false;
 
-      if (!allaweeIsLive) {
-        // Sandbox/test: skip Allawee call and allaweeCustomerId check, upgrade directly to Tier 3
-        await db.update(users).set({
-          kycTier: 3,
-          allaweeStatus: "VERIFIED",
-          address: `${address}, ${city}, ${state}`,
-          updatedAt: new Date(),
-        }).where(eq(users.id, userId));
-        console.log(`[KYC Address] Sandbox auto-approved Tier 3 for user ${userId}`);
-        return res.json({ success: true, message: "Address verified. Tier 3 (Ultimate Wallet) unlocked!", kycTier: 3 });
+      if (allaweeIsLive && user.allaweeCustomerId) {
+        // Production with Allawee: also notify Allawee of address submission
+        try {
+          await allawee.verifyCustomerAddress({
+            customerId: user.allaweeCustomerId,
+            address, city, state, documentType, documentUrl,
+          });
+        } catch (e: any) {
+          console.warn(`[KYC Address] Allawee address submission failed (non-blocking): ${e.message}`);
+        }
       }
 
-      // Production: require Allawee customer profile from Tier 2 step
-      if (!user.allaweeCustomerId) return res.status(400).json({ message: "Allawee profile not yet created. Please retry in a few minutes." });
-
-      await allawee.verifyCustomerAddress({
-        customerId: user.allaweeCustomerId,
-        address, city, state, documentType, documentUrl,
-      });
-
+      // Always: save address and set status to PENDING_REVIEW (admin must approve)
       await db.update(users).set({
-        allaweeStatus: "PENDING_ADDRESS",
         address: `${address}, ${city}, ${state}`,
+        allaweeStatus: allaweeIsLive ? "PENDING_ADDRESS" : "PENDING_REVIEW",
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
-      res.json({ success: true, message: "Address submitted for verification. You will be notified when Tier 2 is approved." });
+      console.log(`[KYC Address] Address saved for user ${userId} — awaiting document upload + admin review`);
+      res.json({ success: true, message: "Address saved. Please upload your proof-of-address document to complete submission.", pendingUpload: true });
     } catch (e: any) {
       console.error("[KYC Address] Error:", e);
       res.status(500).json({ message: e.message || "Address verification failed" });

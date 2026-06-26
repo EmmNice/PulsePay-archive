@@ -125,26 +125,32 @@ export default function KYC() {
 
   const tier3Mutation = useMutation({
     mutationFn: async () => {
+      if (!docFile) throw new Error("Please select a document file to upload");
+
+      // Step 1: Save address details
       const addrRes = await apiRequest("POST", "/api/kyc/address", {
         address, city, state, documentType: docType,
       });
       const addrData = await addrRes.json();
-      if (!addrRes.ok) throw new Error(addrData.message || "Submission failed");
+      if (!addrRes.ok) throw new Error(addrData.message || "Address submission failed");
 
-      if (addrData.kycTier !== 3 && docFile) {
-        const formData = new FormData();
-        formData.append("document", docFile);
-        const docRes = await fetch("/api/kyc/address/upload", {
-          method: "POST", credentials: "include", body: formData,
-        });
-        const docData = await docRes.json();
-        if (!docRes.ok) throw new Error(docData.message || "Document upload failed");
-      }
-      return addrData;
+      // If already at Tier 3 (shouldn't happen here), stop
+      if (addrData.kycTier === 3) return addrData;
+
+      // Step 2: Always upload the document (admin review required in all environments)
+      const formData = new FormData();
+      formData.append("document", docFile);
+      const docRes = await fetch("/api/kyc/address/upload", {
+        method: "POST", credentials: "include", body: formData,
+      });
+      const docData = await docRes.json();
+      if (!docRes.ok) throw new Error(docData.message || "Document upload failed");
+
+      return docData;
     },
     onSuccess: () => {
       invalidate();
-      toast({ title: "Submitted", description: "Your documents are under review. We'll notify you once approved." });
+      toast({ title: "Submitted for Review", description: "Your document is pending admin review. You'll be notified once approved." });
       setAddress(""); setCity(""); setState(""); setDocFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
     },

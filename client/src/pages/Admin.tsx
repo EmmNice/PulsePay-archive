@@ -39,7 +39,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc";
 type SupportFilter = "all" | "open" | "resolved";
 type SupportSubTab = "public" | "live-chat";
 type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
@@ -679,6 +679,262 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
               </div>
             </div>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── KYC Review Panel ──────────────────────────────────────────────────────────
+function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: any[]; onRefresh: () => void; isSuperAdmin: boolean }) {
+  const { toast } = useToast();
+  const [selected, setSelected] = React.useState<any | null>(null);
+  const [rejectReason, setRejectReason] = React.useState("");
+  const [docUrl, setDocUrl] = React.useState<string | null>(null);
+  const [loadingDoc, setLoadingDoc] = React.useState(false);
+  const [reviewing, setReviewing] = React.useState(false);
+
+  const loadDoc = async (userId: string) => {
+    setLoadingDoc(true);
+    setDocUrl(null);
+    try {
+      const r = await apiRequest("GET", `/api/admin/kyc/docs/generate/${userId}`);
+      if (!r.ok) throw new Error("Could not generate document link");
+      const d = await r.json();
+      setDocUrl(d.url);
+    } catch (e: any) {
+      toast({ title: "Error", description: e.message, variant: "destructive" });
+    } finally { setLoadingDoc(false); }
+  };
+
+  const handleSelect = (u: any) => {
+    setSelected(u);
+    setRejectReason("");
+    setDocUrl(null);
+    if (u.kycDocPath) loadDoc(u.id);
+  };
+
+  const handleReview = async (action: "APPROVE" | "REJECT") => {
+    if (!selected) return;
+    if (action === "REJECT" && !rejectReason.trim()) {
+      toast({ title: "Rejection reason required", variant: "destructive" });
+      return;
+    }
+    setReviewing(true);
+    try {
+      const r = await apiRequest("POST", "/api/admin/kyc/review", {
+        userId: selected.id,
+        action,
+        reason: action === "REJECT" ? rejectReason.trim() : undefined,
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.message);
+      toast({
+        title: action === "APPROVE" ? "✅ KYC Approved" : "❌ KYC Rejected",
+        description: action === "APPROVE"
+          ? `${selected.firstName || selected.email} upgraded to Tier 3`
+          : `Rejection sent to ${selected.firstName || selected.email}`,
+      });
+      setSelected(null);
+      onRefresh();
+    } catch (e: any) {
+      toast({ title: "Review failed", description: e.message, variant: "destructive" });
+    } finally { setReviewing(false); }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold">KYC Document Review</h2>
+          <p className="text-sm text-muted-foreground">
+            Users awaiting Tier 3 address verification. Review uploaded documents and approve or reject.
+          </p>
+        </div>
+        <button onClick={onRefresh} className="p-2 hover:bg-muted rounded-xl transition-colors mt-1" data-testid="btn-kyc-refresh">
+          <RefreshCw className="w-4 h-4 text-muted-foreground" />
+        </button>
+      </div>
+
+      {pendingKyc.length === 0 ? (
+        <div className="text-center py-16 border border-dashed border-border/60 rounded-2xl">
+          <CheckSquare className="w-12 h-12 mx-auto mb-3 text-green-500/60" />
+          <p className="font-semibold text-muted-foreground">No pending reviews</p>
+          <p className="text-xs text-muted-foreground mt-1">All KYC submissions have been reviewed.</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* ── Left: Pending list ── */}
+          <div className="space-y-2">
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide px-1">
+              {pendingKyc.length} pending review{pendingKyc.length !== 1 ? "s" : ""}
+            </p>
+            {pendingKyc.map((u: any) => (
+              <button
+                key={u.id}
+                onClick={() => handleSelect(u)}
+                className={`w-full text-left p-4 rounded-2xl border transition-all ${selected?.id === u.id ? "border-primary bg-primary/5 shadow-sm" : "border-border/60 bg-card hover:border-primary/40"}`}
+                data-testid={`kyc-pending-row-${u.id}`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center shrink-0">
+                    <Shield className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-semibold truncate">
+                      {u.firstName || ""} {u.lastName || ""}
+                      {!u.firstName && !u.lastName && <span className="text-muted-foreground">(No name)</span>}
+                    </p>
+                    <p className="text-xs text-muted-foreground truncate">{u.email}</p>
+                    <p className="text-[10px] text-muted-foreground mt-0.5">
+                      Submitted {u.updatedAt ? format(new Date(u.updatedAt), "d MMM yyyy, h:mm a") : "—"}
+                    </p>
+                  </div>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 font-bold shrink-0">
+                    PENDING
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+
+          {/* ── Right: Review panel ── */}
+          <div className="space-y-3">
+            {!selected ? (
+              <div className="h-full min-h-[300px] flex flex-col items-center justify-center text-center p-8 border border-dashed border-border/60 rounded-2xl">
+                <UserCheck className="w-10 h-10 text-muted-foreground/30 mb-2" />
+                <p className="text-sm text-muted-foreground font-medium">Select a user to review</p>
+                <p className="text-xs text-muted-foreground mt-1">View their document and approve or reject their Tier 3 application.</p>
+              </div>
+            ) : (
+              <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+                {/* Header */}
+                <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
+                    <UserCheck className="w-5 h-5 text-primary" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-bold text-sm">{selected.firstName} {selected.lastName}</p>
+                    <p className="text-xs text-muted-foreground">{selected.email}</p>
+                  </div>
+                  <button onClick={() => setSelected(null)} className="p-1 rounded-lg hover:bg-muted text-muted-foreground">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="p-4 space-y-4">
+                  {/* User details */}
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    {[
+                      { label: "User ID", value: selected.id },
+                      { label: "KYC Tier", value: `Tier ${selected.kycTier}` },
+                      { label: "KYC Status", value: selected.kycStatus || "—" },
+                      { label: "Submitted", value: selected.updatedAt ? format(new Date(selected.updatedAt), "d MMM yyyy") : "—" },
+                    ].map(({ label, value }) => (
+                      <div key={label} className="bg-muted/40 rounded-lg p-2">
+                        <p className="text-[10px] text-muted-foreground uppercase tracking-wide">{label}</p>
+                        <p className="font-semibold mt-0.5 truncate">{value}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Document viewer */}
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Uploaded Document</p>
+                    {!selected.kycDocPath ? (
+                      <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-center">
+                        <AlertTriangle className="w-6 h-6 text-amber-500 mx-auto mb-1" />
+                        <p className="text-xs text-amber-700 dark:text-amber-400 font-medium">No document uploaded yet</p>
+                        <p className="text-[10px] text-amber-600/80 dark:text-amber-500/80 mt-0.5">User submitted address but has not uploaded a document.</p>
+                      </div>
+                    ) : loadingDoc ? (
+                      <div className="p-6 rounded-xl border border-border/50 flex items-center justify-center gap-2 text-muted-foreground">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span className="text-sm">Loading document...</span>
+                      </div>
+                    ) : docUrl ? (
+                      <div className="space-y-2">
+                        {/* Try to embed image/PDF inline */}
+                        {(selected.kycDocPath.endsWith(".jpg") || selected.kycDocPath.endsWith(".jpeg") || selected.kycDocPath.endsWith(".png") || selected.kycDocPath.endsWith(".webp")) ? (
+                          <img
+                            src={docUrl}
+                            alt="KYC Document"
+                            className="w-full max-h-64 object-contain rounded-xl border border-border/50 bg-muted"
+                            data-testid="kyc-doc-preview"
+                          />
+                        ) : (
+                          <div className="p-4 rounded-xl border border-border/50 bg-muted/30 flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
+                              <FileDown className="w-5 h-5 text-primary" />
+                            </div>
+                            <div>
+                              <p className="text-sm font-medium">{selected.kycDocPath}</p>
+                              <p className="text-xs text-muted-foreground">PDF or unsupported format</p>
+                            </div>
+                          </div>
+                        )}
+                        <a
+                          href={docUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center gap-1.5 text-xs text-primary font-semibold hover:underline"
+                          data-testid="kyc-doc-open-link"
+                        >
+                          <Eye className="w-3 h-3" /> Open in new tab
+                        </a>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => loadDoc(selected.id)}
+                        className="w-full p-4 rounded-xl border border-dashed border-border/60 hover:border-primary/50 transition-colors text-sm text-muted-foreground hover:text-foreground flex items-center justify-center gap-2"
+                        data-testid="btn-load-kyc-doc"
+                      >
+                        <Eye className="w-4 h-4" /> Load Document
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Approve / Reject actions */}
+                  <div className="border-t border-border/50 pt-4 space-y-3">
+                    <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Review Decision</p>
+                    <Button
+                      className="w-full bg-green-600 hover:bg-green-700 text-white rounded-xl h-10 font-semibold gap-2"
+                      onClick={() => handleReview("APPROVE")}
+                      disabled={reviewing}
+                      data-testid="btn-kyc-approve"
+                    >
+                      {reviewing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                      Approve — Upgrade to Tier 3
+                    </Button>
+                    <div className="space-y-2">
+                      <input
+                        type="text"
+                        value={rejectReason}
+                        onChange={e => setRejectReason(e.target.value)}
+                        placeholder="Rejection reason (required to reject)..."
+                        className="w-full px-3 py-2 text-sm rounded-xl border border-border bg-background focus:outline-none focus:ring-1 focus:ring-red-500"
+                        data-testid="input-kyc-reject-reason"
+                      />
+                      <Button
+                        variant="outline"
+                        className="w-full rounded-xl h-10 border-red-300 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 font-semibold gap-2"
+                        onClick={() => handleReview("REJECT")}
+                        disabled={reviewing || !rejectReason.trim()}
+                        data-testid="btn-kyc-reject"
+                      >
+                        {reviewing ? <Loader2 className="w-4 h-4 animate-spin" /> : <XSquare className="w-4 h-4" />}
+                        Reject Submission
+                      </Button>
+                    </div>
+                    <p className="text-[10px] text-muted-foreground text-center">
+                      Approved users are upgraded to Tier 3 and notified via email.
+                      Rejected users receive your reason and can resubmit.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -1387,11 +1643,17 @@ export default function Admin() {
     ? (allUsers ?? []).find(u => u.email?.toLowerCase() === adminMembersSearch.toLowerCase())
     : null;
 
+  const { data: pendingKyc = [] } = useQuery<any[]>({
+    queryKey: ["/api/admin/kyc/pending"],
+    refetchInterval: tab === "kyc" ? 15000 : 60000,
+  });
+
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
     ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: adminUsers.length }] : []),
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
+    { key: "kyc", label: "KYC Review", icon: ShieldCheck, count: pendingKyc.length || undefined },
     { key: "support", label: "Support", icon: HeadphonesIcon, count: stats?.totalSupportMessages },
     { key: "chat", label: "Live Chat", icon: MessageCircle, count: totalUnread || undefined },
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
@@ -3422,6 +3684,15 @@ export default function Admin() {
               </Button>
             </div>
           </div>
+        )}
+
+        {/* ── KYC Review Tab ── */}
+        {tab === "kyc" && (
+          <KycReviewPanel
+            pendingKyc={pendingKyc}
+            onRefresh={() => queryClient.invalidateQueries({ queryKey: ["/api/admin/kyc/pending"] })}
+            isSuperAdmin={isSuperAdmin}
+          />
         )}
 
         {tab === "audit" && (
