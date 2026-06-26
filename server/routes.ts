@@ -152,6 +152,9 @@ export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
+  // Health check — Railway uses this to confirm the app is up
+  app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+
   // Auth setup (Replit OIDC + session middleware)
   await setupAuth(app);
 

@@ -6,3 +6,5 @@ dockerfilePath = "Dockerfile"
 startCommand = "node dist/index.cjs"
 restartPolicyType = "on_failure"
 restartPolicyMaxRetries = 3
+healthcheckPath = "/api/health"
+healthcheckTimeout = 60
