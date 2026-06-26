@@ -4,12 +4,14 @@ WORKDIR /app
 
 COPY package*.json ./
 
-RUN npm install --include=dev
+RUN npm install
+
+ENV PATH /app/node_modules/.bin:$PATH
 
 COPY . .
 
-RUN npm run build
+RUN tsx script/build.ts
 
 EXPOSE 5000
 
-CMD ["npm", "start"]
+CMD ["node", "dist/index.cjs"]
