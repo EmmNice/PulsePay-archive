@@ -4,11 +4,9 @@ WORKDIR /app
 
 COPY package*.json ./
 
-RUN npm install
+RUN npm install --omit=dev
 
 COPY . .
-
-RUN ./node_modules/.bin/tsx script/build.ts
 
 EXPOSE 5000
 
