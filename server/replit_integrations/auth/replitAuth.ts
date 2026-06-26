@@ -75,6 +75,28 @@ export async function setupAuth(app: Express) {
   app.use(passport.initialize());
   app.use(passport.session());
 
+  passport.serializeUser((user: any, cb) => {
+    cb(null, JSON.stringify(user));
+  });
+  passport.deserializeUser((user: string, cb) => {
+    try {
+      cb(null, JSON.parse(user));
+    } catch (e) {
+      cb(e);
+    }
+  });
+
+  // Replit OIDC is only available when running inside Replit (REPL_ID is set)
+  if (!process.env.REPL_ID) {
+    console.log("[Auth] REPL_ID not set — Replit OIDC disabled, local auth only.");
+    app.get("/api/login", (_req, res) => res.redirect("/login"));
+    app.get("/api/callback", (_req, res) => res.redirect("/login"));
+    app.get("/api/logout", (req, res) => {
+      req.logout(() => res.redirect("/login"));
+    });
+    return;
+  }
+
   const config = await getOidcConfig();
 
   const verify: VerifyFunction = async (
@@ -109,17 +131,6 @@ export async function setupAuth(app: Express) {
     }
   };
 
-  passport.serializeUser((user: any, cb) => {
-    cb(null, JSON.stringify(user));
-  });
-  passport.deserializeUser((user: string, cb) => {
-    try {
-      cb(null, JSON.parse(user));
-    } catch (e) {
-      cb(e);
-    }
-  });
-
   app.get("/api/login", (req, res, next) => {
     ensureStrategy(req.hostname);
     passport.authenticate(`replitauth:${req.hostname}`, {
@@ -133,7 +144,6 @@ export async function setupAuth(app: Express) {
   app.get("/api/callback", async (req, res, next) => {
     ensureStrategy(req.hostname);
     
-    // Authenticate with Passport
     passport.authenticate(`replitauth:${req.hostname}`, async (err: any, user: any, info: any) => {
       if (err) {
         return res.redirect("/api/login");
@@ -142,17 +152,14 @@ export async function setupAuth(app: Express) {
         return res.redirect("/api/login");
       }
       
-      // Check if user is suspended
       const isSuspended = await checkUserSuspension(user.claims?.sub);
       if (isSuspended) {
-        // Log out and redirect to login with error
         req.logout(() => {
           res.redirect("/login?error=suspended");
         });
         return;
       }
       
-      // User is not suspended, proceed with login
       req.logIn(user, (err) => {
         if (err) {
           return res.redirect("/api/login");
