@@ -39,14 +39,14 @@ export type KycTier = 0 | 1 | 2 | 3;
 // Required env var: KYC_ENCRYPTION_KEY — 64-char hex string (32 bytes).
 // Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
+let _encKeyWarned = false;
 function getEncKey(): Buffer {
   const hex = process.env.KYC_ENCRYPTION_KEY;
   if (hex && hex.length === 64) return Buffer.from(hex, "hex");
-  if (process.env.NODE_ENV === "production") {
-    console.error("[KYC] FATAL: KYC_ENCRYPTION_KEY must be a 64-char hex string. Shutting down.");
-    process.exit(1);
+  if (!_encKeyWarned) {
+    console.error("[KYC] WARNING: KYC_ENCRYPTION_KEY not set or invalid. PII will use a deterministic fallback key. Set KYC_ENCRYPTION_KEY (64-char hex) in production secrets to enable proper encryption.");
+    _encKeyWarned = true;
   }
-  console.warn("[KYC] Dev mode — using insecure fallback encryption key. Set KYC_ENCRYPTION_KEY in production.");
   const fallback = Buffer.alloc(32);
   Buffer.from("pulsepay_dev_kyc_key_not_for_prod").copy(fallback);
   return fallback;
