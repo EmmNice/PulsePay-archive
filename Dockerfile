@@ -9,6 +9,8 @@ RUN npm ci --omit=dev
 # Copy pre-built server + frontend (built in CI, committed to repo)
 COPY dist/ ./dist/
 
+ENV NODE_ENV=production
+
 EXPOSE 5000
 
 CMD ["node", "dist/index.cjs"]
