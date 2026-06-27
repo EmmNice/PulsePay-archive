@@ -584,6 +584,9 @@ export default function Settings() {
   const kycTier = (user as any)?.kycTier ?? 0;
   const isLocalAuth = user?.authProvider !== "replit";
   const hasPin = !!(user as any)?.hasPin;
+  const [isBiometricEnabled] = useState(() => {
+    try { return localStorage.getItem("pulsepay_biometric_enabled") === "true"; } catch { return false; }
+  });
 
   // Render sub-screens
   if (screen === "pin") {
@@ -760,9 +763,16 @@ export default function Settings() {
                     </div>
                     <div className="flex-1">
                       <p className="text-sm font-medium">Biometric Login</p>
-                      <p className="text-xs text-muted-foreground">Face ID / Fingerprint</p>
+                      <p className="text-xs text-muted-foreground">
+                        {isBiometricEnabled ? "Enabled — Face ID / Fingerprint" : "Face ID / Fingerprint (mobile app)"}
+                      </p>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isBiometricEnabled && (
+                        <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 dark:text-emerald-400 px-2 py-0.5 rounded-full">Enabled</span>
+                      )}
+                      <ChevronRight className="w-4 h-4 text-muted-foreground" />
+                    </div>
                   </button>
                 </div>
               </motion.div>

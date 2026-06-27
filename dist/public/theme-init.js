@@ -12,8 +12,16 @@
       root.classList.remove('dark');
       root.classList.add('light');
     }
-  } else {
+  } else if (saved === 'light') {
     root.classList.remove('dark');
     root.classList.add('light');
+  } else {
+    if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      root.classList.remove('light');
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+      root.classList.add('light');
+    }
   }
 })();
