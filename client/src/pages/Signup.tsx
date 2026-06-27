@@ -378,23 +378,25 @@ export default function Signup() {
                         </FormControl>
                         <div className="text-sm text-muted-foreground leading-relaxed">
                           I have read and agree to PulsePay's{" "}
-                          <Link
+                          <a
                             href="/terms"
                             target="_blank"
+                            rel="noopener noreferrer"
                             className="text-primary font-medium hover:underline"
                             data-testid="link-terms-checkbox"
                           >
                             Terms of Service
-                          </Link>{" "}
+                          </a>{" "}
                           and{" "}
-                          <Link
+                          <a
                             href="/privacy"
                             target="_blank"
+                            rel="noopener noreferrer"
                             className="text-primary font-medium hover:underline"
                             data-testid="link-privacy-checkbox"
                           >
                             Privacy Policy
-                          </Link>
+                          </a>
                           , including the collection and processing of my personal data in compliance with the NDPR.
                         </div>
                       </div>
