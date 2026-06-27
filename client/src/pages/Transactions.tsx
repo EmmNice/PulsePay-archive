@@ -32,10 +32,10 @@ function isCredit(type: string) {
 function getTxLabel(note: string, type: string): string {
   if (!note) return type.replace(/_/g, " ");
   const n = note.toLowerCase();
-  // Strip "admin credit:" prefix from system adjustments so only the human-readable part shows
-  if (n.startsWith("admin credit:")) return note.replace(/^admin credit:\s*/i, "").trim();
-  if (n.startsWith("admin debit:"))  return note.replace(/^admin debit:\s*/i, "").trim();
-  if (n.includes("vault matured"))   return note.replace(/admin credit:\s*/i, "").trim();
+  // Strip legacy "admin credit" / "admin debit" prefixes (with or without colon)
+  if (/^admin credit/i.test(n)) return note.replace(/^admin credit:?\s*/i, "").trim() || "System Adjustment";
+  if (/^admin debit/i.test(n))  return note.replace(/^admin debit:?\s*/i, "").trim() || "Balance Adjustment";
+  if (n.includes("vault matured")) return note.replace(/admin credit:?\s*/i, "").trim();
   return note.length > 48 ? note.slice(0, 48) + "…" : note;
 }
 

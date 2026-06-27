@@ -30,7 +30,7 @@ import {
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ThemeToggle } from "./ThemeToggle";
 import { useTheme } from "@/hooks/use-theme";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { format } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 
@@ -153,6 +153,14 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
   // Track previous in-app location so back button always returns within the app
   const prevLocation = useRef<string>("/");
   const prevPrevLocation = useRef<string>("/");
+
+  // ── Guard 0: synchronous pre-paint stamp ────────────────────────────────────
+  // useLayoutEffect fires synchronously BEFORE the browser paints anything.
+  // This eliminates the white flash that happens when useEffect fires too late.
+  // Runs whenever activeTheme changes (including the very first mount).
+  useLayoutEffect(() => {
+    applyTheme(activeTheme);
+  }, [activeTheme]);
 
   // ── Guard 1: re-sync on every route transition ──────────────────────────────
   // Fires whenever location changes — reads localStorage directly so a route
