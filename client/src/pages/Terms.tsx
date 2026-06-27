@@ -1,7 +1,61 @@
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { FileText } from "lucide-react";
+import { FileText, ShieldAlert } from "lucide-react";
+
+const SECTIONS = [
+  {
+    number: "1",
+    title: "Nature of the Service",
+    items: [
+      "PulsePay is a financial technology platform, not a traditional commercial bank. Banking infrastructure — including virtual account generation and card issuance — is provided through fully licensed partner banks and commercial financial settlement providers.",
+      "No Interest or Financial Returns: Funds held on PulsePay or locked inside the PulsePay Vault do not accumulate interest, yields, or financial profit.",
+      "The Vault is strictly a financial discipline tool designed to help users lock away their own funds to curb impulsive spending.",
+    ],
+    highlight: false,
+  },
+  {
+    number: "2",
+    title: "Eligibility & Custom Account Tiers (KYC)",
+    items: [
+      "Type 0 (Unverified): Automatically granted upon registration. Users cannot generate dynamic bank account numbers or access core banking functionality. Transactions are capped at a ₦20,000 daily spend limit and a ₦50,000 maximum single funding limit.",
+      "Type 1 (BVN Verified): Requires automated validation of a Bank Verification Number (BVN). Successful validation unlocks dynamic virtual bank account number routing.",
+      "Type 2 (NIN Verified): Requires automated validation of a National Identification Number (NIN) to unlock advanced transaction limits and virtual card permissions.",
+      "Type 3 (Premium Verified): Requires manual upload of a valid Government ID and a Proof of Address/Utility Bill. Accounts are placed in a 'Pending Review' state and manually activated upon compliance checks.",
+      "PulsePay reserves the absolute right to suspend, downgrade, or terminate accounts that fail automated compliance triggers or submit falsified documentation.",
+    ],
+    highlight: false,
+  },
+  {
+    number: "3",
+    title: "Transaction Limits & Abuse Protection",
+    items: [
+      "All accounts operate under strict backend velocity limits to prevent fraudulent pooling.",
+      "Any attempt to bypass restrictions via API manipulation, reverse-engineering, or frontend tampering will result in an immediate permanent account ban and reporting to relevant anti-fraud authorities.",
+      "PulsePay is not liable for failed, delayed, or reversed transactions caused by upstream partner networks, processing gateways, or network drops.",
+    ],
+    highlight: false,
+  },
+  {
+    number: "4",
+    title: "Vault Lock & Early Withdrawal Disciplines",
+    items: [
+      "Users may explicitly choose to lock funds within the Vault component for a predetermined duration to enforce personal financial discipline.",
+      "By locking funds, you explicitly agree that early unlocking requests before the maturity date are highly discouraged.",
+      "Early termination will attract a strict administrative penalty fee of 2.5% deducted directly from the principal locked amount.",
+    ],
+    highlight: false,
+  },
+  {
+    number: "5",
+    title: "Termination of Service",
+    items: [
+      "ENICE Group Technology reserves the right to freeze wallets and withhold balances under investigation.",
+      "Access to the PulsePay platform may be terminated immediately, without prior notice, if structural abuse, systemic fraud, money laundering, or malicious platform use is identified.",
+    ],
+    highlight: true,
+  },
+];
 
 export default function Terms() {
   return (
@@ -15,7 +69,7 @@ export default function Terms() {
             </div>
             <div>
               <h1 className="text-2xl font-bold text-foreground leading-tight">Terms of Service</h1>
-              <p className="text-xs text-muted-foreground mt-0.5">Effective Date: June 22, 2026</p>
+              <p className="text-xs text-muted-foreground mt-0.5">Last Updated: June 2026</p>
             </div>
           </div>
           <Link href="/">
@@ -24,111 +78,45 @@ export default function Terms() {
         </div>
 
         <div className="rounded-2xl border border-border bg-card shadow-sm overflow-hidden">
+
           <div className="bg-primary/5 border-b border-border px-6 py-5">
             <h2 className="text-base font-semibold text-foreground">PulsePay Terms of Service</h2>
             <p className="text-sm text-muted-foreground mt-1 leading-relaxed">
-              By creating a PulsePay account or using our services, you agree to be bound by these Terms of Service. Please read them carefully before proceeding.
+              PulsePay is a digital payment product owned and operated by <strong className="text-foreground font-semibold">ENICE Group Technology</strong>. By creating an account or utilizing our services, you agree to be bound by these Terms. If you do not agree, please do not use the Platform.
             </p>
           </div>
 
           <div className="divide-y divide-border">
-
-            <section className="px-6 py-5">
-              <h3 className="text-sm font-semibold text-foreground mb-3">1. Wallet and Funds</h3>
-              <div className="space-y-2">
-                {[
-                  "Your wallet stores value for use within the PulsePay platform only.",
-                  "Wallet funds can only be used for in-app services such as airtime, data, electricity, cable TV, and bill payments.",
-                  "Funds deposited into PulsePay cannot be withdrawn externally at this time.",
-                  "You cannot spend more than your available balance. Transactions exceeding your balance will be rejected.",
-                ].map((item) => (
-                  <div key={item} className="flex gap-3">
-                    <div className="w-1.5 h-1.5 rounded-full bg-primary mt-2 shrink-0" />
-                    <p className="text-sm text-muted-foreground">{item}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section className="px-6 py-5">
-              <h3 className="text-sm font-semibold text-foreground mb-3">2. Transactions</h3>
-              <div className="space-y-2">
-                {[
-                  "All transactions are recorded and may be irreversible once completed.",
-                  "You are responsible for the accuracy of all transaction details you provide (e.g., account numbers, meter numbers, phone numbers).",
-                  "PulsePay is not liable for losses resulting from incorrect details provided by the user.",
-                ].map((item) => (
-                  <div key={item} className="flex gap-3">
-                    <div className="w-1.5 h-1.5 rounded-full bg-primary mt-2 shrink-0" />
-                    <p className="text-sm text-muted-foreground">{item}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section className="px-6 py-5">
-              <h3 className="text-sm font-semibold text-foreground mb-3">3. Account Security</h3>
-              <div className="space-y-2">
-                {[
-                  "You are responsible for maintaining the confidentiality of your login credentials and transfer PIN.",
-                  "You must notify us immediately if you suspect unauthorized access to your account.",
-                  "Accounts may be suspended for suspicious activity, policy violations, or security concerns.",
-                  "You must not share your account with any other person.",
-                ].map((item) => (
-                  <div key={item} className="flex gap-3">
-                    <div className="w-1.5 h-1.5 rounded-full bg-primary mt-2 shrink-0" />
-                    <p className="text-sm text-muted-foreground">{item}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section className="px-6 py-5">
-              <h3 className="text-sm font-semibold text-foreground mb-3">4. KYC and Compliance</h3>
-              <div className="space-y-2">
-                {[
-                  "You agree to provide accurate and truthful identity information during KYC verification.",
-                  "Transaction limits are applied based on your verified KYC tier as mandated by the Central Bank of Nigeria (CBN).",
-                  "We reserve the right to freeze or restrict accounts that fail to meet CBN compliance requirements.",
-                ].map((item) => (
-                  <div key={item} className="flex gap-3">
-                    <div className="w-1.5 h-1.5 rounded-full bg-primary mt-2 shrink-0" />
-                    <p className="text-sm text-muted-foreground">{item}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section className="px-6 py-5">
-              <h3 className="text-sm font-semibold text-foreground mb-3">5. Prohibited Activities</h3>
-              <div className="space-y-2">
-                {[
-                  "Using PulsePay for money laundering, fraud, or any illegal financial activities.",
-                  "Attempting to reverse-engineer, hack, or disrupt our platform or servers.",
-                  "Creating multiple accounts for the same individual.",
-                  "Using another person's identity or payment information without authorization.",
-                ].map((item) => (
-                  <div key={item} className="flex gap-3">
-                    <div className="w-1.5 h-1.5 rounded-full bg-destructive/70 mt-2 shrink-0" />
-                    <p className="text-sm text-muted-foreground">{item}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section className="px-6 py-5">
-              <h3 className="text-sm font-semibold text-foreground mb-3">6. Changes to Terms</h3>
-              <p className="text-sm text-muted-foreground leading-relaxed">
-                We reserve the right to modify these Terms of Service at any time. We will notify you of significant changes via in-app notification or email. Continued use of PulsePay after any update constitutes your acceptance of the revised terms.
-              </p>
-            </section>
+            {SECTIONS.map((section) => (
+              <section
+                key={section.number}
+                className={`px-6 py-5 ${section.highlight ? "bg-destructive/5" : ""}`}
+              >
+                <div className="flex items-center gap-2 mb-3">
+                  {section.highlight && (
+                    <ShieldAlert className="w-4 h-4 text-destructive shrink-0" />
+                  )}
+                  <h3 className={`text-sm font-semibold ${section.highlight ? "text-destructive" : "text-foreground"}`}>
+                    {section.number}. {section.title}
+                  </h3>
+                </div>
+                <div className="space-y-2.5">
+                  {section.items.map((item, i) => (
+                    <div key={i} className="flex gap-3">
+                      <div className={`w-1.5 h-1.5 rounded-full mt-2 shrink-0 ${section.highlight ? "bg-destructive/70" : "bg-primary"}`} />
+                      <p className="text-sm text-muted-foreground leading-relaxed">{item}</p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
 
             <section className="px-6 py-5 bg-muted/30">
-              <h3 className="text-sm font-semibold text-foreground mb-3">7. Contact Us</h3>
+              <h3 className="text-sm font-semibold text-foreground mb-3">Contact Us</h3>
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide w-20">Company</span>
-                  <span className="text-sm text-foreground font-medium">ENICE Group (PulsePay)</span>
+                  <span className="text-sm text-foreground font-medium">ENICE Group Technology (PulsePay)</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide w-20">Email</span>
@@ -140,13 +128,12 @@ export default function Terms() {
                 </div>
               </div>
             </section>
-
           </div>
         </div>
 
         <Separator className="my-6" />
         <p className="text-center text-xs text-muted-foreground">
-          © 2026 ENICE Group · PulsePay is regulated in accordance with CBN and NDPR guidelines.
+          © 2026 ENICE Group Technology · PulsePay operates in accordance with CBN and NDPR guidelines.
         </p>
       </div>
     </div>
