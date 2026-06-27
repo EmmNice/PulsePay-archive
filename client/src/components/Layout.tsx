@@ -379,14 +379,6 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
               subtitle={kycTier >= 1 ? "BVN verified — upgrade to NIN" : "Verify BVN to unlock transfers"}
               onClick={() => { setProfileOpen(false); navigate("/kyc"); }}
             />
-            {((user as any)?.isAdmin || (user as any)?.isSuperAdmin) && (
-              <ProfileMenuItem
-                icon={Settings}
-                label="Admin Panel"
-                subtitle="Manage users & transactions"
-                onClick={() => { setProfileOpen(false); navigate("/admin"); }}
-              />
-            )}
           </div>
 
           {/* Theme + Sign out */}

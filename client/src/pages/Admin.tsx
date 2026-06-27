@@ -1819,11 +1819,6 @@ export default function Admin() {
 
         {/* Bottom user/actions */}
         <div className="border-t border-slate-700/50 px-3 py-4 space-y-1">
-          <Link href="/">
-            <button className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-slate-400 hover:bg-slate-700/50 hover:text-white transition-all">
-              <LayoutDashboard className="w-4 h-4" /> Back to App
-            </button>
-          </Link>
           <button
             onClick={() => logout()}
             className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-slate-400 hover:bg-red-500/10 hover:text-red-400 transition-all"
@@ -1863,12 +1858,6 @@ export default function Admin() {
               <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               Live
             </div>
-            <Link href="/">
-              <button className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 hover:text-gray-900 transition-colors text-xs font-semibold border border-gray-200" data-testid="admin-exit-button">
-                <LayoutDashboard className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Exit Admin</span>
-              </button>
-            </Link>
           </div>
         </div>
 
