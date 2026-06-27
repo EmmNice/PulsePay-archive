@@ -13,42 +13,61 @@ interface TxReceiptProps {
   onOpenChange: (open: boolean) => void;
 }
 
+// Human-readable transaction type labels (bank-grade wording)
+const TX_TYPE_LABELS: Record<string, string> = {
+  credit:           "System Adjustment",
+  debit:            "Balance Adjustment",
+  topup:            "Wallet Funding",
+  funding:          "Bank Transfer In",
+  transfer_out:     "Transfer Sent",
+  transfer_in:      "Transfer Received",
+  transfer:         "Transfer",
+  airtime:          "Airtime Purchase",
+  data:             "Data Bundle",
+  cable:            "Cable TV Subscription",
+  electricity:      "Electricity Payment",
+  subscription:     "Subscription Payment",
+  card_funding:     "Card Funding",
+  card_withdrawal:  "Card Withdrawal",
+  vault_deposit:    "Vault Deposit",
+  vault_withdrawal: "Vault Withdrawal",
+  reversal:         "Reversal Settlement",
+};
+
 function getTxIcon(type: string) {
-  if (type === "topup" || type === "credit") return ArrowDownLeft;
-  if (type === "transfer" || type === "debit") return ArrowUpRight;
-  if (type === "airtime") return Wifi;
-  if (type === "data") return Wifi;
+  if (["topup", "credit", "funding", "transfer_in", "vault_withdrawal", "card_withdrawal"].includes(type)) return ArrowDownLeft;
+  if (["transfer", "transfer_out", "debit"].includes(type)) return ArrowUpRight;
+  if (type === "airtime" || type === "data") return Wifi;
   if (type === "cable") return Tv;
   if (type === "electricity") return Zap;
-  if (type === "card") return CreditCard;
-  if (type === "vault") return Banknote;
+  if (type === "card" || type === "card_funding") return CreditCard;
+  if (type === "vault" || type === "vault_deposit") return Banknote;
   if (type === "reversal") return RefreshCw;
   return Receipt;
 }
 
+// Strips legacy "admin credit:" / "admin debit:" internal prefixes from notes
+// so only the human-readable narrative is shown to customers.
 function getTxLabel(note: string | null, type: string): string {
-  if (note) return note;
-  const map: Record<string, string> = {
-    topup: "Wallet Funded",
-    credit: "Credit Received",
-    transfer: "Transfer Sent",
-    debit: "Debit",
-    airtime: "Airtime Purchase",
-    data: "Data Purchase",
-    cable: "Cable TV Payment",
-    electricity: "Electricity Payment",
-    card: "Card Transaction",
-    vault: "Vault Savings",
-    reversal: "Transaction Reversal",
-  };
-  return map[type] ?? type;
+  if (note) {
+    const n = note.toLowerCase();
+    if (n.startsWith("admin credit:")) return note.replace(/^admin credit:\s*/i, "").trim();
+    if (n.startsWith("admin debit:"))  return note.replace(/^admin debit:\s*/i, "").trim();
+    if (n.includes("vault matured"))   return note.replace(/admin credit:\s*/i, "").trim();
+    return note;
+  }
+  return TX_TYPE_LABELS[type] ?? type.replace(/_/g, " ");
+}
+
+function getTxTypeLabel(type: string): string {
+  return TX_TYPE_LABELS[type] ?? type.replace(/_/g, " ");
 }
 
 export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
   const { toast } = useToast();
   if (!tx) return null;
 
-  const isCredit = tx.type === "topup" || tx.type === "credit";
+  const isCredit = ["topup", "credit", "funding", "transfer_in", "vault_withdrawal", "card_withdrawal"].includes(tx.type);
   const Icon = getTxIcon(tx.type);
   const label = getTxLabel(tx.note, tx.type);
   const ref = tx.referenceId || tx.reference || `TXN-${tx.id}`;
@@ -85,7 +104,7 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
 
         <div className="mx-auto w-10 h-1.5 bg-muted rounded-full mb-5 mt-1" />
 
-        <div className="flex flex-col items-center mb-6 text-center">
+        <div className="flex flex-col items-center mb-6 text-center select-none">
           <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mb-3 shadow-sm ${
             isCredit ? "bg-green-100 dark:bg-green-900/30" : "bg-slate-100 dark:bg-slate-800/60"
           }`}>
@@ -107,15 +126,15 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
           </span>
         </div>
 
-        <div className="bg-muted/40 rounded-2xl divide-y divide-border/50 mb-5 overflow-hidden">
+        <div className="bg-muted/40 rounded-2xl divide-y divide-border/50 mb-5 overflow-hidden select-none">
           <Row label="Date">
             {format(dateObj, "EEE, MMM d, yyyy")}
           </Row>
           <Row label="Time">
             {format(dateObj, "h:mm:ss a")}
           </Row>
-          <Row label="Type">
-            <span className="capitalize">{tx.type}</span>
+          <Row label="Transaction Type">
+            {getTxTypeLabel(tx.type)}
           </Row>
           {tx.description && (
             <Row label="Description">{tx.description}</Row>

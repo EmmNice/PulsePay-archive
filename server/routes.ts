@@ -3698,17 +3698,30 @@ export async function registerRoutes(
         .limit(limit);
 
       // Shape the response: resolve actor display name, strip internal identifiers
+      const INTERNAL_DETAIL_FIELDS = ["reviewedBy", "adminId", "userId", "targetId", "updatedBy"];
       const shaped = trails.map(t => {
         const fullName = [t.actorFirstName, t.actorLastName].filter(Boolean).join(" ").trim();
+
+        // Scrub raw system/user IDs from the details payload before sending to client
+        let cleanDetails = t.details;
+        if (t.details) {
+          try {
+            const parsed = JSON.parse(t.details);
+            INTERNAL_DETAIL_FIELDS.forEach(f => delete parsed[f]);
+            cleanDetails = JSON.stringify(parsed);
+          } catch {}
+        }
+
         return {
           id: t.id,
           action: t.action,
           targetType: t.targetType,
-          details: t.details,
+          details: cleanDetails,
           ipAddress: t.ipAddress,
           createdAt: t.createdAt,
           actorName: fullName || null,
-          actorEmail: t.actorEmail || t.adminEmail || null,
+          // Only expose email when we have a real resolved name so it pairs correctly
+          actorEmail: fullName ? (t.actorEmail || t.adminEmail || null) : null,
         };
       });
 

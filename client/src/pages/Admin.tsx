@@ -3979,11 +3979,14 @@ export default function Admin() {
                 {(auditTrails ?? []).map((trail: any) => {
                   let parsedDetails: Record<string, any> | null = null;
                   try { parsedDetails = trail.details ? JSON.parse(trail.details) : null; } catch {}
+                  // Show "Name (email)" when both are resolved; fall back to "System Administrator"
                   const actorDisplay = trail.actorName
                     ? `${trail.actorName}${trail.actorEmail ? ` (${trail.actorEmail})` : ""}`
-                    : trail.actorEmail || "System Administrator";
+                    : "System Administrator";
+                  // Fields already scrubbed server-side; keep client-side guard in sync
+                  const STRIP_KEYS = ["userId", "adminId", "targetId", "reviewedBy", "updatedBy"];
                   return (
-                    <div key={trail.id} className="bg-card border border-border/50 rounded-xl px-4 py-3 flex items-start gap-3" style={{ userSelect: "none" }} data-testid={`audit-row-${trail.id}`}>
+                    <div key={trail.id} className="bg-card border border-border/50 rounded-xl px-4 py-3 flex items-start gap-3 select-none" data-testid={`audit-row-${trail.id}`}>
                       <div className="w-2 h-2 rounded-full bg-primary mt-1.5 shrink-0" />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -3999,7 +4002,7 @@ export default function Admin() {
                         {parsedDetails && Object.keys(parsedDetails).length > 0 && (
                           <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
                             {Object.entries(parsedDetails)
-                              .filter(([k]) => !["userId", "adminId", "targetId"].includes(k))
+                              .filter(([k]) => !STRIP_KEYS.includes(k))
                               .map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`)
                               .join(" · ")}
                           </p>
