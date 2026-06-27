@@ -22,11 +22,15 @@ import {
   ChevronDown,
   Menu,
   X,
+  Send,
+  MessageSquare,
 } from "lucide-react";
 import Dashboard from "./Dashboard";
 import { Logo } from "@/components/Logo";
 import { motion, AnimatePresence } from "framer-motion";
 import { Link } from "wouter";
+import { useToast } from "@/hooks/use-toast";
+import { API_BASE } from "@/lib/queryClient";
 
 // ── Animated counter ──────────────────────────────────────────────────────────
 function Counter({ to, suffix = "" }: { to: number; suffix?: string }) {
@@ -44,10 +48,52 @@ function Counter({ to, suffix = "" }: { to: number; suffix?: string }) {
   return <>{count.toLocaleString()}{suffix}</>;
 }
 
+const TICKET_TYPES = [
+  { value: "info",    label: "General Inquiry",   color: "text-blue-600",   bg: "bg-blue-50",   border: "border-blue-200" },
+  { value: "success", label: "Positive Feedback",  color: "text-emerald-600", bg: "bg-emerald-50", border: "border-emerald-200" },
+  { value: "warning", label: "Account Issue",      color: "text-amber-600",  bg: "bg-amber-50",  border: "border-amber-200" },
+  { value: "alert",   label: "Urgent Matter",      color: "text-red-600",    bg: "bg-red-50",    border: "border-red-200" },
+];
+
 export default function Home() {
   const { isAuthenticated, isLoading } = useAuth();
+  const { toast } = useToast();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [faqOpen, setFaqOpen] = useState<number | null>(null);
+
+  const [contactForm, setContactForm] = useState({ email: "", type: "info", title: "", message: "" });
+  const [contactSubmitting, setContactSubmitting] = useState(false);
+
+  async function handleContactSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!contactForm.email || !contactForm.title || !contactForm.message) return;
+    setContactSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/support/public-ticket`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(contactForm),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.message || "Submission failed");
+      }
+      toast({
+        title: "Message received",
+        description: "Our support team will respond to your email shortly.",
+        variant: "success",
+      });
+      setContactForm({ email: "", type: "info", title: "", message: "" });
+    } catch (err: any) {
+      toast({
+        title: "Submission failed",
+        description: err.message || "Please try again or email us directly.",
+        variant: "destructive",
+      });
+    } finally {
+      setContactSubmitting(false);
+    }
+  }
 
   useEffect(() => {
     const root = window.document.documentElement;
@@ -154,6 +200,7 @@ export default function Home() {
             <a href="#how" className="hover:text-slate-900 transition-colors">How it works</a>
             <a href="#security" className="hover:text-slate-900 transition-colors">Security</a>
             <a href="#faq" className="hover:text-slate-900 transition-colors">FAQ</a>
+            <a href="#contact" className="hover:text-slate-900 transition-colors">Contact</a>
           </nav>
           <div className="hidden md:flex items-center gap-3">
             <Link href="/login">
@@ -177,7 +224,7 @@ export default function Home() {
               exit={{ opacity: 0, height: 0 }}
               className="md:hidden border-t border-slate-100 bg-white px-5 py-4 space-y-3"
             >
-              {["Features", "How it works", "Security", "FAQ"].map((item) => (
+              {["Features", "How it works", "Security", "FAQ", "Contact"].map((item) => (
                 <a key={item} href={`#${item.toLowerCase().replace(" ", "")}`} className="block text-sm font-medium text-slate-700 py-2" onClick={() => setMobileOpen(false)}>{item}</a>
               ))}
               <div className="pt-2 flex flex-col gap-2">
@@ -562,6 +609,133 @@ export default function Home() {
           </div>
         </section>
 
+        {/* ── CONTACT ── */}
+        <section id="contact" className="py-24 lg:py-32 bg-white">
+          <div className="max-w-3xl mx-auto px-5">
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true }}
+              transition={{ duration: 0.5 }}
+            >
+              <div className="text-center mb-12">
+                <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-primary/10 mb-5">
+                  <MessageSquare className="w-7 h-7 text-primary" />
+                </div>
+                <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Get in touch</p>
+                <h2 className="text-3xl sm:text-4xl font-display font-extrabold tracking-tight text-slate-900 mb-4">
+                  Can't log in? We're here.
+                </h2>
+                <p className="text-slate-500 text-base leading-relaxed max-w-xl mx-auto">
+                  Locked out, got a question, or just want to leave feedback? Send us a message and our support team will respond directly to your email.
+                </p>
+              </div>
+
+              <form onSubmit={handleContactSubmit} className="bg-slate-50 border border-slate-200 rounded-3xl p-8 space-y-5">
+
+                {/* Type selector */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-2.5">Message Type</label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {TICKET_TYPES.map((t) => (
+                      <button
+                        key={t.value}
+                        type="button"
+                        onClick={() => setContactForm(f => ({ ...f, type: t.value }))}
+                        data-testid={`contact-type-${t.value}`}
+                        className={`px-3 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
+                          contactForm.type === t.value
+                            ? `${t.bg} ${t.border} ${t.color} shadow-sm`
+                            : "bg-white border-slate-200 text-slate-500 hover:border-slate-300"
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Email */}
+                <div>
+                  <label htmlFor="contact-email" className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">
+                    Your Email <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    id="contact-email"
+                    type="email"
+                    required
+                    value={contactForm.email}
+                    onChange={e => setContactForm(f => ({ ...f, email: e.target.value }))}
+                    placeholder="you@example.com"
+                    data-testid="input-contact-email"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 bg-white text-slate-900 text-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all"
+                  />
+                </div>
+
+                {/* Subject */}
+                <div>
+                  <label htmlFor="contact-title" className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">
+                    Subject <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    id="contact-title"
+                    type="text"
+                    required
+                    value={contactForm.title}
+                    onChange={e => setContactForm(f => ({ ...f, title: e.target.value }))}
+                    placeholder="What's this about?"
+                    data-testid="input-contact-title"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 bg-white text-slate-900 text-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all"
+                  />
+                </div>
+
+                {/* Message */}
+                <div>
+                  <label htmlFor="contact-message" className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">
+                    Message <span className="text-red-500">*</span>
+                  </label>
+                  <textarea
+                    id="contact-message"
+                    required
+                    rows={5}
+                    value={contactForm.message}
+                    onChange={e => setContactForm(f => ({ ...f, message: e.target.value }))}
+                    placeholder="Describe your issue or question in detail..."
+                    data-testid="input-contact-message"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 bg-white text-slate-900 text-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all resize-none"
+                  />
+                </div>
+
+                <Button
+                  type="submit"
+                  disabled={contactSubmitting || !contactForm.email || !contactForm.title || !contactForm.message}
+                  className="w-full h-12 rounded-xl font-semibold text-sm"
+                  data-testid="button-contact-submit"
+                >
+                  {contactSubmitting ? (
+                    <span className="flex items-center gap-2">
+                      <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+                      Sending…
+                    </span>
+                  ) : (
+                    <span className="flex items-center gap-2">
+                      <Send className="w-4 h-4" />
+                      Send Message
+                    </span>
+                  )}
+                </Button>
+
+                <p className="text-center text-xs text-slate-400">
+                  Alternatively, email us directly at{" "}
+                  <a href="mailto:help@pulsepay.com.ng" className="text-primary font-medium hover:underline">
+                    help@pulsepay.com.ng
+                  </a>
+                </p>
+              </form>
+            </motion.div>
+          </div>
+        </section>
+
         {/* ── CTA ── */}
         <section className="py-20 lg:py-24 bg-white">
           <div className="max-w-7xl mx-auto px-5">
@@ -607,6 +781,7 @@ export default function Home() {
                 <a href="#features" className="block hover:text-slate-700 transition-colors">Features</a>
                 <a href="#security" className="block hover:text-slate-700 transition-colors">Security</a>
                 <a href="#faq" className="block hover:text-slate-700 transition-colors">FAQ</a>
+                <a href="#contact" className="block hover:text-slate-700 transition-colors">Contact Us</a>
               </div>
             </div>
             <div>

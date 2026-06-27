@@ -24,7 +24,7 @@ import { getControlBool, getControlNumber, seedDefaultControls } from "./control
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { adminClearDeviceBinding } from "./device-auth";
-import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml } from "./email";
+import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml } from "./email";
 import {
   financialLimiter,
   otpLimiter,
@@ -1062,6 +1062,67 @@ export async function registerRoutes(
       } else {
         res.status(500).json({ message: "Internal server error" });
       }
+    }
+  });
+
+  // ── Public landing page contact form (no auth required) ──────────────────────
+  app.post("/api/support/public-ticket", async (req, res) => {
+    try {
+      const { email, type, title, message } = req.body;
+
+      if (!email || !title || !message) {
+        return res.status(400).json({ message: "Email, title, and message are required." });
+      }
+      if (!z.string().email().safeParse(email).success) {
+        return res.status(400).json({ message: "A valid email address is required." });
+      }
+      const allowedTypes = ["info", "success", "warning", "alert"];
+      const ticketType = allowedTypes.includes(type) ? type : "info";
+
+      // Check if this email belongs to a registered user → associate ticket if so
+      const [existingUser] = await db.select({ id: users.id })
+        .from(users)
+        .where(eq(users.email, email.toLowerCase().trim()))
+        .limit(1);
+
+      const typeLabel: Record<string, string> = {
+        info: "General Inquiry", success: "Positive Feedback",
+        warning: "Account Issue", alert: "Urgent Matter",
+      };
+      const prefixedSubject = `[GUEST][${ticketType.toUpperCase()}] ${title.trim()}`;
+
+      const [ticket] = await db.insert(supportMessages).values({
+        userId: existingUser?.id ?? null,
+        name: existingUser ? `Guest (registered: ${email})` : `Guest Contact`,
+        email: email.toLowerCase().trim(),
+        phone: null,
+        subject: prefixedSubject,
+        message: message.trim(),
+        status: "open",
+      }).returning();
+
+      // Fire admin alert emails (non-blocking)
+      db.select({ email: users.email }).from(users).where(eq(users.isAdmin, true))
+        .then((admins) => {
+          for (const admin of admins.filter((a) => a.email)) {
+            sendEmail({
+              to: admin.email!,
+              subject: `🔔 New External Support Ticket from ${email}`,
+              html: guestTicketAlertEmailHtml({
+                fromEmail: email,
+                type: ticketType,
+                subject: title.trim(),
+                message: message.trim(),
+              }),
+            }).catch(() => {});
+          }
+        })
+        .catch(() => {});
+
+      res.status(201).json({ ok: true, id: ticket.id });
+    } catch (err) {
+      console.error("[public-ticket]", err);
+      res.status(500).json({ message: "Failed to submit ticket. Please try again." });
     }
   });
 
