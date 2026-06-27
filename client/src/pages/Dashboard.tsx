@@ -1,4 +1,5 @@
 import { useWallet, useTransactions } from "@/hooks/use-wallet";
+import { API_BASE } from "@/lib/queryClient";
 import { Layout } from "@/components/Layout";
 import { TransactionReceipt } from "@/components/TransactionReceipt";
 import { Link } from "wouter";
@@ -177,7 +178,7 @@ export default function Dashboard() {
   const { data: virtualAccount } = useQuery<any>({
     queryKey: ["/api/virtual-account"],
     queryFn: async () => {
-      const r = await fetch("/api/virtual-account", { credentials: "include" });
+      const r = await fetch(`${API_BASE}/api/virtual-account`, { credentials: "include" });
       if (!r.ok) return null;
       return r.json();
     },

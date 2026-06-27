@@ -1,5 +1,5 @@
 import { Switch, Route, useLocation } from "wouter";
-import { queryClient } from "./lib/queryClient";
+import { queryClient, API_BASE } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -237,7 +237,7 @@ function PushSubscriber() {
     (async () => {
       try {
         const reg = await navigator.serviceWorker.register("/sw.js");
-        const vapidRes = await fetch("/api/push/vapid-key");
+        const vapidRes = await fetch(`${API_BASE}/api/push/vapid-key`);
         const { publicKey } = await vapidRes.json();
         if (!publicKey || cancelled) return;
         const existing = await reg.pushManager.getSubscription();
@@ -248,7 +248,7 @@ function PushSubscriber() {
           userVisibleOnly: true,
           applicationServerKey: publicKey,
         });
-        await fetch("/api/push/subscribe", {
+        await fetch(`${API_BASE}/api/push/subscribe`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "include",

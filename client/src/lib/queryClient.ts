@@ -43,7 +43,7 @@ async function throwIfResNotOk(res: Response) {
 const _envBase = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 const _hostname = typeof window !== "undefined" ? window.location.hostname : "";
 const _isVercel = _hostname.endsWith(".vercel.app");
-const API_BASE = _envBase || (_isVercel ? "https://pulsepay.com.ng" : "");
+export const API_BASE = _envBase || (_isVercel ? "https://pulsepay.com.ng" : "");
 
 export async function apiRequest(
   method: string,

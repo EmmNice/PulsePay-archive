@@ -15,7 +15,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { format } from "date-fns";
-import { queryClient, apiRequest } from "@/lib/queryClient";
+import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -225,7 +225,7 @@ export default function AddFunds() {
   const { data: va, isLoading: vaLoading } = useQuery<VirtualAccount | null>({
     queryKey: ["/api/virtual-account"],
     queryFn: async () => {
-      const res = await fetch("/api/virtual-account", { credentials: "include" });
+      const res = await fetch(`${API_BASE}/api/virtual-account`, { credentials: "include" });
       if (res.status === 404) return null;
       if (!res.ok) return null;
       return res.json();

@@ -3,9 +3,8 @@ import { apiRequest } from "@/lib/queryClient";
 import type { User } from "@shared/models/auth";
 
 async function fetchUser(): Promise<User | null> {
-  const response = await fetch("/api/auth/user", {
-    credentials: "include",
-  });
+  const response = await apiRequest("GET", "/api/auth/user").catch(() => null);
+  if (!response) return null;
 
   // Treat both 401 and 403 as unauthenticated (suspension or session invalid)
   if (response.status === 401 || response.status === 403) {

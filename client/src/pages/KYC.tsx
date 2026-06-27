@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, API_BASE } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import {
   ShieldCheck, CheckCircle2, Loader2, Lock, Clock,
@@ -140,7 +140,7 @@ export default function KYC() {
       // Step 2: Always upload the document (admin review required in all environments)
       const formData = new FormData();
       formData.append("document", docFile);
-      const docRes = await fetch("/api/kyc/address/upload", {
+      const docRes = await fetch(`${API_BASE}/api/kyc/address/upload`, {
         method: "POST", credentials: "include", body: formData,
       });
       const docData = await docRes.json();

@@ -942,10 +942,18 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
 }
 
 export default function Admin() {
-  const { user, logout } = useAuth();
+  const { user, isLoading: authLoading, logout } = useAuth();
   const { toast } = useToast();
   
-  // Protect admin page — redirect non-admins to the dedicated admin login
+  // Protect admin page — wait for auth to resolve before checking
+  if (authLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
+        <div className="w-8 h-8 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
   if (!user?.isAdmin && !user?.isSuperAdmin) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen gap-4 p-6 text-center bg-[#0a0a12]">
