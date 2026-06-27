@@ -108,12 +108,12 @@ function PublicSupportForm() {
               <div><p className="font-semibold text-sm">Email</p><p className="text-xs text-muted-foreground">help@pulsepay.com.ng</p></div>
             </button>
           </a>
-          <a href="https://wa.me/2348100000000" target="_blank" rel="noopener noreferrer">
-            <button className="w-full flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-whatsapp-support">
+          <div className="opacity-50 cursor-not-allowed">
+            <button disabled className="w-full flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-4 py-3 text-left" data-testid="button-whatsapp-support">
               <div className="w-8 h-8 rounded-lg bg-green-500/10 text-green-600 dark:text-green-400 flex items-center justify-center shrink-0"><MessageSquare className="w-4 h-4" /></div>
-              <div><p className="font-semibold text-sm">WhatsApp</p><p className="text-xs text-muted-foreground">Chat with us</p></div>
+              <div><p className="font-semibold text-sm select-none">WhatsApp (Coming Soon)</p><p className="text-xs text-muted-foreground select-none">Available soon</p></div>
             </button>
-          </a>
+          </div>
         </div>
 
         <Card className="border-none shadow-lg">
@@ -168,7 +168,7 @@ function PublicSupportForm() {
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="message" render={({ field }) => (
-                    <FormItem><FormLabel>Message</FormLabel><FormControl><Textarea placeholder="Describe your issue in detail..." className="min-h-[130px] resize-none" data-testid="textarea-support-message" {...field} /></FormControl><FormMessage /></FormItem>
+                    <FormItem><FormLabel>Message</FormLabel><FormControl><Textarea placeholder="Type your message here..." className="min-h-[130px] resize-none" data-testid="textarea-support-message" {...field} /></FormControl><FormMessage /></FormItem>
                   )} />
                   <Button type="submit" className="w-full h-12 text-base font-semibold" disabled={ticketMutation.isPending} data-testid="button-support-submit">
                     {ticketMutation.isPending ? "Sending..." : <><Send className="w-4 h-4 mr-2" />Send Message</>}
@@ -242,18 +242,17 @@ function SupportHubView({
           </a>
 
           {/* WhatsApp */}
-          <a href="https://wa.me/2348100000000" target="_blank" rel="noopener noreferrer">
-            <button className="w-full flex items-center gap-4 rounded-2xl border border-border/60 bg-card p-5 text-left hover:border-green-500/50 hover:bg-green-500/5 hover:shadow-md transition-all group" data-testid="btn-whatsapp-support">
-              <div className="w-12 h-12 rounded-2xl bg-green-500/10 text-green-600 dark:text-green-400 flex items-center justify-center shrink-0 group-hover:bg-green-500 group-hover:text-white transition-colors">
+          <div className="opacity-50 cursor-not-allowed">
+            <button disabled className="w-full flex items-center gap-4 rounded-2xl border border-border/60 bg-card p-5 text-left" data-testid="btn-whatsapp-support">
+              <div className="w-12 h-12 rounded-2xl bg-green-500/10 text-green-600 dark:text-green-400 flex items-center justify-center shrink-0">
                 <MessageSquare className="w-6 h-6" />
               </div>
               <div className="flex-1 min-w-0">
-                <p className="font-semibold">WhatsApp Support</p>
-                <p className="text-sm text-muted-foreground mt-0.5">Chat via WhatsApp</p>
+                <p className="font-semibold select-none">WhatsApp (Coming Soon)</p>
+                <p className="text-sm text-muted-foreground mt-0.5 select-none">Available soon</p>
               </div>
-              <ExternalLink className="w-4 h-4 text-muted-foreground shrink-0" />
             </button>
-          </a>
+          </div>
 
           {/* Previous tickets */}
           <button
@@ -621,11 +620,11 @@ function ChatView({
                     <Mail className="w-3.5 h-3.5" />Email Support
                   </button>
                 </a>
-                <a href="https://wa.me/2348100000000" target="_blank" rel="noopener noreferrer" className="block">
-                  <button className="w-full h-10 flex items-center justify-center gap-1.5 text-xs font-medium rounded-xl border border-border hover:bg-muted transition-colors" data-testid="btn-whatsapp-resolved">
-                    <MessageSquare className="w-3.5 h-3.5" />WhatsApp
+                <div className="opacity-50 cursor-not-allowed">
+                  <button disabled className="w-full h-10 flex items-center justify-center gap-1.5 text-xs font-medium rounded-xl border border-border select-none" data-testid="btn-whatsapp-resolved">
+                    <MessageSquare className="w-3.5 h-3.5" />WhatsApp (Coming Soon)
                   </button>
-                </a>
+                </div>
               </div>
             </div>
           ) : (
