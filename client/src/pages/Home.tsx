@@ -95,16 +95,6 @@ export default function Home() {
     }
   }
 
-  useEffect(() => {
-    const root = window.document.documentElement;
-    const previous = root.classList.contains("dark") ? "dark" : "light";
-    root.classList.remove("dark");
-    root.classList.add("light");
-    return () => {
-      root.classList.remove("light");
-      root.classList.add(previous);
-    };
-  }, []);
 
   if (isLoading) return (
     <div className="flex items-center justify-center min-h-screen">
