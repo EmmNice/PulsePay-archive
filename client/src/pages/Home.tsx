@@ -619,7 +619,7 @@ export default function Home() {
             </div>
           </div>
           <div className="border-t border-slate-100 pt-7 flex flex-col sm:flex-row items-center justify-between gap-3">
-            <p className="text-xs text-slate-400">&copy; {new Date().getFullYear()} PulsePay Technologies Ltd. All rights reserved.</p>
+            <p className="text-xs text-slate-400">&copy; {new Date().getFullYear()} PulsePay. A product of ENICE Group Technology. All rights reserved.</p>
             <p className="text-xs text-slate-300">Built for Nigeria 🇳🇬</p>
           </div>
         </div>
