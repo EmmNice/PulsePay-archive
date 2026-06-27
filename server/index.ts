@@ -269,7 +269,11 @@ async function ensureNewColumns() {
 
 async function ensureSuperAdmin() {
   try {
-    const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
+    const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "";
+    if (!SUPER_ADMIN_ID) {
+      log("ADMIN_USER_ID not set — skipping super admin init", "startup");
+      return;
+    }
     const [adminUser] = await db.select().from(users).where(eq(users.id, SUPER_ADMIN_ID));
     if (adminUser && (!adminUser.isAdmin || !adminUser.isSuperAdmin)) {
       await db.update(users).set({ isAdmin: true, isSuperAdmin: true }).where(eq(users.id, SUPER_ADMIN_ID));

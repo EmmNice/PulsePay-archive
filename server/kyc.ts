@@ -43,13 +43,14 @@ let _encKeyWarned = false;
 function getEncKey(): Buffer {
   const hex = process.env.KYC_ENCRYPTION_KEY;
   if (hex && hex.length === 64) return Buffer.from(hex, "hex");
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("[KYC] FATAL: KYC_ENCRYPTION_KEY is not set or invalid in production. Cannot encrypt PII without a proper key.");
+  }
   if (!_encKeyWarned) {
-    console.error("[KYC] WARNING: KYC_ENCRYPTION_KEY not set or invalid. PII will use a deterministic fallback key. Set KYC_ENCRYPTION_KEY (64-char hex) in production secrets to enable proper encryption.");
+    console.error("[KYC] WARNING: KYC_ENCRYPTION_KEY not set or invalid — using ephemeral random key for development. PII encrypted this session will NOT be decryptable in future sessions.");
     _encKeyWarned = true;
   }
-  const fallback = Buffer.alloc(32);
-  Buffer.from("pulsepay_dev_kyc_key_not_for_prod").copy(fallback);
-  return fallback;
+  return crypto.randomBytes(32);
 }
 
 export function encryptPii(plaintext: string): string {

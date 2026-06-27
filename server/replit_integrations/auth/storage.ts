@@ -3,7 +3,7 @@ import { wallets } from "../../../shared/schema";
 import { db } from "../../db";
 import { eq } from "drizzle-orm";
 
-const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
+const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "";
 
 // Interface for auth storage operations
 // (IMPORTANT) These user operations are mandatory for Replit Auth.

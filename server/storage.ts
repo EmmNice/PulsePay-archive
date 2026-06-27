@@ -254,9 +254,11 @@ export class DatabaseStorage implements IStorage {
   }
 
   async searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]> {
+    // Escape ILIKE metacharacters to prevent wildcard injection
+    const escaped = query.replace(/[%_\\]/g, (ch) => '\\' + ch);
     return await db.select({ id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName, profileImageUrl: users.profileImageUrl })
       .from(users)
-      .where(or(sql`${users.email} ILIKE ${'%' + query + '%'}`, sql`${users.firstName} ILIKE ${'%' + query + '%'}`))
+      .where(or(sql`${users.email} ILIKE ${'%' + escaped + '%'}`, sql`${users.firstName} ILIKE ${'%' + escaped + '%'}`))
       .limit(10);
   }
 

@@ -229,7 +229,7 @@ export async function registerRoutes(
   app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
+      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "";
 
       // If this is the super-admin account, always ensure DB flags are correct.
       // This handles the case where the OIDC user logs in AFTER server startup,
@@ -490,7 +490,7 @@ export async function registerRoutes(
   });
 
   // --- Admin Routes ---
-  const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
+  const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "";
 
   const ADMIN_SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -802,7 +802,7 @@ export async function registerRoutes(
       const { userId } = req.params;
       const { suspend, reason } = req.body;
       const adminId = getUserId(req);
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
+      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "";
       if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot suspend super admin" });
       const [updated] = await db
         .update(users)
@@ -824,7 +824,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
+      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "";
       if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot clear device binding for super admin" });
 
       const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
@@ -844,7 +844,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const { canBuyAirtime, canBuyData, canPayElectricity, canPayCableTV, canFundWallet, canUseWallet, restrictionReason } = req.body;
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
+      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "";
       if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot restrict super admin" });
 
       const updateData: any = { updatedAt: new Date() };
@@ -4000,13 +4000,13 @@ export async function registerRoutes(
         </div>`;
 
       if (process.env.RESEND_API_KEY) {
-        await sendEmail({ to: user.email, subject: "PulsePay Admin OTP — " + code, html: otpHtml });
-        return res.json({ sent: true });
+        await sendEmail({ to: user.email, subject: "PulsePay Admin OTP", html: otpHtml });
+      } else {
+        // Dev mode — log OTP server-side only, never expose in response
+        console.log(`[ADMIN 2FA DEV] OTP for ${user.email}: ${code}`);
       }
 
-      // Dev mode — no email, return code directly
-      console.log(`[ADMIN 2FA DEV] OTP for ${user.email}: ${code}`);
-      return res.json({ sent: true, dev_code: code });
+      return res.json({ sent: true });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }

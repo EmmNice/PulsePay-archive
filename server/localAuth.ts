@@ -362,15 +362,12 @@ export function registerLocalAuthRoutes(app: Express) {
           subject: "Reset your PulsePay password",
           html: passwordResetEmailHtml(user.firstName || "there", resetLink),
         });
-        return res.json({ message: "If that email exists, a reset link has been sent." });
+      } else {
+        // Dev mode — log the link server-side only, never expose in response
+        console.log(`[DEV] Password reset link: ${resetLink}`);
       }
 
-      // Dev mode — no email service configured, return the link directly
-      console.log(`[DEV] Password reset link: ${resetLink}`);
-      return res.json({
-        message: "If that email exists, a reset link has been sent.",
-        dev_link: resetLink,
-      });
+      return res.json({ message: "If that email exists, a reset link has been sent." });
     } catch (err: any) {
       console.error("Forgot password error:", err);
       res.status(500).json({ message: "Something went wrong. Please try again." });
