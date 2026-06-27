@@ -102,10 +102,10 @@ function PublicSupportForm() {
 
         {/* Contact options */}
         <div className="grid grid-cols-2 gap-3">
-          <a href="mailto:support@pulsepay.ng">
+          <a href="mailto:help@pulsepay.com.ng">
             <button className="w-full flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-email-support">
               <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0"><Mail className="w-4 h-4" /></div>
-              <div><p className="font-semibold text-sm">Email</p><p className="text-xs text-muted-foreground">support@pulsepay.ng</p></div>
+              <div><p className="font-semibold text-sm">Email</p><p className="text-xs text-muted-foreground">help@pulsepay.com.ng</p></div>
             </button>
           </a>
           <a href="https://wa.me/2348100000000" target="_blank" rel="noopener noreferrer">
@@ -228,14 +228,14 @@ function SupportHubView({
           </button>
 
           {/* Email */}
-          <a href="mailto:support@pulsepay.ng">
+          <a href="mailto:help@pulsepay.com.ng">
             <button className="w-full flex items-center gap-4 rounded-2xl border border-border/60 bg-card p-5 text-left hover:border-primary/50 hover:bg-primary/5 hover:shadow-md transition-all group" data-testid="btn-email-support">
               <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center shrink-0 group-hover:bg-primary group-hover:text-primary-foreground transition-colors">
                 <Mail className="w-6 h-6" />
               </div>
               <div className="flex-1 min-w-0">
                 <p className="font-semibold">Email Support</p>
-                <p className="text-sm text-muted-foreground mt-0.5">support@pulsepay.ng</p>
+                <p className="text-sm text-muted-foreground mt-0.5">help@pulsepay.com.ng</p>
               </div>
               <ExternalLink className="w-4 h-4 text-muted-foreground shrink-0" />
             </button>
@@ -616,7 +616,7 @@ function ChatView({
                 <Button className="h-10 text-xs rounded-xl" onClick={onStartNewChat} data-testid="btn-new-chat">
                   <PlusCircle className="w-3.5 h-3.5 mr-1.5" />Start New Chat
                 </Button>
-                <a href="mailto:support@pulsepay.ng" className="block">
+                <a href="mailto:help@pulsepay.com.ng" className="block">
                   <button className="w-full h-10 flex items-center justify-center gap-1.5 text-xs font-medium rounded-xl border border-border hover:bg-muted transition-colors" data-testid="btn-email-resolved">
                     <Mail className="w-3.5 h-3.5" />Email Support
                   </button>

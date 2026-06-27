@@ -54,7 +54,7 @@ function emailWrapper(content: string): string {
         <tr>
           <td style="background:#f9fafb;padding:24px 48px;border-top:1px solid #f3f4f6;text-align:center;">
             <p style="margin:0;font-size:12px;color:#9ca3af;line-height:1.6;">
-              Questions? <a href="mailto:info@pulsepay.com.ng" style="color:#1d4ed8;text-decoration:none;">Email us</a> or visit <a href="https://pulsepay.com.ng/support" style="color:#1d4ed8;text-decoration:none;">Support</a>.<br>
+              Questions? <a href="mailto:help@pulsepay.com.ng" style="color:#1d4ed8;text-decoration:none;">Email us</a> or visit <a href="https://pulsepay.com.ng/support" style="color:#1d4ed8;text-decoration:none;">Support</a>.<br>
               This is an automated notification from PulsePay.
             </p>
           </td>

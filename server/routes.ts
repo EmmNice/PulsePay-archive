@@ -45,14 +45,14 @@ import webpush from "web-push";
 const VAPID_PUBLIC  = process.env.VAPID_PUBLIC_KEY  ?? "";
 const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY ?? "";
 if (VAPID_PUBLIC && VAPID_PRIVATE) {
-  webpush.setVapidDetails("mailto:support@pulsepay.com.ng", VAPID_PUBLIC, VAPID_PRIVATE);
+  webpush.setVapidDetails("mailto:help@pulsepay.com.ng", VAPID_PUBLIC, VAPID_PRIVATE);
 } else {
   try {
     const keys = webpush.generateVAPIDKeys();
     console.warn("[Push] VAPID keys not set — generated ephemeral keys. Set VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY env vars:");
     console.warn("[Push] VAPID_PUBLIC_KEY=" + keys.publicKey);
     console.warn("[Push] VAPID_PRIVATE_KEY=" + keys.privateKey);
-    webpush.setVapidDetails("mailto:support@pulsepay.com.ng", keys.publicKey, keys.privateKey);
+    webpush.setVapidDetails("mailto:help@pulsepay.com.ng", keys.publicKey, keys.privateKey);
     (globalThis as any).__ephemeralVapidPublic = keys.publicKey;
   } catch {}
 }
@@ -1230,7 +1230,7 @@ export async function registerRoutes(
       await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
       await db.insert(chatMessages).values({
         roomId, senderId: "system", senderName: "System", isAdmin: false, isRead: true,
-        message: "🔄 You've been connected to a live support agent. Our team typically responds within a few minutes. You can also reach us at support@pulsepay.ng.",
+        message: "🔄 You've been connected to a live support agent. Our team typically responds within a few minutes. You can also reach us at help@pulsepay.com.ng.",
       });
       res.json({ mode: "human" });
     } catch (e) {

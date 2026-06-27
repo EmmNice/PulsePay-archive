@@ -7,6 +7,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi } from "lucide-react";
 import { Logo } from "@/components/Logo";
@@ -20,6 +21,9 @@ const signupSchema = z.object({
   phone: z.string().min(10, "Enter a valid phone number").max(15).optional().or(z.literal("")),
   password: z.string().min(8, "Password must be at least 8 characters"),
   confirmPassword: z.string(),
+  termsAccepted: z.boolean().refine((v) => v === true, {
+    message: "You must accept the Terms of Service and Privacy Policy to continue.",
+  }),
 }).refine((d) => d.password === d.confirmPassword, {
   message: "Passwords do not match",
   path: ["confirmPassword"],
@@ -141,12 +145,12 @@ export default function Signup() {
 
   const form = useForm<SignupForm>({
     resolver: zodResolver(signupSchema),
-    defaultValues: { lastName: "", firstName: "", middleName: "", email: "", phone: "", password: "", confirmPassword: "" },
+    defaultValues: { lastName: "", firstName: "", middleName: "", email: "", phone: "", password: "", confirmPassword: "", termsAccepted: false },
   });
 
   const signupMutation = useMutation({
     mutationFn: async (data: SignupForm) => {
-      const { confirmPassword: _, ...body } = data;
+      const { confirmPassword: _, termsAccepted: __, ...body } = data;
       const res = await apiRequest("POST", "/api/auth/signup", body);
       return res.json();
     },
@@ -308,7 +312,7 @@ export default function Signup() {
                           <Input
                             data-testid="input-password"
                             type={showPassword ? "text" : "password"}
-                            placeholder="Min. 6 characters"
+                            placeholder="Min. 8 characters"
                             autoComplete="new-password"
                             autoCapitalize="none"
                             autoCorrect="off"
@@ -358,11 +362,52 @@ export default function Signup() {
                   )}
                 />
 
+                <FormField
+                  control={form.control}
+                  name="termsAccepted"
+                  render={({ field }) => (
+                    <FormItem>
+                      <div className="flex items-start gap-3 rounded-xl border border-border bg-muted/30 px-4 py-3">
+                        <FormControl>
+                          <Checkbox
+                            data-testid="checkbox-terms"
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                            className="mt-0.5 shrink-0"
+                          />
+                        </FormControl>
+                        <div className="text-sm text-muted-foreground leading-relaxed">
+                          I have read and agree to PulsePay's{" "}
+                          <Link
+                            href="/terms"
+                            target="_blank"
+                            className="text-primary font-medium hover:underline"
+                            data-testid="link-terms-checkbox"
+                          >
+                            Terms of Service
+                          </Link>{" "}
+                          and{" "}
+                          <Link
+                            href="/privacy"
+                            target="_blank"
+                            className="text-primary font-medium hover:underline"
+                            data-testid="link-privacy-checkbox"
+                          >
+                            Privacy Policy
+                          </Link>
+                          , including the collection and processing of my personal data in compliance with the NDPR.
+                        </div>
+                      </div>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
                 <Button
                   data-testid="button-signup"
                   type="submit"
                   className="w-full rounded-full font-semibold mt-2"
-                  disabled={signupMutation.isPending}
+                  disabled={signupMutation.isPending || !form.watch("termsAccepted")}
                 >
                   {signupMutation.isPending ? "Creating account..." : "Create account"}
                 </Button>
@@ -376,12 +421,6 @@ export default function Signup() {
             <Link href="/login" className="text-primary font-semibold hover:underline">
               Sign in
             </Link>
-          </p>
-
-          <p className="text-center text-xs text-muted-foreground mt-3">
-            By creating an account you agree to our{" "}
-            <Link href="/terms" className="underline cursor-pointer">Terms of Service</Link> and{" "}
-            <Link href="/privacy" className="underline cursor-pointer">Privacy Policy</Link>.
           </p>
         </div>
       </main>
