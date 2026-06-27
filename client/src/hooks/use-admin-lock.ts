@@ -25,7 +25,10 @@ export function useAdminInactivityLogout() {
   const forceLogout = useCallback(async () => {
     if (timerRef.current) clearTimeout(timerRef.current);
     try { await apiRequest("POST", "/api/auth/logout"); } catch (_) {}
-    try { localStorage.clear(); } catch (_) {}
+    try {
+      const keep = ["pulsepay_device_id", "pulsepay-ui-theme", "pulsepay_device_verified"];
+      Object.keys(localStorage).filter(k => !keep.includes(k)).forEach(k => localStorage.removeItem(k));
+    } catch (_) {}
     try { sessionStorage.clear(); } catch (_) {}
     window.location.replace("/admin-login");
   }, []);

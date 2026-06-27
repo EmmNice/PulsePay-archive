@@ -164,6 +164,7 @@ export default function Login() {
       return res.json();
     },
     onSuccess: (user) => {
+      try { localStorage.setItem("pulsepay_device_verified", "true"); } catch (_) {}
       queryClient.setQueryData(["/api/auth/user"], user);
       navigate("/");
       toast({

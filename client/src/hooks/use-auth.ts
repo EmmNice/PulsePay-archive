@@ -18,8 +18,16 @@ async function fetchUser(): Promise<User | null> {
   return response.json();
 }
 
+// Keys that must survive logout so the device is recognized on next login.
+// Clearing these forces a new device UUID → triggers OTP screen every time.
+const PERSISTENT_KEYS = ["pulsepay_device_id", "pulsepay-ui-theme", "pulsepay_device_verified"];
+
 function purgeClientSession() {
-  try { localStorage.clear(); } catch (_) {}
+  try {
+    Object.keys(localStorage)
+      .filter(k => !PERSISTENT_KEYS.includes(k))
+      .forEach(k => localStorage.removeItem(k));
+  } catch (_) {}
   try { sessionStorage.clear(); } catch (_) {}
 }
 
