@@ -281,6 +281,7 @@ export default function Transfer() {
   // ── Beneficiaries state ──────────────────────────────────────────────────
   const [showAllBeneficiaries, setShowAllBeneficiaries] = useState(false);
   const [beneficiarySearch, setBeneficiarySearch] = useState("");
+  const [showAccountSuggestions, setShowAccountSuggestions] = useState(false);
 
   // ── Lookup PulsePay user by account number ───────────────────────────────
   const lookupMutation = useMutation({
@@ -720,6 +721,88 @@ export default function Transfer() {
                   );
                 })()}
 
+                {/* Account number comes FIRST — autocomplete fills bank automatically from past recipients */}
+                <div className="space-y-1">
+                  <Label>Account Number</Label>
+                  <div className="relative">
+                    <Input
+                      placeholder="10-digit account number"
+                      maxLength={10}
+                      value={accountNumber}
+                      onChange={(e) => {
+                        const val = e.target.value.replace(/\D/g, "");
+                        setAccountNumber(val);
+                        setVerifiedAccount(null);
+                        const externalBens = beneficiaries.filter(b => b.transferType !== "internal");
+                        if (val.length >= 3) {
+                          const matches = externalBens.filter(b => b.recipientAccountNumber.startsWith(val));
+                          setShowAccountSuggestions(matches.length > 0);
+                          // Auto-select exact 10-digit match
+                          if (val.length === 10) {
+                            const exact = matches.find(b => b.recipientAccountNumber === val);
+                            if (exact) { selectBeneficiary(exact); setShowAccountSuggestions(false); }
+                          }
+                        } else {
+                          setShowAccountSuggestions(false);
+                        }
+                      }}
+                      onFocus={() => {
+                        if (accountNumber.length >= 3) {
+                          const matches = beneficiaries.filter(b => b.transferType !== "internal" && b.recipientAccountNumber.startsWith(accountNumber));
+                          setShowAccountSuggestions(matches.length > 0);
+                        }
+                      }}
+                      onBlur={() => setTimeout(() => setShowAccountSuggestions(false), 150)}
+                      data-testid="input-external-account-number"
+                    />
+                    {verifyMutation.isPending && (
+                      <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                        <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
+                      </div>
+                    )}
+
+                    {/* Autocomplete dropdown — past recipients matching typed digits */}
+                    {showAccountSuggestions && (
+                      <div className="absolute z-50 top-full left-0 right-0 mt-1 bg-background border border-border rounded-xl shadow-lg overflow-hidden">
+                        {beneficiaries
+                          .filter(b => b.transferType !== "internal" && b.recipientAccountNumber.startsWith(accountNumber))
+                          .slice(0, 5)
+                          .map(b => {
+                            const colors = getAvatarColor(b.recipientAccountName);
+                            const firstName = b.recipientAccountName.split(" ")[0] || b.recipientAccountName;
+                            return (
+                              <button
+                                key={b.recipientAccountNumber}
+                                type="button"
+                                onMouseDown={(e) => { e.preventDefault(); selectBeneficiary(b); setShowAccountSuggestions(false); }}
+                                className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-muted/50 transition-colors text-left border-b border-border/30 last:border-0"
+                                data-testid={`suggestion-${b.recipientAccountNumber}`}
+                              >
+                                <div
+                                  className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold shrink-0"
+                                  style={{ backgroundColor: colors.bg, color: colors.text }}
+                                >
+                                  {(firstName[0] ?? "?").toUpperCase()}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-sm font-semibold truncate">{b.recipientAccountName}</p>
+                                  <p className="text-xs text-muted-foreground">{b.recipientBankName} · {b.recipientAccountNumber}</p>
+                                </div>
+                                <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0" />
+                              </button>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </div>
+                  {verifiedAccount && (
+                    <p className="text-xs text-green-600 font-medium flex items-center gap-1 mt-1" data-testid="text-verified-account-name">
+                      <CheckCircle2 className="w-3 h-3" />{verifiedAccount.accountName}
+                    </p>
+                  )}
+                </div>
+
+                {/* Bank selector — shown below; auto-fills when a past recipient is picked */}
                 <div className="space-y-1">
                   <Label>Bank</Label>
                   {banksLoading ? (
@@ -754,29 +837,6 @@ export default function Transfer() {
                         ))}
                       </SelectContent>
                     </Select>
-                  )}
-                </div>
-
-                <div className="space-y-1">
-                  <Label>Account Number</Label>
-                  <div className="relative">
-                    <Input
-                      placeholder="10-digit account number"
-                      maxLength={10}
-                      value={accountNumber}
-                      onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ""))}
-                      data-testid="input-external-account-number"
-                    />
-                    {verifyMutation.isPending && (
-                      <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                        <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
-                      </div>
-                    )}
-                  </div>
-                  {verifiedAccount && (
-                    <p className="text-xs text-green-600 dark:text-green-400 font-medium flex items-center gap-1 mt-1" data-testid="text-verified-account-name">
-                      <CheckCircle2 className="w-3 h-3" />{verifiedAccount.accountName}
-                    </p>
                   )}
                 </div>
 
@@ -822,7 +882,7 @@ export default function Transfer() {
                 >
                   {externalTransferMutation.isPending
                     ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Processing...</>
-                    : <><ArrowRight className="w-4 h-4 mr-2" /> Send ₦{parseFloat(externalAmount || "0").toLocaleString()}</>}
+                    : <><ArrowRight className="w-4 h-4 mr-2" /> Confirm Transfer</>}
                 </Button>
               </CardContent>
             </Card>
