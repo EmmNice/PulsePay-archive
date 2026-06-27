@@ -67,7 +67,7 @@ type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
 
 function StatCard({ icon: Icon, label, value, color, sub }: { icon: any; label: string; value: string | number; color: string; sub?: string }) {
   return (
-    <div className="bg-white border border-gray-200/80 rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow duration-200">
+    <div className="bg-white border border-gray-200/80 rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow duration-200 select-none" style={{ userSelect: "none" }}>
       <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-4 ${color} shadow-sm`}>
         <Icon className="w-5 h-5 text-white" />
       </div>

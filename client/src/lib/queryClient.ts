@@ -83,13 +83,47 @@ export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       queryFn: getQueryFn({ on401: "throw" }),
-      refetchInterval: false,
-      refetchOnWindowFocus: false,
-      staleTime: Infinity,
-      retry: false,
+
+      // ── Cache & staleness ──────────────────────────────────────────────
+      // 5-minute stale window: data is considered fresh for 5 min so a quick
+      // tab switch never triggers a redundant refetch; beyond 5 min the next
+      // focus will quietly re-fetch in the background while the old values
+      // stay visible (no flash-to-zero).
+      staleTime: 5 * 60 * 1000,
+
+      // Keep cached data in memory for 30 minutes so returning from a
+      // background/offline state still shows the last known values while a
+      // fresh request is in-flight.
+      gcTime: 30 * 60 * 1000,
+
+      // Refetch silently when the user switches back to the tab — the
+      // staleTime guard above ensures this only fires when data is actually
+      // old, preventing needless requests on quick tab switches.
+      refetchOnWindowFocus: true,
+
+      // "offlineFirst": serve cached data immediately without waiting for a
+      // network response.  When the connection drops, existing UI values
+      // remain frozen at their last known state instead of collapsing to
+      // blank/zero.  Queries will retry automatically when connectivity
+      // is restored.
+      networkMode: "offlineFirst" as const,
+
+      // On reconnect, retry failed queries up to 2 times before surfacing
+      // an error (prevents single transient failures from nuking the UI).
+      retry: (failureCount, error: any) => {
+        // Never retry auth errors — they require user action
+        if (error?.status === 401 || error?.status === 403) return false;
+        return failureCount < 2;
+      },
+
+      // Keep previous data visible while a background refetch is in-flight.
+      // This is the core guard that prevents metric cards from flashing to 0
+      // when the query transitions from "success" → "fetching".
+      placeholderData: (previousData: any) => previousData,
     },
     mutations: {
       retry: false,
+      networkMode: "offlineFirst" as const,
     },
   },
 });
