@@ -260,6 +260,15 @@ async function ensureNewColumns() {
       expires_at TIMESTAMPTZ NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_otp_verifications_email ON otp_verifications(email)`,
+    // Transfer PIN security columns
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS transfer_pin_hash VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_attempts INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS account_locked_until TIMESTAMPTZ`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_manually_locked BOOLEAN NOT NULL DEFAULT false`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS forces_pin_reset BOOLEAN NOT NULL DEFAULT false`,
+    // Login brute-force protection columns
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_attempts INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_login_blocked BOOLEAN NOT NULL DEFAULT false`,
   ];
   for (const stmt of migrations) {
     try { await db.execute(sql.raw(stmt)); } catch (err) { log(`Migration skipped: ${err}`, "startup"); }
