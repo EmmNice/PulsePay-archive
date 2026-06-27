@@ -972,7 +972,7 @@ export async function registerRoutes(
   app.patch("/api/auth/profile", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const { firstName, lastName, phone } = req.body;
+      const { firstName, middleName, lastName, phone } = req.body;
 
       // Fetch current user to check allowNameEdit flag and admin status
       const [currentUser] = await db.select().from(users).where(eq(users.id, userId));
@@ -985,6 +985,7 @@ export async function registerRoutes(
 
       if (nameEditAllowed) {
         if (typeof firstName === "string" && firstName.trim()) updateData.firstName = firstName.trim();
+        if (typeof middleName === "string") updateData.middleName = middleName.trim() || null;
         if (typeof lastName === "string") updateData.lastName = lastName.trim();
         // After a successful name edit by non-admin, revoke the permission
         if (!callerIsAdmin && (updateData.firstName || updateData.lastName)) {
@@ -1010,6 +1011,31 @@ export async function registerRoutes(
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Failed to update profile" });
     }
+  });
+
+  // POST /api/auth/profile/avatar — Upload/replace profile photo
+  app.post("/api/auth/profile/avatar", isAuthenticated, checkSuspension, (req: any, res: any, next: any) => {
+    kycUpload.single("avatar")(req, res, async (err: any) => {
+      if (err) return res.status(400).json({ message: err.message || "Upload error" });
+      try {
+        const userId = getUserId(req);
+        if (!req.file) return res.status(400).json({ message: "No file provided" });
+        const fileData = fs.readFileSync(req.file.path);
+        const b64 = fileData.toString("base64");
+        const mime = req.file.mimetype || "image/jpeg";
+        const dataUrl = `data:${mime};base64,${b64}`;
+        fs.unlinkSync(req.file.path);
+        const [updated] = await db
+          .update(users)
+          .set({ profileImageUrl: dataUrl, updatedAt: new Date() } as any)
+          .where(eq(users.id, userId))
+          .returning();
+        const { passwordHash: _, ...safe } = updated as any;
+        res.json(safe);
+      } catch (e: any) {
+        res.status(500).json({ message: e.message || "Failed to save avatar" });
+      }
+    });
   });
 
   // --- Admin: Grant or revoke one-time name/email edit permission ---
