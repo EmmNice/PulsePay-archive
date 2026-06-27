@@ -1,6 +1,7 @@
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, Component } from "react";
+import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { format } from "date-fns";
 import {
@@ -41,6 +42,24 @@ import {
 
 type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc";
 type SupportFilter = "all" | "open" | "resolved";
+
+class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
+  constructor(props: { label: string; children: ReactNode }) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
+          <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-500 text-xl font-bold">!</div>
+          <p className="font-semibold text-base">Failed to load {this.props.label}</p>
+          <p className="text-sm text-muted-foreground max-w-xs">{this.state.error.message || "An unexpected error occurred in this section."}</p>
+          <button onClick={() => this.setState({ error: null })} className="mt-2 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity">Retry</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 type SupportSubTab = "public" | "live-chat";
 type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
 
@@ -3298,6 +3317,7 @@ export default function Admin() {
 
         {/* ── Revenue Analytics Tab ── */}
         {tab === "revenue" && (
+          <TabErrorBoundary label="Revenue Analytics">
           <div className="space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -3419,6 +3439,7 @@ export default function Admin() {
             {/* ── Provider Float Monitor ── */}
             {isSuperAdmin && <FloatMonitorPanel />}
           </div>
+          </TabErrorBoundary>
         )}
 
         {/* ── Audit Trails Tab ── */}
@@ -3762,11 +3783,13 @@ export default function Admin() {
 
         {/* ── KYC Review Tab ── */}
         {tab === "kyc" && (
-          <KycReviewPanel
-            pendingKyc={pendingKyc}
-            onRefresh={() => queryClient.invalidateQueries({ queryKey: ["/api/admin/kyc/pending"] })}
-            isSuperAdmin={isSuperAdmin}
-          />
+          <TabErrorBoundary label="KYC Review">
+            <KycReviewPanel
+              pendingKyc={pendingKyc}
+              onRefresh={() => queryClient.invalidateQueries({ queryKey: ["/api/admin/kyc/pending"] })}
+              isSuperAdmin={isSuperAdmin}
+            />
+          </TabErrorBoundary>
         )}
 
         {tab === "audit" && (

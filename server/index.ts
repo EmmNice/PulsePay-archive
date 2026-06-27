@@ -235,6 +235,10 @@ async function ensureNewColumns() {
       last_active TIMESTAMPTZ DEFAULT NOW(),
       created_at TIMESTAMPTZ DEFAULT NOW()
     )`,
+    // Admin-granted one-time name-edit permission
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS allow_name_edit BOOLEAN NOT NULL DEFAULT false`,
+    // Middle name field (may already exist in newer DBs, safe to run)
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS middle_name VARCHAR`,
   ];
   for (const stmt of migrations) {
     try { await db.execute(sql.raw(stmt)); } catch (err) { log(`Migration skipped: ${err}`, "startup"); }
