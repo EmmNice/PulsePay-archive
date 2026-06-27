@@ -24,6 +24,8 @@ if (MOCK_MODE) {
 export interface CardProviderResult {
   cardId: string;
   maskedNumber: string;
+  fullCardNumber?: string; // full PAN — only present for mock cards
+  cvv?: string;            // 3-digit CVV — only present for mock cards
   expiryMonth: string;
   expiryYear: string;
   cardType: string;
@@ -40,12 +42,23 @@ export interface CardProviderResult {
  * - USD cards: funded via Allawee; FX engine converts NGN → USD at backend.
  * - NGN cards: stored locally; funded directly from wallet in NGN.
  */
+function generateMockCardNumber(currency: "USD" | "NGN"): string {
+  // Mastercard BIN for USD, Verve BIN for NGN
+  const prefix = currency === "NGN" ? "5061" : "5412";
+  const middle = Array.from({ length: 12 }, () => Math.floor(Math.random() * 10)).join("");
+  return prefix + middle;
+}
+
 function makeMockCard(params: { currency: "USD" | "NGN"; nameOnCard: string }): CardProviderResult {
   const mockId = `MOCK-${params.currency}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const last4 = Math.floor(1000 + Math.random() * 9000).toString();
+  const fullCardNumber = generateMockCardNumber(params.currency);
+  const last4 = fullCardNumber.slice(-4);
+  const cvv = Math.floor(100 + Math.random() * 900).toString();
   return {
     cardId: mockId,
     maskedNumber: `•••• •••• •••• ${last4}`,
+    fullCardNumber,
+    cvv,
     expiryMonth: "12",
     expiryYear: "2028",
     cardType: params.currency === "NGN" ? "VERVE" : "MASTERCARD",

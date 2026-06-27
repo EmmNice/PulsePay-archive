@@ -93,6 +93,8 @@ export interface IStorage {
     userId: string;
     cardId: string;
     maskedNumber?: string;
+    fullCardNumber?: string;
+    cardCvv?: string;
     expiryMonth?: string;
     expiryYear?: string;
     cardType?: string;
@@ -436,6 +438,8 @@ export class DatabaseStorage implements IStorage {
     userId: string;
     cardId: string;
     maskedNumber?: string;
+    fullCardNumber?: string;
+    cardCvv?: string;
     expiryMonth?: string;
     expiryYear?: string;
     cardType?: string;
@@ -448,6 +452,8 @@ export class DatabaseStorage implements IStorage {
       userId: params.userId,
       cardId: params.cardId,
       maskedNumber: params.maskedNumber,
+      fullCardNumber: params.fullCardNumber,
+      cardCvv: params.cardCvv,
       expiryMonth: params.expiryMonth,
       expiryYear: params.expiryYear,
       cardType: params.cardType ?? "VISA",

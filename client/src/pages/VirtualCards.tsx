@@ -116,16 +116,24 @@ function NetworkLogo({ cardType: _ }: { cardType: string }) {
   return <MastercardLogo size={30} />;
 }
 
-function CardVisual({ card, showDetails }: { card: VirtualCard; showDetails: boolean }) {
+function CardVisual({ card, showDetails, revealedCard }: {
+  card: VirtualCard;
+  showDetails: boolean;
+  revealedCard?: { fullCardNumber: string; cvv: string } | null;
+}) {
   const frozen = card.status === "frozen";
   const terminated = card.status === "terminated";
   const pending = card.status === "pending";
 
   const isUsd = card.currency === "USD";
-  const pan = showDetails && card.maskedNumber ? card.maskedNumber : "•••• •••• •••• ••••";
+  const pan = showDetails && revealedCard?.fullCardNumber
+    ? revealedCard.fullCardNumber
+    : showDetails && card.maskedNumber
+    ? card.maskedNumber
+    : "•••• •••• •••• ••••";
   const expiry = showDetails && card.expiryMonth && card.expiryYear
     ? `${card.expiryMonth}/${card.expiryYear}` : "MM/YY";
-  const cvvDisplay = showDetails ? (card.cvv || "•••") : "•••";
+  const cvvDisplay = showDetails && revealedCard?.cvv ? revealedCard.cvv : "•••";
 
   // NGN = deep indigo/purple premium, USD = dark emerald/navy premium
   const activeBg = isUsd
@@ -447,6 +455,8 @@ export default function VirtualCards() {
   const [pinUnlocked, setPinUnlocked] = useState(false);
   const [view, setView] = useState<ViewState>({ screen: "list" });
   const [showDetails, setShowDetails] = useState(false);
+  const [revealedCard, setRevealedCard] = useState<{ fullCardNumber: string; cvv: string } | null>(null);
+  const [revealLoading, setRevealLoading] = useState(false);
   const [fundAmt, setFundAmt] = useState("");
   const [withdrawAmt, setWithdrawAmt] = useState("");
   const [newCurrency, setNewCurrency] = useState<"USD" | "NGN">("USD");
@@ -851,21 +861,43 @@ export default function VirtualCards() {
     return (
       <Layout>
         <div className="max-w-md mx-auto space-y-5">
-          <button onClick={() => setView({ screen: "list" })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+          <button onClick={() => { setView({ screen: "list" }); setRevealedCard(null); setShowDetails(false); }} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
             <ChevronRight className="w-4 h-4 rotate-180" /> All Cards
           </button>
 
           {/* Card visual */}
-          <CardVisual card={card} showDetails={showDetails} />
+          <CardVisual card={card} showDetails={showDetails} revealedCard={revealedCard} />
 
           {/* Show/hide details */}
           <button
-            onClick={() => setShowDetails(!showDetails)}
-            className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mx-auto"
+            onClick={async () => {
+              if (showDetails) {
+                setShowDetails(false);
+                return;
+              }
+              if (revealedCard) {
+                setShowDetails(true);
+                return;
+              }
+              setRevealLoading(true);
+              try {
+                const r = await fetch(`/api/cards/${card.cardId}/reveal`, { credentials: "include" });
+                if (!r.ok) throw new Error((await r.json()).message || "Failed");
+                const data = await r.json();
+                setRevealedCard(data);
+                setShowDetails(true);
+              } catch (e: any) {
+                toast({ title: "Could not reveal card details", description: e.message, variant: "destructive" });
+              } finally {
+                setRevealLoading(false);
+              }
+            }}
+            disabled={revealLoading}
+            className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mx-auto disabled:opacity-50"
             data-testid="button-toggle-details"
           >
-            {showDetails ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-            {showDetails ? "Hide Card Details" : "View Card Details"}
+            {revealLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : showDetails ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            {revealLoading ? "Fetching details…" : showDetails ? "Hide Card Details" : "View Card Details"}
           </button>
 
           {/* Balance + status */}

@@ -90,6 +90,8 @@ export const virtualCards = pgTable("virtual_cards", {
   nsfDay: integer("nsf_day").default(0).notNull(), // 0=ok, 1=Day1-email, 3=Day3, 7=Day7, 14=Day14-frozen, 30=terminated
   lastMaintenanceDate: timestamp("last_maintenance_date"), // when last $1 monthly fee was charged
   alertsEnabled: boolean("alerts_enabled").default(true).notNull(), // per-card Transaction Alerts toggle
+  fullCardNumber: text("full_card_number"), // full PAN — only stored for mock cards; never returned by list/detail endpoints
+  cardCvv: text("card_cvv"), // 3-digit CVV — only stored for mock cards; returned only by /reveal endpoint
   createdAt: timestamp("created_at").defaultNow(),
 });
 

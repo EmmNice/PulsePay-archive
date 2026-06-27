@@ -2554,6 +2554,33 @@ export async function registerRoutes(
     res.json(cards);
   });
 
+  // GET /api/cards/:cardId/reveal — returns full card number + CVV for the owner only
+  // Never logged to audit trail to avoid PCI violations. Only available to card owner.
+  app.get("/api/cards/:cardId/reveal", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const [card] = await db.select().from(virtualCards)
+        .where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (card.status === "terminated") return res.status(403).json({ message: "Card is terminated" });
+
+      const rawNumber = (card as any).fullCardNumber as string | null;
+      const formatted = rawNumber
+        ? rawNumber.replace(/\D/g, "").match(/.{1,4}/g)?.join(" ") ?? rawNumber
+        : card.maskedNumber ?? "•••• •••• •••• ••••";
+
+      res.json({
+        fullCardNumber: formatted,
+        cvv: (card as any).cardCvv ?? "•••",
+        expiryMonth: card.expiryMonth ?? "12",
+        expiryYear: card.expiryYear ?? "2028",
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to reveal card details" });
+    }
+  });
+
   app.post("/api/cards/create", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -2588,6 +2615,8 @@ export async function registerRoutes(
         userId,
         cardId: card.cardId,
         maskedNumber: card.maskedNumber,
+        fullCardNumber: card.fullCardNumber,
+        cardCvv: card.cvv,
         expiryMonth: card.expiryMonth,
         expiryYear: card.expiryYear,
         cardType: card.cardType,
