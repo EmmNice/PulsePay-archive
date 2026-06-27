@@ -60,7 +60,7 @@ export default function Privacy() {
                   <div className="w-1.5 h-1.5 rounded-full bg-primary mt-2 shrink-0" />
                   <div>
                     <p className="text-sm font-medium text-foreground">Financial and Transaction Data</p>
-                    <p className="text-sm text-muted-foreground mt-0.5">Wallet balances, transaction history, virtual account numbers allocated to you, and transaction references generated through our payment processors (Monnify, Paystack, Allawee).</p>
+                    <p className="text-sm text-muted-foreground mt-0.5">Wallet balances, transaction history, virtual account numbers allocated to you, and transaction references generated through our licensed payment processing partners.</p>
                   </div>
                 </div>
                 <div className="flex gap-3">
@@ -103,8 +103,8 @@ export default function Privacy() {
                 <div className="flex gap-3">
                   <div className="w-1.5 h-1.5 rounded-full bg-primary mt-2 shrink-0" />
                   <div>
-                    <p className="text-sm font-medium text-foreground">Payment Gateways and Aggregators</p>
-                    <p className="text-sm text-muted-foreground mt-0.5">Partners including Monnify (Moniepoint MFB), Paystack, and Allawee to process your payments, allocate virtual accounts, and verify transactions.</p>
+                    <p className="text-sm font-medium text-foreground">Licensed Payment Partners</p>
+                    <p className="text-sm text-muted-foreground mt-0.5">CBN-licensed payment processors and financial institutions that we work with to process your transactions, allocate dedicated virtual accounts, and verify payment settlements on your behalf.</p>
                   </div>
                 </div>
                 <div className="flex gap-3">
