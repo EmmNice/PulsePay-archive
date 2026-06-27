@@ -263,19 +263,19 @@ function PushSubscriber() {
 
 function App() {
   return (
-    <ThemeProvider defaultTheme="light" storageKey="pulsepay-ui-theme">
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <Toaster />
-          <ErrorBoundary>
+    <ErrorBoundary>
+      <ThemeProvider defaultTheme="light" storageKey="pulsepay-ui-theme">
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <Toaster />
             <GlobalProviders>
               <PushSubscriber />
               <Router />
             </GlobalProviders>
-          </ErrorBoundary>
-        </TooltipProvider>
-      </QueryClientProvider>
-    </ThemeProvider>
+          </TooltipProvider>
+        </QueryClientProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
   );
 }
 
