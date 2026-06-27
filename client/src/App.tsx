@@ -66,6 +66,38 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
   }
 }
 
+function AdminProtectedRoute({ component: Component }: { component: React.ComponentType }) {
+  const { isAuthenticated, isLoading, user } = useAuth();
+  const [, navigate] = useLocation();
+
+  useEffect(() => {
+    if (!isLoading && !isAuthenticated) {
+      navigate("/admin-login");
+    }
+    if (!isLoading && isAuthenticated && !user?.isAdmin && !user?.isSuperAdmin) {
+      navigate("/admin-login");
+    }
+  }, [isLoading, isAuthenticated, user, navigate]);
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-500"></div>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated || (!user?.isAdmin && !user?.isSuperAdmin)) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-500"></div>
+      </div>
+    );
+  }
+
+  return <Component />;
+}
+
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
   const { isAuthenticated, isLoading, user } = useAuth();
   const [, navigate] = useLocation();
@@ -164,7 +196,7 @@ function Router() {
       <Route path="/kyc"><ProtectedRoute component={KYC} /></Route>
       <Route path="/admin-login" component={AdminLogin} />
       <Route path="/admin/accept-invite" component={AcceptAdminInvite} />
-      <Route path="/admin"><ProtectedRoute component={Admin} /></Route>
+      <Route path="/admin"><AdminProtectedRoute component={Admin} /></Route>
       <Route path="/profile"><ProtectedRoute component={Profile} /></Route>
       <Route path="/settings"><ProtectedRoute component={Settings} /></Route>
       <Route component={NotFound} />

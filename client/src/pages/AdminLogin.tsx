@@ -215,11 +215,6 @@ export default function AdminLogin() {
             </form>
 
             <p className="text-center text-white/20 text-xs mt-8">PulsePay Admin Console · Restricted Access</p>
-            <p className="text-center mt-2">
-              <a href="/" className="text-white/30 text-xs hover:text-white/50 transition-colors underline underline-offset-2">
-                ← Return to PulsePay
-              </a>
-            </p>
           </>
         )}
 
