@@ -112,6 +112,7 @@ export default function AcceptAdminInvite() {
                   <label className="text-white/60 text-xs font-medium uppercase tracking-wider">Last Name</label>
                   <input
                     type="text"
+                    required
                     value={lastName}
                     onChange={e => setLastName(e.target.value)}
                     placeholder="Doe"
@@ -164,7 +165,7 @@ export default function AcceptAdminInvite() {
 
               <button
                 type="submit"
-                disabled={loading || !firstName || !password || !confirm}
+                disabled={loading || !firstName.trim() || !lastName.trim() || !password || !confirm}
                 className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors mt-2"
                 data-testid="button-accept-invite"
               >

@@ -648,7 +648,11 @@ export async function registerRoutes(
     try {
       const { token, password, firstName, lastName } = req.body;
       if (!token || !password) return res.status(400).json({ message: "Token and password are required" });
+      if (!firstName || !String(firstName).trim()) return res.status(400).json({ message: "First name is required to complete profile setup." });
+      if (!lastName || !String(lastName).trim()) return res.status(400).json({ message: "Last name is required to complete profile setup." });
       if (password.length < 8) return res.status(400).json({ message: "Password must be at least 8 characters" });
+      const cleanFirst = String(firstName).trim();
+      const cleanLast = String(lastName).trim();
       const [invite] = await db.select().from(adminInvites).where(and(eq(adminInvites.token, token), gt(adminInvites.expiresAt, new Date())));
       if (!invite) return res.status(404).json({ message: "Invalid or expired invitation link." });
       if (invite.usedAt) return res.status(410).json({ message: "This invitation has already been used." });
@@ -666,10 +670,10 @@ export async function registerRoutes(
       };
       const [existingUser] = await db.select().from(users).where(eq(users.email, invite.email));
       if (existingUser) {
-        await db.update(users).set({ passwordHash, ...roleFlags, ...(firstName ? { firstName } : {}), ...(lastName ? { lastName } : {}) }).where(eq(users.id, existingUser.id));
+        await db.update(users).set({ passwordHash, ...roleFlags, firstName: cleanFirst, lastName: cleanLast }).where(eq(users.id, existingUser.id));
       } else {
         const newUserId = `admin_${randomBytes(8).toString("hex")}`;
-        await db.insert(users).values({ id: newUserId, email: invite.email, firstName: firstName || "Admin", lastName: lastName || "", passwordHash, ...roleFlags, authProvider: "local" });
+        await db.insert(users).values({ id: newUserId, email: invite.email, firstName: cleanFirst, lastName: cleanLast, passwordHash, ...roleFlags, authProvider: "local", isVerified: true });
         await storage.createWallet(newUserId);
       }
       await db.update(adminInvites).set({ usedAt: new Date() }).where(eq(adminInvites.id, invite.id));
@@ -936,23 +940,25 @@ export async function registerRoutes(
         }
 
         // Credit: add funds atomically
+        const txNarrative = note?.trim() || "System Adjustment";
         const { wallet: updated, transaction: tx } = await storage.creditWallet(
           wallet.id,
           parsed,
-          note?.trim() || "Admin credit",
+          txNarrative,
           "credit",
         );
-        await auditLog(req, "BALANCE_CREDIT", "user", userId, { amount: parsed, note: note?.trim() || "Admin credit" });
+        await auditLog(req, "BALANCE_CREDIT", "user", userId, { amount: parsed, note: txNarrative });
         return res.json({ wallet: updated, transaction: tx });
       } else {
         // Debit: remove funds atomically — throws "Insufficient balance" if not enough
+        const debitNarrative = note?.trim() || "System Adjustment";
         const { wallet: updated, transaction: tx } = await storage.debitWallet(
           wallet.id,
           Math.abs(parsed),
-          note?.trim() || "Admin debit",
+          debitNarrative,
           "debit",
         );
-        await auditLog(req, "BALANCE_DEBIT", "user", userId, { amount: Math.abs(parsed), note: note?.trim() || "Admin debit" });
+        await auditLog(req, "BALANCE_DEBIT", "user", userId, { amount: Math.abs(parsed), note: debitNarrative });
         return res.json({ wallet: updated, transaction: tx });
       }
     } catch (e: any) {
@@ -3670,8 +3676,43 @@ export async function registerRoutes(
   app.get("/api/admin/audit-trails", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const limit = Math.min(Number(req.query.limit) || 200, 500);
-      const trails = await storage.getAuditTrails(limit);
-      res.json(trails);
+      // JOIN with users to resolve actor name + email for display
+      const trails = await db
+        .select({
+          id: adminAuditTrails.id,
+          adminId: adminAuditTrails.adminId,
+          adminEmail: adminAuditTrails.adminEmail,
+          action: adminAuditTrails.action,
+          targetType: adminAuditTrails.targetType,
+          targetId: adminAuditTrails.targetId,
+          details: adminAuditTrails.details,
+          ipAddress: adminAuditTrails.ipAddress,
+          createdAt: adminAuditTrails.createdAt,
+          actorFirstName: users.firstName,
+          actorLastName: users.lastName,
+          actorEmail: users.email,
+        })
+        .from(adminAuditTrails)
+        .leftJoin(users, eq(adminAuditTrails.adminId, users.id))
+        .orderBy(desc(adminAuditTrails.createdAt))
+        .limit(limit);
+
+      // Shape the response: resolve actor display name, strip internal identifiers
+      const shaped = trails.map(t => {
+        const fullName = [t.actorFirstName, t.actorLastName].filter(Boolean).join(" ").trim();
+        return {
+          id: t.id,
+          action: t.action,
+          targetType: t.targetType,
+          details: t.details,
+          ipAddress: t.ipAddress,
+          createdAt: t.createdAt,
+          actorName: fullName || null,
+          actorEmail: t.actorEmail || t.adminEmail || null,
+        };
+      });
+
+      res.json(shaped);
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }

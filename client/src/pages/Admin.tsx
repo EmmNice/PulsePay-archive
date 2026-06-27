@@ -1365,6 +1365,7 @@ export default function Admin() {
   const [balanceAmount, setBalanceAmount] = useState("");
   const [balanceNote, setBalanceNote] = useState("");
   const [balanceMode, setBalanceMode] = useState<"credit" | "debit">("credit");
+  const [creditType, setCreditType] = useState<"System Adjustment" | "Promotional Incentive" | "Reversal Settlement">("System Adjustment");
   const [showBalanceConfirm, setShowBalanceConfirm] = useState(false);
   const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
   const [restrictionReason, setRestrictionReason] = useState("");
@@ -1551,7 +1552,7 @@ export default function Admin() {
     balanceMutation.mutate({
       userId: selectedUserId,
       amount: balanceMode === "credit" ? amt : -amt,
-      note: balanceNote.trim() || (balanceMode === "credit" ? "Admin credit" : "Admin debit"),
+      note: balanceNote.trim() || (balanceMode === "credit" ? creditType : "System Adjustment"),
     });
   };
 
@@ -2060,7 +2061,19 @@ export default function Admin() {
                               <Button variant={balanceMode === "credit" ? "default" : "outline"} size="sm" onClick={() => setBalanceMode("credit")} className="flex-1" data-testid="admin-balance-credit"><PlusCircle className="w-3.5 h-3.5 mr-1" /> Credit</Button>
                               <Button variant={balanceMode === "debit" ? "default" : "outline"} size="sm" onClick={() => setBalanceMode("debit")} className="flex-1" data-testid="admin-balance-debit"><MinusCircle className="w-3.5 h-3.5 mr-1" /> Debit</Button>
                             </div>
-                            <Input placeholder="Note..." value={balanceNote} onChange={(e) => setBalanceNote(e.target.value)} className="text-sm" data-testid="admin-balance-note" />
+                            {balanceMode === "credit" && (
+                              <select
+                                value={creditType}
+                                onChange={(e) => setCreditType(e.target.value as typeof creditType)}
+                                className="w-full text-sm px-3 py-2 rounded-lg border border-border bg-background focus:outline-none focus:ring-2 focus:ring-primary/30"
+                                data-testid="admin-credit-type"
+                              >
+                                <option value="System Adjustment">System Adjustment</option>
+                                <option value="Promotional Incentive">Promotional Incentive</option>
+                                <option value="Reversal Settlement">Reversal Settlement</option>
+                              </select>
+                            )}
+                            <Input placeholder="Custom narrative (overrides type)" value={balanceNote} onChange={(e) => setBalanceNote(e.target.value)} className="text-sm" data-testid="admin-balance-note" />
                             <Button onClick={handleBalanceSubmit} disabled={!(balanceAmount && parseFloat(balanceAmount) > 0) || balanceMutation.isPending} className="w-full" data-testid="admin-balance-submit">{balanceMutation.isPending ? "Updating..." : "Update Balance"}</Button>
                           </div>
                         </div>
@@ -3949,25 +3962,39 @@ export default function Admin() {
               <div className="text-center py-12 text-muted-foreground"><ClipboardList className="w-10 h-10 mx-auto mb-2 opacity-30" /><p className="text-sm">No audit records yet.</p></div>
             ) : (
               <div className="space-y-1.5">
-                {(auditTrails ?? []).map((trail: any) => (
-                  <div key={trail.id} className="bg-card border border-border/50 rounded-xl px-4 py-3 flex items-start gap-3" data-testid={`audit-row-${trail.id}`}>
-                    <div className="w-2 h-2 rounded-full bg-primary mt-1.5 shrink-0" />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-bold font-mono bg-muted px-2 py-0.5 rounded">{trail.action}</span>
-                        {trail.entityType && <span className="text-xs text-muted-foreground">{trail.entityType}{trail.entityId ? ` #${trail.entityId}` : ""}</span>}
+                {(auditTrails ?? []).map((trail: any) => {
+                  let parsedDetails: Record<string, any> | null = null;
+                  try { parsedDetails = trail.details ? JSON.parse(trail.details) : null; } catch {}
+                  const actorDisplay = trail.actorName
+                    ? `${trail.actorName}${trail.actorEmail ? ` (${trail.actorEmail})` : ""}`
+                    : trail.actorEmail || "System Administrator";
+                  return (
+                    <div key={trail.id} className="bg-card border border-border/50 rounded-xl px-4 py-3 flex items-start gap-3" style={{ userSelect: "none" }} data-testid={`audit-row-${trail.id}`}>
+                      <div className="w-2 h-2 rounded-full bg-primary mt-1.5 shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-bold font-mono bg-muted px-2 py-0.5 rounded">{trail.action}</span>
+                          {trail.targetType && (
+                            <span className="text-xs text-muted-foreground capitalize">{trail.targetType.replace(/_/g, " ")}</span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          by <span className="font-medium text-foreground">{actorDisplay}</span>
+                          {trail.ipAddress && <> · {trail.ipAddress}</>}
+                        </p>
+                        {parsedDetails && Object.keys(parsedDetails).length > 0 && (
+                          <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
+                            {Object.entries(parsedDetails)
+                              .filter(([k]) => !["userId", "adminId", "targetId"].includes(k))
+                              .map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`)
+                              .join(" · ")}
+                          </p>
+                        )}
                       </div>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        by <span className="font-medium text-foreground">{trail.adminId || "system"}</span>
-                        {trail.ipAddress && <> · {trail.ipAddress}</>}
-                      </p>
-                      {trail.metadata && Object.keys(trail.metadata).length > 0 && (
-                        <p className="text-[10px] text-muted-foreground mt-0.5 font-mono truncate">{JSON.stringify(trail.metadata)}</p>
-                      )}
+                      <p className="text-[10px] text-muted-foreground shrink-0 whitespace-nowrap">{format(new Date(trail.createdAt), "MMM d HH:mm")}</p>
                     </div>
-                    <p className="text-[10px] text-muted-foreground shrink-0 whitespace-nowrap">{format(new Date(trail.createdAt), "MMM d HH:mm")}</p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
