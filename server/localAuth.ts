@@ -225,11 +225,11 @@ export function registerLocalAuthRoutes(app: Express) {
 
       await db.insert(passwordResetTokens).values({ userId: user.id, token, expiresAt, used: false });
 
-      const baseUrl = process.env.REPLIT_DEV_DOMAIN
-        ? `https://${process.env.REPLIT_DEV_DOMAIN}`
-        : process.env.REPL_SLUG
-        ? `https://${process.env.REPL_SLUG}.${process.env.REPL_OWNER}.repl.co`
-        : `http://localhost:5000`;
+      // APP_URL must be set in production (e.g. https://pulsepay.com.ng).
+      // Falls back to the Replit dev domain when running inside Replit, then localhost.
+      const baseUrl = process.env.APP_URL
+        ?? (process.env.REPLIT_DEV_DOMAIN ? `https://${process.env.REPLIT_DEV_DOMAIN}` : null)
+        ?? `http://localhost:5000`;
       const resetLink = `${baseUrl}/reset-password?token=${rawToken}`;
 
       if (process.env.RESEND_API_KEY) {

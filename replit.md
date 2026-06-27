@@ -39,10 +39,11 @@ Preferred communication style: Simple, everyday language.
 - This ensures the production database is also cleaned up automatically after redeployment.
 
 ### Authentication
-- **Provider**: Replit OpenID Connect (OIDC) + local email/password (dual auth)
+- **Provider**: OpenID Connect (OIDC) + local email/password (dual auth)
 - **Session Management**: Express sessions stored in PostgreSQL
-- **Implementation**: Located in `server/replit_integrations/auth/`
-- **User Storage**: Users table with profile information synced from Replit
+- **Implementation**: `server/integrations/auth/` (re-exports from `server/replit_integrations/auth/`)
+- **Admin Login**: Dedicated page at `/admin-login` — email + password + 6-digit OTP (2FA)
+- **User Storage**: Users table with profile information
 
 ### Key Design Patterns
 - **Shared Types**: TypeScript schemas shared between frontend and backend via `@shared/` path alias
@@ -77,13 +78,14 @@ Preferred communication style: Simple, everyday language.
 - **Fallback**: `DATABASE_URL` (Replit Helium, available in dev workspace only)
 
 ### Authentication
-- **Replit OIDC**: OpenID Connect provider for user authentication
+- **Auth providers**: OpenID Connect (OIDC, optional) + local email/password
 - **Required Environment Variables**:
-  - `REPL_ID` - Replit environment identifier
-  - `ISSUER_URL` - OIDC issuer (defaults to Replit)
   - `SESSION_SECRET` - Session encryption key
   - `PRIMARY_DATABASE_URL` - Neon PostgreSQL connection string (shared dev+prod)
-  - `DATABASE_URL` - Replit internal PostgreSQL (dev fallback only)
+  - `DATABASE_URL` - PostgreSQL (dev fallback only)
+  - `APP_URL` - **Required on Railway** — public base URL e.g. `https://pulsepay.com.ng`. Used to build password-reset email links. Without this, reset links will point to localhost and be broken.
+  - `CORS_ORIGINS` - **Required on Railway when Vercel is live** — comma-separated allowed frontend origins e.g. `https://pulse-pay-black.vercel.app`. Enables cross-origin cookies.
+  - `REPL_ID` - Replit workspace only — enables OIDC via Replit (not needed on Railway)
 
 ### Third-Party Libraries
 - **Drizzle ORM**: Type-safe database queries and schema management

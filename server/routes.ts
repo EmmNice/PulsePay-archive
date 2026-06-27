@@ -9,7 +9,7 @@ import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, 
 import { eq, desc, and, sql, gte, isNull, gt, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
-import { setupAuth } from "./replit_integrations/auth";
+import { setupAuth } from "./integrations/auth";
 import { insertSupportMessageSchema } from "@shared/schema";
 import { registerLocalAuthRoutes } from "./localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "./pin";
@@ -19,7 +19,7 @@ import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "./chat";
 import * as monnify from "./monnify";
 import * as allawee from "./allawee";
-import { registerChatRoutes } from "./replit_integrations/chat";
+import { registerChatRoutes } from "./integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
