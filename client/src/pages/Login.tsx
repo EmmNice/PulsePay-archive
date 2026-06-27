@@ -322,27 +322,6 @@ export default function Login() {
               </form>
             </Form>
 
-            <div className="mt-5 relative">
-              <div className="absolute inset-0 flex items-center">
-                <div className="w-full border-t border-border" />
-              </div>
-              <div className="relative flex justify-center text-xs text-muted-foreground">
-                <span className="bg-card px-3">or continue with</span>
-              </div>
-            </div>
-
-            <Button
-              data-testid="button-replit-login"
-              variant="outline"
-              className="w-full mt-4 rounded-full font-semibold"
-              onClick={() => { window.location.href = "/api/login"; }}
-            >
-              <svg className="w-4 h-4 mr-2" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M11.464 0H7.167A1.17 1.17 0 0 0 6 1.167v4.666a1.17 1.17 0 0 0 1.167 1.167h4.297V0zm1.072 0v7h4.297A1.17 1.17 0 0 0 18 5.833V1.167A1.17 1.17 0 0 0 16.833 0H12.536zM6 8v8h5.464V8H6zm6.536 0v8H18V8h-5.464zM6 17.167V22.8a1.2 1.2 0 0 0 1.2 1.2h4.264v-6.833H6zm6.536 0V24h4.264A1.2 1.2 0 0 0 18 22.8v-5.633h-5.464z"/>
-              </svg>
-              Continue with Replit
-            </Button>
-
             <div className="mt-5 pt-4 border-t border-border/30 flex items-center justify-between">
               <p className="text-sm text-muted-foreground">
                 Don't have an account?{" "}
