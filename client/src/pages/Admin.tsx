@@ -81,10 +81,15 @@ function StatCard({ icon: Icon, label, value, color, sub }: { icon: any; label: 
 // ── Admin Profile Settings Panel ─────────────────────────────────────────────
 function AdminProfilePanel({ user }: { user: any }) {
   const { toast } = useToast();
+  const [editing, setEditing] = useState(false);
   const [firstName, setFirstName] = useState(user?.firstName || "");
   const [lastName, setLastName] = useState(user?.lastName || "");
   const [phone, setPhone] = useState(user?.phone || "");
   const [saving, setSaving] = useState(false);
+
+  const roleLabel = user?.isSuperAdmin ? "Super Admin" : user?.isFinanceAdmin ? "Finance Admin" : user?.isSupportAdmin ? "Support Admin" : user?.isCardAdmin ? "Card Admin" : "Admin";
+  const initials = ((user?.firstName?.[0] || "") + (user?.lastName?.[0] || "") || user?.email?.[0] || "?").toUpperCase();
+  const fullName = [user?.firstName, user?.lastName].filter(Boolean).join(" ") || "—";
 
   const handleSave = async () => {
     if (!firstName.trim()) { toast({ title: "First name is required", variant: "destructive" }); return; }
@@ -92,72 +97,83 @@ function AdminProfilePanel({ user }: { user: any }) {
     try {
       const r = await apiRequest("PATCH", "/api/auth/profile", { firstName: firstName.trim(), lastName: lastName.trim(), phone: phone.trim() || undefined });
       if (!r.ok) { const e = await r.json(); throw new Error(e.message); }
-      toast({ title: "Profile updated", description: "Your admin profile has been saved." });
+      toast({ title: "Profile updated" });
       queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      setEditing(false);
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
     } finally { setSaving(false); }
   };
 
   return (
-    <div className="bg-card border border-border/60 rounded-2xl overflow-hidden" data-testid="admin-profile-panel">
-      <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
-        <UserCheck className="w-4 h-4 text-primary" />
-        <h3 className="font-bold text-sm">My Admin Profile</h3>
-        <span className="ml-auto text-[10px] text-muted-foreground">{user?.email}</span>
-      </div>
-      <div className="p-5 space-y-4">
-        <div className="flex items-center gap-4">
-          <div className="w-14 h-14 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-xl shrink-0">
-            {(firstName?.[0] || user?.email?.[0] || "?").toUpperCase()}
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="font-semibold">{firstName} {lastName}</p>
-            <p className="text-sm text-muted-foreground">{user?.isSuperAdmin ? "Super Admin" : user?.isFinanceAdmin ? "Finance Admin" : user?.isSupportAdmin ? "Support Admin" : user?.isCardAdmin ? "Card Admin" : "Admin"}</p>
-          </div>
+    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm" data-testid="admin-profile-panel">
+      {/* Header row */}
+      <div className="px-5 py-4 flex items-center gap-3 border-b border-slate-100">
+        <div className="w-10 h-10 rounded-full bg-indigo-600 flex items-center justify-center text-white font-bold text-sm shrink-0">
+          {initials}
         </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-muted-foreground">First Name</label>
-            <input
-              value={firstName}
-              onChange={e => setFirstName(e.target.value)}
-              placeholder="First name"
-              className="w-full px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
-              data-testid="input-admin-firstname"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-muted-foreground">Last Name</label>
-            <input
-              value={lastName}
-              onChange={e => setLastName(e.target.value)}
-              placeholder="Last name"
-              className="w-full px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
-              data-testid="input-admin-lastname"
-            />
-          </div>
-          <div className="space-y-1.5 sm:col-span-2">
-            <label className="text-xs font-semibold text-muted-foreground">Phone Number (optional)</label>
-            <input
-              value={phone}
-              onChange={e => setPhone(e.target.value)}
-              placeholder="+2348012345678"
-              className="w-full px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
-              data-testid="input-admin-phone"
-            />
-          </div>
+        <div className="flex-1 min-w-0">
+          <p className="font-semibold text-slate-900 text-sm leading-tight">{fullName}</p>
+          <p className="text-xs text-slate-500 truncate">{user?.email}</p>
         </div>
+        <span className="shrink-0 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
+          {roleLabel}
+        </span>
         <button
-          onClick={handleSave}
-          disabled={saving}
-          className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:bg-primary/90 disabled:opacity-50 transition-colors"
-          data-testid="btn-save-admin-profile"
+          onClick={() => { setEditing(v => !v); setFirstName(user?.firstName || ""); setLastName(user?.lastName || ""); setPhone(user?.phone || ""); }}
+          className="shrink-0 ml-1 text-xs font-medium text-slate-500 hover:text-slate-800 underline underline-offset-2 transition-colors"
+          data-testid="btn-toggle-edit-profile"
         >
-          {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserCheck className="w-4 h-4" />}
-          {saving ? "Saving…" : "Save Profile"}
+          {editing ? "Cancel" : "Edit"}
         </button>
       </div>
+
+      {/* Inline edit form — only visible when editing */}
+      {editing && (
+        <div className="px-5 py-4 space-y-3 bg-slate-50">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-slate-500">First Name</label>
+              <input
+                value={firstName}
+                onChange={e => setFirstName(e.target.value)}
+                placeholder="First name"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                data-testid="input-admin-firstname"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-slate-500">Last Name</label>
+              <input
+                value={lastName}
+                onChange={e => setLastName(e.target.value)}
+                placeholder="Last name"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                data-testid="input-admin-lastname"
+              />
+            </div>
+            <div className="col-span-2 space-y-1">
+              <label className="text-xs font-medium text-slate-500">Phone (optional)</label>
+              <input
+                value={phone}
+                onChange={e => setPhone(e.target.value)}
+                placeholder="+2348012345678"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                data-testid="input-admin-phone"
+              />
+            </div>
+          </div>
+          <button
+            onClick={handleSave}
+            disabled={saving}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50 transition-colors"
+            data-testid="btn-save-admin-profile"
+          >
+            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserCheck className="w-3.5 h-3.5" />}
+            {saving ? "Saving…" : "Save"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -967,14 +983,23 @@ export default function Admin() {
   const { toast } = useToast();
   useAdminInactivityLogout();
 
-  // Admin panel has its own fixed dark-navy + light-content theme.
-  // Strip the user's dark-mode class while admin is mounted so Tailwind
-  // dark: variants in shared components don't bleed into the admin UI.
+  // Admin panel uses its own fixed dark-navy + light-content theme.
+  // The global ThemeProvider (App root) keeps re-adding "dark" to <html> via its
+  // own useEffect, so a one-shot removal races and loses. A MutationObserver
+  // watches <html> class changes and strips "dark" instantly whenever it reappears,
+  // for as long as Admin is mounted. On unmount we restore the original state.
   useEffect(() => {
     const html = document.documentElement;
     const wasDark = html.classList.contains("dark");
     html.classList.remove("dark");
+
+    const observer = new MutationObserver(() => {
+      if (html.classList.contains("dark")) html.classList.remove("dark");
+    });
+    observer.observe(html, { attributes: true, attributeFilter: ["class"] });
+
     return () => {
+      observer.disconnect();
       if (wasDark) html.classList.add("dark");
     };
   }, []);
