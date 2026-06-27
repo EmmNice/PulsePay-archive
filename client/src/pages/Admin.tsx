@@ -1353,19 +1353,23 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to adjust balance.", variant: "destructive" }),
   });
 
-  const adminEditProfileMutation = useMutation({
-    mutationFn: async ({ userId, firstName, lastName, email, phone }: { userId: string; firstName: string; lastName: string; email: string; phone: string }) => {
-      const res = await apiRequest("PATCH", `/api/admin/users/${userId}/profile`, { firstName, lastName, email, phone });
+  const unlockNameEditMutation = useMutation({
+    mutationFn: async ({ userId, allow }: { userId: string; allow: boolean }) => {
+      const res = await apiRequest("PATCH", `/api/admin/users/${userId}/unlock-name-edit`, { allow });
       if (!res.ok) { const e = await res.json(); throw new Error(e.message); }
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       refetchUserDetail();
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      setShowEditProfile(false);
-      toast({ title: "Profile updated", description: "User profile has been updated successfully." });
+      toast({
+        title: vars.allow ? "Edit unlocked" : "Edit lock restored",
+        description: vars.allow
+          ? "User can now update their name. Permission auto-revokes after they save."
+          : "Name edit permission has been revoked.",
+      });
     },
-    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update profile.", variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed.", variant: "destructive" }),
   });
 
   const txStatusMutation = useMutation({
@@ -1952,73 +1956,41 @@ export default function Admin() {
                         )}
                       </div>
 
-                      {/* Edit Profile — admin only */}
-                      <div className="border-t border-border/50 pt-4">
-                        <button
-                          className="w-full text-xs font-semibold text-primary flex items-center justify-center gap-1.5 py-1.5 rounded-lg hover:bg-primary/5 transition-colors"
-                          onClick={() => {
-                            setShowEditProfile(v => !v);
-                            if (!showEditProfile) {
-                              setEditFirstName(userDetail.user?.firstName || "");
-                              setEditLastName(userDetail.user?.lastName || "");
-                              setEditEmail(userDetail.user?.email || "");
-                              setEditPhone((userDetail.user as any)?.phone || "");
-                            }
-                          }}
-                          data-testid="admin-edit-profile-toggle"
-                        >
-                          {showEditProfile ? "Cancel Edit" : "✏ Edit Profile"}
-                        </button>
-                        {showEditProfile && (
-                          <div className="mt-3 space-y-2">
-                            <Input
-                              placeholder="First name"
-                              value={editFirstName}
-                              onChange={e => setEditFirstName(e.target.value)}
-                              className="text-sm"
-                              data-testid="admin-edit-firstname"
-                            />
-                            <Input
-                              placeholder="Last name"
-                              value={editLastName}
-                              onChange={e => setEditLastName(e.target.value)}
-                              className="text-sm"
-                              data-testid="admin-edit-lastname"
-                            />
-                            <Input
-                              placeholder="Email address"
-                              type="email"
-                              value={editEmail}
-                              onChange={e => setEditEmail(e.target.value)}
-                              className="text-sm"
-                              data-testid="admin-edit-email"
-                            />
-                            <Input
-                              placeholder="Phone number"
-                              type="tel"
-                              value={editPhone}
-                              onChange={e => setEditPhone(e.target.value)}
-                              className="text-sm"
-                              data-testid="admin-edit-phone"
-                            />
+                      {/* Name edit permission — admin grants user the ability to update their own name */}
+                      {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                        <div className="border-t border-border/50 pt-4">
+                          <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-2">Name Edit Permission</p>
+                          {(userDetail.user as any)?.allowNameEdit ? (
+                            <div className="space-y-2">
+                              <div className="px-3 py-2 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg">
+                                <p className="text-xs font-semibold text-green-700 dark:text-green-400">✓ Unlocked</p>
+                                <p className="text-xs text-green-600 dark:text-green-500 mt-0.5">User can now edit their name. Permission auto-revokes after they save.</p>
+                              </div>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="w-full border-red-200 text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30"
+                                onClick={() => unlockNameEditMutation.mutate({ userId: userDetail.user.id, allow: false })}
+                                disabled={unlockNameEditMutation.isPending}
+                                data-testid="admin-revoke-name-edit"
+                              >
+                                Revoke Permission
+                              </Button>
+                            </div>
+                          ) : (
                             <Button
                               size="sm"
-                              className="w-full"
-                              disabled={adminEditProfileMutation.isPending}
-                              onClick={() => adminEditProfileMutation.mutate({
-                                userId: userDetail.user.id,
-                                firstName: editFirstName,
-                                lastName: editLastName,
-                                email: editEmail,
-                                phone: editPhone,
-                              })}
-                              data-testid="admin-edit-profile-save"
+                              variant="outline"
+                              className="w-full border-primary/30 text-primary hover:bg-primary/5"
+                              onClick={() => unlockNameEditMutation.mutate({ userId: userDetail.user.id, allow: true })}
+                              disabled={unlockNameEditMutation.isPending}
+                              data-testid="admin-unlock-name-edit"
                             >
-                              {adminEditProfileMutation.isPending ? "Saving..." : "Save Changes"}
+                              {unlockNameEditMutation.isPending ? "Granting..." : "🔓 Allow Name Edit"}
                             </Button>
-                          </div>
-                        )}
-                      </div>
+                          )}
+                        </div>
+                      )}
 
                       {userDetail.wallet && (
                         <div className="border-t border-border/50 pt-4 space-y-3">

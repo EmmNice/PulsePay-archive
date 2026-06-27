@@ -111,23 +111,6 @@ export default function Terms() {
               </section>
             ))}
 
-            <section className="px-6 py-5 bg-muted/30">
-              <h3 className="text-sm font-semibold text-foreground mb-3">Contact Us</h3>
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide w-20">Company</span>
-                  <span className="text-sm text-foreground font-medium">ENICE Group Technology (PulsePay)</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide w-20">Email</span>
-                  <a href="mailto:help@pulsepay.com.ng" className="text-sm text-primary hover:underline font-medium">help@pulsepay.com.ng</a>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide w-20">Support</span>
-                  <a href="/support" className="text-sm text-primary hover:underline font-medium">pulsepay.com.ng/support</a>
-                </div>
-              </div>
-            </section>
           </div>
         </div>
 

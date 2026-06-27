@@ -966,23 +966,33 @@ export async function registerRoutes(
   });
 
   // --- Profile Update Route ---
-  // Regular users can only update phone. Name/email changes require admin action.
-  // Admin users editing their own profile may also update name fields.
+  // All users: can always update phone.
+  // Name/email: only allowed if admin has granted allowNameEdit=true (one-time unlock).
+  // Admin editing their own profile: name always allowed.
   app.patch("/api/auth/profile", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const callerIsAdmin = !!(req.localUser?.isAdmin || req.user?.claims?.isAdmin);
       const { firstName, lastName, phone } = req.body;
 
-      const updateData: Record<string, string> = {};
+      // Fetch current user to check allowNameEdit flag and admin status
+      const [currentUser] = await db.select().from(users).where(eq(users.id, userId));
+      if (!currentUser) return res.status(404).json({ message: "User not found" });
 
-      // Name/email changes: only admins can update their own name this way
-      if (callerIsAdmin) {
+      const callerIsAdmin = !!(currentUser.isAdmin);
+      const nameEditAllowed = callerIsAdmin || currentUser.allowNameEdit;
+
+      const updateData: Record<string, any> = {};
+
+      if (nameEditAllowed) {
         if (typeof firstName === "string" && firstName.trim()) updateData.firstName = firstName.trim();
         if (typeof lastName === "string") updateData.lastName = lastName.trim();
+        // After a successful name edit by non-admin, revoke the permission
+        if (!callerIsAdmin && (updateData.firstName || updateData.lastName)) {
+          updateData.allowNameEdit = false;
+        }
       }
 
-      // All users can update their phone number
+      // All users can always update their phone number
       if (typeof phone === "string") updateData.phone = phone.trim();
 
       if (Object.keys(updateData).length === 0) {
@@ -1002,41 +1012,19 @@ export async function registerRoutes(
     }
   });
 
-  // --- Admin: Edit any user's profile (name / email / phone) ---
-  app.patch("/api/admin/users/:id/profile", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  // --- Admin: Grant or revoke one-time name/email edit permission ---
+  app.patch("/api/admin/users/:id/unlock-name-edit", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const targetId = req.params.id;
-      const { firstName, lastName, email, phone } = req.body;
-
-      const updateData: Record<string, string> = {};
-      if (typeof firstName === "string" && firstName.trim()) updateData.firstName = firstName.trim();
-      if (typeof lastName === "string") updateData.lastName = lastName.trim();
-      if (typeof phone === "string" && phone.trim()) updateData.phone = phone.trim();
-      if (typeof email === "string" && email.trim()) {
-        if (!z.string().email().safeParse(email.trim()).success) {
-          return res.status(400).json({ message: "Invalid email address" });
-        }
-        // Check email not already taken by another user
-        const [clash] = await db.select({ id: users.id }).from(users)
-          .where(and(eq(users.email, email.trim().toLowerCase()), sql`id != ${targetId}`));
-        if (clash) return res.status(409).json({ message: "Email already in use by another account" });
-        updateData.email = email.trim().toLowerCase();
-      }
-
-      if (Object.keys(updateData).length === 0) {
-        return res.status(400).json({ message: "Nothing to update" });
-      }
-
+      const { allow } = req.body; // true = grant, false = revoke
       const [updated] = await db.update(users)
-        .set({ ...updateData, updatedAt: new Date() })
+        .set({ allowNameEdit: !!allow, updatedAt: new Date() })
         .where(eq(users.id, targetId))
-        .returning();
-
+        .returning({ id: users.id, allowNameEdit: users.allowNameEdit });
       if (!updated) return res.status(404).json({ message: "User not found" });
-      const { passwordHash: _, ...safe } = updated as any;
-      res.json(safe);
+      res.json(updated);
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to update user profile" });
+      res.status(500).json({ message: err.message || "Failed to update permission" });
     }
   });
 

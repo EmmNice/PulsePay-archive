@@ -72,6 +72,8 @@ export const users = pgTable("users", {
   reactivationOtp: text("reactivation_otp"),                     // bcrypt-hashed 6-digit OTP
   reactivationOtpExpiresAt: timestamp("reactivation_otp_expires_at"),
   reactivationOtpAttempts: integer("reactivation_otp_attempts").default(0).notNull(), // brute-force counter
+  // Admin-granted permission: user may edit their own name/email once
+  allowNameEdit: boolean("allow_name_edit").default(false).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

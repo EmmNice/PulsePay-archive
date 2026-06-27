@@ -1,4 +1,5 @@
 import { Link, useLocation } from "wouter";
+import { useRef, useEffect } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -128,6 +129,15 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
   const { user, logout } = useAuth();
   const [location, navigate] = useLocation();
   const [profileOpen, setProfileOpen] = useState(false);
+  // Track previous in-app location so back button always returns within the app
+  const prevLocation = useRef<string>("/");
+  const prevPrevLocation = useRef<string>("/");
+  useEffect(() => {
+    if (location !== prevLocation.current) {
+      prevPrevLocation.current = prevLocation.current;
+      prevLocation.current = location;
+    }
+  }, [location]);
   const [moreOpen, setMoreOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
 
@@ -240,7 +250,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
           <>
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <button
-                onClick={() => window.history.back()}
+                onClick={() => navigate(prevPrevLocation.current || "/")}
                 className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors -ml-1 shrink-0"
                 data-testid="button-back"
               >
