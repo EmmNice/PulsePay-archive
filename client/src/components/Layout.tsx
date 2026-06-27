@@ -264,7 +264,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
   };
 
   return (
-    <div className={`${resolvedTheme} min-h-screen bg-background flex flex-col`}>
+    <div className={`${activeTheme} min-h-screen bg-background flex flex-col`}>
       {/* ── Top Header ── */}
       <header className="sticky top-0 z-40 bg-background/95 backdrop-blur-sm border-b border-border/40 h-14 flex items-center px-4">
         {isHome ? (
