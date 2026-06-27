@@ -179,10 +179,10 @@ export default function Home() {
   ];
 
   return (
-    <div className="min-h-screen bg-white flex flex-col overflow-x-hidden text-slate-900">
+    <div className="min-h-screen bg-white dark:bg-slate-900 flex flex-col overflow-x-hidden text-slate-900 dark:text-slate-100">
 
       {/* ── Navigation ── */}
-      <header className="sticky top-0 z-50 bg-white/80 backdrop-blur-xl border-b border-slate-100">
+      <header className="sticky top-0 z-50 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border-b border-slate-100 dark:border-slate-800">
         <div className="max-w-7xl mx-auto px-5 h-16 flex items-center justify-between">
           <Logo />
           <nav className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-600">

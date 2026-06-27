@@ -335,7 +335,7 @@ export default function Dashboard() {
                 </Link>
                 <Link href="/transfer" className="flex-1">
                   <button
-                    className="w-full flex items-center justify-center gap-2 bg-white text-blue-700 rounded-2xl px-4 py-3 text-sm font-bold transition-all active:scale-95 hover:bg-white/95 shadow-lg shadow-black/15"
+                    className="w-full flex items-center justify-center gap-2 bg-white dark:bg-white/[0.12] text-blue-700 dark:text-white rounded-2xl px-4 py-3 text-sm font-bold transition-all active:scale-95 hover:bg-white/95 dark:hover:bg-white/[0.18] shadow-lg shadow-black/15 dark:border dark:border-white/20"
                     data-testid="button-send"
                   >
                     <ArrowUpRight className="w-4 h-4" />
