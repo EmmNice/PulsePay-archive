@@ -2,7 +2,13 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./index.css";
 
+function removePreLoader() {
+  const loader = document.getElementById("pre-loader");
+  if (loader) loader.remove();
+}
+
 function showFatalError(msg: string) {
+  removePreLoader();
   const root = document.getElementById("root");
   if (root) {
     root.style.cssText = "";
@@ -25,7 +31,9 @@ window.addEventListener("unhandledrejection", (e) => {
 });
 
 try {
-  createRoot(document.getElementById("root")!).render(<App />);
+  const root = createRoot(document.getElementById("root")!);
+  root.render(<App />);
+  removePreLoader();
 } catch (e: any) {
   showFatalError(`createRoot failed:\n${e?.stack ?? String(e)}`);
 }
