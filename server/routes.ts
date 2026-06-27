@@ -4832,6 +4832,88 @@ export async function registerRoutes(
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
+  // ── Card Funding via Paystack ─────────────────────────────────────────────
+  // Step 1: Initialize — returns testMode ref or real Paystack authorization_url
+  app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, enforceKycLimits, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const numAmount = parseFloat(req.body.amount);
+      if (!numAmount || isNaN(numAmount) || numAmount < 100) return res.status(400).json({ message: "Minimum card funding is ₦100" });
+      if (numAmount > 1_000_000) return res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" });
+
+      const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
+      const paystackPublic = process.env.PAYSTACK_PUBLIC_KEY;
+      const reference = `PP-CARD-${Date.now()}-${userId.slice(0, 8)}`;
+
+      if (!paystackSecret || !paystackPublic) {
+        // Test / pre-integration mode — credit will happen in /verify
+        return res.json({ testMode: true, reference, amount: numAmount });
+      }
+
+      // Real mode — initialize Paystack transaction
+      const [u] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
+      if (!u?.email) return res.status(400).json({ message: "User email not found" });
+
+      const psRes = await fetch("https://api.paystack.co/transaction/initialize", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${paystackSecret}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ email: u.email, amount: Math.round(numAmount * 100), reference, currency: "NGN", metadata: { userId, fundingType: "card" } }),
+      });
+      const psData = await psRes.json() as any;
+      if (!psData.status) return res.status(400).json({ message: psData.message || "Paystack initialization failed" });
+
+      return res.json({ testMode: false, reference, authorizationUrl: psData.data.authorization_url, publicKey: paystackPublic, amount: numAmount });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // Step 2: Verify — validates payment and credits wallet
+  app.post("/api/wallet/fund-card/verify", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { reference, amount } = req.body;
+      if (!reference) return res.status(400).json({ message: "Reference required" });
+
+      const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
+      const isTestRef = !paystackSecret || String(reference).startsWith("PP-CARD-TEST-") || String(reference).startsWith("PP-CARD-");
+      let creditAmount = parseFloat(amount || "0");
+
+      if (!isTestRef || paystackSecret) {
+        // Real mode — verify with Paystack
+        const verRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+          headers: { Authorization: `Bearer ${paystackSecret}` },
+        });
+        const verData = await verRes.json() as any;
+        if (!verData.status || verData.data?.status !== "success") {
+          return res.status(400).json({ message: "Payment not confirmed. Please complete payment first." });
+        }
+        creditAmount = verData.data.amount / 100;
+      }
+
+      if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) return res.status(400).json({ message: "Invalid amount" });
+
+      // Idempotency — block double-credit
+      const noteTag = `card_ref:${reference}`;
+      const existing = await db.select({ id: transactions.id }).from(transactions)
+        .where(eq(transactions.note, noteTag)).limit(1);
+      if (existing.length) return res.status(409).json({ message: "This payment has already been credited." });
+
+      const wallet = await getOrCreateWallet(userId);
+      const { transaction, wallet: updatedWallet } = await storage.creditWallet(wallet.id, creditAmount, noteTag, "card_funding");
+
+      // Email notification
+      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      if (u?.email) {
+        sendEmail({
+          to: u.email,
+          subject: `💳 Card Funding of ₦${formatAmount(creditAmount)} Successful`,
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💳", type: "Card Funding", amount: creditAmount, description: "Funded via ATM/Debit Card", newBalance: parseFloat(updatedWallet.balance) }),
+        }).catch(() => {});
+      }
+
+      res.json({ success: true, amount: creditAmount, newBalance: updatedWallet.balance, transactionId: transaction.id });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
   // Set up WebSocket chat server
   setupChatWebSocket(httpServer);
 

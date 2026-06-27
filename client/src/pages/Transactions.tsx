@@ -3,10 +3,11 @@ import { useTransactions, useWallet } from "@/hooks/use-wallet";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { format, isWithinInterval, startOfDay, endOfDay } from "date-fns";
-import { ArrowUpRight, ArrowDownLeft, Filter, Download, X } from "lucide-react";
+import { ArrowUpRight, ArrowDownLeft, Filter, Download, X, PieChart as PieChartIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState, useMemo } from "react";
 import { TransactionReceipt } from "@/components/TransactionReceipt";
+import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,9 +25,41 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
+// ── Spending breakdown ────────────────────────────────────────────────────────
+const SPEND_CATEGORIES = [
+  { label: "Transfers",      color: "#6366f1", types: ["transfer_out", "external_transfer", "bank_transfer"] },
+  { label: "Airtime",        color: "#f59e0b", types: ["airtime"] },
+  { label: "Data",           color: "#3b82f6", types: ["data"] },
+  { label: "Electricity",    color: "#10b981", types: ["electricity"] },
+  { label: "Cable TV",       color: "#ec4899", types: ["cable"] },
+  { label: "Card Funding",   color: "#8b5cf6", types: ["card_funding"] },
+  { label: "Vault",          color: "#14b8a6", types: ["vault_deposit", "vault", "vault_break_penalty"] },
+  { label: "Subscriptions",  color: "#f97316", types: ["subscription"] },
+];
+
+const CREDIT_TYPES = new Set(["credit", "funding", "transfer_in", "topup", "vault_withdrawal", "card_withdrawal"]);
+
+function buildSpendingData(txs: any[]) {
+  const totals: Record<string, number> = {};
+  for (const t of txs) {
+    if (CREDIT_TYPES.has(t.type)) continue; // skip credits
+    const cat = SPEND_CATEGORIES.find(c => c.types.includes(t.type));
+    const label = cat?.label ?? "Other";
+    totals[label] = (totals[label] || 0) + parseFloat(t.amount || "0");
+  }
+  return Object.entries(totals)
+    .filter(([, v]) => v > 0)
+    .sort(([, a], [, b]) => b - a)
+    .map(([name, value]) => ({
+      name,
+      value: Math.round(value),
+      color: SPEND_CATEGORIES.find(c => c.label === name)?.color ?? "#94a3b8",
+    }));
+}
+
 // ── Label helpers (kept in sync with Dashboard.tsx) ──────────────────────────
 function isCredit(type: string) {
-  return ["credit", "funding", "transfer_in", "topup", "vault_withdrawal", "card_withdrawal"].includes(type);
+  return CREDIT_TYPES.has(type);
 }
 
 function getTxLabel(note: string, type: string): string {
@@ -44,6 +77,11 @@ export default function Transactions() {
   const { data: transactions, isLoading } = useTransactions();
 
   const [selectedTx, setSelectedTx] = useState<any | null>(null);
+  const [showBreakdown, setShowBreakdown] = useState(false);
+
+  // Spending breakdown — computed from ALL transactions (not filtered)
+  const spendingData = useMemo(() => buildSpendingData(transactions ?? []), [transactions]);
+  const totalSpent = spendingData.reduce((s, d) => s + d.value, 0);
 
   // Filter States
   const [filterType, setFilterType] = useState<string>("all");
@@ -210,6 +248,78 @@ export default function Transactions() {
             </Button>
           </div>
         </div>
+
+        {/* Spending Breakdown Chart */}
+        {!isLoading && spendingData.length > 0 && (
+          <Card className="border-border/50 shadow-sm rounded-2xl overflow-hidden">
+            <button
+              className="w-full flex items-center justify-between px-5 py-4 hover:bg-muted/30 transition-colors"
+              onClick={() => setShowBreakdown(v => !v)}
+              data-testid="toggle-spending-breakdown"
+            >
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+                  <PieChartIcon className="w-4 h-4 text-primary" />
+                </div>
+                <div className="text-left">
+                  <p className="font-semibold text-sm text-foreground">Spending Breakdown</p>
+                  <p className="text-xs text-muted-foreground">Total spent: ₦{totalSpent.toLocaleString("en-NG")}</p>
+                </div>
+              </div>
+              <span className="text-xs text-muted-foreground font-medium">{showBreakdown ? "Hide ▲" : "Show ▼"}</span>
+            </button>
+
+            {showBreakdown && (
+              <div className="border-t border-border/50 px-4 pb-5 pt-4">
+                <div className="flex flex-col md:flex-row items-center gap-6">
+                  {/* Donut chart */}
+                  <div className="w-full md:w-48 h-48 shrink-0">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={spendingData}
+                          cx="50%"
+                          cy="50%"
+                          innerRadius="55%"
+                          outerRadius="80%"
+                          paddingAngle={2}
+                          dataKey="value"
+                        >
+                          {spendingData.map((entry, i) => (
+                            <Cell key={i} fill={entry.color} />
+                          ))}
+                        </Pie>
+                        <Tooltip
+                          formatter={(value: number) => [`₦${value.toLocaleString("en-NG")}`, ""]}
+                          contentStyle={{ borderRadius: "12px", fontSize: "12px", border: "1px solid hsl(var(--border))", background: "hsl(var(--background))" }}
+                        />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  {/* Legend with amounts */}
+                  <div className="flex-1 w-full grid grid-cols-1 gap-2">
+                    {spendingData.map((d, i) => {
+                      const pct = totalSpent > 0 ? ((d.value / totalSpent) * 100).toFixed(1) : "0";
+                      return (
+                        <div key={i} className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: d.color }} />
+                            <span className="text-sm text-foreground truncate">{d.name}</span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-xs text-muted-foreground">{pct}%</span>
+                            <span className="text-sm font-semibold font-mono text-foreground">₦{d.value.toLocaleString("en-NG")}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </Card>
+        )}
 
         <Card className="border-border/50 shadow-sm rounded-2xl overflow-hidden">
           <CardHeader className="bg-muted/30 border-b border-border/50">
