@@ -81,8 +81,9 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
         </div>
       `,
     });
-  } catch (_) {
+  } catch (err) {
     // Non-blocking — alert failure must never crash the app
+    console.warn("[SecurityTelemetry] Failed to send critical alert email:", (err as Error)?.message);
   }
 }
 
@@ -121,7 +122,9 @@ export async function logSecurityEvent(
       ` | ${options.details ?? ""}`
     );
     // Non-blocking email alert to admin
-    sendCriticalAlert(type, severity, options).catch(() => {});
+    sendCriticalAlert(type, severity, options).catch((err) => {
+      console.warn("[SecurityTelemetry] Critical alert dispatch failed:", err?.message);
+    });
   }
 }
 

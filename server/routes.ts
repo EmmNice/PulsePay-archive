@@ -54,7 +54,9 @@ if (VAPID_PUBLIC && VAPID_PRIVATE) {
     console.warn("[Push] VAPID_PRIVATE_KEY=" + keys.privateKey);
     webpush.setVapidDetails("mailto:help@pulsepay.com.ng", keys.publicKey, keys.privateKey);
     (globalThis as any).__ephemeralVapidPublic = keys.publicKey;
-  } catch {}
+  } catch (e) {
+    console.error("[Push] Failed to generate ephemeral VAPID keys:", e);
+  }
 }
 
 async function sendWebPush(sub: { endpoint: string; p256dh: string; auth: string }, payload: object) {
@@ -62,7 +64,11 @@ async function sendWebPush(sub: { endpoint: string; p256dh: string; auth: string
     await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(payload));
   } catch (e: any) {
     if (e.statusCode === 410 || e.statusCode === 404) {
-      await storage.deletePushSubscription("", sub.endpoint).catch(() => {});
+      await storage.deletePushSubscription("", sub.endpoint).catch((err) => {
+        console.warn("[Push] Failed to remove stale subscription:", err?.message);
+      });
+    } else {
+      console.warn("[Push] Failed to send web push notification:", e?.message);
     }
   }
 }
@@ -81,8 +87,14 @@ import {
 async function notifyUser(userId: string, subject: string, html: string) {
   try {
     const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-    if (u?.email) sendEmail({ to: u.email, subject, html }).catch(() => {});
-  } catch (_) {}
+    if (u?.email) {
+      sendEmail({ to: u.email, subject, html }).catch((err) => {
+        console.warn(`[Notify] Failed to send email to user ${userId}:`, err?.message);
+      });
+    }
+  } catch (err) {
+    console.warn(`[Notify] Failed to fetch user ${userId} for notification:`, (err as Error)?.message);
+  }
 }
 
 // Format naira amount for email subjects
@@ -324,7 +336,7 @@ export async function registerRoutes(
           to: u.email,
           subject: `⚡ Airtime Top-up of ${formatAmount(discountedAmount)} Successful`,
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "⚡", type: "Airtime", amount: discountedAmount, description: `${input.network} airtime for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
       }
       res.status(201).json(transaction);
     } catch (err: any) {
@@ -356,7 +368,7 @@ export async function registerRoutes(
           to: u.email,
           subject: `📶 Data Purchase of ${formatAmount(amount)} Successful`,
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📶", type: "Data", amount, description: `${input.network} data for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
       }
       res.status(201).json(transaction);
     } catch (err: any) {
@@ -389,7 +401,7 @@ export async function registerRoutes(
           to: u.email,
           subject: `💡 Electricity Payment of ${formatAmount(amount)} Successful`,
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💡", type: "Electricity", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
       }
       res.status(201).json(transaction);
     } catch (err: any) {
@@ -614,7 +626,7 @@ export async function registerRoutes(
       const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol;
       const host = (req.headers["x-forwarded-host"] as string) || req.get("host");
       const inviteLink = `${proto}://${host}/admin/accept-invite?token=${token}`;
-      sendEmail({ to: normalizedEmail, subject: "You've been invited to PulsePay Admin Console", html: adminInviteEmailHtml({ inviterName, email: normalizedEmail, role, inviteLink, expiresIn: "48 hours" }) }).catch(() => {});
+      sendEmail({ to: normalizedEmail, subject: "You've been invited to PulsePay Admin Console", html: adminInviteEmailHtml({ inviterName, email: normalizedEmail, role, inviteLink, expiresIn: "48 hours" }) }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
       res.json({ message: "Invitation sent", inviteLink });
     } catch (e: any) { res.status(500).json({ message: e.message || "Failed to send invitation" }); }
   });
@@ -767,7 +779,7 @@ export async function registerRoutes(
           to: u.email,
           subject: `📺 Cable TV Payment of ${formatAmount(amount)} Successful`,
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📺", type: "Cable TV", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
       }
       res.status(201).json(transaction);
     } catch (err: any) {
@@ -988,7 +1000,7 @@ export async function registerRoutes(
           ipAddress: getClientIp(req),
           endpoint: req.path,
           details: e.message,
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Security] Failed to log terminal_state_violation event:", (err as any)?.message); });
         return res.status(409).json({ message: e.message, code: "TERMINAL_STATE" });
       }
       res.status(500).json({ message: e.message || "Failed to update transaction" });
@@ -1115,7 +1127,9 @@ export async function registerRoutes(
         const currentSid = (req as any).session?.id ?? "";
         await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid != ${currentSid}`);
         await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId} AND session_token != ${currentSid}`);
-      } catch (_) {}
+      } catch (err) {
+        console.error(`[Auth] Failed to revoke other sessions after password change for user ${userId}:`, (err as Error)?.message);
+      }
 
       res.json({ message: "Password updated successfully. All other devices have been signed out." });
     } catch (err: any) {
@@ -1205,10 +1219,10 @@ export async function registerRoutes(
                 subject: title.trim(),
                 message: message.trim(),
               }),
-            }).catch(() => {});
+            }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
           }
         })
-        .catch(() => {});
+        .catch((err) => { console.warn("[Email] Failed to send admin alert for support ticket:", (err as any)?.message); });
 
       res.status(201).json({ ok: true, id: ticket.id });
     } catch (err) {
@@ -1515,7 +1529,7 @@ export async function registerRoutes(
       console.log(`[KYC] BVN verified for user ${userId}`);
       // Send BVN verified email (non-blocking)
       if (user.email) {
-        sendEmail({ to: user.email, subject: "BVN Verified — Tier 1 Unlocked 🎉", html: bvnVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
+        sendEmail({ to: user.email, subject: "BVN Verified — Tier 1 Unlocked 🎉", html: bvnVerifiedEmailHtml(user.firstName || "there") }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
       }
       res.json({ success: true, message: verificationMessage, kycTier: 1 });
     } catch (e: any) {
@@ -1697,7 +1711,7 @@ export async function registerRoutes(
       console.log(`[KYC] NIN verified → Tier 2 for user ${userId}`);
       // Send NIN verified email (non-blocking)
       if (user.email) {
-        sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked 🏆", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
+        sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked 🏆", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
       }
       res.json({ success: true, message: result.message, kycTier: 2 });
     } catch (e: any) {
@@ -1821,7 +1835,7 @@ export async function registerRoutes(
         console.log(`[KYC] Admin ${adminId} approved Tier 3 for user ${userId}`);
         // Send approval email (non-blocking)
         if (user.email) {
-          sendEmail({ to: user.email, subject: "Account Upgraded to Premium (Tier 3) 🌟", html: kycApprovedEmailHtml(user.firstName || "there") }).catch(() => {});
+          sendEmail({ to: user.email, subject: "Account Upgraded to Premium (Tier 3) 🌟", html: kycApprovedEmailHtml(user.firstName || "there") }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
         }
         res.json({ success: true, message: "KYC approved — user upgraded to Tier 3", kycTier: 3 });
       } else {
@@ -1837,7 +1851,7 @@ export async function registerRoutes(
         console.log(`[KYC] Admin ${adminId} rejected Tier 3 for user ${userId}: ${reason}`);
         // Send rejection email with admin's reason (non-blocking)
         if (user.email) {
-          sendEmail({ to: user.email, subject: "KYC Document Review — Action Required", html: kycRejectedEmailHtml(user.firstName || "there", reason) }).catch(() => {});
+          sendEmail({ to: user.email, subject: "KYC Document Review — Action Required", html: kycRejectedEmailHtml(user.firstName || "there", reason) }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
         }
         res.json({ success: true, message: "KYC rejected" });
       }
@@ -1936,10 +1950,10 @@ export async function registerRoutes(
           title: "Card Spend 💳",
           body: `${spendLabel} deducted from your ${currency} card. ${description}`,
           type: "alert",
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Notification] Failed to create card spend notification:", (err as any)?.message); });
         storage.getPushSubscriptions(card.userId).then((subs) => {
           subs.forEach((sub) => sendWebPush(sub, { title: "Card Spend 💳", body: `${spendLabel} charged — ${description}`, url: "/cards" }));
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Push] Failed to fetch push subscriptions for card spend:", (err as any)?.message); });
 
         console.log(`[Allawee Webhook] Card spend: ${cardIdFromEvent} −${rawAmount} ${currency}`);
       }
@@ -2081,7 +2095,9 @@ export async function registerRoutes(
 
     const markReceipt = async (status: string) => {
       if (!receiptLogId) return;
-      await db.update(webhookLogs).set({ status }).where(eq(webhookLogs.id, receiptLogId)).catch(() => {});
+      await db.update(webhookLogs).set({ status }).where(eq(webhookLogs.id, receiptLogId)).catch((err) => {
+        console.warn("[Webhook] Failed to update receipt log status:", (err as any)?.message);
+      });
     };
 
     try {
@@ -2206,7 +2222,9 @@ export async function registerRoutes(
           processedAt: status === "done" ? new Date() : undefined,
           lastError: error ?? null,
           attempts: sql`${webhookQueue.attempts} + 1`,
-        }).where(eq(webhookQueue.id, queueItemId)).catch(() => {});
+        }).where(eq(webhookQueue.id, queueItemId)).catch((err) => {
+          console.warn("[Webhook] Failed to update queue item status:", (err as any)?.message);
+        });
       };
 
       // ── Acknowledge immediately ──────────────────────────────────────────────
@@ -2219,7 +2237,9 @@ export async function registerRoutes(
       setImmediate(async () => {
         const markLog = async (status: "processed" | "failed" | "skipped") => {
           if (!webhookLogId) return;
-          await db.update(webhookLogs).set({ status }).where(eq(webhookLogs.id, webhookLogId)).catch(() => {});
+          await db.update(webhookLogs).set({ status }).where(eq(webhookLogs.id, webhookLogId)).catch((err) => {
+            console.warn("[Webhook] Failed to update webhook log status:", (err as any)?.message);
+          });
         };
 
         try {
@@ -2317,7 +2337,10 @@ export async function registerRoutes(
           await markQueueDone("done");
 
           // Send deposit received email (Item 19, non-blocking)
-          const [userRec2] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, va.userId)).catch(() => []);
+          const [userRec2] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, va.userId)).catch((err) => {
+            console.warn("[Monnify Webhook] Failed to fetch user for deposit email:", (err as any)?.message);
+            return [];
+          });
           if (userRec2?.email) {
             sendEmail({
               to: userRec2.email,
@@ -2330,7 +2353,7 @@ export async function registerRoutes(
                 reference: monnifyTxRef,
                 newBalance: parseFloat(updatedWallet?.balance ?? "0"),
               }),
-            }).catch(() => {});
+            }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
           }
 
         } catch (e: any) {
@@ -2441,14 +2464,14 @@ export async function registerRoutes(
           to: senderUser.email,
           subject: `💸 Transfer of ${formatAmount(parsed)} Sent to ${recipientName}`,
           html: transferSentEmailHtml({ firstName: senderName, amount: parsed, recipientName, note: note || "", newBalance: senderNewBalance }),
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
       }
       if (recipientUser?.email) {
         sendEmail({
           to: recipientUser.email,
           subject: `🎉 You received ${formatAmount(parsed)} from ${senderName}`,
           html: transferReceivedEmailHtml({ firstName: recipientName, amount: parsed, senderName, note: note || "", newBalance: recipientNewBalance }),
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
       }
 
       // Upsert recipient as saved beneficiary (non-blocking)
@@ -2456,7 +2479,7 @@ export async function registerRoutes(
       if (recipientVA?.accountNumber) {
         db.insert(savedBeneficiaries).values({ userId: senderId, accountNumber: recipientVA.accountNumber, accountName: recipientName, bankCode: "pulsepay", bankName: "PulsePay", transferType: "internal", lastUsedAt: new Date(), useCount: 1 })
           .onConflictDoUpdate({ target: [savedBeneficiaries.userId, savedBeneficiaries.accountNumber], set: { accountName: recipientName, bankCode: "pulsepay", bankName: "PulsePay", transferType: "internal", lastUsedAt: new Date(), useCount: sql`${savedBeneficiaries.useCount} + 1` } })
-          .catch(() => {});
+          .catch((err) => { console.warn("[Beneficiary] Failed to upsert saved beneficiary:", (err as any)?.message); });
       }
 
       const internalRef = `PP-INT-${new Date().getFullYear()}-${randomBytes(8).toString("hex").toUpperCase()}`;
@@ -2663,13 +2686,13 @@ export async function registerRoutes(
             narration: narration || "PulsePay Transfer",
             newBalance,
           }),
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
       }
 
       // Upsert recipient as saved beneficiary (non-blocking)
       db.insert(savedBeneficiaries).values({ userId, accountNumber, accountName, bankCode: bankCode || "external", bankName: bankName || accountNumber, transferType: "external", lastUsedAt: new Date(), useCount: 1 })
         .onConflictDoUpdate({ target: [savedBeneficiaries.userId, savedBeneficiaries.accountNumber], set: { accountName, bankCode: bankCode || "external", bankName: bankName || accountNumber, transferType: "external", lastUsedAt: new Date(), useCount: sql`${savedBeneficiaries.useCount} + 1` } })
-        .catch(() => {});
+        .catch((err) => { console.warn("[Beneficiary] Failed to upsert saved beneficiary:", (err as any)?.message); });
 
       const externalRef = capturedExternalRef ?? `PP-EXT-${new Date().getFullYear()}-${transfer.id.toString().padStart(8, "0")}`;
       res.json({
@@ -2998,7 +3021,7 @@ export async function registerRoutes(
       const amountNgn = Math.round(data.data.amount) / 100;
       const wallet = await getOrCreateWallet(userId);
       await storage.creditWallet(wallet.id, amountNgn, `Card payment — Paystack ref ${ref.slice(0, 16)}`, "topup");
-      storage.createNotification({ userId, title: "Wallet Funded ✓", body: `₦${amountNgn.toLocaleString("en-NG")} added to your wallet via card payment.`, type: "success" }).catch(() => {});
+      storage.createNotification({ userId, title: "Wallet Funded ✓", body: `₦${amountNgn.toLocaleString("en-NG")} added to your wallet via card payment.`, type: "success" }).catch((err) => { console.warn("[Notification] Failed to create wallet funded notification:", (err as any)?.message); });
 
       res.redirect("/add-funds?success=card&amount=" + amountNgn);
     } catch (e: any) {
@@ -3713,7 +3736,10 @@ export async function registerRoutes(
             const parsed = JSON.parse(t.details);
             INTERNAL_DETAIL_FIELDS.forEach(f => delete parsed[f]);
             cleanDetails = JSON.stringify(parsed);
-          } catch {}
+          } catch {
+            // Malformed JSON in audit details — use raw value
+            cleanDetails = t.details;
+          }
         }
 
         return {
@@ -4569,7 +4595,7 @@ export async function registerRoutes(
                 to: admin.email,
                 subject: `🚨 LOW PROVIDER FLOAT — $${totalUsd.toFixed(2)} (below $${thresholdUsd.toFixed(2)})`,
                 html: lowFloatAlertEmailHtml({ adminName: admin.firstName || "Admin", currentBalance: totalUsd, threshold: thresholdUsd }),
-              }).catch(() => {});
+              }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
             }
           }
           // Insert a high-priority notification for all admins
@@ -4581,7 +4607,7 @@ export async function registerRoutes(
                 title: "⚠️ Provider Float Low",
                 body: `Card provider balance $${totalUsd.toFixed(2)} is below alert threshold $${thresholdUsd.toFixed(2)}. Top up immediately.`,
                 type: "alert",
-              }).catch(() => {});
+              }).catch((err) => { console.warn("[Notification] Failed to create float alert notification:", (err as any)?.message); });
             }
           }
         } else {
@@ -4664,7 +4690,7 @@ export async function registerRoutes(
                   discrepancyCount,
                   discrepancyAmountNgn: discrepancyAmount,
                 }),
-              }).catch(() => {});
+              }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
             }
           }
         } else {
@@ -4675,7 +4701,7 @@ export async function registerRoutes(
         await db.insert(reconciliationReports).values({
           totalWebhookEvents: 0, totalDbTransactions: 0, matchedCount: 0, discrepancyCount: 0,
           status: "error", notes: `Error: ${err.message}`,
-        }).catch(() => {});
+        }).catch((err2) => { console.warn("[Reconcile] Failed to save error report:", (err2 as any)?.message); });
       }
     }
 
@@ -4713,7 +4739,7 @@ export async function registerRoutes(
         const stuckCutoff = new Date(Date.now() - 10 * 60 * 1000);
         await db.update(webhookQueue).set({ status: "failed", lastError: "Processing timeout — stuck > 10 min" })
           .where(and(eq(webhookQueue.status, "processing"), sql`${webhookQueue.createdAt} < ${stuckCutoff.toISOString()}`))
-          .catch(() => {});
+          .catch((err) => { console.warn("[WebhookQueue] Failed to mark stuck items as failed:", (err as any)?.message); });
       } catch (err: any) {
         console.error("[WebhookQueue] Processor error:", err.message);
       }
@@ -4945,7 +4971,7 @@ export async function registerRoutes(
           to: u.email,
           subject: `💳 Card Funding of ₦${formatAmount(creditAmount)} Successful`,
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💳", type: "Card Funding", amount: creditAmount, description: "Funded via ATM/Debit Card", newBalance: parseFloat(result.wallet.balance) }),
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Email] Send failed:", (err as any)?.message); });
       }
 
       res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transactionId: result.transaction.id });

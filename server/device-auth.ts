@@ -80,7 +80,7 @@ export async function initiateReactivation(userId: string, email: string, firstN
     to: email,
     subject: "PulsePay — Device Verification Code",
     html: deviceVerificationEmailHtml(firstName, otp),
-  }).catch(() => {});
+  }).catch((err) => { console.warn("[Email] Failed to send device verification code:", err?.message); });
 }
 
 /**
@@ -159,7 +159,9 @@ export async function bindDeviceAndKillOtherSessions(userId: string, deviceId: s
   try {
     await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid != ${currentSid}`);
     await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId} AND session_token != ${currentSid}`);
-  } catch (_) {}
+  } catch (err) {
+    console.error(`[DeviceAuth] Failed to kill other sessions for user ${userId}:`, (err as Error)?.message);
+  }
 }
 
 /**
@@ -180,14 +182,16 @@ export async function adminClearDeviceBinding(targetUserId: string, adminId: str
   try {
     await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${targetUserId}`);
     await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${targetUserId}`);
-  } catch (_) {}
+  } catch (err) {
+    console.error(`[DeviceAuth] Failed to force-logout sessions for user ${targetUserId}:`, (err as Error)?.message);
+  }
 
   logSecurityEvent("session_revoked", {
     userId: adminId,
     ipAddress: getClientIp(req),
     endpoint: req.path,
     details: `Admin cleared device binding for user ${targetUserId} — account set to PENDING_REACTIVATION`,
-  }).catch(() => {});
+  }).catch((err) => { console.warn("[Security] Failed to log session_revoked event:", err?.message); });
 }
 
 /**

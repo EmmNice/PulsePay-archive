@@ -134,7 +134,7 @@ export function registerLocalAuthRoutes(app: Express) {
         to: user.email!,
         subject: "Welcome to PulsePay! 🎉",
         html: welcomeEmailHtml(user.firstName || "there"),
-      }).catch(() => {});
+      }).catch((err) => { console.warn("[Email] Failed to send welcome email:", err?.message); });
 
       // Create authenticated session
       req.session.userId = user.id;
@@ -265,7 +265,7 @@ export function registerLocalAuthRoutes(app: Express) {
             ? `New-device takeover requested: bound ${existingDevice!.slice(0, 12)}… vs ${deviceId!.slice(0, 12)}… — email code sent`
             : "PENDING_REACTIVATION login — email code sent",
           endpoint: "/api/auth/login",
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Security] Failed to log unauthorized_access event:", err?.message); });
         return res.status(202).json({
           code: "REQUIRES_REACTIVATION",
           userId: user.id,
@@ -300,7 +300,9 @@ export function registerLocalAuthRoutes(app: Express) {
       if (deviceId) {
         try {
           await bindDeviceAndKillOtherSessions(user.id, deviceId, req.session.id);
-        } catch (_) {}
+        } catch (err) {
+          console.error(`[Auth] Failed to bind device for user ${user.id}:`, (err as Error)?.message);
+        }
       }
 
       // Track active session (best-effort, non-blocking)
@@ -313,7 +315,9 @@ export function registerLocalAuthRoutes(app: Express) {
           deviceInfo: ua.slice(0, 255),
           ipAddress: ip,
         });
-      } catch (_) {}
+      } catch (err) {
+        console.warn(`[Auth] Failed to track active session for user ${user.id}:`, (err as Error)?.message);
+      }
 
       const { passwordHash: _, ...safeUser } = user;
       res.json(safeUser);
@@ -405,7 +409,9 @@ export function registerLocalAuthRoutes(app: Express) {
       try {
         await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${record.userId}`);
         await db.delete(activeSessions).where(eq(activeSessions.userId, record.userId));
-      } catch (_) {}
+      } catch (err) {
+        console.error(`[Auth] Failed to revoke sessions after password reset for user ${record.userId}:`, (err as Error)?.message);
+      }
 
       res.json({ message: "Password reset successfully. Please log in with your new password." });
     } catch (err: any) {
@@ -435,7 +441,7 @@ export function registerLocalAuthRoutes(app: Express) {
           ipAddress: getClientIp(req),
           details: "Device reactivation OTP invalid or expired",
           endpoint: "/api/auth/reactivate",
-        }).catch(() => {});
+        }).catch((err) => { console.warn("[Security] Failed to log failed_login event:", err?.message); });
         return res.status(400).json({ code: "INVALID_OTP", message: "Verification code is invalid or has expired. Please try logging in again to receive a new code." });
       }
 
@@ -458,14 +464,16 @@ export function registerLocalAuthRoutes(app: Express) {
           deviceInfo: ua.slice(0, 255),
           ipAddress: ip,
         });
-      } catch (_) {}
+      } catch (err) {
+        console.warn(`[Auth] Failed to track active session after reactivation for user ${user.id}:`, (err as Error)?.message);
+      }
 
       logSecurityEvent("session_revoked", {
         userId: user.id,
         ipAddress: getClientIp(req),
         details: "Device reactivation completed — new device bound, CBN 24h ₦20k limit applied",
         endpoint: "/api/auth/reactivate",
-      }).catch(() => {});
+      }).catch((err) => { console.warn("[Security] Failed to log session_revoked event:", err?.message); });
 
       const { passwordHash: _, reactivationOtp: __, ...safeUser } = user as any;
       res.json({ ...safeUser, reactivationLimitActive: true });
@@ -525,7 +533,9 @@ export function registerLocalAuthRoutes(app: Express) {
     const sessionToken = req.session?.id;
     // Remove active session record — best-effort
     if (sessionToken) {
-      try { await db.delete(activeSessions).where(eq(activeSessions.sessionToken, sessionToken)); } catch (_) {}
+      try { await db.delete(activeSessions).where(eq(activeSessions.sessionToken, sessionToken)); } catch (err) {
+        console.warn("[Auth] Failed to remove active session record on logout:", (err as Error)?.message);
+      }
     }
     req.session.destroy(() => {
       res.clearCookie("connect.sid");

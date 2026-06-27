@@ -179,7 +179,10 @@ export async function withdrawFromCard(params: {
 
 export async function getCardTransactions(cardId: string): Promise<any[]> {
   if (MOCK_MODE || cardId.startsWith("MOCK-") || cardId.startsWith("PENDING-")) return [];
-  try { return await allawee.getCardTransactions(cardId); } catch { return []; }
+  try { return await allawee.getCardTransactions(cardId); } catch (err) {
+    console.warn(`[CardAdapter] Failed to fetch transactions for card ${cardId}:`, (err as Error)?.message);
+    return [];
+  }
 }
 
 // ── Merchant Token Management ─────────────────────────────────────────────────
