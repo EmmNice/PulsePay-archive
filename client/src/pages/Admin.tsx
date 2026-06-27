@@ -24,6 +24,7 @@ import {
 } from "recharts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
+import { useAdminLock } from "@/hooks/use-admin-lock";
 import { Logo } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { useToast } from "@/hooks/use-toast";
@@ -40,6 +41,79 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+
+// ── Admin Session Lock Screen ─────────────────────────────────────────────────
+function AdminLockScreen({ onVerify, error, isVerifying, onSignOut }: {
+  onVerify: (password: string) => void;
+  error: string;
+  isVerifying: boolean;
+  onSignOut: () => void;
+}) {
+  const [password, setPassword] = React.useState("");
+
+  return (
+    <div
+      className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[#060b18]"
+      style={{ userSelect: "none" }}
+      data-testid="admin-lock-screen"
+    >
+      <div className="w-full max-w-sm px-6 flex flex-col items-center gap-6 text-center">
+
+        {/* Lock icon */}
+        <div className="w-16 h-16 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center">
+          <svg className="w-7 h-7 text-indigo-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+        </div>
+
+        <div className="space-y-1.5">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-indigo-400">Session Idle</p>
+          <h1 className="text-xl font-bold text-white">Session Locked</h1>
+          <p className="text-sm text-slate-400 leading-relaxed max-w-[260px] mx-auto">
+            Please input your Admin Password to unlock.
+          </p>
+        </div>
+
+        <div className="w-full space-y-3">
+          <input
+            type="password"
+            placeholder="Admin password"
+            value={password}
+            onChange={e => setPassword(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter" && password) onVerify(password); }}
+            className="w-full px-4 py-3 rounded-xl bg-white/5 border border-white/10 text-white placeholder-white/25 text-sm outline-none focus:border-indigo-500/60 focus:ring-2 focus:ring-indigo-500/20 transition-all"
+            style={{ userSelect: "text" }}
+            autoFocus
+            disabled={isVerifying}
+            data-testid="input-lock-password"
+          />
+
+          {error && (
+            <p className="text-red-400 text-xs text-center">{error}</p>
+          )}
+
+          <button
+            onClick={() => { if (password) onVerify(password); }}
+            disabled={isVerifying || !password}
+            className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold text-sm transition-colors"
+            data-testid="button-lock-unlock"
+          >
+            {isVerifying ? "Verifying…" : "Unlock Session"}
+          </button>
+        </div>
+
+        <button
+          onClick={onSignOut}
+          className="text-slate-600 hover:text-slate-400 text-xs transition-colors"
+          data-testid="button-lock-signout"
+        >
+          Sign out instead
+        </button>
+      </div>
+    </div>
+  );
+}
 
 type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc";
 type SupportFilter = "all" | "open" | "resolved";
@@ -964,6 +1038,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
 export default function Admin() {
   const { user, isLoading: authLoading, logout } = useAuth();
   const { toast } = useToast();
+  const { isLocked, verifyPassword, lockError, isVerifying } = useAdminLock();
   
   // Protect admin page — wait for auth to resolve before checking
   if (authLoading) {
@@ -1770,6 +1845,22 @@ export default function Admin() {
   });
   const openCount = (supportMsgs ?? []).filter(m => m.status === "open").length;
   const resolvedCount = (supportMsgs ?? []).filter(m => m.status === "resolved").length;
+
+  // When locked — completely unmount the dashboard so no data is accessible in the DOM
+  if (isLocked) {
+    return (
+      <AdminLockScreen
+        onVerify={verifyPassword}
+        error={lockError}
+        isVerifying={isVerifying}
+        onSignOut={() => {
+          try { localStorage.clear(); } catch (_) {}
+          try { sessionStorage.clear(); } catch (_) {}
+          window.location.replace("/admin-login");
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50">

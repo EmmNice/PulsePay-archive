@@ -568,6 +568,30 @@ export async function registerRoutes(
     return res.status(403).json({ message: "Card Admin access required for this action." });
   };
 
+  // ── Admin Session Lock ───────────────────────────────────────────────────────
+  // Verify admin password to unlock an idle session (no session change — just confirms identity)
+  app.post("/api/admin/verify-lock", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { password } = req.body;
+      if (!password) return res.status(400).json({ message: "Password required" });
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user?.passwordHash) {
+        return res.status(400).json({ message: "Your account has no password set. Please sign out and log in again." });
+      }
+
+      const valid = await bcrypt.compare(String(password), user.passwordHash);
+      if (!valid) return res.status(401).json({ message: "Incorrect password. Please try again." });
+
+      logSecurityEvent("admin_lock_unlocked", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Admin session lock verified successfully" });
+      return res.json({ success: true });
+    } catch (err: any) {
+      console.error("verify-lock error:", err);
+      return res.status(500).json({ message: "Verification failed. Please try again." });
+    }
+  });
+
   // ── Admin Invite System ──────────────────────────────────────────────────────
 
   app.post("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
