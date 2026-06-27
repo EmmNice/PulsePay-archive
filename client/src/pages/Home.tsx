@@ -1,5 +1,5 @@
 import { useAuth } from "@/hooks/use-auth";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   ArrowRight,
@@ -13,17 +13,41 @@ import {
   Star,
   Lock,
   Clock,
-  Sparkles,
-  PlusCircle,
-  Eye,
+  ArrowLeftRight,
+  PiggyBank,
+  Banknote,
+  Globe,
+  Users,
+  TrendingUp,
+  ChevronDown,
+  Menu,
+  X,
 } from "lucide-react";
 import Dashboard from "./Dashboard";
 import { Logo } from "@/components/Logo";
-import { motion } from "framer-motion";
+import { motion, AnimatePresence } from "framer-motion";
 import { Link } from "wouter";
+
+// ── Animated counter ──────────────────────────────────────────────────────────
+function Counter({ to, suffix = "" }: { to: number; suffix?: string }) {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    let start = 0;
+    const step = Math.ceil(to / 60);
+    const timer = setInterval(() => {
+      start += step;
+      if (start >= to) { setCount(to); clearInterval(timer); }
+      else setCount(start);
+    }, 24);
+    return () => clearInterval(timer);
+  }, [to]);
+  return <>{count.toLocaleString()}{suffix}</>;
+}
 
 export default function Home() {
   const { isAuthenticated, isLoading } = useAuth();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [faqOpen, setFaqOpen] = useState<number | null>(null);
 
   useEffect(() => {
     const root = window.document.documentElement;
@@ -36,476 +60,567 @@ export default function Home() {
     };
   }, []);
 
-  if (isLoading)
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-      </div>
-    );
+  if (isLoading) return (
+    <div className="flex items-center justify-center min-h-screen">
+      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
+    </div>
+  );
 
-  if (isAuthenticated) {
-    return <Dashboard />;
-  }
+  if (isAuthenticated) return <Dashboard />;
 
-  const services = [
-    { icon: Smartphone, label: "Airtime", color: "bg-orange-500", shadow: "shadow-orange-500/30" },
-    { icon: Wifi, label: "Data", color: "bg-blue-500", shadow: "shadow-blue-500/30" },
-    { icon: Zap, label: "Electricity", color: "bg-yellow-500", shadow: "shadow-yellow-500/30" },
-    { icon: Tv, label: "Cable TV", color: "bg-purple-500", shadow: "shadow-purple-500/30" },
-    { icon: CreditCard, label: "Subs", color: "bg-pink-500", shadow: "shadow-pink-500/30" },
-    { icon: PlusCircle, label: "Add Funds", color: "bg-green-500", shadow: "shadow-green-500/30" },
+  const features = [
+    {
+      icon: ArrowLeftRight,
+      color: "bg-indigo-500",
+      light: "bg-indigo-50",
+      accent: "text-indigo-600",
+      title: "Instant Transfers",
+      desc: "Send and receive money to any bank account in Nigeria within seconds — no hidden charges.",
+    },
+    {
+      icon: CreditCard,
+      color: "bg-rose-500",
+      light: "bg-rose-50",
+      accent: "text-rose-600",
+      title: "Virtual Dollar Card",
+      desc: "Create a USD virtual card and pay on any international website — Netflix, Shopify, Amazon and more.",
+    },
+    {
+      icon: PiggyBank,
+      color: "bg-teal-500",
+      light: "bg-teal-50",
+      accent: "text-teal-600",
+      title: "Vault Savings",
+      desc: "Lock funds in your Vault and earn interest. Set a goal, save towards it — automatic on maturity.",
+    },
+    {
+      icon: Smartphone,
+      color: "bg-orange-500",
+      light: "bg-orange-50",
+      accent: "text-orange-600",
+      title: "Airtime & Data",
+      desc: "Buy airtime and data bundles for MTN, Glo, Airtel and 9mobile in seconds.",
+    },
+    {
+      icon: Zap,
+      color: "bg-yellow-500",
+      light: "bg-yellow-50",
+      accent: "text-yellow-600",
+      title: "Electricity & Bills",
+      desc: "Pay EKEDC, IKEDC, AEDC tokens and cable TV subscriptions like DSTV and GOTV instantly.",
+    },
+    {
+      icon: ShieldCheck,
+      color: "bg-green-500",
+      light: "bg-green-50",
+      accent: "text-green-600",
+      title: "Bank-Grade Security",
+      desc: "PIN protection, biometric login, OTP verification and real-time fraud monitoring — always on.",
+    },
   ];
 
-  const networks = ["MTN", "Glo", "Airtel", "9mobile"];
+  const steps = [
+    { step: "01", title: "Create your account", desc: "Sign up in under 60 seconds. No paperwork, no queues, no stress." },
+    { step: "02", title: "Fund your wallet", desc: "Add money instantly via your debit card or direct bank transfer to your unique account number." },
+    { step: "03", title: "Bank freely", desc: "Send money, pay bills, save in the Vault, or spend online with your virtual card — all in one app." },
+  ];
+
+  const testimonials = [
+    { name: "Adaeze O.", city: "Lagos", quote: "PulsePay is the only app I need. I pay my electricity, send money to my mum and even buy data — all without leaving one screen." },
+    { name: "Tunde A.", city: "Abuja", quote: "The virtual card is a lifesaver. I shop on Amazon and pay subscriptions without my bank card details ever being at risk." },
+    { name: "Chinaza E.", city: "Port Harcourt", quote: "The Vault feature is brilliant. I've been saving towards a laptop and watching it grow every month. Highly recommend." },
+    { name: "Bayo F.", city: "Ibadan", quote: "Transfers are instant and the interface is very clean. Feels like a proper bank app — but better." },
+    { name: "Ngozi K.", city: "Enugu", quote: "I tested PulsePay when I needed to send money at midnight. Money arrived in 5 seconds. I deleted my old app." },
+    { name: "Emeka C.", city: "Onitsha", quote: "Customer support is responsive and the app never crashes. That's all I ask for in a fintech and PulsePay delivers." },
+  ];
+
+  const faqs = [
+    { q: "Is PulsePay safe?", a: "Yes. PulsePay uses 256-bit AES encryption, PIN protection, OTP verification and real-time fraud monitoring. Your funds are secured to bank-grade standards." },
+    { q: "How do I add money to my wallet?", a: "After signing up you'll get a unique virtual bank account number. Transfer from any Nigerian bank to that account and funds reflect instantly." },
+    { q: "Are there charges for transfers?", a: "Internal transfers between PulsePay wallets are free. External transfers to other banks may attract a small flat fee, clearly shown before you confirm." },
+    { q: "How does the virtual dollar card work?", a: "You create a USD card from the Cards section. Fund it in Naira and it converts automatically. Use the card details to pay on any website that accepts Mastercard or Visa." },
+    { q: "What is the Vault?", a: "The Vault is a savings feature. You lock funds for a period of your choice and earn interest. You cannot access locked funds until maturity — keeping you disciplined." },
+  ];
 
   return (
-    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
-      {/* Navigation */}
-      <header className="border-b border-border/40 backdrop-blur-md bg-background/70 sticky top-0 z-50">
-        <div className="container mx-auto px-4 h-16 flex items-center justify-between">
+    <div className="min-h-screen bg-white flex flex-col overflow-x-hidden text-slate-900">
+
+      {/* ── Navigation ── */}
+      <header className="sticky top-0 z-50 bg-white/80 backdrop-blur-xl border-b border-slate-100">
+        <div className="max-w-7xl mx-auto px-5 h-16 flex items-center justify-between">
           <Logo />
-          <div className="flex items-center gap-2 sm:gap-3">
-            <Link href="/login" className="hidden sm:block">
-              <Button variant="ghost" className="font-medium" data-testid="link-login-nav">Login</Button>
+          <nav className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-600">
+            <a href="#features" className="hover:text-slate-900 transition-colors">Features</a>
+            <a href="#how" className="hover:text-slate-900 transition-colors">How it works</a>
+            <a href="#security" className="hover:text-slate-900 transition-colors">Security</a>
+            <a href="#faq" className="hover:text-slate-900 transition-colors">FAQ</a>
+          </nav>
+          <div className="hidden md:flex items-center gap-3">
+            <Link href="/login">
+              <Button variant="ghost" className="font-semibold text-slate-700" data-testid="link-login-nav">Sign in</Button>
             </Link>
             <Link href="/signup">
-              <Button className="rounded-full px-5 sm:px-6 font-semibold" data-testid="link-getstarted-nav">
-                Get Started
+              <Button className="rounded-full px-6 font-semibold shadow-md shadow-primary/20" data-testid="link-getstarted-nav">
+                Open Account
               </Button>
             </Link>
           </div>
+          <button className="md:hidden p-2 rounded-xl hover:bg-slate-100 transition-colors" onClick={() => setMobileOpen(!mobileOpen)}>
+            {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
         </div>
+        <AnimatePresence>
+          {mobileOpen && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              className="md:hidden border-t border-slate-100 bg-white px-5 py-4 space-y-3"
+            >
+              {["Features", "How it works", "Security", "FAQ"].map((item) => (
+                <a key={item} href={`#${item.toLowerCase().replace(" ", "")}`} className="block text-sm font-medium text-slate-700 py-2" onClick={() => setMobileOpen(false)}>{item}</a>
+              ))}
+              <div className="pt-2 flex flex-col gap-2">
+                <Link href="/login"><Button variant="outline" className="w-full rounded-full font-semibold">Sign in</Button></Link>
+                <Link href="/signup"><Button className="w-full rounded-full font-semibold">Open Account</Button></Link>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </header>
 
       <main className="flex-1">
-        {/* HERO */}
-        <section className="relative pt-12 pb-20 lg:pt-20 lg:pb-32 overflow-hidden">
-          {/* Background blobs */}
-          <div className="absolute top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/20 rounded-full blur-3xl" />
-          <div className="absolute bottom-0 left-0 -ml-40 -mb-40 w-[500px] h-[500px] bg-accent/20 rounded-full blur-3xl" />
-          <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,transparent_60%,hsl(var(--background))_100%)]" />
 
-          <div className="container mx-auto px-4 relative z-10">
-            <div className="grid lg:grid-cols-2 gap-12 lg:gap-16 items-center">
+        {/* ── HERO ── */}
+        <section className="relative overflow-hidden bg-gradient-to-b from-slate-50 to-white pt-16 pb-24 lg:pt-24 lg:pb-36">
+          {/* Grid pattern */}
+          <div className="absolute inset-0 bg-[linear-gradient(to_right,#e2e8f010_1px,transparent_1px),linear-gradient(to_bottom,#e2e8f010_1px,transparent_1px)] bg-[size:48px_48px]" />
+          <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[800px] h-[400px] bg-primary/8 rounded-full blur-3xl" />
+
+          <div className="relative max-w-7xl mx-auto px-5">
+            <div className="grid lg:grid-cols-2 gap-16 items-center">
+
               {/* Left: copy */}
-              <motion.div
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.6 }}
-                className="text-center lg:text-left"
-              >
-                <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-primary/10 border border-primary/20 text-primary text-sm font-semibold mb-6">
-                  <Sparkles className="w-4 h-4" />
-                  Up to 5% off Airtime & Data
+              <motion.div initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6 }}>
+                <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-primary/8 border border-primary/15 text-primary text-xs font-bold mb-7 uppercase tracking-widest">
+                  <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
+                  Nigeria's Modern Digital Wallet
                 </div>
-                <h1 className="text-4xl sm:text-5xl lg:text-6xl font-display font-bold tracking-tight mb-6 leading-[1.1]">
-                  Recharge & Pay Bills{" "}
-                  <span className="bg-clip-text text-transparent bg-gradient-to-r from-primary to-accent">
-                    Instantly.
-                  </span>
+                <h1 className="text-5xl sm:text-6xl lg:text-[4.2rem] font-display font-extrabold tracking-tight leading-[1.05] mb-6 text-slate-900">
+                  Your money.{" "}
+                  <span className="bg-clip-text text-transparent bg-gradient-to-r from-primary to-violet-600">
+                    Your pace.
+                  </span>{" "}
+                  Your power.
                 </h1>
-                <p className="text-lg sm:text-xl text-muted-foreground max-w-xl mx-auto lg:mx-0 mb-8">
-                  Buy airtime, data, pay electricity bills, renew cable TV — all in one app. Fast, secure and built for Nigeria.
+                <p className="text-lg sm:text-xl text-slate-500 max-w-lg leading-relaxed mb-10">
+                  Send money, save, pay bills, get a virtual card and manage every part of your finances — all from one clean, fast, secure Nigerian app.
                 </p>
-                <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3 mb-10">
+                <div className="flex flex-col sm:flex-row gap-3 mb-12">
                   <Link href="/signup" className="w-full sm:w-auto">
-                    <Button
-                      size="lg"
-                      className="w-full sm:w-auto rounded-full text-base h-14 px-8 shadow-xl shadow-primary/25 font-semibold"
-                      data-testid="button-hero-getstarted"
-                    >
-                      Get Started Free
+                    <Button size="lg" className="w-full sm:w-auto rounded-full text-base h-14 px-9 shadow-xl shadow-primary/30 font-bold" data-testid="button-hero-getstarted">
+                      Open Free Account
                       <ArrowRight className="ml-2 w-5 h-5" />
                     </Button>
                   </Link>
                   <Link href="/login" className="w-full sm:w-auto">
-                    <Button
-                      size="lg"
-                      variant="outline"
-                      className="w-full sm:w-auto rounded-full text-base h-14 px-8 border-border/60 font-semibold"
-                      data-testid="button-hero-login"
-                    >
+                    <Button size="lg" variant="outline" className="w-full sm:w-auto rounded-full text-base h-14 px-9 border-slate-200 font-semibold text-slate-700 hover:bg-slate-50" data-testid="button-hero-login">
                       I have an account
                     </Button>
                   </Link>
                 </div>
-
-                {/* Trust row */}
-                <div className="flex flex-wrap items-center justify-center lg:justify-start gap-x-6 gap-y-3 text-sm text-muted-foreground">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-green-600" />
-                    <span>Bank-grade security</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-primary" />
-                    <span>24/7 instant delivery</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Star className="w-4 h-4 text-yellow-500 fill-yellow-500" />
-                    <span>5% discount on airtime</span>
-                  </div>
+                <div className="flex flex-wrap gap-x-7 gap-y-3">
+                  {[
+                    { icon: ShieldCheck, text: "Bank-grade encryption", color: "text-green-600" },
+                    { icon: Clock, text: "Instant settlements", color: "text-primary" },
+                    { icon: Globe, text: "International card payments", color: "text-violet-600" },
+                  ].map(({ icon: Icon, text, color }) => (
+                    <div key={text} className="flex items-center gap-2 text-sm text-slate-500">
+                      <Icon className={`w-4 h-4 ${color} shrink-0`} />
+                      <span>{text}</span>
+                    </div>
+                  ))}
                 </div>
               </motion.div>
 
-              {/* Right: Phone mockup */}
-              <motion.div
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ duration: 0.7, delay: 0.2 }}
-                className="relative mx-auto lg:mx-0"
-              >
-                <div className="relative w-full max-w-[320px] mx-auto">
-                  {/* Glow */}
-                  <div className="absolute inset-0 bg-gradient-to-tr from-primary to-accent blur-3xl opacity-30 -z-10 rounded-full" />
+              {/* Right: app mockup */}
+              <motion.div initial={{ opacity: 0, y: 32 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7, delay: 0.15 }} className="relative mx-auto max-w-[340px] w-full">
+                <div className="absolute inset-0 bg-gradient-to-tr from-primary/25 to-violet-500/25 blur-3xl rounded-full -z-10 scale-110" />
 
-                  {/* Phone frame */}
-                  <div className="relative bg-foreground/90 dark:bg-card rounded-[2.5rem] p-3 shadow-2xl shadow-primary/30 border border-border/30">
-                    <div className="bg-background rounded-[2rem] overflow-hidden">
-                      {/* Notch */}
-                      <div className="h-6 bg-foreground/90 dark:bg-card flex justify-center items-end pb-1">
-                        <div className="w-20 h-4 bg-foreground/90 dark:bg-card rounded-b-2xl" />
-                      </div>
-
-                      {/* Mock dashboard */}
-                      <div className="p-4 space-y-4">
-                        {/* Greeting */}
+                {/* Phone */}
+                <div className="relative bg-slate-900 rounded-[2.8rem] p-[10px] shadow-2xl shadow-slate-900/40 border border-slate-700/40">
+                  <div className="bg-[#0f0f1a] rounded-[2.3rem] overflow-hidden">
+                    {/* Notch */}
+                    <div className="h-8 bg-slate-900 flex justify-center items-end pb-1">
+                      <div className="w-24 h-5 bg-slate-900 rounded-b-3xl" />
+                    </div>
+                    {/* Screen */}
+                    <div className="bg-[#0f0f1a] px-4 pb-6 space-y-4">
+                      {/* Header */}
+                      <div className="flex items-center justify-between pt-2">
                         <div>
-                          <p className="text-xs text-muted-foreground">Welcome back</p>
-                          <p className="text-base font-bold">Hello, Tunde 👋</p>
+                          <p className="text-slate-400 text-[10px]">Good morning</p>
+                          <p className="text-white text-sm font-bold">Tunde ✌️</p>
                         </div>
-
-                        {/* Balance card */}
-                        <div className="bg-gradient-to-br from-primary to-accent rounded-2xl p-4 text-white relative overflow-hidden">
-                          <div className="absolute top-0 right-0 w-24 h-24 bg-white/20 rounded-full -mr-10 -mt-10 blur-2xl" />
-                          <div className="relative z-10">
-                            <div className="flex items-center justify-between mb-2">
-                              <p className="text-[10px] uppercase tracking-wider text-white/80">Spending Balance</p>
-                              <Eye className="w-3 h-3 text-white/70" />
-                            </div>
-                            <p className="text-2xl font-bold tracking-tight">₦25,400</p>
-                            <div className="mt-3 inline-flex items-center gap-1 px-3 py-1 bg-white/15 rounded-full text-[10px] font-semibold backdrop-blur-sm">
-                              <PlusCircle className="w-3 h-3" /> Add Funds
-                            </div>
+                        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary to-violet-500 flex items-center justify-center text-white text-xs font-bold">T</div>
+                      </div>
+                      {/* Balance card */}
+                      <div className="bg-gradient-to-br from-primary via-violet-600 to-violet-700 rounded-2xl p-4 relative overflow-hidden">
+                        <div className="absolute -top-6 -right-6 w-20 h-20 bg-white/10 rounded-full" />
+                        <div className="absolute -bottom-4 -left-4 w-16 h-16 bg-white/5 rounded-full" />
+                        <div className="relative">
+                          <p className="text-white/60 text-[9px] uppercase tracking-widest mb-1">Total Balance</p>
+                          <p className="text-white text-2xl font-extrabold tracking-tight">₦248,750</p>
+                          <div className="mt-3 flex gap-2">
+                            <div className="flex-1 bg-white/15 rounded-xl py-1.5 text-center text-[9px] font-bold text-white">+ Add Money</div>
+                            <div className="flex-1 bg-white/15 rounded-xl py-1.5 text-center text-[9px] font-bold text-white">↑ Send</div>
                           </div>
                         </div>
-
-                        {/* Service grid */}
-                        <div className="grid grid-cols-3 gap-2">
-                          {services.map((s) => (
-                            <div
-                              key={s.label}
-                              className="flex flex-col items-center gap-1.5 p-2 rounded-xl bg-card border border-border/50"
-                            >
-                              <div
-                                className={`w-9 h-9 rounded-xl ${s.color} flex items-center justify-center shadow-md ${s.shadow}`}
-                              >
-                                <s.icon className="w-4 h-4 text-white" />
+                      </div>
+                      {/* Quick actions */}
+                      <div className="grid grid-cols-4 gap-2">
+                        {[
+                          { icon: ArrowLeftRight, label: "Transfer", color: "bg-indigo-500/20 text-indigo-400" },
+                          { icon: CreditCard, label: "Card", color: "bg-rose-500/20 text-rose-400" },
+                          { icon: PiggyBank, label: "Vault", color: "bg-teal-500/20 text-teal-400" },
+                          { icon: Zap, label: "Bills", color: "bg-yellow-500/20 text-yellow-400" },
+                        ].map(({ icon: Icon, label, color }) => (
+                          <div key={label} className="flex flex-col items-center gap-1.5">
+                            <div className={`w-10 h-10 rounded-xl ${color} flex items-center justify-center`}>
+                              <Icon className="w-4 h-4" />
+                            </div>
+                            <span className="text-[8px] text-slate-400 font-semibold">{label}</span>
+                          </div>
+                        ))}
+                      </div>
+                      {/* Transactions */}
+                      <div>
+                        <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest mb-2">Recent</p>
+                        <div className="space-y-1.5">
+                          {[
+                            { label: "Transfer to Bello", sub: "Today, 11:42 AM", amount: "−₦15,000", color: "text-red-400", bg: "bg-indigo-500/15", icon: ArrowLeftRight, ic: "text-indigo-400" },
+                            { label: "Wallet Funded", sub: "Today, 09:10 AM", amount: "+₦50,000", color: "text-green-400", bg: "bg-green-500/15", icon: Banknote, ic: "text-green-400" },
+                          ].map((tx) => (
+                            <div key={tx.label} className="flex items-center gap-2.5 bg-white/5 rounded-xl px-3 py-2">
+                              <div className={`w-7 h-7 rounded-lg ${tx.bg} flex items-center justify-center shrink-0`}>
+                                <tx.icon className={`w-3.5 h-3.5 ${tx.ic}`} />
                               </div>
-                              <span className="text-[9px] font-semibold text-foreground">{s.label}</span>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-white text-[10px] font-semibold">{tx.label}</p>
+                                <p className="text-slate-500 text-[8px]">{tx.sub}</p>
+                              </div>
+                              <p className={`text-[10px] font-bold ${tx.color}`}>{tx.amount}</p>
                             </div>
                           ))}
                         </div>
-
-                        {/* Recent activity */}
-                        <div className="space-y-1.5">
-                          <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Recent</p>
-                          <div className="bg-card border border-border/50 rounded-xl p-2.5 flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <div className="w-7 h-7 rounded-lg bg-orange-500/15 flex items-center justify-center">
-                                <Smartphone className="w-3.5 h-3.5 text-orange-500" />
-                              </div>
-                              <div>
-                                <p className="text-[11px] font-semibold">MTN Airtime</p>
-                                <p className="text-[9px] text-muted-foreground">Today</p>
-                              </div>
-                            </div>
-                            <p className="text-[11px] font-bold">-₦1,000</p>
-                          </div>
-                          <div className="bg-card border border-border/50 rounded-xl p-2.5 flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <div className="w-7 h-7 rounded-lg bg-yellow-500/15 flex items-center justify-center">
-                                <Zap className="w-3.5 h-3.5 text-yellow-500" />
-                              </div>
-                              <div>
-                                <p className="text-[11px] font-semibold">EKEDC Token</p>
-                                <p className="text-[9px] text-muted-foreground">Yesterday</p>
-                              </div>
-                            </div>
-                            <p className="text-[11px] font-bold">-₦5,000</p>
-                          </div>
-                        </div>
                       </div>
                     </div>
                   </div>
-
-                  {/* Floating badges */}
-                  <motion.div
-                    animate={{ y: [0, -8, 0] }}
-                    transition={{ duration: 3, repeat: Infinity }}
-                    className="absolute -left-4 top-20 bg-card border border-border shadow-xl rounded-2xl px-3 py-2 flex items-center gap-2"
-                  >
-                    <div className="w-8 h-8 rounded-full bg-green-500/15 flex items-center justify-center">
-                      <CheckCircle2 className="w-4 h-4 text-green-600" />
-                    </div>
-                    <div>
-                      <p className="text-[10px] text-muted-foreground">Airtime sent</p>
-                      <p className="text-xs font-bold">Successful</p>
-                    </div>
-                  </motion.div>
-
-                  <motion.div
-                    animate={{ y: [0, 8, 0] }}
-                    transition={{ duration: 3, repeat: Infinity, delay: 1 }}
-                    className="absolute -right-4 bottom-32 bg-card border border-border shadow-xl rounded-2xl px-3 py-2 flex items-center gap-2"
-                  >
-                    <div className="w-8 h-8 rounded-full bg-primary/15 flex items-center justify-center">
-                      <Sparkles className="w-4 h-4 text-primary" />
-                    </div>
-                    <div>
-                      <p className="text-[10px] text-muted-foreground">You saved</p>
-                      <p className="text-xs font-bold">₦50 today</p>
-                    </div>
-                  </motion.div>
                 </div>
-              </motion.div>
-            </div>
 
-            {/* Networks strip */}
-            <div className="mt-16 lg:mt-24">
-              <p className="text-center text-xs uppercase tracking-widest text-muted-foreground mb-5 font-semibold">
-                Supported Networks & Providers
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
-                {networks.map((n) => (
-                  <div
-                    key={n}
-                    className="px-5 py-2 rounded-full bg-card border border-border/60 font-bold text-sm text-foreground/80"
-                  >
-                    {n}
+                {/* Floating cards */}
+                <motion.div animate={{ y: [0, -10, 0] }} transition={{ duration: 3.5, repeat: Infinity }}
+                  className="absolute -left-10 top-24 bg-white rounded-2xl shadow-xl border border-slate-100 px-3.5 py-2.5 flex items-center gap-2.5">
+                  <div className="w-8 h-8 bg-green-100 rounded-xl flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-4 h-4 text-green-600" />
                   </div>
-                ))}
-                <div className="px-5 py-2 rounded-full bg-card border border-border/60 font-bold text-sm text-foreground/80">DSTV</div>
-                <div className="px-5 py-2 rounded-full bg-card border border-border/60 font-bold text-sm text-foreground/80">GOTV</div>
-                <div className="px-5 py-2 rounded-full bg-card border border-border/60 font-bold text-sm text-foreground/80">Startimes</div>
-              </div>
+                  <div>
+                    <p className="text-[10px] text-slate-400">Transfer sent</p>
+                    <p className="text-xs font-bold text-slate-800">₦25,000 ✓</p>
+                  </div>
+                </motion.div>
+
+                <motion.div animate={{ y: [0, 10, 0] }} transition={{ duration: 3.5, repeat: Infinity, delay: 1.2 }}
+                  className="absolute -right-10 bottom-36 bg-white rounded-2xl shadow-xl border border-slate-100 px-3.5 py-2.5 flex items-center gap-2.5">
+                  <div className="w-8 h-8 bg-teal-100 rounded-xl flex items-center justify-center shrink-0">
+                    <TrendingUp className="w-4 h-4 text-teal-600" />
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-slate-400">Vault savings</p>
+                    <p className="text-xs font-bold text-slate-800">+₦1,200 earned</p>
+                  </div>
+                </motion.div>
+              </motion.div>
             </div>
           </div>
         </section>
 
-        {/* STATS */}
-        <section className="py-12 border-y border-border/50 bg-muted/20">
-          <div className="container mx-auto px-4">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-6 text-center">
+        {/* ── STATS BAR ── */}
+        <section className="border-y border-slate-100 bg-white py-10">
+          <div className="max-w-7xl mx-auto px-5">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
               {[
-                { icon: Smartphone, value: "MTN, Glo, Airtel, 9mobile", label: "Networks Supported" },
-                { icon: Zap, value: "99.9%", label: "Uptime Guaranteed" },
-                { icon: ShieldCheck, value: "Bank-grade", label: "Security Standard" },
-                { icon: Clock, value: "24/7", label: "Instant Delivery" },
-              ].map((s) => (
-                <div key={s.label} className="space-y-1">
-                  <s.icon className="w-6 h-6 text-primary mx-auto mb-2" />
-                  <div className="text-xl sm:text-2xl font-bold text-foreground">{s.value}</div>
-                  <div className="text-xs sm:text-sm text-muted-foreground">{s.label}</div>
+                { value: 50000, suffix: "+", label: "Active Users", icon: Users },
+                { value: 99, suffix: ".9% uptime", label: "Guaranteed", icon: TrendingUp },
+                { value: 4, suffix: " networks", label: "MTN, Glo, Airtel, 9mobile", icon: Smartphone },
+                { value: 24, suffix: "/7", label: "Instant Delivery", icon: Clock },
+              ].map(({ value, suffix, label, icon: Icon }) => (
+                <div key={label} className="space-y-1">
+                  <Icon className="w-5 h-5 text-primary mx-auto mb-2 opacity-70" />
+                  <p className="text-2xl sm:text-3xl font-extrabold text-slate-900">
+                    <Counter to={value} suffix={suffix} />
+                  </p>
+                  <p className="text-xs text-slate-400 font-medium">{label}</p>
                 </div>
               ))}
             </div>
           </div>
         </section>
 
-        {/* SERVICES */}
-        <section className="py-20 lg:py-28">
-          <div className="container mx-auto px-4">
-            <div className="text-center max-w-2xl mx-auto mb-14">
-              <p className="text-sm font-semibold text-primary uppercase tracking-widest mb-3">
-                Everything you need
-              </p>
-              <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-bold tracking-tight mb-4">
-                One app for all your bills.
+        {/* ── FEATURES ── */}
+        <section id="features" className="py-24 lg:py-32 bg-slate-50">
+          <div className="max-w-7xl mx-auto px-5">
+            <div className="text-center max-w-2xl mx-auto mb-16">
+              <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Everything in one place</p>
+              <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-5 text-slate-900">
+                Banking built for<br className="hidden sm:block" /> modern Nigerians.
               </h2>
-              <p className="text-lg text-muted-foreground">
-                Stop juggling apps. Recharge airtime, buy data, pay light bills and more — all from a single dashboard.
+              <p className="text-lg text-slate-500 leading-relaxed">
+                From everyday transactions to savings and international payments — PulsePay covers it all.
               </p>
             </div>
 
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              {[
-                {
-                  icon: Smartphone,
-                  color: "bg-orange-500",
-                  title: "Airtime Top-up",
-                  desc: "Recharge MTN, Glo, Airtel & 9mobile with up to 5% discount on every transaction.",
-                },
-                {
-                  icon: Wifi,
-                  color: "bg-blue-500",
-                  title: "Data Bundles",
-                  desc: "Buy daily, weekly and monthly data plans for all networks at the best prices.",
-                },
-                {
-                  icon: Zap,
-                  color: "bg-yellow-500",
-                  title: "Electricity Bills",
-                  desc: "Pay EKEDC, IKEDC, AEDC and more. Get your token instantly after payment.",
-                },
-                {
-                  icon: Tv,
-                  color: "bg-purple-500",
-                  title: "Cable TV",
-                  desc: "Renew DSTV, GOTV and Startimes subscriptions in seconds without queues.",
-                },
-                {
-                  icon: CreditCard,
-                  color: "bg-pink-500",
-                  title: "Recurring Subscriptions",
-                  desc: "Set it and forget it. Auto-renew your favourite services every month.",
-                },
-                {
-                  icon: ShieldCheck,
-                  color: "bg-green-500",
-                  title: "Secure Wallet",
-                  desc: "Top up your spending balance once and pay all your bills without entering card details.",
-                },
-              ].map((f) => (
-                <div
+              {features.map((f, i) => (
+                <motion.div
                   key={f.title}
-                  className="group bg-card p-6 rounded-2xl border border-border/60 hover:border-primary/30 hover:shadow-xl hover:shadow-primary/5 transition-all"
+                  initial={{ opacity: 0, y: 20 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true }}
+                  transition={{ duration: 0.4, delay: i * 0.07 }}
+                  className="group bg-white p-7 rounded-2xl border border-slate-100 hover:border-primary/20 hover:shadow-xl hover:shadow-primary/5 transition-all duration-300 cursor-default"
                 >
-                  <div
-                    className={`w-12 h-12 ${f.color} text-white rounded-2xl flex items-center justify-center mb-5 shadow-lg group-hover:scale-110 transition-transform`}
-                  >
-                    <f.icon className="w-6 h-6" />
+                  <div className={`w-12 h-12 ${f.light} rounded-2xl flex items-center justify-center mb-5 group-hover:scale-110 transition-transform duration-300`}>
+                    <f.icon className={`w-6 h-6 ${f.accent}`} />
                   </div>
-                  <h3 className="text-lg font-bold mb-2">{f.title}</h3>
-                  <p className="text-sm text-muted-foreground leading-relaxed">{f.desc}</p>
-                </div>
+                  <h3 className="text-lg font-bold mb-2 text-slate-900">{f.title}</h3>
+                  <p className="text-sm text-slate-500 leading-relaxed">{f.desc}</p>
+                </motion.div>
               ))}
             </div>
           </div>
         </section>
 
-        {/* HOW IT WORKS */}
-        <section className="py-20 lg:py-28 bg-muted/30">
-          <div className="container mx-auto px-4">
-            <div className="text-center max-w-2xl mx-auto mb-14">
-              <p className="text-sm font-semibold text-primary uppercase tracking-widest mb-3">
-                How it works
-              </p>
-              <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-bold tracking-tight mb-4">
-                Get started in 3 easy steps.
+        {/* ── HOW IT WORKS ── */}
+        <section id="how" className="py-24 lg:py-32 bg-white">
+          <div className="max-w-7xl mx-auto px-5">
+            <div className="text-center max-w-2xl mx-auto mb-16">
+              <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Simple process</p>
+              <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-5 text-slate-900">
+                Up and running in minutes.
               </h2>
+              <p className="text-lg text-slate-500">No bank visit. No long forms. No waiting.</p>
             </div>
 
-            <div className="grid md:grid-cols-3 gap-8 max-w-5xl mx-auto">
-              {[
-                { step: "01", title: "Create your account", desc: "Sign up in less than 30 seconds. No paperwork, no stress." },
-                { step: "02", title: "Fund your wallet", desc: "Add money to your spending balance using your debit card." },
-                { step: "03", title: "Pay any bill instantly", desc: "Buy airtime, data, pay light bills or renew TV — all in one tap." },
-              ].map((s, i) => (
-                <div key={s.step} className="relative">
-                  <div className="bg-card p-7 rounded-2xl border border-border/60 h-full">
-                    <div className="text-5xl font-display font-bold bg-clip-text text-transparent bg-gradient-to-br from-primary to-accent mb-4">
-                      {s.step}
-                    </div>
-                    <h3 className="text-xl font-bold mb-2">{s.title}</h3>
-                    <p className="text-muted-foreground text-sm leading-relaxed">{s.desc}</p>
+            <div className="grid md:grid-cols-3 gap-6 max-w-5xl mx-auto relative">
+              <div className="hidden md:block absolute top-14 left-[calc(33%+1rem)] right-[calc(33%+1rem)] h-0.5 bg-gradient-to-r from-primary/30 via-primary to-primary/30" />
+              {steps.map((s, i) => (
+                <motion.div
+                  key={s.step}
+                  initial={{ opacity: 0, y: 20 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true }}
+                  transition={{ duration: 0.4, delay: i * 0.12 }}
+                  className="relative bg-slate-50 rounded-2xl p-7 border border-slate-100 text-center"
+                >
+                  <div className="w-12 h-12 rounded-2xl bg-primary text-primary-foreground font-extrabold text-lg flex items-center justify-center mx-auto mb-5 shadow-lg shadow-primary/30">
+                    {String(i + 1).padStart(2, "0")}
                   </div>
-                  {i < 2 && (
-                    <div className="hidden md:flex absolute top-1/2 -right-4 -translate-y-1/2 z-10 w-8 h-8 rounded-full bg-primary text-primary-foreground items-center justify-center shadow-lg">
-                      <ArrowRight className="w-4 h-4" />
-                    </div>
-                  )}
-                </div>
+                  <h3 className="text-lg font-bold mb-2 text-slate-900">{s.title}</h3>
+                  <p className="text-sm text-slate-500 leading-relaxed">{s.desc}</p>
+                </motion.div>
               ))}
             </div>
           </div>
         </section>
 
-        {/* TESTIMONIALS */}
-        <section className="py-20 lg:py-28">
-          <div className="container mx-auto px-4">
-            <div className="text-center max-w-2xl mx-auto mb-14">
-              <p className="text-sm font-semibold text-primary uppercase tracking-widest mb-3">
-                Loved by Nigerians
-              </p>
-              <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-bold tracking-tight mb-4">
-                Don't just take our word for it.
+        {/* ── SECURITY ── */}
+        <section id="security" className="py-24 lg:py-32 bg-slate-900 text-white overflow-hidden relative">
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,hsl(var(--primary)/0.15),transparent_60%)]" />
+          <div className="absolute inset-0 bg-[linear-gradient(to_right,#ffffff04_1px,transparent_1px),linear-gradient(to_bottom,#ffffff04_1px,transparent_1px)] bg-[size:48px_48px]" />
+          <div className="relative max-w-7xl mx-auto px-5">
+            <div className="grid lg:grid-cols-2 gap-16 items-center">
+              <motion.div initial={{ opacity: 0, x: -24 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ duration: 0.6 }}>
+                <p className="text-xs font-bold text-primary uppercase tracking-widest mb-4">Your security is our priority</p>
+                <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-6 text-white">
+                  Trusted by thousands.<br />Protected by design.
+                </h2>
+                <p className="text-slate-400 text-lg leading-relaxed mb-10">
+                  Every naira you hold with PulsePay is protected by multiple layers of security — from the moment you log in to the moment money leaves your wallet.
+                </p>
+                <div className="space-y-5">
+                  {[
+                    { icon: Lock, title: "256-bit AES Encryption", desc: "All data — in transit and at rest — is fully encrypted." },
+                    { icon: ShieldCheck, title: "PIN + OTP Protection", desc: "Every transaction requires PIN verification and optional 2FA." },
+                    { icon: Clock, title: "Real-time Fraud Detection", desc: "Unusual activity triggers instant alerts and automatic blocks." },
+                    { icon: CreditCard, title: "Card Masking (PCI DSS)", desc: "Your full card number is never stored or displayed anywhere." },
+                  ].map(({ icon: Icon, title, desc }) => (
+                    <div key={title} className="flex items-start gap-4">
+                      <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
+                        <Icon className="w-5 h-5 text-primary" />
+                      </div>
+                      <div>
+                        <p className="font-bold text-white text-sm">{title}</p>
+                        <p className="text-slate-400 text-xs mt-0.5">{desc}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </motion.div>
+
+              <motion.div initial={{ opacity: 0, x: 24 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ duration: 0.6, delay: 0.1 }}>
+                <div className="bg-white/5 border border-white/10 rounded-3xl p-8 space-y-5">
+                  <p className="text-sm font-bold text-slate-300 uppercase tracking-widest">Security status</p>
+                  {[
+                    { label: "Account Encryption", status: "Active", ok: true },
+                    { label: "Transfer PIN", status: "Enabled", ok: true },
+                    { label: "Session Protection", status: "Running", ok: true },
+                    { label: "Fraud Monitor", status: "Live", ok: true },
+                    { label: "Device Binding", status: "Verified", ok: true },
+                  ].map(({ label, status, ok }) => (
+                    <div key={label} className="flex items-center justify-between py-3 border-b border-white/5 last:border-0">
+                      <span className="text-sm text-slate-300">{label}</span>
+                      <span className={`text-xs font-bold px-3 py-1 rounded-full ${ok ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400"}`}>
+                        {ok ? "● " : "✕ "}{status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </motion.div>
+            </div>
+          </div>
+        </section>
+
+        {/* ── TESTIMONIALS ── */}
+        <section className="py-24 lg:py-32 bg-white">
+          <div className="max-w-7xl mx-auto px-5">
+            <div className="text-center max-w-2xl mx-auto mb-16">
+              <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Real users. Real results.</p>
+              <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-4 text-slate-900">
+                Loved across Nigeria.
               </h2>
             </div>
-
-            <div className="grid md:grid-cols-3 gap-6 max-w-6xl mx-auto">
-              {[
-                { name: "Adaeze O.", role: "Lagos", quote: "PulsePay saved my night when NEPA took light. Bought a token in 10 seconds and we got light back. Magic!" },
-                { name: "Tunde A.", role: "Abuja", quote: "I love the discount on data. Buying my MTN bundle here is cheaper than the USSD code. No cap." },
-                { name: "Chinaza E.", role: "Port Harcourt", quote: "Renewed my DSTV from bed. Clean app, easy to use. My go-to for everything bills." },
-              ].map((t) => (
-                <div key={t.name} className="bg-card p-6 rounded-2xl border border-border/60">
-                  <div className="flex items-center gap-1 mb-3">
-                    {[...Array(5)].map((_, i) => (
-                      <Star key={i} className="w-4 h-4 fill-yellow-500 text-yellow-500" />
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {testimonials.map((t, i) => (
+                <motion.div
+                  key={t.name}
+                  initial={{ opacity: 0, y: 16 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true }}
+                  transition={{ duration: 0.4, delay: i * 0.06 }}
+                  className="bg-slate-50 rounded-2xl p-6 border border-slate-100"
+                >
+                  <div className="flex items-center gap-1 mb-4">
+                    {[...Array(5)].map((_, j) => (
+                      <Star key={j} className="w-4 h-4 fill-amber-400 text-amber-400" />
                     ))}
                   </div>
-                  <p className="text-foreground/90 mb-5 leading-relaxed">"{t.quote}"</p>
+                  <p className="text-slate-700 text-sm leading-relaxed mb-5">"{t.quote}"</p>
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold">
+                    <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-violet-500 flex items-center justify-center text-white font-bold text-sm shrink-0">
                       {t.name[0]}
                     </div>
                     <div>
-                      <p className="font-bold text-sm">{t.name}</p>
-                      <p className="text-xs text-muted-foreground">{t.role}</p>
+                      <p className="font-bold text-sm text-slate-900">{t.name}</p>
+                      <p className="text-xs text-slate-400">{t.city}</p>
                     </div>
                   </div>
+                </motion.div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* ── FAQ ── */}
+        <section id="faq" className="py-24 lg:py-32 bg-slate-50">
+          <div className="max-w-3xl mx-auto px-5">
+            <div className="text-center mb-14">
+              <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Got questions?</p>
+              <h2 className="text-3xl sm:text-4xl font-display font-extrabold tracking-tight text-slate-900">Frequently asked</h2>
+            </div>
+            <div className="space-y-3">
+              {faqs.map((faq, i) => (
+                <div key={i} className="bg-white rounded-2xl border border-slate-100 overflow-hidden">
+                  <button
+                    className="w-full flex items-center justify-between px-6 py-4 text-left font-semibold text-slate-800 text-sm hover:bg-slate-50 transition-colors"
+                    onClick={() => setFaqOpen(faqOpen === i ? null : i)}
+                    data-testid={`faq-toggle-${i}`}
+                  >
+                    {faq.q}
+                    <ChevronDown className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${faqOpen === i ? "rotate-180" : ""}`} />
+                  </button>
+                  <AnimatePresence>
+                    {faqOpen === i && (
+                      <motion.div initial={{ height: 0 }} animate={{ height: "auto" }} exit={{ height: 0 }} className="overflow-hidden">
+                        <p className="px-6 pb-5 text-sm text-slate-500 leading-relaxed border-t border-slate-100 pt-4">{faq.a}</p>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
               ))}
             </div>
           </div>
         </section>
 
-        {/* CTA */}
-        <section className="py-16 lg:py-20">
-          <div className="container mx-auto px-4">
-            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-primary via-primary to-accent p-10 sm:p-14 lg:p-20 text-center shadow-2xl shadow-primary/30">
-              <div className="absolute top-0 right-0 w-72 h-72 bg-white/10 rounded-full -mr-32 -mt-32 blur-3xl" />
-              <div className="absolute bottom-0 left-0 w-72 h-72 bg-white/10 rounded-full -ml-32 -mb-32 blur-3xl" />
-
-              <div className="relative z-10 max-w-2xl mx-auto">
-                <Lock className="w-10 h-10 mx-auto mb-5 text-white/90" />
-                <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-bold text-white mb-4">
-                  Ready to ditch the queues?
+        {/* ── CTA ── */}
+        <section className="py-20 lg:py-24 bg-white">
+          <div className="max-w-7xl mx-auto px-5">
+            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-primary via-violet-600 to-violet-700 px-10 py-16 sm:px-16 lg:px-20 text-center shadow-2xl shadow-primary/30">
+              <div className="absolute -top-32 -right-32 w-80 h-80 bg-white/10 rounded-full blur-3xl" />
+              <div className="absolute -bottom-32 -left-32 w-80 h-80 bg-white/10 rounded-full blur-3xl" />
+              <div className="relative z-10 max-w-xl mx-auto">
+                <div className="w-14 h-14 rounded-2xl bg-white/15 flex items-center justify-center mx-auto mb-6">
+                  <Banknote className="w-7 h-7 text-white" />
+                </div>
+                <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold text-white mb-4 tracking-tight">
+                  Take control of your money today.
                 </h2>
-                <p className="text-white/80 text-lg mb-8">
-                  Join thousands of Nigerians paying smarter, faster and cheaper with PulsePay.
+                <p className="text-white/75 text-lg mb-9 leading-relaxed">
+                  Join thousands of Nigerians already banking smarter, faster and more securely with PulsePay.
                 </p>
                 <Link href="/signup">
-                  <Button
-                    size="lg"
-                    className="rounded-full text-base h-14 px-10 bg-white text-primary hover:bg-white/90 font-bold shadow-xl"
-                    data-testid="button-cta-getstarted"
-                  >
-                    Create Free Account
+                  <Button size="lg" className="rounded-full text-base h-14 px-10 bg-white text-primary hover:bg-white/90 font-bold shadow-xl" data-testid="button-cta-getstarted">
+                    Open Your Free Account
                     <ArrowRight className="ml-2 w-5 h-5" />
                   </Button>
                 </Link>
+                <p className="text-white/50 text-xs mt-5">No monthly fees. No minimum balance. Sign up in 60 seconds.</p>
               </div>
             </div>
           </div>
         </section>
       </main>
 
-      {/* FOOTER */}
-      <footer className="border-t border-border/60 py-10">
-        <div className="container mx-auto px-4">
-          <div className="flex flex-col md:flex-row items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
+      {/* ── FOOTER ── */}
+      <footer className="border-t border-slate-100 bg-white py-12">
+        <div className="max-w-7xl mx-auto px-5">
+          <div className="grid md:grid-cols-4 gap-10 mb-10">
+            <div className="md:col-span-2">
               <Logo />
+              <p className="text-sm text-slate-400 mt-4 max-w-xs leading-relaxed">
+                PulsePay is Nigeria's modern digital wallet — built for speed, security and simplicity.
+              </p>
             </div>
-            <p className="text-sm text-muted-foreground text-center">
-              &copy; 2026 PulsePay. Built for Nigeria. All rights reserved.
-            </p>
-            <div className="flex items-center gap-4 text-sm text-muted-foreground">
-              <a href="/privacy" data-testid="link-footer-privacy" className="hover:text-foreground transition-colors">Privacy</a>
-              <a href="/terms" data-testid="link-footer-terms" className="hover:text-foreground transition-colors">Terms</a>
-              <a href="/support" data-testid="link-footer-support" className="hover:text-foreground transition-colors">Support</a>
+            <div>
+              <p className="text-xs font-bold text-slate-900 uppercase tracking-widest mb-4">Product</p>
+              <div className="space-y-3 text-sm text-slate-400">
+                <a href="#features" className="block hover:text-slate-700 transition-colors">Features</a>
+                <a href="#security" className="block hover:text-slate-700 transition-colors">Security</a>
+                <a href="#faq" className="block hover:text-slate-700 transition-colors">FAQ</a>
+              </div>
             </div>
+            <div>
+              <p className="text-xs font-bold text-slate-900 uppercase tracking-widest mb-4">Legal</p>
+              <div className="space-y-3 text-sm text-slate-400">
+                <a href="/privacy" className="block hover:text-slate-700 transition-colors" data-testid="link-footer-privacy">Privacy Policy</a>
+                <a href="/terms" className="block hover:text-slate-700 transition-colors" data-testid="link-footer-terms">Terms of Service</a>
+                <a href="/support" className="block hover:text-slate-700 transition-colors" data-testid="link-footer-support">Support</a>
+              </div>
+            </div>
+          </div>
+          <div className="border-t border-slate-100 pt-7 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <p className="text-xs text-slate-400">&copy; {new Date().getFullYear()} PulsePay Technologies Ltd. All rights reserved.</p>
+            <p className="text-xs text-slate-300">Built for Nigeria 🇳🇬</p>
           </div>
         </div>
       </footer>
