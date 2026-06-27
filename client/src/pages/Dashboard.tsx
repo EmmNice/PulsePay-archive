@@ -25,7 +25,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { format } from "date-fns";
 import { motion } from "framer-motion";
 import { useAuth } from "@/hooks/use-auth";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 
@@ -172,6 +172,7 @@ export default function Dashboard() {
   const { data: activeBanners = [] } = useQuery<any[]>({ queryKey: ["/api/marketing/active-banners"], staleTime: 60_000 });
   const [showBalance, setShowBalance] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [showAllActions, setShowAllActions] = useState(false);
 
   const { data: virtualAccount } = useQuery<any>({
     queryKey: ["/api/virtual-account"],
@@ -313,12 +314,16 @@ export default function Dashboard() {
         >
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-bold text-foreground">Quick Actions</h2>
-            <button className="text-xs font-semibold text-primary flex items-center gap-0.5">
-              See all <ChevronRight className="w-3.5 h-3.5" />
+            <button
+              className="text-xs font-semibold text-primary flex items-center gap-0.5 active:opacity-70 transition-opacity"
+              onClick={() => setShowAllActions((v) => !v)}
+              data-testid="button-see-all-actions"
+            >
+              {showAllActions ? "See less" : "See more"} <ChevronRight className={`w-3.5 h-3.5 transition-transform ${showAllActions ? "rotate-90" : ""}`} />
             </button>
           </div>
           <div className="grid grid-cols-4 gap-2.5">
-            {quickActions.map((action, i) => (
+            {(showAllActions ? quickActions : quickActions.slice(0, 4)).map((action, i) => (
               <motion.div
                 key={action.href}
                 initial={{ opacity: 0, scale: 0.88 }}

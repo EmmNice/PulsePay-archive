@@ -229,6 +229,38 @@ function GlobalProviders({ children }: { children: ReactNode }) {
   );
 }
 
+function PushSubscriber() {
+  const { isAuthenticated } = useAuth();
+  useEffect(() => {
+    if (!isAuthenticated || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const reg = await navigator.serviceWorker.register("/sw.js");
+        const vapidRes = await fetch("/api/push/vapid-key");
+        const { publicKey } = await vapidRes.json();
+        if (!publicKey || cancelled) return;
+        const existing = await reg.pushManager.getSubscription();
+        if (existing) return;
+        const permission = await Notification.requestPermission();
+        if (permission !== "granted" || cancelled) return;
+        const sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: publicKey,
+        });
+        await fetch("/api/push/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify(sub.toJSON()),
+        });
+      } catch {}
+    })();
+    return () => { cancelled = true; };
+  }, [isAuthenticated]);
+  return null;
+}
+
 function App() {
   return (
     <ThemeProvider defaultTheme="light" storageKey="pulsepay-ui-theme">
@@ -237,6 +269,7 @@ function App() {
           <Toaster />
           <ErrorBoundary>
             <GlobalProviders>
+              <PushSubscriber />
               <Router />
             </GlobalProviders>
           </ErrorBoundary>

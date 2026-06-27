@@ -39,6 +39,33 @@ import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import { runVerificationSuite } from "./verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "./tx-guard";
 import { runAuditSuite } from "./audit-suite";
+import webpush from "web-push";
+
+// ── VAPID setup ───────────────────────────────────────────────────────────────
+const VAPID_PUBLIC  = process.env.VAPID_PUBLIC_KEY  ?? "";
+const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY ?? "";
+if (VAPID_PUBLIC && VAPID_PRIVATE) {
+  webpush.setVapidDetails("mailto:support@pulsepay.com.ng", VAPID_PUBLIC, VAPID_PRIVATE);
+} else {
+  try {
+    const keys = webpush.generateVAPIDKeys();
+    console.warn("[Push] VAPID keys not set — generated ephemeral keys. Set VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY env vars:");
+    console.warn("[Push] VAPID_PUBLIC_KEY=" + keys.publicKey);
+    console.warn("[Push] VAPID_PRIVATE_KEY=" + keys.privateKey);
+    webpush.setVapidDetails("mailto:support@pulsepay.com.ng", keys.publicKey, keys.privateKey);
+    (globalThis as any).__ephemeralVapidPublic = keys.publicKey;
+  } catch {}
+}
+
+async function sendWebPush(sub: { endpoint: string; p256dh: string; auth: string }, payload: object) {
+  try {
+    await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(payload));
+  } catch (e: any) {
+    if (e.statusCode === 410 || e.statusCode === 404) {
+      await storage.deletePushSubscription("", sub.endpoint).catch(() => {});
+    }
+  }
+}
 import {
   enforceKycLimits,
   encryptPii,
@@ -1750,7 +1777,17 @@ export async function registerRoutes(
           description,
         });
 
-        // Card spend is recorded in card_transactions above — no global bell notification
+        // Notify user of card spend
+        const spendLabel = currency === "NGN" ? `₦${rawAmount.toLocaleString("en-NG")}` : `$${rawAmount.toFixed(2)}`;
+        storage.createNotification({
+          userId: card.userId,
+          title: "Card Spend 💳",
+          body: `${spendLabel} deducted from your ${currency} card. ${description}`,
+          type: "alert",
+        }).catch(() => {});
+        storage.getPushSubscriptions(card.userId).then((subs) => {
+          subs.forEach((sub) => sendWebPush(sub, { title: "Card Spend 💳", body: `${spendLabel} charged — ${description}`, url: "/cards" }));
+        }).catch(() => {});
 
         console.log(`[Allawee Webhook] Card spend: ${cardIdFromEvent} −${rawAmount} ${currency}`);
       }
@@ -4044,15 +4081,46 @@ export async function registerRoutes(
         type: z.enum(["info", "success", "warning", "alert"]).default("info"),
       });
       const data = schema.parse(req.body);
+      const pushPayload = { title: data.title, body: data.body, url: "/" };
       if (data.target === "user") {
         if (!data.userId) return res.status(400).json({ message: "userId required for target=user" });
         await storage.createNotification({ userId: data.userId, title: data.title, body: data.body, type: data.type });
+        const subs = await storage.getPushSubscriptions(data.userId);
+        await Promise.all(subs.map((s) => sendWebPush(s, pushPayload)));
         res.json({ ok: true, sent: 1 });
       } else {
         const allUsers = await storage.getAllUsers();
         await Promise.all(allUsers.map(u => storage.createNotification({ userId: u.id, title: data.title, body: data.body, type: data.type })));
+        const allSubs = await storage.getAllPushSubscriptions();
+        await Promise.all(allSubs.map((s) => sendWebPush(s, pushPayload)));
         res.json({ ok: true, sent: allUsers.length });
       }
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Web Push ────────────────────────────────────────────────────────────────
+  app.get("/api/push/vapid-key", (_req, res) => {
+    const pub = VAPID_PUBLIC || (globalThis as any).__ephemeralVapidPublic || "";
+    res.json({ publicKey: pub });
+  });
+
+  app.post("/api/push/subscribe", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { endpoint, keys } = req.body;
+      if (!endpoint || !keys?.p256dh || !keys?.auth) return res.status(400).json({ message: "Invalid subscription" });
+      await storage.savePushSubscription(userId, { endpoint, p256dh: keys.p256dh, auth: keys.auth });
+      res.json({ ok: true });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  app.delete("/api/push/unsubscribe", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { endpoint } = req.body;
+      if (!endpoint) return res.status(400).json({ message: "endpoint required" });
+      await storage.deletePushSubscription(userId, endpoint);
+      res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 

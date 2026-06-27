@@ -13,9 +13,9 @@ import { format } from "date-fns";
 import {
   CreditCard, Plus, Loader2, Snowflake,
   Eye, EyeOff, ArrowDownLeft, ArrowUpRight,
-  ChevronRight, ShieldAlert, Settings, Bell, BellOff, HelpCircle, Wifi,
+  ChevronRight, Settings, Bell, BellOff, HelpCircle, Wifi,
   X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw,
-  History
+  History, Trash2, AlertTriangle
 } from "lucide-react";
 
 interface VirtualCard {
@@ -408,6 +408,38 @@ function PinGate({ onUnlocked }: { onUnlocked: () => void }) {
   );
 }
 
+function CardNotifications({ cardId }: { cardId: number }) {
+  const { data: allNotifs = [] } = useQuery<any[]>({ queryKey: ["/api/notifications"], staleTime: 30_000 });
+  const cardNotifs = (allNotifs as any[]).filter((n) =>
+    n.title?.toLowerCase().includes("card") || n.body?.toLowerCase().includes("card")
+  ).slice(0, 10);
+  if (cardNotifs.length === 0) return null;
+  return (
+    <div className="rounded-2xl border border-border/60 bg-card overflow-hidden">
+      <div className="flex items-center gap-2 px-4 py-3 border-b border-border/50">
+        <Bell className="w-4 h-4 text-primary" />
+        <h3 className="font-bold text-sm">Card Notifications</h3>
+        <span className="ml-auto text-[10px] text-muted-foreground">{cardNotifs.length} alert{cardNotifs.length !== 1 ? "s" : ""}</span>
+      </div>
+      <div className="divide-y divide-border/40 max-h-60 overflow-y-auto">
+        {cardNotifs.map((n: any) => (
+          <div key={n.id} className={`flex items-start gap-3 px-4 py-3 ${!n.isRead ? "bg-primary/5" : ""}`} data-testid={`card-notif-${n.id}`}>
+            <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${n.type === "alert" ? "bg-red-100 dark:bg-red-900/30" : "bg-blue-100 dark:bg-blue-900/30"}`}>
+              <Bell className={`w-4 h-4 ${n.type === "alert" ? "text-red-600 dark:text-red-400" : "text-blue-600 dark:text-blue-400"}`} />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-xs font-semibold text-foreground leading-snug">{n.title}</p>
+              <p className="text-xs text-muted-foreground mt-0.5 leading-snug">{n.body}</p>
+              <p className="text-[10px] text-muted-foreground/70 mt-1">{n.createdAt ? format(new Date(n.createdAt), "MMM d · h:mm a") : ""}</p>
+            </div>
+            {!n.isRead && <div className="w-2 h-2 rounded-full bg-primary shrink-0 mt-1.5" />}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function VirtualCards() {
   const { user } = useAuth();
   const { toast } = useToast();
@@ -420,7 +452,7 @@ export default function VirtualCards() {
   const [newCurrency, setNewCurrency] = useState<"USD" | "NGN">("USD");
   const [activeCardIdx, setActiveCardIdx] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [reportConfirm, setReportConfirm] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<MerchantToken | null>(null);
   const carouselRef = useRef<HTMLDivElement>(null);
 
@@ -889,7 +921,7 @@ export default function VirtualCards() {
               <Button
                 variant="ghost"
                 className="w-full h-11 text-muted-foreground hover:text-foreground"
-                onClick={() => { setReportConfirm(false); setSettingsOpen(true); }}
+                onClick={() => { setDeleteConfirm(false); setSettingsOpen(true); }}
                 data-testid={`button-card-settings-${card.id}`}
               >
                 <Settings className="w-4 h-4 mr-2" />
@@ -946,6 +978,9 @@ export default function VirtualCards() {
               </div>
             )}
           </div>
+
+          {/* ── Card Notifications ── */}
+          <CardNotifications cardId={card.id} />
 
           {/* ── Card Settings Sheet ── */}
           <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
@@ -1022,18 +1057,18 @@ export default function VirtualCards() {
                     : <BellOff className="w-4 h-4 text-muted-foreground shrink-0" />}
                 </button>
 
-                {/* Report lost / stolen */}
+                {/* Delete card */}
                 <button
-                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-muted transition-colors text-left"
-                  onClick={() => setReportConfirm(true)}
-                  data-testid="settings-report-lost"
+                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors text-left"
+                  onClick={() => setDeleteConfirm(true)}
+                  data-testid="settings-delete-card"
                 >
                   <div className="w-10 h-10 rounded-xl bg-red-100 dark:bg-red-900/30 flex items-center justify-center shrink-0">
-                    <ShieldAlert className="w-5 h-5 text-red-600 dark:text-red-400" />
+                    <Trash2 className="w-5 h-5 text-red-600 dark:text-red-400" />
                   </div>
                   <div className="flex-1">
-                    <p className="font-semibold text-sm text-destructive">Report Card Lost / Stolen</p>
-                    <p className="text-xs text-muted-foreground">Permanently block this card and contact support</p>
+                    <p className="font-semibold text-sm text-destructive">Delete Card</p>
+                    <p className="text-xs text-muted-foreground">Permanently remove this card — cannot be undone</p>
                   </div>
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>
@@ -1071,22 +1106,27 @@ export default function VirtualCards() {
                 </button>
               </div>
 
-              {/* Report Confirm Dialog */}
-              {reportConfirm && (
+              {/* Delete Card Confirm Dialog */}
+              {deleteConfirm && (
                 <div className="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-4 space-y-3">
-                  <p className="text-sm font-semibold text-destructive">Report this card as lost or stolen?</p>
-                  <p className="text-xs text-muted-foreground">This will permanently block the card. Any remaining balance will be returned to your wallet. This cannot be undone.</p>
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-5 h-5 text-destructive shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-sm font-bold text-destructive">Delete this card permanently?</p>
+                      <p className="text-xs text-muted-foreground mt-1">This will immediately close the card and notify our card provider. Any remaining balance will be refunded to your wallet. <strong>This cannot be undone.</strong></p>
+                    </div>
+                  </div>
                   <div className="flex gap-2">
-                    <Button variant="outline" size="sm" className="flex-1" onClick={() => setReportConfirm(false)}>Cancel</Button>
+                    <Button variant="outline" size="sm" className="flex-1" onClick={() => setDeleteConfirm(false)} data-testid="cancel-delete-card">Cancel</Button>
                     <Button
                       size="sm"
                       variant="destructive"
                       className="flex-1"
                       disabled={terminateMutation.isPending}
-                      onClick={() => { terminateMutation.mutate(card.cardId); setSettingsOpen(false); setReportConfirm(false); }}
-                      data-testid="confirm-report-lost"
+                      onClick={() => { terminateMutation.mutate(card.cardId); setSettingsOpen(false); setDeleteConfirm(false); }}
+                      data-testid="confirm-delete-card"
                     >
-                      {terminateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Yes, Block Card"}
+                      {terminateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Trash2 className="w-4 h-4 mr-1.5" />Delete Card</>}
                     </Button>
                   </div>
                 </div>

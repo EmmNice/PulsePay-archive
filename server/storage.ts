@@ -151,6 +151,12 @@ export interface IStorage {
   markNotificationRead(id: number, userId: string): Promise<void>;
   markAllNotificationsRead(userId: string): Promise<void>;
   createNotification(params: { userId: string; title: string; body: string; type?: string }): Promise<Notification>;
+
+  // Push Subscriptions
+  savePushSubscription(userId: string, sub: { endpoint: string; p256dh: string; auth: string }): Promise<void>;
+  getPushSubscriptions(userId: string): Promise<{ endpoint: string; p256dh: string; auth: string }[]>;
+  getAllPushSubscriptions(): Promise<{ userId: string; endpoint: string; p256dh: string; auth: string }[]>;
+  deletePushSubscription(userId: string, endpoint: string): Promise<void>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -740,6 +746,28 @@ export class DatabaseStorage implements IStorage {
       isRead: false,
     }).returning();
     return n;
+  }
+
+  async savePushSubscription(userId: string, sub: { endpoint: string; p256dh: string; auth: string }): Promise<void> {
+    await db.execute(sql`
+      INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+      VALUES (${userId}, ${sub.endpoint}, ${sub.p256dh}, ${sub.auth})
+      ON CONFLICT (endpoint) DO UPDATE SET user_id = ${userId}, p256dh = ${sub.p256dh}, auth = ${sub.auth}
+    `);
+  }
+
+  async getPushSubscriptions(userId: string): Promise<{ endpoint: string; p256dh: string; auth: string }[]> {
+    const rows = await db.execute(sql`SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ${userId}`);
+    return (rows as any).rows ?? rows as any;
+  }
+
+  async getAllPushSubscriptions(): Promise<{ userId: string; endpoint: string; p256dh: string; auth: string }[]> {
+    const rows = await db.execute(sql`SELECT user_id as "userId", endpoint, p256dh, auth FROM push_subscriptions`);
+    return (rows as any).rows ?? rows as any;
+  }
+
+  async deletePushSubscription(userId: string, endpoint: string): Promise<void> {
+    await db.execute(sql`DELETE FROM push_subscriptions WHERE user_id = ${userId} AND endpoint = ${endpoint}`);
   }
 
   async getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number; totalRevenue: string }> {
