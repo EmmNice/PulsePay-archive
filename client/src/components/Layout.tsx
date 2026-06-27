@@ -22,7 +22,6 @@ import {
   Zap,
   Tv,
   Wallet,
-  Shield,
   Info,
   AlertTriangle,
   CheckCircle2,
@@ -385,25 +384,6 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
             ))}
           </div>
 
-          {/* Admin Portal link — always shown so admin can navigate there */}
-          <div className="mt-5 pt-4 border-t border-border/50">
-            <Link href="/admin-login">
-              <button
-                onClick={() => setMoreOpen(false)}
-                className="w-full flex items-center gap-3 px-4 py-3 rounded-2xl bg-violet-50 dark:bg-violet-950/40 hover:bg-violet-100 dark:hover:bg-violet-900/50 transition-colors group"
-                data-testid="button-admin-portal"
-              >
-                <div className="w-9 h-9 rounded-xl bg-violet-600 flex items-center justify-center shrink-0">
-                  <Shield className="w-4 h-4 text-white" />
-                </div>
-                <div className="text-left flex-1 min-w-0">
-                  <p className="text-sm font-semibold text-violet-700 dark:text-violet-300">Admin Portal</p>
-                  <p className="text-[10px] text-violet-500 dark:text-violet-400">Authorized personnel only</p>
-                </div>
-                <ChevronRight className="w-4 h-4 text-violet-400 shrink-0" />
-              </button>
-            </Link>
-          </div>
         </SheetContent>
       </Sheet>
 
