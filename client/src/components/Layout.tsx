@@ -29,8 +29,9 @@ import {
 } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ThemeToggle } from "./ThemeToggle";
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { format } from "date-fns";
+import { useToast } from "@/hooks/use-toast";
 
 const BOTTOM_TABS = [
   { href: "/dashboard", label: "Home", icon: Home },
@@ -135,12 +136,45 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
   const pageTitle = title || PAGE_TITLES[location] || "PulsePay";
   const moreActive = MORE_ITEMS.some((item) => location === item.href);
 
+  const { toast } = useToast();
   const { data: notifs = [] } = useQuery<any[]>({
     queryKey: ["/api/notifications"],
     enabled: !!user,
     refetchInterval: 30000,
   });
   const unreadCount = notifs.filter((n: any) => !n.isRead).length;
+
+  // ── Real-time in-app toast listener ─────────────────────────────────────────
+  // Maps notification type → toast variant
+  const notifVariantMap: Record<string, "default" | "success" | "warning" | "destructive"> = {
+    info:    "default",
+    success: "success",
+    warning: "warning",
+    alert:   "destructive",
+  };
+  // Track IDs already shown to avoid re-toasting on re-renders
+  const seenNotifIds = useRef<Set<number>>(new Set());
+  const isFirstLoad   = useRef(true);
+
+  useEffect(() => {
+    if (!notifs || notifs.length === 0) return;
+    if (isFirstLoad.current) {
+      // First paint: mark all existing notifications as seen — do not toast them
+      notifs.forEach((n: any) => seenNotifIds.current.add(n.id));
+      isFirstLoad.current = false;
+      return;
+    }
+    // Subsequent polls: find new unread notifications not yet shown
+    const fresh = notifs.filter((n: any) => !n.isRead && !seenNotifIds.current.has(n.id));
+    fresh.forEach((n: any) => {
+      seenNotifIds.current.add(n.id);
+      toast({
+        title:       n.title,
+        description: n.body,
+        variant:     notifVariantMap[n.type] ?? "default",
+      });
+    });
+  }, [notifs]);
 
   const markAllMutation = useMutation({
     mutationFn: () => apiRequest("PATCH", "/api/notifications/read-all"),

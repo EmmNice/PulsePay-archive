@@ -1,7 +1,7 @@
 import * as React from "react"
 import * as ToastPrimitives from "@radix-ui/react-toast"
 import { cva, type VariantProps } from "class-variance-authority"
-import { X, CheckCircle2, AlertCircle, Info } from "lucide-react"
+import { X, CheckCircle2, AlertCircle, Info, AlertTriangle } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
@@ -27,9 +27,10 @@ const toastVariants = cva(
   {
     variants: {
       variant: {
-        default: "border-border/60 bg-background/95 backdrop-blur-sm text-foreground shadow-[0_8px_32px_rgba(0,0,0,0.12)]",
-        destructive: "border-red-200 bg-white dark:bg-red-950 dark:border-red-800 text-foreground shadow-[0_8px_32px_rgba(220,38,38,0.15)]",
-        success: "border-emerald-200 bg-white dark:bg-emerald-950 dark:border-emerald-800 text-foreground shadow-[0_8px_32px_rgba(16,185,129,0.15)]",
+        default:     "border-blue-200   bg-white dark:bg-blue-950   dark:border-blue-800   text-foreground shadow-[0_8px_32px_rgba(59,130,246,0.15)]",
+        destructive: "border-red-200    bg-white dark:bg-red-950    dark:border-red-800    text-foreground shadow-[0_8px_32px_rgba(220,38,38,0.15)]",
+        success:     "border-emerald-200 bg-white dark:bg-emerald-950 dark:border-emerald-800 text-foreground shadow-[0_8px_32px_rgba(16,185,129,0.15)]",
+        warning:     "border-amber-200  bg-white dark:bg-amber-950  dark:border-amber-800  text-foreground shadow-[0_8px_32px_rgba(245,158,11,0.15)]",
       },
     },
     defaultVariants: {
@@ -39,9 +40,12 @@ const toastVariants = cva(
 )
 
 const toastIconMap: Record<string, React.ReactNode> = {
-  success: <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5" />,
-  destructive: <AlertCircle className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />,
-  default: <Info className="h-5 w-5 text-blue-500 shrink-0 mt-0.5" />,
+  default:     <Info          className="h-5 w-5 text-blue-500   shrink-0 mt-0.5" />,
+  info:        <Info          className="h-5 w-5 text-blue-500   shrink-0 mt-0.5" />,
+  success:     <CheckCircle2  className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5" />,
+  warning:     <AlertTriangle className="h-5 w-5 text-amber-500  shrink-0 mt-0.5" />,
+  destructive: <AlertCircle   className="h-5 w-5 text-red-500    shrink-0 mt-0.5" />,
+  alert:       <AlertCircle   className="h-5 w-5 text-red-500    shrink-0 mt-0.5" />,
 };
 
 const Toast = React.forwardRef<

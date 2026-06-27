@@ -1262,13 +1262,16 @@ export default function Admin() {
   });
 
   const sendNotifMutation = useMutation({
-    mutationFn: (data: { target: "all" | "user"; userId?: string; title: string; body: string; type: string }) =>
-      apiRequest("POST", "/api/admin/notifications/send", data),
-    onSuccess: (data: any) => {
-      toast({ title: "Notification sent", description: `Delivered to ${data?.sent ?? 1} user${data?.sent !== 1 ? "s" : ""}.` });
+    mutationFn: async (data: { target: "all" | "user"; userId?: string; title: string; body: string; type: string }) => {
+      const res = await apiRequest("POST", "/api/admin/notifications/send", data);
+      return res.json() as Promise<{ ok: boolean; sent: number }>;
+    },
+    onSuccess: (data) => {
+      const count = data?.sent ?? 1;
+      toast({ title: "✅ Notification dispatched", description: `Delivered to ${count} user${count !== 1 ? "s" : ""} successfully.` });
       setNotifTitle(""); setNotifBody(""); setNotifUserId(""); setNotifUserSearch(""); setNotifTarget("all"); setNotifType("info");
     },
-    onError: () => toast({ title: "Error", description: "Could not send notification.", variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Error", description: e?.message || "Could not send notification.", variant: "destructive" }),
   });
 
   const { data: adminInvitesList = [], refetch: refetchInvites } = useQuery<any[]>({
