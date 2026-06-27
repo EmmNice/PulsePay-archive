@@ -46,19 +46,62 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
+  componentDidCatch(error: Error, info: { componentStack: string }) {
+    console.error("[PulsePay ErrorBoundary] Caught render exception:", error, info.componentStack);
+  }
   render() {
     if (this.state.error) {
       return (
-        <div className="flex flex-col items-center justify-center min-h-screen gap-4 p-6 text-center">
-          <div className="w-16 h-16 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-500 text-3xl">!</div>
-          <h1 className="text-xl font-bold">Something went wrong</h1>
-          <p className="text-muted-foreground text-sm max-w-sm">An unexpected error occurred. Please refresh the page to continue.</p>
-          <button
-            onClick={() => { this.setState({ error: null }); window.location.reload(); }}
-            className="px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 transition-opacity"
-          >
-            Refresh page
-          </button>
+        <div
+          className="select-none flex flex-col items-center justify-center min-h-screen bg-slate-50 dark:bg-slate-950 p-6"
+          aria-live="assertive"
+        >
+          <div className="w-full max-w-sm mx-auto flex flex-col items-center gap-5 text-center">
+            {/* Neutral icon — shield with subtle exclamation */}
+            <div className="relative flex items-center justify-center w-20 h-20">
+              <div className="absolute inset-0 rounded-full bg-slate-200/70 dark:bg-slate-800/70 backdrop-blur-sm" />
+              <svg
+                className="relative w-9 h-9 text-slate-500 dark:text-slate-400"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                <line x1="12" y1="9" x2="12" y2="13" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            </div>
+
+            <div className="space-y-2">
+              <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+                Something went wrong
+              </h1>
+              <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-xs mx-auto">
+                We encountered an unexpected issue while loading this view.
+                Please try refreshing or come back shortly.
+              </p>
+            </div>
+
+            <button
+              onClick={() => { this.setState({ error: null }); window.location.reload(); }}
+              className="mt-1 inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-semibold hover:opacity-85 active:scale-[0.97] transition-all duration-150 shadow-sm"
+            >
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+                <path d="M21 3v5h-5" />
+                <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+                <path d="M3 21v-5h5" />
+              </svg>
+              Refresh App
+            </button>
+
+            <p className="text-[11px] text-slate-400 dark:text-slate-600 mt-1">
+              If the problem persists, please contact support.
+            </p>
+          </div>
         </div>
       );
     }

@@ -352,14 +352,32 @@ async function ensureAdminAccount() {
 
   await registerRoutes(httpServer, app);
 
-  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
     const isProd = process.env.NODE_ENV === "production";
-    // In production: never expose internal error details or stack traces for 5xx responses
-    const message = isProd && status >= 500 ? "Internal Server Error" : (err.message || "Internal Server Error");
-    res.status(status).json({ message });
-    // Re-throw only in development for better debugging (Vite/TSX catches it)
-    if (!isProd) throw err;
+
+    // ── Always log the full technical detail server-side ──────────────────
+    const reqLabel = `${req.method} ${req.path}`;
+    if (status >= 500) {
+      console.error(`[ERROR] ${reqLabel} → HTTP ${status}`);
+      console.error(err instanceof Error ? err.stack : String(err));
+    } else {
+      console.warn(`[WARN] ${reqLabel} → HTTP ${status}: ${err.message}`);
+    }
+
+    // ── Sanitize every outgoing response: no raw traces or DB terms ───────
+    if (res.headersSent) return;
+
+    if (status >= 500) {
+      // 5xx: always return a generic safe message regardless of environment
+      return void res.status(status).json({
+        message: "Unable to complete request at this time. Please try again later or contact support if the issue persists.",
+      });
+    }
+
+    // 4xx: safe to surface the message (already user-facing in our code)
+    const clientMessage = err.message || "An error occurred. Please try again.";
+    return void res.status(status).json({ message: clientMessage });
   });
 
   // importantly only setup vite in development and after
