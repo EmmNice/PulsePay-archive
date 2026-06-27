@@ -271,13 +271,15 @@ async function ensureAdminAccount() {
 
     const [existing] = await db.select().from(users).where(eq(users.email, ADMIN_EMAIL));
     if (existing) {
-      // Account exists — make sure admin flags are correct
-      if (!existing.isAdmin || !existing.isSuperAdmin) {
-        await db.update(users).set({ isAdmin: true, isSuperAdmin: true }).where(eq(users.email, ADMIN_EMAIL));
-        log(`Admin flags corrected for ${ADMIN_EMAIL}`, "startup");
-      } else {
-        log(`Admin account ${ADMIN_EMAIL} already exists ✅`, "startup");
-      }
+      // Account exists — always sync password + admin flags from env vars
+      const passwordHash = await bcrypt.default.hash(ADMIN_PASSWORD, 12);
+      await db.update(users).set({
+        passwordHash,
+        isAdmin: true,
+        isSuperAdmin: true,
+        authProvider: "local",
+      }).where(eq(users.email, ADMIN_EMAIL));
+      log(`Admin account synced (password + flags) for ${ADMIN_EMAIL} ✅`, "startup");
       return;
     }
 
