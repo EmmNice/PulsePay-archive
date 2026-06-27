@@ -966,7 +966,19 @@ export default function Admin() {
   const { user, isLoading: authLoading, logout } = useAuth();
   const { toast } = useToast();
   useAdminInactivityLogout();
-  
+
+  // Admin panel has its own fixed dark-navy + light-content theme.
+  // Strip the user's dark-mode class while admin is mounted so Tailwind
+  // dark: variants in shared components don't bleed into the admin UI.
+  useEffect(() => {
+    const html = document.documentElement;
+    const wasDark = html.classList.contains("dark");
+    html.classList.remove("dark");
+    return () => {
+      if (wasDark) html.classList.add("dark");
+    };
+  }, []);
+
   // Protect admin page — wait for auth to resolve before checking
   if (authLoading) {
     return (
