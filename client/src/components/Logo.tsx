@@ -1,9 +1,13 @@
 import generatedLogo from "@assets/generated_images/two-color_professional_lightning_logo.png";
 import { Link } from "wouter";
+import { useAuth } from "@/hooks/use-auth";
 
 export function Logo({ className = "" }: { className?: string }) {
+  const { isAuthenticated } = useAuth();
+  const dest = isAuthenticated ? "/dashboard" : "/";
+
   return (
-    <Link href="/">
+    <Link href={dest}>
       <div className={`flex items-center gap-2 cursor-pointer group ${className}`}>
         <div className="relative flex items-center justify-center">
           <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center shadow-lg shadow-primary/30 transition-transform group-hover:scale-105 overflow-hidden">

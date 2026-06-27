@@ -165,7 +165,8 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
-      navigate("/login");
+      // replace() removes the protected URL from history so back-button cannot return to it
+      navigate("/login", { replace: true });
     }
   }, [isLoading, isAuthenticated, navigate]);
 

@@ -85,16 +85,10 @@ export default function Demo() {
 
           <div className="w-full space-y-3 pt-2">
             <button
-              onClick={() => navigate("/signup")}
+              onClick={() => navigate("/")}
               className="w-full py-3 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:opacity-90 active:scale-[0.98] transition-all duration-150 shadow-sm"
             >
-              Create your account
-            </button>
-            <button
-              onClick={() => navigate("/login")}
-              className="w-full py-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-sm hover:opacity-90 active:scale-[0.98] transition-all duration-150"
-            >
-              Sign in to existing account
+              Get Started
             </button>
           </div>
 

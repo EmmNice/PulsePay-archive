@@ -18,6 +18,11 @@ async function fetchUser(): Promise<User | null> {
   return response.json();
 }
 
+function purgeClientSession() {
+  try { localStorage.clear(); } catch (_) {}
+  try { sessionStorage.clear(); } catch (_) {}
+}
+
 async function localLogout(): Promise<void> {
   await apiRequest("POST", "/api/auth/logout");
 }
@@ -40,11 +45,14 @@ export function useAuth() {
     onSuccess: () => {
       queryClient.setQueryData(["/api/auth/user"], null);
       queryClient.clear();
-      window.location.href = "/login";
+      purgeClientSession();
+      // replace() removes this URL from history — back-button cannot return to protected pages
+      window.location.replace("/login");
     },
     onError: () => {
+      purgeClientSession();
       // Fallback: Replit OIDC logout
-      window.location.href = "/api/logout";
+      window.location.replace("/api/logout");
     }
   });
 
