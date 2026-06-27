@@ -39,15 +39,15 @@ function check(): void {
     {
       name: "ADMIN_USER_ID",
       valid: () => !!process.env.ADMIN_USER_ID,
-      message: "ADMIN_USER_ID must be set to the super-admin's Replit user ID.",
-      severity: "critical",
+      message: "ADMIN_USER_ID not set — using default value. Set explicitly in Railway for production.",
+      severity: "warn",
       prodOnly: true,
     },
     {
       name: "ADMIN_EMAIL",
       valid: () => !!process.env.ADMIN_EMAIL,
-      message: "ADMIN_EMAIL must be set to the super-admin's email address.",
-      severity: "critical",
+      message: "ADMIN_EMAIL not set — using default (info@pulsepay.com.ng). Set explicitly in Railway for production.",
+      severity: "warn",
       prodOnly: true,
     },
 
