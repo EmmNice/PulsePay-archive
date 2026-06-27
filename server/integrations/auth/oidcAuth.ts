@@ -20,9 +20,14 @@ const getOidcConfig = memoize(
 
 export function getSession() {
   const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
+  // Use same DB priority as db.ts: PRIMARY_DATABASE_URL (Neon/Railway) first,
+  // falling back to DATABASE_URL (Replit dev). Without this the session store
+  // silently uses MemoryStore on Railway (where DATABASE_URL is not set),
+  // causing every request to lose its session and redirect back to login.
+  const sessionDbUrl = process.env.PRIMARY_DATABASE_URL || process.env.DATABASE_URL;
   const pgStore = connectPg(session);
   const sessionStore = new pgStore({
-    conString: process.env.DATABASE_URL,
+    conString: sessionDbUrl,
     createTableIfMissing: false,
     ttl: sessionTtl,
     tableName: "sessions",
