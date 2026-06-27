@@ -2,10 +2,10 @@ FROM node:20-slim AS builder
 
 WORKDIR /app
 
-# Copy .npmrc first — it sets production=false so npm ALWAYS installs
-# devDependencies (tsx, vite) regardless of NODE_ENV or Railway env vars
-COPY .npmrc package*.json ./
-RUN npm install
+COPY package*.json package-lock.json ./
+# npm ci reads package-lock.json directly — no dep resolution, no memory crash.
+# --include=dev ensures tsx and vite (devDeps) are installed for the build step.
+RUN npm ci --include=dev
 
 COPY . .
 RUN npm run build
@@ -15,8 +15,8 @@ FROM node:20-slim
 
 WORKDIR /app
 
-COPY package*.json ./
-RUN npm install --omit=dev
+COPY package*.json package-lock.json ./
+RUN npm ci --omit=dev
 
 COPY --from=builder /app/dist ./dist
 
