@@ -177,32 +177,11 @@ export default function Privacy() {
               </div>
             </section>
 
-            <section className="px-6 py-5">
+            <section className="px-6 py-5 bg-muted/30">
               <h3 className="text-sm font-semibold text-foreground mb-3">6. Changes to This Privacy Policy</h3>
               <p className="text-sm text-muted-foreground leading-relaxed">
                 We reserve the right to update this Privacy Policy at any time. When modifications are made, we will update the "Last Updated" date at the top of this policy and notify you via an in-app alert or email notice. Continuous use of PulsePay after updates implies acceptance of the revised policy.
               </p>
-            </section>
-
-            <section className="px-6 py-5 bg-muted/30">
-              <h3 className="text-sm font-semibold text-foreground mb-3">7. Contact Us</h3>
-              <p className="text-sm text-muted-foreground mb-4 leading-relaxed">
-                For any questions, complaints, or exercises of your privacy rights, please contact our Data Protection Office:
-              </p>
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide w-20">Company</span>
-                  <span className="text-sm text-foreground font-medium">ENICE Group (PulsePay)</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide w-20">Email</span>
-                  <a href="mailto:help@pulsepay.com.ng" className="text-sm text-primary hover:underline font-medium">help@pulsepay.com.ng</a>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide w-20">Support</span>
-                  <a href="/support" className="text-sm text-primary hover:underline font-medium">pulsepay.com.ng/support</a>
-                </div>
-              </div>
             </section>
 
           </div>

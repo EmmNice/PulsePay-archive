@@ -90,8 +90,8 @@ export default function Home() {
       color: "bg-teal-500",
       light: "bg-teal-50",
       accent: "text-teal-600",
-      title: "Vault Savings",
-      desc: "Lock funds in your Vault and earn interest. Set a goal, save towards it — automatic on maturity.",
+      title: "Discipline Vault",
+      desc: "Lock money away in your Vault to avoid impulse spending. Funds stay hidden until you choose to release them — your willpower, backed by tech.",
     },
     {
       icon: Smartphone,
@@ -122,13 +122,13 @@ export default function Home() {
   const steps = [
     { step: "01", title: "Create your account", desc: "Sign up in under 60 seconds. No paperwork, no queues, no stress." },
     { step: "02", title: "Fund your wallet", desc: "Add money instantly via your debit card or direct bank transfer to your unique account number." },
-    { step: "03", title: "Bank freely", desc: "Send money, pay bills, save in the Vault, or spend online with your virtual card — all in one app." },
+    { step: "03", title: "Pay freely", desc: "Send money, pay bills, lock funds in the Vault, or spend online with your virtual card — all in one app." },
   ];
 
   const testimonials = [
     { name: "Adaeze O.", city: "Lagos", quote: "PulsePay is the only app I need. I pay my electricity, send money to my mum and even buy data — all without leaving one screen." },
     { name: "Tunde A.", city: "Abuja", quote: "The virtual card is a lifesaver. I shop on Amazon and pay subscriptions without my bank card details ever being at risk." },
-    { name: "Chinaza E.", city: "Port Harcourt", quote: "The Vault feature is brilliant. I've been saving towards a laptop and watching it grow every month. Highly recommend." },
+    { name: "Chinaza E.", city: "Port Harcourt", quote: "The Vault feature is brilliant. I've been setting money aside for a laptop and the lock keeps me from touching it. Highly recommend." },
     { name: "Bayo F.", city: "Ibadan", quote: "Transfers are instant and the interface is very clean. Feels like a proper bank app — but better." },
     { name: "Ngozi K.", city: "Enugu", quote: "I tested PulsePay when I needed to send money at midnight. Money arrived in 5 seconds. I deleted my old app." },
     { name: "Emeka C.", city: "Onitsha", quote: "Customer support is responsive and the app never crashes. That's all I ask for in a fintech and PulsePay delivers." },
@@ -139,7 +139,7 @@ export default function Home() {
     { q: "How do I add money to my wallet?", a: "After signing up you'll get a unique virtual bank account number. Transfer from any Nigerian bank to that account and funds reflect instantly." },
     { q: "Are there charges for transfers?", a: "Internal transfers between PulsePay wallets are free. External transfers to other banks may attract a small flat fee, clearly shown before you confirm." },
     { q: "How does the virtual dollar card work?", a: "You create a USD card from the Cards section. Fund it in Naira and it converts automatically. Use the card details to pay on any website that accepts Mastercard or Visa." },
-    { q: "What is the Vault?", a: "The Vault is a savings feature. You lock funds for a period of your choice and earn interest. You cannot access locked funds until maturity — keeping you disciplined." },
+    { q: "What is the Vault?", a: "The Vault is a discipline tool, not a savings account. You lock funds away to remove the temptation of spending them. Locked funds stay hidden until you choose to release them — no interest, no returns, just control." },
   ];
 
   return (
@@ -373,10 +373,10 @@ export default function Home() {
             <div className="text-center max-w-2xl mx-auto mb-16">
               <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Everything in one place</p>
               <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-5 text-slate-900">
-                Banking built for<br className="hidden sm:block" /> modern Nigerians.
+                Payments built for<br className="hidden sm:block" /> modern Nigerians.
               </h2>
               <p className="text-lg text-slate-500 leading-relaxed">
-                From everyday transactions to savings and international payments — PulsePay covers it all.
+                From instant transfers to easy airtime, data, and utility bills — PulsePay keeps you connected seamlessly.
               </p>
             </div>
 
@@ -576,7 +576,7 @@ export default function Home() {
                   Take control of your money today.
                 </h2>
                 <p className="text-white/75 text-lg mb-9 leading-relaxed">
-                  Join thousands of Nigerians already banking smarter, faster and more securely with PulsePay.
+                  Join Nigerians already building a smarter, faster, and more secure financial future with PulsePay.
                 </p>
                 <Link href="/signup">
                   <Button size="lg" className="rounded-full text-base h-14 px-10 bg-white text-primary hover:bg-white/90 font-bold shadow-xl" data-testid="button-cta-getstarted">
