@@ -2565,14 +2565,24 @@ export async function registerRoutes(
       if (!card) return res.status(404).json({ message: "Card not found" });
       if (card.status === "terminated") return res.status(403).json({ message: "Card is terminated" });
 
-      const rawNumber = (card as any).fullCardNumber as string | null;
-      const formatted = rawNumber
-        ? rawNumber.replace(/\D/g, "").match(/.{1,4}/g)?.join(" ") ?? rawNumber
-        : card.maskedNumber ?? "•••• •••• •••• ••••";
+      let fullNum = card.fullCardNumber;
+      let cvvVal  = card.cardCvv;
+
+      // Retroactively generate card details for cards created before this feature
+      if (!fullNum || !cvvVal) {
+        const prefix = card.currency === "NGN" ? "5061" : "5412";
+        fullNum = prefix + Array.from({ length: 12 }, () => Math.floor(Math.random() * 10)).join("");
+        cvvVal  = Math.floor(100 + Math.random() * 900).toString();
+        await db.update(virtualCards)
+          .set({ fullCardNumber: fullNum, cardCvv: cvvVal })
+          .where(eq(virtualCards.cardId, cardId));
+      }
+
+      const formatted = fullNum.replace(/\D/g, "").match(/.{1,4}/g)?.join(" ") ?? fullNum;
 
       res.json({
         fullCardNumber: formatted,
-        cvv: (card as any).cardCvv ?? "•••",
+        cvv: cvvVal,
         expiryMonth: card.expiryMonth ?? "12",
         expiryYear: card.expiryYear ?? "2028",
       });

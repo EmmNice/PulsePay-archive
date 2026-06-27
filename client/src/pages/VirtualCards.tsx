@@ -1016,7 +1016,7 @@ export default function VirtualCards() {
 
           {/* ── Card Settings Sheet ── */}
           <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
-            <SheetContent side="bottom" className="rounded-t-2xl pb-8">
+            <SheetContent side="bottom" className="rounded-t-2xl pb-8 [&>button.absolute]:hidden">
               <SheetHeader className="mb-4">
                 <div className="flex items-center justify-between">
                   <div>

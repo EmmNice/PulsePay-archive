@@ -1,5 +1,6 @@
 import { useWallet, useTransactions } from "@/hooks/use-wallet";
 import { Layout } from "@/components/Layout";
+import { TransactionReceipt } from "@/components/TransactionReceipt";
 import { Link } from "wouter";
 import {
   Smartphone,
@@ -173,6 +174,7 @@ export default function Dashboard() {
   const [showBalance, setShowBalance] = useState(true);
   const [copied, setCopied] = useState(false);
   const [showAllActions, setShowAllActions] = useState(false);
+  const [selectedTx, setSelectedTx] = useState<any | null>(null);
 
   const { data: virtualAccount } = useQuery<any>({
     queryKey: ["/api/virtual-account"],
@@ -394,8 +396,9 @@ export default function Dashboard() {
                   return (
                     <div
                       key={t.id}
-                      className="flex items-center gap-3 px-4 py-3.5 hover:bg-muted/20 transition-colors"
+                      className="flex items-center gap-3 px-4 py-3.5 hover:bg-muted/20 transition-colors cursor-pointer active:bg-muted/40"
                       data-testid={`tx-row-${t.id}`}
+                      onClick={() => setSelectedTx(t)}
                     >
                       <div className={`w-10 h-10 rounded-[13px] flex items-center justify-center shrink-0 ${
                         incoming
@@ -433,6 +436,12 @@ export default function Dashboard() {
         </motion.div>
 
       </div>
+
+      <TransactionReceipt
+        tx={selectedTx}
+        open={!!selectedTx}
+        onOpenChange={(o) => { if (!o) setSelectedTx(null); }}
+      />
     </Layout>
   );
 }

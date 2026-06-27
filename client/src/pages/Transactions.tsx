@@ -6,6 +6,7 @@ import { format, isWithinInterval, startOfDay, endOfDay } from "date-fns";
 import { ArrowUpRight, ArrowDownLeft, Filter, Download, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState, useMemo } from "react";
+import { TransactionReceipt } from "@/components/TransactionReceipt";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,6 +27,8 @@ import {
 export default function Transactions() {
   const { data: wallet } = useWallet();
   const { data: transactions, isLoading } = useTransactions();
+
+  const [selectedTx, setSelectedTx] = useState<any | null>(null);
 
   // Filter States
   const [filterType, setFilterType] = useState<string>("all");
@@ -216,7 +219,7 @@ export default function Transactions() {
                   const isIncoming = t.type === "topup" || t.type === "credit";
                   
                   return (
-                    <div key={t.id} className="grid grid-cols-12 items-center p-4 hover:bg-muted/30 transition-colors group">
+                    <div key={t.id} className="grid grid-cols-12 items-center p-4 hover:bg-muted/30 transition-colors group cursor-pointer" onClick={() => setSelectedTx(t)} data-testid={`tx-row-${t.id}`}>
                       <div className="col-span-6 md:col-span-4 flex items-center gap-4">
                         <div className={`
                           w-10 h-10 rounded-full flex items-center justify-center shrink-0
@@ -266,6 +269,12 @@ export default function Transactions() {
           </CardContent>
         </Card>
       </div>
+
+      <TransactionReceipt
+        tx={selectedTx}
+        open={!!selectedTx}
+        onOpenChange={(o) => { if (!o) setSelectedTx(null); }}
+      />
     </Layout>
   );
 }
