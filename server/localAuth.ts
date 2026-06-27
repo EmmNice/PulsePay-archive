@@ -443,18 +443,22 @@ export function registerLocalAuthRoutes(app: Express) {
       req.session.userId = user.id;
       req.session.authProvider = "local";
 
-      req.session.save(async () => {
-        try {
-          const ua = (req.headers["user-agent"] as string | undefined) ?? "Unknown";
-          const ip = getClientIp(req);
-          await db.insert(activeSessions).values({
-            userId: user.id,
-            sessionToken: req.session.id,
-            deviceInfo: ua.slice(0, 255),
-            ipAddress: ip,
-          });
-        } catch (_) {}
-      });
+      // Session MUST be saved before responding — same pattern as normal login.
+      // Sending res.json() outside the callback creates a race window where the
+      // dashboard loads and makes API calls before the session exists → 401 crash.
+      await new Promise<void>((resolve) => req.session.save(() => resolve()));
+
+      // Record active session after save (fire-and-forget, non-blocking)
+      try {
+        const ua = (req.headers["user-agent"] as string | undefined) ?? "Unknown";
+        const ip = getClientIp(req);
+        await db.insert(activeSessions).values({
+          userId: user.id,
+          sessionToken: req.session.id,
+          deviceInfo: ua.slice(0, 255),
+          ipAddress: ip,
+        });
+      } catch (_) {}
 
       logSecurityEvent("session_revoked", {
         userId: user.id,
