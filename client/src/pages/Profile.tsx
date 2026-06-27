@@ -1,7 +1,7 @@
 import { Layout } from "@/components/Layout";
 import { useAuth } from "@/hooks/use-auth";
 import { Link } from "wouter";
-import { ShieldCheck, Mail, Phone, User, ChevronRight, Settings } from "lucide-react";
+import { ShieldCheck, Mail, Phone, User, ChevronRight, Settings, Info } from "lucide-react";
 
 const TIER_LABELS: Record<number, { label: string; color: string }> = {
   0: { label: "Tier 0 — Unverified", color: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400" },
@@ -59,6 +59,20 @@ export default function Profile() {
           <InfoRow icon={User} label="Full Name" value={fullName} />
           <InfoRow icon={Mail} label="Email Address" value={user?.email || "—"} />
           <InfoRow icon={Phone} label="Phone Number" value={(user as any)?.phone || "Not added"} />
+        </div>
+
+        {/* Name / email update notice */}
+        <div className="flex items-start gap-3 rounded-2xl border border-blue-200 bg-blue-50 dark:bg-blue-950/30 dark:border-blue-800/50 px-4 py-3.5">
+          <Info className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
+          <div>
+            <p className="text-xs font-semibold text-blue-700 dark:text-blue-400">Need to update your name or email?</p>
+            <p className="text-xs text-blue-600/80 dark:text-blue-500 mt-0.5 leading-relaxed">
+              For security reasons, name and email changes must be done by our support team.{" "}
+              <Link href="/support" className="font-semibold underline underline-offset-2 hover:text-blue-700">
+                Contact support →
+              </Link>
+            </p>
+          </div>
         </div>
 
         {/* KYC card */}

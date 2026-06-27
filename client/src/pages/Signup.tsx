@@ -18,7 +18,7 @@ const signupSchema = z.object({
   firstName: z.string().min(1, "First name is required").max(50),
   middleName: z.string().max(50).optional().or(z.literal("")),
   email: z.string().email("Enter a valid email address"),
-  phone: z.string().min(10, "Enter a valid phone number").max(15).optional().or(z.literal("")),
+  phone: z.string().min(10, "Enter a valid phone number").max(15, "Phone number too long"),
   password: z.string().min(8, "Password must be at least 8 characters"),
   confirmPassword: z.string(),
   termsAccepted: z.boolean().refine((v) => v === true, {
@@ -284,8 +284,7 @@ export default function Signup() {
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>
-                        Phone number{" "}
-                        <span className="text-muted-foreground font-normal text-xs">(optional)</span>
+                        Phone number
                       </FormLabel>
                       <FormControl>
                         <Input

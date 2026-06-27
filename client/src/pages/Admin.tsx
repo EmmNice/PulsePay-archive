@@ -1312,6 +1312,11 @@ export default function Admin() {
   const [showBalanceConfirm, setShowBalanceConfirm] = useState(false);
   const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
   const [restrictionReason, setRestrictionReason] = useState("");
+  const [showEditProfile, setShowEditProfile] = useState(false);
+  const [editFirstName, setEditFirstName] = useState("");
+  const [editLastName, setEditLastName] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editPhone, setEditPhone] = useState("");
   const [permissions, setPermissions] = useState({
     canBuyAirtime: true,
     canBuyData: true,
@@ -1346,6 +1351,21 @@ export default function Admin() {
       toast({ title: "Balance updated", description: "Wallet balance adjusted successfully." });
     },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to adjust balance.", variant: "destructive" }),
+  });
+
+  const adminEditProfileMutation = useMutation({
+    mutationFn: async ({ userId, firstName, lastName, email, phone }: { userId: string; firstName: string; lastName: string; email: string; phone: string }) => {
+      const res = await apiRequest("PATCH", `/api/admin/users/${userId}/profile`, { firstName, lastName, email, phone });
+      if (!res.ok) { const e = await res.json(); throw new Error(e.message); }
+      return res.json();
+    },
+    onSuccess: () => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      setShowEditProfile(false);
+      toast({ title: "Profile updated", description: "User profile has been updated successfully." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update profile.", variant: "destructive" }),
   });
 
   const txStatusMutation = useMutation({
@@ -1927,6 +1947,77 @@ export default function Admin() {
                         )}
                         <p className="font-bold">{userDetail.user?.firstName} {userDetail.user?.lastName}</p>
                         <p className="text-xs text-muted-foreground">{userDetail.user?.email}</p>
+                        {(userDetail.user as any)?.phone && (
+                          <p className="text-xs text-muted-foreground">{(userDetail.user as any).phone}</p>
+                        )}
+                      </div>
+
+                      {/* Edit Profile — admin only */}
+                      <div className="border-t border-border/50 pt-4">
+                        <button
+                          className="w-full text-xs font-semibold text-primary flex items-center justify-center gap-1.5 py-1.5 rounded-lg hover:bg-primary/5 transition-colors"
+                          onClick={() => {
+                            setShowEditProfile(v => !v);
+                            if (!showEditProfile) {
+                              setEditFirstName(userDetail.user?.firstName || "");
+                              setEditLastName(userDetail.user?.lastName || "");
+                              setEditEmail(userDetail.user?.email || "");
+                              setEditPhone((userDetail.user as any)?.phone || "");
+                            }
+                          }}
+                          data-testid="admin-edit-profile-toggle"
+                        >
+                          {showEditProfile ? "Cancel Edit" : "✏ Edit Profile"}
+                        </button>
+                        {showEditProfile && (
+                          <div className="mt-3 space-y-2">
+                            <Input
+                              placeholder="First name"
+                              value={editFirstName}
+                              onChange={e => setEditFirstName(e.target.value)}
+                              className="text-sm"
+                              data-testid="admin-edit-firstname"
+                            />
+                            <Input
+                              placeholder="Last name"
+                              value={editLastName}
+                              onChange={e => setEditLastName(e.target.value)}
+                              className="text-sm"
+                              data-testid="admin-edit-lastname"
+                            />
+                            <Input
+                              placeholder="Email address"
+                              type="email"
+                              value={editEmail}
+                              onChange={e => setEditEmail(e.target.value)}
+                              className="text-sm"
+                              data-testid="admin-edit-email"
+                            />
+                            <Input
+                              placeholder="Phone number"
+                              type="tel"
+                              value={editPhone}
+                              onChange={e => setEditPhone(e.target.value)}
+                              className="text-sm"
+                              data-testid="admin-edit-phone"
+                            />
+                            <Button
+                              size="sm"
+                              className="w-full"
+                              disabled={adminEditProfileMutation.isPending}
+                              onClick={() => adminEditProfileMutation.mutate({
+                                userId: userDetail.user.id,
+                                firstName: editFirstName,
+                                lastName: editLastName,
+                                email: editEmail,
+                                phone: editPhone,
+                              })}
+                              data-testid="admin-edit-profile-save"
+                            >
+                              {adminEditProfileMutation.isPending ? "Saving..." : "Save Changes"}
+                            </Button>
+                          </div>
+                        )}
                       </div>
 
                       {userDetail.wallet && (
