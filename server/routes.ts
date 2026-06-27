@@ -4874,11 +4874,11 @@ export async function registerRoutes(
       if (!reference) return res.status(400).json({ message: "Reference required" });
 
       const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
-      const isTestRef = !paystackSecret || String(reference).startsWith("PP-CARD-TEST-") || String(reference).startsWith("PP-CARD-");
+      const isTestMode = !paystackSecret;
       let creditAmount = parseFloat(amount || "0");
 
-      if (!isTestRef || paystackSecret) {
-        // Real mode — verify with Paystack
+      if (!isTestMode) {
+        // Real mode — verify amount and status with Paystack (never trust client amount)
         const verRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
           headers: { Authorization: `Bearer ${paystackSecret}` },
         });
@@ -4886,7 +4886,7 @@ export async function registerRoutes(
         if (!verData.status || verData.data?.status !== "success") {
           return res.status(400).json({ message: "Payment not confirmed. Please complete payment first." });
         }
-        creditAmount = verData.data.amount / 100;
+        creditAmount = verData.data.amount / 100; // kobo → naira, from Paystack (authoritative)
       }
 
       if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) return res.status(400).json({ message: "Invalid amount" });

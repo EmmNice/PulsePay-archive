@@ -7,7 +7,7 @@ import { ArrowUpRight, ArrowDownLeft, Filter, Download, X, PieChart as PieChartI
 import { Button } from "@/components/ui/button";
 import { useState, useMemo } from "react";
 import { TransactionReceipt } from "@/components/TransactionReceipt";
-import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from "recharts";
+import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from "recharts";
 import {
   DropdownMenu,
   DropdownMenuContent,
