@@ -2701,9 +2701,13 @@ export async function registerRoutes(
   // ── Virtual Card Routes (Allawee) ───────────────────────────────────────────
 
   app.get("/api/cards", isAuthenticated, checkSuspension, async (req: any, res) => {
-    const userId = getUserId(req);
-    const cards = await storage.getVirtualCards(userId);
-    res.json(cards);
+    try {
+      const userId = getUserId(req);
+      const cards = await storage.getVirtualCards(userId);
+      res.json(cards);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to load cards" });
+    }
   });
 
   // GET /api/cards/:cardId/reveal — returns full card number + CVV for the owner only
@@ -4230,14 +4234,15 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const { pin } = req.body;
-      if (!pin) return res.status(400).json({ message: "PIN is required" });
+      if (!pin) return res.json({ valid: false, error: "PIN is required" });
       const result = await verifyTransferPin(userId, pin);
+      // Always return 200 so the frontend receives the body (apiRequest throws on non-2xx)
       if (result.noPinSet) return res.json({ valid: false, noPinSet: true });
-      if (result.locked) return res.status(403).json({ valid: false, locked: true, lockedUntil: result.lockedUntil });
+      if (result.locked) return res.json({ valid: false, locked: true, lockedUntil: result.lockedUntil });
       if (!result.valid) return res.json({ valid: false, attemptsLeft: result.attemptsLeft });
       return res.json({ valid: true });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      res.json({ valid: false, error: e.message || "Verification failed" });
     }
   });
 

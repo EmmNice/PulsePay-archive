@@ -308,14 +308,14 @@ function PinGate({ onUnlocked }: { onUnlocked: () => void }) {
     try {
       const res = await apiRequest("POST", "/api/pin/verify", { pin });
       const data = await res.json();
+
       if (data.noPinSet) {
-        // No PIN set — let them through automatically
         onUnlocked();
         return;
       }
       if (data.locked) {
         setLocked(true);
-        setError("Too many wrong attempts. Your card access is locked. Please contact support.");
+        setError("Too many wrong attempts. Your card access is locked for 24 hours. Please contact support.");
         setLoading(false);
         return;
       }
@@ -323,10 +323,19 @@ function PinGate({ onUnlocked }: { onUnlocked: () => void }) {
         onUnlocked();
         return;
       }
-      setError(data.attemptsLeft != null ? `Incorrect PIN. ${data.attemptsLeft} attempt${data.attemptsLeft !== 1 ? "s" : ""} remaining.` : "Incorrect PIN.");
+      if (data.error) {
+        setError(data.error);
+        setDigits([]);
+        setLoading(false);
+        return;
+      }
+      setError(data.attemptsLeft != null
+        ? `Incorrect PIN. ${data.attemptsLeft} attempt${data.attemptsLeft !== 1 ? "s" : ""} remaining.`
+        : "Incorrect PIN. Please try again.");
       setDigits([]);
-    } catch {
-      setError("Could not verify PIN. Please try again.");
+    } catch (e: any) {
+      // apiRequest threw — extract message if available
+      setError(e?.message || "Could not verify PIN. Please check your connection and try again.");
       setDigits([]);
     }
     setLoading(false);
