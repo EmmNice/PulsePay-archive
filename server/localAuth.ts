@@ -185,23 +185,32 @@ export function registerLocalAuthRoutes(app: Express) {
       req.session.userId = user.id;
       req.session.authProvider = "local";
 
-      // Track active session + bind device — best-effort, non-blocking
-      req.session.save(async () => {
+      // Persist session synchronously so we have a stable session ID before
+      // device binding. This MUST happen before res.json() to prevent a race
+      // where a second device logs in before the first device is bound in the DB.
+      await new Promise<void>((resolve) => req.session.save(() => resolve()));
+
+      // CBN: bind device + kill all other sessions BEFORE responding.
+      // Doing this after res.json() (old approach) created a race window where
+      // a concurrent login from a second device could succeed before the first
+      // device's binding was committed to the database.
+      if (deviceId) {
         try {
-          const ua = (req.headers["user-agent"] as string | undefined) ?? "Unknown";
-          const ip = getClientIp(req);
-          await db.insert(activeSessions).values({
-            userId: user.id,
-            sessionToken: req.session.id,
-            deviceInfo: ua.slice(0, 255),
-            ipAddress: ip,
-          });
-          // CBN: bind device + kill all other sessions for this user
-          if (deviceId) {
-            await bindDeviceAndKillOtherSessions(user.id, deviceId, req.session.id);
-          }
+          await bindDeviceAndKillOtherSessions(user.id, deviceId, req.session.id);
         } catch (_) {}
-      });
+      }
+
+      // Track active session (best-effort, non-blocking)
+      try {
+        const ua = (req.headers["user-agent"] as string | undefined) ?? "Unknown";
+        const ip = getClientIp(req);
+        await db.insert(activeSessions).values({
+          userId: user.id,
+          sessionToken: req.session.id,
+          deviceInfo: ua.slice(0, 255),
+          ipAddress: ip,
+        });
+      } catch (_) {}
 
       const { passwordHash: _, ...safeUser } = user;
       res.json(safeUser);

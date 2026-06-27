@@ -197,15 +197,20 @@ async function checkTransactionOwnershipIntegrity(): Promise<AuditFinding> {
 async function checkPrivilegeEscalation(): Promise<AuditFinding> {
   return runCheck("Privilege escalation: unexpected super-admins", "critical", "rbac", async () => {
     const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID ?? "61070832";
+    const ADMIN_EMAIL = (process.env.ADMIN_EMAIL ?? "info@pulsepay.com.ng").toLowerCase();
     const superAdmins = await db
       .select({ id: users.id, email: users.email })
       .from(users)
       .where(eq(users.isSuperAdmin, true));
-    const unexpected = superAdmins.filter(u => u.id !== SUPER_ADMIN_ID);
+    // A super-admin is legitimate if their ID matches ADMIN_USER_ID (OIDC/Replit)
+    // OR their email matches ADMIN_EMAIL (local-auth on Railway/production).
+    const unexpected = superAdmins.filter(u =>
+      u.id !== SUPER_ADMIN_ID && (u.email?.toLowerCase() ?? "") !== ADMIN_EMAIL
+    );
     return {
       passed: unexpected.length === 0,
       details: unexpected.length === 0
-        ? `Only the designated super-admin (${SUPER_ADMIN_ID}) has isSuperAdmin=true.`
+        ? `Only the designated super-admin account has isSuperAdmin=true.`
         : `CRITICAL: ${unexpected.length} unexpected super-admin(s): ${unexpected.map(u => u.email ?? u.id).join(", ")}`,
     };
   });
