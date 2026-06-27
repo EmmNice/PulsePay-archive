@@ -214,7 +214,7 @@ export default function Home() {
                   Your power.
                 </h1>
                 <p className="text-lg sm:text-xl text-slate-500 max-w-lg leading-relaxed mb-10">
-                  Send money, save, pay bills, get a virtual card and manage every part of your finances — all from one clean, fast, secure Nigerian app.
+                  Send money, pay bills, buy airtime and data, get a virtual card — all from one clean, fast, secure Nigerian app.
                 </p>
                 <div className="flex flex-col sm:flex-row gap-3 mb-12">
                   <Link href="/signup" className="w-full sm:w-auto">
@@ -233,7 +233,7 @@ export default function Home() {
                   {[
                     { icon: ShieldCheck, text: "Bank-grade encryption", color: "text-green-600" },
                     { icon: Clock, text: "Instant settlements", color: "text-primary" },
-                    { icon: Globe, text: "International card payments", color: "text-violet-600" },
+                    { icon: Globe, text: "Virtual cards for online payments", color: "text-violet-600" },
                   ].map(({ icon: Icon, text, color }) => (
                     <div key={text} className="flex items-center gap-2 text-sm text-slate-500">
                       <Icon className={`w-4 h-4 ${color} shrink-0`} />
@@ -336,8 +336,8 @@ export default function Home() {
                     <TrendingUp className="w-4 h-4 text-teal-600" />
                   </div>
                   <div>
-                    <p className="text-[10px] text-slate-400">Vault savings</p>
-                    <p className="text-xs font-bold text-slate-800">+₦1,200 earned</p>
+                    <p className="text-[10px] text-slate-400">Discipline Vault</p>
+                    <p className="text-xs font-bold text-slate-800">Funds locked 🔒</p>
                   </div>
                 </motion.div>
               </motion.div>
