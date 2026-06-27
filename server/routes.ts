@@ -21,7 +21,7 @@ import * as monnify from "./monnify";
 import * as allawee from "./allawee";
 import { registerChatRoutes } from "./integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
-import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries } from "@shared/schema";
+import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { adminClearDeviceBinding } from "./device-auth";
 import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml } from "./email";
@@ -4619,6 +4619,62 @@ export async function registerRoutes(
       res.setHeader("Content-Type", "text/csv");
       res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
       res.send(csv);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── POST /api/admin/invites/generate — super-admin only ──────────────────
+  app.post("/api/admin/invites/generate", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { recipientName, hours = 4 } = req.body;
+      if (!recipientName?.trim()) return res.status(400).json({ message: "recipientName is required" });
+      const h = Math.min(Math.max(parseInt(String(hours), 10) || 4, 1), 72);
+      const token = randomBytes(32).toString("hex");
+      const expiresAt = new Date(Date.now() + h * 3600 * 1000);
+      await db.insert(temporaryInvites).values({ token, recipientName: recipientName.trim(), expiresAt });
+      const domain = process.env.APP_URL?.replace(/\/$/, "") || "https://pulsepay.com.ng";
+      const url = `${domain}/demo?token=${token}`;
+      await auditLog(req, "INVITE_GENERATED", "system", "temporary_invites", { recipientName: recipientName.trim(), expiresAt, hours: h });
+      res.json({ url, token, recipientName: recipientName.trim(), expiresAt });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── GET /api/admin/invites — list all invites (super-admin only) ──────────
+  app.get("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+    try {
+      const rows = await db.select().from(temporaryInvites).orderBy(desc(temporaryInvites.createdAt)).limit(100);
+      res.json(rows);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── DELETE /api/admin/invites/:id — revoke an invite ─────────────────────
+  app.delete("/api/admin/invites/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      await db.delete(temporaryInvites).where(eq(temporaryInvites.id, parseInt(req.params.id)));
+      res.json({ success: true });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── POST /api/invites/validate — public token gate ────────────────────────
+  app.post("/api/invites/validate", async (req, res) => {
+    try {
+      const { token, fingerprint } = req.body as { token?: string; fingerprint?: string };
+      if (!token) return res.status(400).json({ code: "MISSING_TOKEN", message: "Token is required." });
+
+      const [invite] = await db.select().from(temporaryInvites).where(eq(temporaryInvites.token, token)).limit(1);
+      if (!invite) return res.status(403).json({ code: "INVALID", message: "This link is invalid or does not exist." });
+      if (new Date() > new Date(invite.expiresAt)) return res.status(403).json({ code: "EXPIRED", message: "This invite link has expired." });
+
+      // Device fingerprint locking — locks to the first browser that redeems it
+      if (invite.deviceFingerprint) {
+        if (fingerprint && invite.deviceFingerprint !== fingerprint) {
+          return res.status(403).json({ code: "DEVICE_MISMATCH", message: "This link has already been opened on a different device and cannot be shared." });
+        }
+      } else if (fingerprint) {
+        // First use — stamp this device's fingerprint
+        await db.update(temporaryInvites).set({ deviceFingerprint: fingerprint, isUsed: true }).where(eq(temporaryInvites.id, invite.id));
+      }
+
+      res.json({ valid: true, recipientName: invite.recipientName });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 

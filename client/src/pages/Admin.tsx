@@ -17,6 +17,7 @@ import {
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
   BarChart3, DollarSign, Activity, TrendingDown, Loader2,
   Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
+  Link2, Copy,
 } from "lucide-react";
 import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
@@ -1183,6 +1184,43 @@ export default function Admin() {
 
   const [verifyResult, setVerifyResult] = useState<any>(null);
   const [verifyLoading, setVerifyLoading] = useState(false);
+
+  // ── Temporary Invite Links ──────────────────────────────────────────────
+  const [inviteName, setInviteName] = useState("");
+  const [inviteHours, setInviteHours] = useState("4");
+  const [generatedUrl, setGeneratedUrl] = useState<string | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  const { data: tempInvites, refetch: refetchTempInvites } = useQuery<any[]>({
+    queryKey: ["/api/admin/invites", "security"],
+    enabled: tab === "security" && isSuperAdmin,
+    staleTime: 30 * 1000,
+  });
+
+  const generateTempInviteMutation = useMutation({
+    mutationFn: () => apiRequest("POST", "/api/admin/invites/generate", { recipientName: inviteName.trim(), hours: parseInt(inviteHours) }).then(r => r.json()),
+    onSuccess: (data: any) => {
+      setGeneratedUrl(data.url);
+      setInviteName("");
+      refetchTempInvites();
+      toast({ title: "Invite link created", description: `Link for ${data.recipientName} is ready.`, variant: "success" });
+    },
+    onError: (e: any) => toast({ title: "Failed to generate", description: e.message, variant: "destructive" }),
+  });
+
+  const revokeTempInviteMutation = useMutation({
+    mutationFn: (id: number) => apiRequest("DELETE", `/api/admin/invites/${id}`),
+    onSuccess: () => { refetchTempInvites(); toast({ title: "Invite revoked", variant: "success" }); },
+    onError: (e: any) => toast({ title: "Failed to revoke", description: e.message, variant: "destructive" }),
+  });
+
+  const copyInviteUrl = () => {
+    if (!generatedUrl) return;
+    navigator.clipboard.writeText(generatedUrl).then(() => {
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 2000);
+    });
+  };
 
   const runVerification = async () => {
     setVerifyLoading(true);
@@ -3449,6 +3487,114 @@ export default function Admin() {
               <h2 className="text-xl font-bold">Security Monitoring</h2>
               <p className="text-sm text-muted-foreground">Security events, verification suite, and threat intelligence.</p>
             </div>
+
+            {/* ── Access Invites (super-admin only) ── */}
+            {isSuperAdmin && (
+              <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-5">
+                <div>
+                  <h3 className="font-semibold flex items-center gap-2 select-none">
+                    <Link2 className="w-4 h-4 text-violet-500" />
+                    Access Invites
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5 select-none">Generate secure, time-limited links for private stakeholder testing. Each link locks to the first device that opens it.</p>
+                </div>
+
+                {/* Generator form */}
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2.5 items-end">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-muted-foreground select-none">Recipient Name</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Tolu Adeyemi"
+                        value={inviteName}
+                        onChange={e => setInviteName(e.target.value)}
+                        className="w-full h-9 rounded-xl border border-border bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 transition-shadow"
+                        data-testid="input-invite-name"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-muted-foreground select-none">Lifetime</label>
+                      <select
+                        value={inviteHours}
+                        onChange={e => setInviteHours(e.target.value)}
+                        className="h-9 rounded-xl border border-border bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 transition-shadow cursor-pointer"
+                        data-testid="select-invite-hours"
+                      >
+                        <option value="2">2 Hours</option>
+                        <option value="4">4 Hours</option>
+                        <option value="12">12 Hours</option>
+                        <option value="24">24 Hours</option>
+                      </select>
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={!inviteName.trim() || generateTempInviteMutation.isPending}
+                      onClick={() => generateTempInviteMutation.mutate()}
+                      className="h-9 gap-1.5 shrink-0"
+                      data-testid="button-generate-invite"
+                    >
+                      {generateTempInviteMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
+                      Generate Link
+                    </Button>
+                  </div>
+
+                  {/* Generated URL output */}
+                  {generatedUrl && (
+                    <div className="flex items-center gap-2 p-3 rounded-xl bg-violet-50 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800/40">
+                      <input
+                        readOnly
+                        value={generatedUrl}
+                        className="flex-1 min-w-0 bg-transparent text-xs font-mono text-violet-700 dark:text-violet-300 focus:outline-none select-all"
+                        data-testid="input-generated-url"
+                        onClick={e => (e.target as HTMLInputElement).select()}
+                      />
+                      <button
+                        onClick={copyInviteUrl}
+                        className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700 active:scale-95 transition-all select-none"
+                        data-testid="button-copy-invite-url"
+                      >
+                        {copiedInvite ? <><CheckCircle2 className="w-3 h-3" />Copied</> : <><Copy className="w-3 h-3" />Copy</>}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Existing invites list */}
+                {(tempInvites ?? []).length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide select-none">Recent Invites</p>
+                    <div className="space-y-1.5">
+                      {(tempInvites ?? []).map((inv: any) => {
+                        const expired = new Date() > new Date(inv.expiresAt);
+                        return (
+                          <div key={inv.id} className={`flex items-center gap-3 px-3 py-2.5 rounded-xl border text-xs ${expired ? "bg-muted/40 border-border/40 opacity-60" : inv.isUsed ? "bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/40" : "bg-green-50 dark:bg-green-950/20 border-green-200 dark:border-green-800/40"}`} data-testid={`invite-row-${inv.id}`}>
+                            <div className="flex-1 min-w-0">
+                              <p className="font-semibold truncate">{inv.recipientName}</p>
+                              <p className="text-muted-foreground mt-0.5">
+                                {expired ? "Expired" : inv.isUsed ? "Claimed — device locked" : "Active"} · expires {format(new Date(inv.expiresAt), "MMM d, HH:mm")}
+                              </p>
+                            </div>
+                            <span className={`shrink-0 text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full select-none ${expired ? "bg-muted text-muted-foreground" : inv.isUsed ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400" : "bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400"}`}>
+                              {expired ? "Expired" : inv.isUsed ? "Claimed" : "Active"}
+                            </span>
+                            <button
+                              onClick={() => revokeTempInviteMutation.mutate(inv.id)}
+                              disabled={revokeTempInviteMutation.isPending}
+                              className="shrink-0 p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors select-none"
+                              title="Revoke invite"
+                              data-testid={`button-revoke-invite-${inv.id}`}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Verification Suite */}
             <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4">

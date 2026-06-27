@@ -30,6 +30,7 @@ import Vault from "@/pages/Vault";
 import FundWallet from "@/pages/FundWallet";
 import KYC from "@/pages/KYC";
 import Settings from "@/pages/Settings";
+import Demo from "@/pages/Demo";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect, useState, Component } from "react";
 import type { ReactNode } from "react";
@@ -224,6 +225,7 @@ function Router() {
       <Route path="/reset-password" component={ResetPassword} />
       <Route path="/privacy" component={Privacy} />
       <Route path="/terms" component={Terms} />
+      <Route path="/demo" component={Demo} />
       <Route path="/dashboard"><ProtectedRoute component={Dashboard} /></Route>
       <Route path="/airtime"><ProtectedRoute component={Airtime} /></Route>
       <Route path="/data"><ProtectedRoute component={DataTopup} /></Route>

@@ -239,6 +239,16 @@ async function ensureNewColumns() {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS allow_name_edit BOOLEAN NOT NULL DEFAULT false`,
     // Middle name field (may already exist in newer DBs, safe to run)
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS middle_name VARCHAR`,
+    // Secure temporary invite links for stakeholder testing
+    `CREATE TABLE IF NOT EXISTS temporary_invites (
+      id SERIAL PRIMARY KEY,
+      token TEXT NOT NULL UNIQUE,
+      recipient_name TEXT NOT NULL,
+      is_used BOOLEAN NOT NULL DEFAULT false,
+      expires_at TIMESTAMPTZ NOT NULL,
+      device_fingerprint TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
+    )`,
   ];
   for (const stmt of migrations) {
     try { await db.execute(sql.raw(stmt)); } catch (err) { log(`Migration skipped: ${err}`, "startup"); }

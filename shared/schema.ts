@@ -421,6 +421,18 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
 });
 export type PushSubscription = typeof pushSubscriptions.$inferSelect;
 
+// ── Temporary Invite Links ───────────────────────────────────────────────────
+export const temporaryInvites = pgTable("temporary_invites", {
+  id: serial("id").primaryKey(),
+  token: text("token").notNull().unique(),
+  recipientName: text("recipient_name").notNull(),
+  isUsed: boolean("is_used").default(false).notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  deviceFingerprint: text("device_fingerprint"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+export type TemporaryInvite = typeof temporaryInvites.$inferSelect;
+
 // ── Types ─────────────────────────────────────────────────────────────────────
 export type Wallet = typeof wallets.$inferSelect;
 export type Transaction = typeof transactions.$inferSelect;
