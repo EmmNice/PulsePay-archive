@@ -125,18 +125,65 @@ function AvatarButton({ user, onClick }: { user: any; onClick: () => void }) {
   );
 }
 
+const THEME_KEY = "pulsepay-ui-theme";
+
+function resolveTheme(): "dark" | "light" {
+  const saved = localStorage.getItem(THEME_KEY);
+  if (saved === "dark") return "dark";
+  if (saved === "light") return "light";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function applyTheme(next: "dark" | "light") {
+  const root = window.document.documentElement;
+  root.classList.remove("light", "dark");
+  root.classList.add(next);
+}
+
 export function Layout({ children, title }: { children: React.ReactNode; title?: string }) {
   const { user, logout } = useAuth();
   const { theme } = useTheme();
-  const resolvedTheme =
-    theme === "system"
-      ? window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
-      : theme;
+
+  // activeTheme drives the class on this layout div AND keeps <html> in sync.
+  // Initialised directly from localStorage so the very first render is correct.
+  const [activeTheme, setActiveTheme] = useState<"dark" | "light">(resolveTheme);
+
   const [location, navigate] = useLocation();
   const [profileOpen, setProfileOpen] = useState(false);
   // Track previous in-app location so back button always returns within the app
   const prevLocation = useRef<string>("/");
   const prevPrevLocation = useRef<string>("/");
+
+  // ── Guard 1: re-sync on every route transition ──────────────────────────────
+  // Fires whenever location changes — reads localStorage directly so a route
+  // switch can never "forget" the user's saved preference.
+  useEffect(() => {
+    const next = resolveTheme();
+    setActiveTheme(next);
+    applyTheme(next);
+  }, [location]);
+
+  // ── Guard 2: immediate response to ThemeProvider toggle ─────────────────────
+  // Fires when the user hits the toggle (theme context value changes).
+  useEffect(() => {
+    const next = resolveTheme();
+    setActiveTheme(next);
+    applyTheme(next);
+  }, [theme]);
+
+  // ── Guard 3: cross-tab sync ──────────────────────────────────────────────────
+  // Keeps all open tabs in sync when localStorage is written from another tab.
+  useEffect(() => {
+    const handler = (e: StorageEvent) => {
+      if (e.key !== THEME_KEY) return;
+      const next = resolveTheme();
+      setActiveTheme(next);
+      applyTheme(next);
+    };
+    window.addEventListener("storage", handler);
+    return () => window.removeEventListener("storage", handler);
+  }, []);
+
   useEffect(() => {
     if (location !== prevLocation.current) {
       prevPrevLocation.current = prevLocation.current;
