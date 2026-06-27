@@ -1,6 +1,6 @@
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
-import { useState, useEffect, useRef, Component } from "react";
+import React, { useState, useEffect, useRef, Component } from "react";
 import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { format } from "date-fns";
