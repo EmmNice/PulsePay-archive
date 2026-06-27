@@ -58,9 +58,7 @@ function isCredit(type: string) {
 function getTxLabel(note: string, type: string): string {
   if (!note) return type.replace(/_/g, " ");
   const n = note.toLowerCase();
-  if (n.includes("admin credit")) return "Account Adjustment";
-  if (n.includes("admin debit")) return "Account Adjustment";
-  if (n.includes("vault matured")) return note.replace("Admin credit:", "").trim();
+  if (n.includes("vault matured")) return note.replace(/admin credit:\s*/i, "").trim();
   return note.length > 42 ? note.slice(0, 42) + "…" : note;
 }
 

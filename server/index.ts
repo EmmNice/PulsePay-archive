@@ -266,24 +266,27 @@ async function ensureAdminAccount() {
     const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
     const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 
-    if (!ADMIN_PASSWORD) {
-      log("⚠️  ADMIN_PASSWORD not set — skipping admin account seed (set it in Railway env vars)", "startup");
-      return;
-    }
-
     const [existing] = await db.select().from(users).where(eq(users.email, ADMIN_EMAIL));
     if (existing) {
-      // Account exists — always sync password + admin flags + clear any login block
-      const passwordHash = await bcrypt.default.hash(ADMIN_PASSWORD, 12);
-      await db.update(users).set({
-        passwordHash,
+      // Account exists — always clear login block + sync admin flags.
+      // Only update password hash when ADMIN_PASSWORD is set.
+      const updates: Record<string, any> = {
         isAdmin: true,
         isSuperAdmin: true,
         authProvider: "local",
         isLoginBlocked: false,
         passwordAttempts: 0,
-      }).where(eq(users.email, ADMIN_EMAIL));
-      log(`Admin account synced (password + flags + block cleared) for ${ADMIN_EMAIL} ✅`, "startup");
+      };
+      if (ADMIN_PASSWORD) {
+        updates.passwordHash = await bcrypt.default.hash(ADMIN_PASSWORD, 12);
+      }
+      await db.update(users).set(updates).where(eq(users.email, ADMIN_EMAIL));
+      log(`Admin account synced (flags + block cleared${ADMIN_PASSWORD ? " + password updated" : ""}) for ${ADMIN_EMAIL} ✅`, "startup");
+      return;
+    }
+
+    if (!ADMIN_PASSWORD) {
+      log("⚠️  ADMIN_PASSWORD not set — cannot create admin account (set it in Railway env vars)", "startup");
       return;
     }
 
