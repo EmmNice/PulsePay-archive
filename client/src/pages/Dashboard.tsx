@@ -2,7 +2,7 @@ import { useWallet, useTransactions } from "@/hooks/use-wallet";
 import { API_BASE } from "@/lib/queryClient";
 import { Layout } from "@/components/Layout";
 import { TransactionReceipt } from "@/components/TransactionReceipt";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import {
   Smartphone,
   Wifi,
@@ -197,7 +197,15 @@ function BannerCarousel({ banners }: { banners: any[] }) {
 export default function Dashboard() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const [, navigate] = useLocation();
   const { data: walletData, isLoading: walletLoading } = useWallet();
+
+  // Force PIN setup gate — if admin cleared the user's PIN they must set a new one
+  useEffect(() => {
+    if (user && (user as any).forcesPinReset) {
+      navigate("/settings");
+    }
+  }, [(user as any)?.forcesPinReset]);
   const { data: transactions, isLoading: txLoading } = useTransactions();
   const { data: activeBanners = [] } = useQuery<any[]>({ queryKey: ["/api/marketing/active-banners"], staleTime: 60_000 });
   const [showBalance, setShowBalance] = useState(true);

@@ -5,7 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage } from "./storage";
 import { db } from "./db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications } from "@shared/schema";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications } from "@shared/schema";
 import { eq, desc, and, sql, gte, isNull, gt, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
@@ -24,7 +24,7 @@ import { getControlBool, getControlNumber, seedDefaultControls } from "./control
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { adminClearDeviceBinding } from "./device-auth";
-import { sendEmail, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml } from "./email";
+import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml } from "./email";
 import {
   financialLimiter,
   otpLimiter,
@@ -4057,17 +4057,93 @@ export async function registerRoutes(
   });
 
   // ── Transfer PIN ─────────────────────────────────────────────────────────
+  // Set PIN (first time) or change PIN (requires oldPin verification)
   app.post("/api/user/pin/set", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const { pin } = req.body;
+      const { pin, oldPin } = req.body;
       if (!pin || typeof pin !== "string" || !/^\d{4}$/.test(pin)) {
         return res.status(400).json({ message: "PIN must be exactly 4 digits." });
       }
+      const [u] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, userId));
+      if (u?.transferPinHash) {
+        if (!oldPin) return res.status(400).json({ code: "OLD_PIN_REQUIRED", message: "Your current PIN is required to change it." });
+        const result = await verifyTransferPin(userId, oldPin);
+        if (result.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Account locked. Too many failed attempts.", lockedUntil: result.lockedUntil });
+        if (!result.valid) return res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft });
+      }
       await setTransferPin(userId, pin);
-      res.json({ success: true, message: "Transfer PIN set successfully." });
+      logSecurityEvent("pin_set", { userId, ipAddress: getClientIp(req), details: u?.transferPinHash ? "Transfer PIN changed" : "Transfer PIN set for first time" });
+      res.json({ success: true, hasPin: true, message: u?.transferPinHash ? "PIN changed successfully." : "PIN set successfully." });
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to set PIN." });
+    }
+  });
+
+  // Request OTP to email for PIN reset (must be authenticated)
+  app.post("/api/pin/reset-request", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      if (!u?.email) return res.status(404).json({ message: "User not found." });
+      const code = Math.floor(100000 + Math.random() * 900000).toString();
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+      await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
+      await db.insert(otpVerifications).values({ email: u.email, code, expiresAt });
+      await sendEmail({
+        to: u.email,
+        subject: "PulsePay — Transfer PIN Reset Code",
+        html: otpEmailHtml(u.firstName || "there", code),
+      });
+      const maskedEmail = u.email.replace(/(.{2}).+?(@.+)/, "$1***$2");
+      logSecurityEvent("pin_reset_otp_sent", { userId, ipAddress: getClientIp(req), details: `PIN reset OTP sent to ${maskedEmail}` });
+      res.json({ sent: true, maskedEmail });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to send reset code." });
+    }
+  });
+
+  // Verify OTP and set new PIN (must be authenticated)
+  app.post("/api/pin/reset-verify", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { otp, newPin } = req.body;
+      if (!otp || !newPin || !/^\d{4}$/.test(newPin)) {
+        return res.status(400).json({ message: "Valid 6-digit OTP and 4-digit PIN are required." });
+      }
+      const [u] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
+      if (!u?.email) return res.status(404).json({ message: "User not found." });
+      const [record] = await db.select().from(otpVerifications).where(eq(otpVerifications.email, u.email));
+      if (!record || record.code !== otp.trim() || new Date() > record.expiresAt) {
+        return res.status(400).json({ message: "Invalid or expired reset code. Please request a new one." });
+      }
+      await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
+      await setTransferPin(userId, newPin);
+      logSecurityEvent("pin_reset", { userId, ipAddress: getClientIp(req), details: "Transfer PIN reset via OTP" });
+      res.json({ success: true, message: "PIN reset successfully." });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to reset PIN." });
+    }
+  });
+
+  // ── Admin: Force PIN reset (clear PIN, require user to set a new one) ───
+  app.post("/api/admin/users/:userId/trigger-pin-reset", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const adminId = getUserId(req);
+      const [adminUser] = await db.select({ email: users.email }).from(users).where(eq(users.id, adminId));
+      await db.update(users).set({ transferPinHash: null, forcesPinReset: true, pinAttempts: 0, accountLockedUntil: null }).where(eq(users.id, userId));
+      await db.insert(adminAuditTrails).values({
+        adminId,
+        adminEmail: adminUser?.email || null,
+        action: "admin_trigger_pin_reset",
+        targetType: "user",
+        targetId: userId,
+        details: "Admin cleared Transfer PIN. User must set a new PIN.",
+      });
+      res.json({ success: true, message: "User's PIN cleared. They will be prompted to set a new one." });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to trigger PIN reset." });
     }
   });
 

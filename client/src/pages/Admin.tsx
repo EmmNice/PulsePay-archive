@@ -17,7 +17,7 @@ import {
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
   BarChart3, DollarSign, Activity, TrendingDown, Loader2,
   Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
-  Link2, Copy,
+  Link2, Copy, KeyRound,
 } from "lucide-react";
 import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
@@ -1484,6 +1484,16 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to unlock login.", variant: "destructive" }),
   });
 
+  const triggerPinResetMutation = useMutation({
+    mutationFn: ({ userId }: { userId: string }) => apiRequest("POST", `/api/admin/users/${userId}/trigger-pin-reset`),
+    onSuccess: () => {
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast({ title: "PIN reset triggered", description: "User will be prompted to set a new Transfer PIN on next login." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to reset PIN.", variant: "destructive" }),
+  });
+
   const clearDeviceMutation = useMutation({
     mutationFn: ({ userId }: { userId: string }) => apiRequest("POST", `/api/admin/users/${userId}/clear-device`),
     onSuccess: () => {
@@ -2124,6 +2134,21 @@ export default function Admin() {
                           </div>
                         </AlertDialogContent>
                       </AlertDialog>
+
+                      {/* PIN Management — always visible for non-super-admin users */}
+                      {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                        <div className="border-t border-border/50 pt-4 space-y-2">
+                          <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">PIN Management</p>
+                          {userDetail.user?.hasPin ? (
+                            <p className="text-xs text-muted-foreground">Transfer PIN is set. Force reset to make the user create a new one.</p>
+                          ) : (
+                            <p className="text-xs text-amber-600 dark:text-amber-400">⚠ User has no Transfer PIN set.</p>
+                          )}
+                          <Button size="sm" variant="outline" className="w-full border-blue-300 text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:border-blue-700 dark:hover:bg-blue-950/30" onClick={() => triggerPinResetMutation.mutate({ userId: userDetail.user.id })} disabled={triggerPinResetMutation.isPending} data-testid="admin-trigger-pin-reset-btn">
+                            <KeyRound className="w-3.5 h-3.5 mr-1" /> {triggerPinResetMutation.isPending ? "Resetting..." : "Reset Transaction PIN"}
+                          </Button>
+                        </div>
+                      )}
 
                       {/* Security Locks — PIN lockout and login block */}
                       {userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date()) || userDetail.user?.isLoginBlocked) && (
