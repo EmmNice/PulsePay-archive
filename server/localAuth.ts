@@ -97,18 +97,30 @@ export function registerLocalAuthRoutes(app: Express) {
         return res.status(400).json({ message: "Email and password are required" });
       }
 
-      const [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
+      let [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
       if (!user || !user.passwordHash) {
         return res.status(401).json({ message: "Invalid email or password" });
       }
 
-      // Brute-force login protection
+      // Admin accounts: clear any lockout before checking — admins must never
+      // be permanently locked out (ensureAdminAccount also does this on startup).
+      if ((user.isAdmin || user.isSuperAdmin) && (user.isLoginBlocked || (user.passwordAttempts ?? 0) > 0)) {
+        await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0 }).where(eq(users.id, user.id));
+        user = { ...user, isLoginBlocked: false, passwordAttempts: 0 };
+      }
+
+      // Brute-force login protection (regular users only)
       if (user.isLoginBlocked) {
         return res.status(403).json({ code: "LOGIN_BLOCKED", message: "Your login has been blocked due to too many failed attempts. Please contact support to restore access." });
       }
 
       const valid = await bcrypt.compare(password, user.passwordHash);
       if (!valid) {
+        // Admins: never lock out — just return wrong password
+        if (user.isAdmin || user.isSuperAdmin) {
+          logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: "Admin failed login attempt", endpoint: "/api/auth/login" });
+          return res.status(401).json({ message: "Invalid email or password" });
+        }
         const newAttempts = (user.passwordAttempts ?? 0) + 1;
         if (newAttempts >= 4) {
           await db.update(users).set({ isLoginBlocked: true, passwordAttempts: 0 }).where(eq(users.id, user.id));
