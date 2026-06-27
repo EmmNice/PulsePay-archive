@@ -253,6 +253,60 @@ async function ensureSuperAdmin() {
   }
 }
 
+// Ensures the local-auth admin account exists in the database.
+// On Railway the Neon DB starts empty — this seeds it so the admin can log in.
+// Set ADMIN_EMAIL (default: info@pulsepay.com.ng) and ADMIN_PASSWORD in Railway env vars.
+async function ensureAdminAccount() {
+  try {
+    const bcrypt = await import("bcryptjs");
+    const { wallets } = await import("@shared/schema");
+
+    const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
+    const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+
+    if (!ADMIN_PASSWORD) {
+      log("⚠️  ADMIN_PASSWORD not set — skipping admin account seed (set it in Railway env vars)", "startup");
+      return;
+    }
+
+    const [existing] = await db.select().from(users).where(eq(users.email, ADMIN_EMAIL));
+    if (existing) {
+      // Account exists — make sure admin flags are correct
+      if (!existing.isAdmin || !existing.isSuperAdmin) {
+        await db.update(users).set({ isAdmin: true, isSuperAdmin: true }).where(eq(users.email, ADMIN_EMAIL));
+        log(`Admin flags corrected for ${ADMIN_EMAIL}`, "startup");
+      } else {
+        log(`Admin account ${ADMIN_EMAIL} already exists ✅`, "startup");
+      }
+      return;
+    }
+
+    // Create the admin account
+    const passwordHash = await bcrypt.default.hash(ADMIN_PASSWORD, 12);
+    const id = "admin_" + Date.now().toString(36);
+    await db.insert(users).values({
+      id,
+      email: ADMIN_EMAIL,
+      firstName: "PulsePay",
+      lastName: "Admin",
+      passwordHash,
+      authProvider: "local",
+      isAdmin: true,
+      isSuperAdmin: true,
+    });
+
+    // Create a wallet for the admin account
+    const [existingWallet] = await db.select().from(wallets).where(eq(wallets.userId, id));
+    if (!existingWallet) {
+      await db.insert(wallets).values({ userId: id, balance: "0", currency: "NGN" });
+    }
+
+    log(`✅ Admin account created: ${ADMIN_EMAIL}`, "startup");
+  } catch (err) {
+    log(`Admin account seed (non-fatal): ${err}`, "startup");
+  }
+}
+
 (async () => {
   // Validate all required environment variables — crashes process in production if critical vars missing
   const { validateEnvironment } = await import("./startup-validation");
@@ -269,6 +323,9 @@ async function ensureSuperAdmin() {
 
   // Ensure super admin has correct DB flags set
   await ensureSuperAdmin();
+
+  // Seed the local-auth admin account if it doesn't exist in the production DB
+  await ensureAdminAccount();
 
   // ── Integration status log ────────────────────────────────────────────────
   const allaweeKey  = !!process.env.ALLAWEE_API_KEY;
