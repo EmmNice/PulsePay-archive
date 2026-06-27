@@ -4242,7 +4242,8 @@ export async function registerRoutes(
       if (!result.valid) return res.json({ valid: false, attemptsLeft: result.attemptsLeft });
       return res.json({ valid: true });
     } catch (e: any) {
-      res.json({ valid: false, error: e.message || "Verification failed" });
+      console.error("[PIN verify] Error:", e.message);
+      res.json({ valid: false, error: "Verification failed. Please try again." });
     }
   });
 
@@ -4848,9 +4849,12 @@ export async function registerRoutes(
 
       const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
       const paystackPublic = process.env.PAYSTACK_PUBLIC_KEY;
-      const reference = `PP-CARD-${Date.now()}-${userId.slice(0, 8)}`;
+      const reference = `PP-CARD-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
 
       if (!paystackSecret || !paystackPublic) {
+        if (process.env.ALLOW_TEST_MODE !== "true") {
+          return res.status(503).json({ message: "Card funding is not available. Payment provider not configured." });
+        }
         // Test / pre-integration mode — credit will happen in /verify
         return res.json({ testMode: true, reference, amount: numAmount });
       }
@@ -4877,12 +4881,20 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { reference, amount } = req.body;
       if (!reference) return res.status(400).json({ message: "Reference required" });
+      if (!String(reference).startsWith("PP-CARD-")) return res.status(400).json({ message: "Invalid reference format" });
 
       const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
       const isTestMode = !paystackSecret;
       let creditAmount = parseFloat(amount || "0");
 
-      if (!isTestMode) {
+      if (isTestMode) {
+        if (process.env.ALLOW_TEST_MODE !== "true") {
+          return res.status(503).json({ message: "Card funding is not available. Payment provider not configured." });
+        }
+        // Test mode — cap at ₦1,000,000 and validate amount
+        if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) return res.status(400).json({ message: "Invalid amount" });
+        if (creditAmount > 1_000_000) return res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" });
+      } else {
         // Real mode — verify amount and status with Paystack (never trust client amount)
         const verRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
           headers: { Authorization: `Bearer ${paystackSecret}` },
@@ -4896,14 +4908,35 @@ export async function registerRoutes(
 
       if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) return res.status(400).json({ message: "Invalid amount" });
 
-      // Idempotency — block double-credit
+      // Atomic idempotency check + credit to prevent race conditions
       const noteTag = `card_ref:${reference}`;
-      const existing = await db.select({ id: transactions.id }).from(transactions)
-        .where(eq(transactions.note, noteTag)).limit(1);
-      if (existing.length) return res.status(409).json({ message: "This payment has already been credited." });
-
       const wallet = await getOrCreateWallet(userId);
-      const { transaction, wallet: updatedWallet } = await storage.creditWallet(wallet.id, creditAmount, noteTag, "card_funding");
+
+      const result = await db.transaction(async (tx) => {
+        const existing = await tx.select({ id: transactions.id }).from(transactions)
+          .where(eq(transactions.note, noteTag)).limit(1);
+        if (existing.length) return { duplicate: true } as const;
+
+        // Lock wallet row and credit atomically
+        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
+        const [updated] = await tx
+          .update(wallets)
+          .set({ balance: sql`${wallets.balance} + ${creditAmount.toFixed(2)}::numeric` })
+          .where(eq(wallets.id, wallet.id))
+          .returning();
+        if (!updated) throw new Error("Wallet not found");
+        const [txRecord] = await tx.insert(transactions).values({
+          fromWalletId: null,
+          toWalletId: wallet.id,
+          amount: creditAmount.toFixed(2),
+          type: "card_funding",
+          status: "completed",
+          note: noteTag,
+        }).returning();
+        return { duplicate: false, transaction: txRecord, wallet: updated } as const;
+      });
+
+      if (result.duplicate) return res.status(409).json({ message: "This payment has already been credited." });
 
       // Email notification
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
@@ -4911,11 +4944,11 @@ export async function registerRoutes(
         sendEmail({
           to: u.email,
           subject: `💳 Card Funding of ₦${formatAmount(creditAmount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💳", type: "Card Funding", amount: creditAmount, description: "Funded via ATM/Debit Card", newBalance: parseFloat(updatedWallet.balance) }),
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💳", type: "Card Funding", amount: creditAmount, description: "Funded via ATM/Debit Card", newBalance: parseFloat(result.wallet.balance) }),
         }).catch(() => {});
       }
 
-      res.json({ success: true, amount: creditAmount, newBalance: updatedWallet.balance, transactionId: transaction.id });
+      res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transactionId: result.transaction.id });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
