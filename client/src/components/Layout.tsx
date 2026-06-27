@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ThemeToggle } from "./ThemeToggle";
+import { useTheme } from "@/hooks/use-theme";
 import { useState, useEffect, useRef } from "react";
 import { format } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
@@ -126,6 +127,11 @@ function AvatarButton({ user, onClick }: { user: any; onClick: () => void }) {
 
 export function Layout({ children, title }: { children: React.ReactNode; title?: string }) {
   const { user, logout } = useAuth();
+  const { theme } = useTheme();
+  const resolvedTheme =
+    theme === "system"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+      : theme;
   const [location, navigate] = useLocation();
   const [profileOpen, setProfileOpen] = useState(false);
   // Track previous in-app location so back button always returns within the app
@@ -203,7 +209,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
   };
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
+    <div className={`${resolvedTheme} min-h-screen bg-background flex flex-col`}>
       {/* ── Top Header ── */}
       <header className="sticky top-0 z-40 bg-background/95 backdrop-blur-sm border-b border-border/40 h-14 flex items-center px-4">
         {isHome ? (
