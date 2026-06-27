@@ -494,6 +494,7 @@ export default function VirtualCards() {
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
     queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
   };
 
   const createMutation = useMutation({

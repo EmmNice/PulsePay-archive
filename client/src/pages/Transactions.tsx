@@ -24,6 +24,21 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
+// ── Label helpers (kept in sync with Dashboard.tsx) ──────────────────────────
+function isCredit(type: string) {
+  return ["credit", "funding", "transfer_in", "topup", "vault_withdrawal", "card_withdrawal"].includes(type);
+}
+
+function getTxLabel(note: string, type: string): string {
+  if (!note) return type.replace(/_/g, " ");
+  const n = note.toLowerCase();
+  // Strip "admin credit:" prefix from system adjustments so only the human-readable part shows
+  if (n.startsWith("admin credit:")) return note.replace(/^admin credit:\s*/i, "").trim();
+  if (n.startsWith("admin debit:"))  return note.replace(/^admin debit:\s*/i, "").trim();
+  if (n.includes("vault matured"))   return note.replace(/admin credit:\s*/i, "").trim();
+  return note.length > 48 ? note.slice(0, 48) + "…" : note;
+}
+
 export default function Transactions() {
   const { data: wallet } = useWallet();
   const { data: transactions, isLoading } = useTransactions();
@@ -132,13 +147,17 @@ export default function Transactions() {
                       <SelectContent>
                         <SelectItem value="all">All Types</SelectItem>
                         <SelectItem value="topup">Wallet Funding</SelectItem>
-                        <SelectItem value="credit">Admin Credit</SelectItem>
-                        <SelectItem value="debit">Admin Debit</SelectItem>
+                        <SelectItem value="funding">Bank Transfer In</SelectItem>
+                        <SelectItem value="credit">System Adjustment</SelectItem>
+                        <SelectItem value="debit">Balance Adjustment</SelectItem>
+                        <SelectItem value="transfer_out">Transfer Sent</SelectItem>
+                        <SelectItem value="transfer_in">Transfer Received</SelectItem>
                         <SelectItem value="airtime">Airtime</SelectItem>
                         <SelectItem value="data">Data Bundles</SelectItem>
                         <SelectItem value="electricity">Electricity</SelectItem>
                         <SelectItem value="cable">Cable TV</SelectItem>
                         <SelectItem value="subscription">Subscriptions</SelectItem>
+                        <SelectItem value="card_funding">Card Funding</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -216,23 +235,23 @@ export default function Transactions() {
                 </div>
               ) : (
                 filteredTransactions.map((t) => {
-                  const isIncoming = t.type === "topup" || t.type === "credit";
+                  const incoming = isCredit(t.type);
                   
                   return (
                     <div key={t.id} className="grid grid-cols-12 items-center p-4 hover:bg-muted/30 transition-colors group cursor-pointer" onClick={() => setSelectedTx(t)} data-testid={`tx-row-${t.id}`}>
                       <div className="col-span-6 md:col-span-4 flex items-center gap-4">
                         <div className={`
                           w-10 h-10 rounded-full flex items-center justify-center shrink-0
-                          ${isIncoming 
+                          ${incoming 
                             ? "bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400" 
                             : "bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400"
                           }
                         `}>
-                          {isIncoming ? <ArrowDownLeft className="w-5 h-5" /> : <ArrowUpRight className="w-5 h-5" />}
+                          {incoming ? <ArrowDownLeft className="w-5 h-5" /> : <ArrowUpRight className="w-5 h-5" />}
                         </div>
                         <div className="min-w-0">
                           <p className="font-semibold text-foreground truncate">
-                            {t.note || (isIncoming ? "Received from User" : "Sent to User")}
+                            {getTxLabel(t.note ?? "", t.type)}
                           </p>
                           <p className="text-xs text-muted-foreground capitalize md:hidden">
                              {format(new Date(t.createdAt!), "MMM d")} • {t.status}
@@ -257,8 +276,8 @@ export default function Transactions() {
                       </div>
                       
                       <div className="col-span-6 md:col-span-2 text-right">
-                        <span className={`font-bold font-mono ${isIncoming ? "text-green-600" : "text-foreground"}`}>
-                          {isIncoming ? "+" : "-"}₦{Number(t.amount).toLocaleString()}
+                        <span className={`font-bold font-mono ${incoming ? "text-green-600" : "text-foreground"}`}>
+                          {incoming ? "+" : "−"}₦{Number(t.amount).toLocaleString("en-NG")}
                         </span>
                       </div>
                     </div>

@@ -367,41 +367,46 @@ function MilestoneRow({
 
   return (
     <div
-      className={`flex items-center gap-4 px-5 py-4 ${isClickable ? "cursor-pointer hover:bg-muted/40 active:bg-muted/60 transition-colors" : ""}`}
+      className={`flex items-center gap-3 px-5 py-4 overflow-hidden ${isClickable ? "cursor-pointer hover:bg-muted/40 active:bg-muted/60 transition-colors" : ""}`}
       onClick={isClickable ? onAction : undefined}
       data-testid={testId}
     >
+      {/* Step number / status icon */}
       <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-sm font-bold
         ${status === "verified" ? "bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400"
         : status === "pending" ? "bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400"
         : status === "rejected" ? "bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400"
         : "bg-muted text-muted-foreground"}`}
       >
-        {status === "verified" ? <CheckCircle2 className="w-4.5 h-4.5" /> : num}
+        {status === "verified" ? <CheckCircle2 className="w-4 h-4" /> : num}
       </div>
-      <div className="flex-1 min-w-0">
-        <p className="font-semibold text-sm text-foreground">{label}</p>
-        <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>
+
+      {/* Label + sub — flex-1 min-w-0 guarantees text truncates before pushing badges off-screen */}
+      <div className="flex-1 min-w-0 overflow-hidden">
+        <p className="font-semibold text-sm text-foreground truncate">{label}</p>
+        <p className="text-xs text-muted-foreground mt-0.5 truncate">{sub}</p>
       </div>
+
+      {/* Status badge — shrink-0 so it never gets squeezed on small screens */}
       {status === "verified" && (
-        <span className="shrink-0 text-[11px] font-bold px-2.5 py-1 rounded-full bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400">
+        <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 whitespace-nowrap">
           Verified
         </span>
       )}
       {status === "pending" && (
-        <span className="shrink-0 flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400">
-          <Clock className="w-3 h-3" />
-          Pending Review
+        <span className="shrink-0 flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 whitespace-nowrap">
+          <Clock className="w-3 h-3 shrink-0" />
+          Pending
         </span>
       )}
       {status === "rejected" && (
-        <span className="shrink-0 text-[11px] font-bold px-2.5 py-1 rounded-full bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400">
+        <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400 whitespace-nowrap">
           Resubmit
         </span>
       )}
       {status === "action" && <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />}
       {status === "locked" && (
-        <span className="shrink-0 text-[11px] font-medium text-muted-foreground/60">Locked</span>
+        <span className="shrink-0 text-[10px] font-medium text-muted-foreground/60 whitespace-nowrap">Locked</span>
       )}
     </div>
   );

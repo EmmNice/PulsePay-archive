@@ -25,11 +25,41 @@ import {
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { format } from "date-fns";
-import { motion } from "framer-motion";
+import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "@/hooks/use-auth";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
+
+// ── Animated balance counter ──────────────────────────────────────────────────
+// Counts from `from` to `to` over ~600 ms using requestAnimationFrame.
+// Re-mounts (and re-runs) whenever `to` changes via the `key` prop trick.
+function AnimatedNumber({ from, to, prefix = "", suffix = "", decimals = 2 }: {
+  from: number; to: number; prefix?: string; suffix?: string; decimals?: number;
+}) {
+  const [display, setDisplay] = useState(from);
+  useEffect(() => {
+    if (from === to) { setDisplay(to); return; }
+    const duration = 600;
+    const start = performance.now();
+    let raf: number;
+    function tick(now: number) {
+      const progress = Math.min((now - start) / duration, 1);
+      // ease-out cubic
+      const eased = 1 - Math.pow(1 - progress, 3);
+      setDisplay(from + (to - from) * eased);
+      if (progress < 1) raf = requestAnimationFrame(tick);
+      else setDisplay(to);
+    }
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [from, to]);
+  const formatted = display.toLocaleString("en-NG", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  return <>{prefix}{formatted}{suffix}</>;
+}
 
 const quickActions = [
   { href: "/airtime",    label: "Airtime",     icon: Smartphone,   bg: "bg-orange-50 dark:bg-orange-900/20",   color: "text-orange-500" },
@@ -187,6 +217,11 @@ export default function Dashboard() {
   });
 
   const balance = Number((walletData as any)?.balance ?? 0);
+  // Track previous balance so the animated counter knows where to count FROM
+  const prevBalanceRef = useRef<number>(balance);
+  const prevBalance = prevBalanceRef.current;
+  useEffect(() => { prevBalanceRef.current = balance; }, [balance]);
+
   // Card-specific transactions (funding, withdrawal, fees) are shown only in Card Details, not here
   const CARD_TX_TYPES = ["card_funding", "card_withdrawal", "card_maintenance_fee"];
   const recentTxs = (transactions as any[])?.filter((t: any) => !CARD_TX_TYPES.includes(t.type)).slice(0, 6) ?? [];
@@ -252,10 +287,14 @@ export default function Dashboard() {
                 <Skeleton className="h-12 w-44 bg-white/20 mb-1" />
               ) : (
                 <div
-                  className={`${balanceFontClass} font-extrabold tracking-tight leading-none mb-2 transition-all`}
+                  className={`${balanceFontClass} font-extrabold tracking-tight leading-none mb-2 transition-all tabular-nums`}
                   data-testid="text-balance"
                 >
-                  {balanceStr}
+                  {showBalance ? (
+                    <AnimatedNumber from={prevBalance} to={balance} prefix="₦" decimals={2} />
+                  ) : (
+                    "₦ •••••"
+                  )}
                 </div>
               )}
 

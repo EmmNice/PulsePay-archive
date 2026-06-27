@@ -86,6 +86,8 @@ export default function Vault() {
     mutationFn: (data: any) => apiRequest("POST", "/api/vault/create", data).then((r) => r.json()),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       toast({ title: "Vault created!" });
       setShowCreate(false);
       setNewName(""); setNewTarget(""); setLockOption("flexible"); setCustomDate("");
@@ -99,6 +101,7 @@ export default function Vault() {
     onSuccess: (_data: any, vars: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       toast({ title: "₦" + Number(vars.amount).toLocaleString("en-NG") + " saved to vault", description: "Your wallet has been debited successfully." });
       setDepositAmt("");
       setView({ screen: "home" });
@@ -117,6 +120,7 @@ export default function Vault() {
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       const payout = Number(data.payout || 0);
       const penalty = Number(data.penalty || 0);
       const description = penalty > 0
