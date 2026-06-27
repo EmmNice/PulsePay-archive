@@ -1,9 +1,49 @@
 import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { apiRequest } from "@/lib/queryClient";
-import { Loader2, Shield, Eye, EyeOff, ArrowLeft, MailCheck, KeyRound, ShieldCheck } from "lucide-react";
+import { Loader2, Shield, Eye, EyeOff, ArrowLeft, MailCheck, KeyRound, ShieldCheck, Clock } from "lucide-react";
 
 type Screen = "login" | "otp" | "forgot" | "forgot-sent";
+
+const OTP_SECONDS = 5 * 60; // 5 minutes — standard for 2FA
+
+function OtpCountdown({ secondsLeft }: { secondsLeft: number }) {
+  const pct = secondsLeft / OTP_SECONDS;
+  const isAmber = secondsLeft <= 120 && secondsLeft > 60;
+  const isRed = secondsLeft <= 60;
+  const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
+  const ss = String(secondsLeft % 60).padStart(2, "0");
+
+  const color = isRed ? "#ef4444" : isAmber ? "#f59e0b" : "#818cf8";
+
+  return (
+    <div className="flex flex-col items-center gap-2 my-1">
+      <div className="relative w-16 h-16">
+        <svg className="w-16 h-16 -rotate-90" viewBox="0 0 56 56">
+          <circle cx="28" cy="28" r="24" fill="none" stroke="rgba(255,255,255,0.07)" strokeWidth="4" />
+          <circle
+            cx="28" cy="28" r="24" fill="none"
+            stroke={color}
+            strokeWidth="4"
+            strokeLinecap="round"
+            strokeDasharray={`${2 * Math.PI * 24}`}
+            strokeDashoffset={`${2 * Math.PI * 24 * (1 - pct)}`}
+            style={{ transition: "stroke-dashoffset 1s linear, stroke 0.5s" }}
+          />
+        </svg>
+        <div className="absolute inset-0 flex items-center justify-center">
+          <Clock className="w-5 h-5" style={{ color }} />
+        </div>
+      </div>
+      <span className="font-mono text-lg font-bold tabular-nums" style={{ color }}>
+        {mm}:{ss}
+      </span>
+      <span className="text-white/30 text-xs">
+        {isRed ? "Code expiring soon!" : isAmber ? "Code expiring soon" : "Code expires in"}
+      </span>
+    </div>
+  );
+}
 
 export default function AdminLogin() {
   const [, navigate] = useLocation();
@@ -22,6 +62,8 @@ export default function AdminLogin() {
   const [otpError, setOtpError] = useState("");
   const [otpDevCode, setOtpDevCode] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [otpSecondsLeft, setOtpSecondsLeft] = useState(OTP_SECONDS);
+  const [otpExpired, setOtpExpired] = useState(false);
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   // Forgot password state
@@ -30,12 +72,25 @@ export default function AdminLogin() {
   const [forgotError, setForgotError] = useState("");
   const [devResetLink, setDevResetLink] = useState<string | null>(null);
 
-  // Countdown timer for OTP resend
+  // Resend cooldown ticker
   useEffect(() => {
     if (resendCooldown <= 0) return;
     const t = setInterval(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
     return () => clearInterval(t);
   }, [resendCooldown]);
+
+  // OTP expiry countdown — only runs on OTP screen
+  useEffect(() => {
+    if (screen !== "otp") return;
+    if (otpSecondsLeft <= 0) { setOtpExpired(true); return; }
+    const t = setInterval(() => {
+      setOtpSecondsLeft((s) => {
+        if (s <= 1) { setOtpExpired(true); return 0; }
+        return s - 1;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [screen, otpSecondsLeft]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -48,7 +103,6 @@ export default function AdminLogin() {
       if (!data.isAdmin && !data.isSuperAdmin) {
         throw new Error("This account does not have admin privileges.");
       }
-      // Credentials valid — now send OTP
       await sendOtp();
     } catch (err: any) {
       setError(err.message || "Authentication failed");
@@ -64,6 +118,8 @@ export default function AdminLogin() {
     setOtpDevCode(data.dev_code || null);
     setOtp(["", "", "", "", "", ""]);
     setOtpError("");
+    setOtpExpired(false);
+    setOtpSecondsLeft(OTP_SECONDS);
     setResendCooldown(60);
     setScreen("otp");
     setTimeout(() => otpRefs.current[0]?.focus(), 100);
@@ -221,7 +277,7 @@ export default function AdminLogin() {
         {/* ── OTP Screen ── */}
         {screen === "otp" && (
           <>
-            <div className="flex flex-col items-center mb-8">
+            <div className="flex flex-col items-center mb-6">
               <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg shadow-indigo-900/40">
                 <ShieldCheck className="w-7 h-7 text-white" />
               </div>
@@ -232,15 +288,26 @@ export default function AdminLogin() {
               </p>
             </div>
 
+            {/* Countdown ring */}
+            {!otpExpired && <OtpCountdown secondsLeft={otpSecondsLeft} />}
+
+            {/* Expired state */}
+            {otpExpired && (
+              <div className="mb-5 px-4 py-4 rounded-xl bg-red-900/30 border border-red-800/50 text-center">
+                <p className="text-red-300 text-sm font-semibold mb-1">Code expired</p>
+                <p className="text-red-400/70 text-xs">Request a new code below.</p>
+              </div>
+            )}
+
             {/* Dev mode badge */}
-            {otpDevCode && (
-              <div className="mb-5 px-4 py-3 rounded-xl bg-amber-900/30 border border-amber-700/50">
+            {otpDevCode && !otpExpired && (
+              <div className="mb-4 px-4 py-3 rounded-xl bg-amber-900/30 border border-amber-700/50">
                 <p className="text-amber-300 text-xs font-semibold mb-1">⚠ Dev Mode — Email not configured</p>
                 <p className="text-white/60 text-xs">Your OTP code is: <span className="font-mono text-white font-bold text-base tracking-widest ml-1">{otpDevCode}</span></p>
               </div>
             )}
 
-            <form onSubmit={handleOtpVerify} className="space-y-5">
+            <form onSubmit={handleOtpVerify} className="space-y-4 mt-4">
               {/* 6-box OTP input */}
               <div className="flex gap-2 justify-center" onPaste={handleOtpPaste}>
                 {otp.map((digit, i) => (
@@ -253,7 +320,8 @@ export default function AdminLogin() {
                     value={digit}
                     onChange={(e) => handleOtpChange(i, e.target.value)}
                     onKeyDown={(e) => handleOtpKeyDown(i, e)}
-                    className="w-11 h-14 text-center text-xl font-bold text-white bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all caret-indigo-400"
+                    disabled={otpExpired}
+                    className="w-11 h-14 text-center text-xl font-bold text-white bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all caret-indigo-400 disabled:opacity-30"
                     data-testid={`input-otp-${i}`}
                   />
                 ))}
@@ -267,7 +335,7 @@ export default function AdminLogin() {
 
               <button
                 type="submit"
-                disabled={otpLoading || otp.join("").length < 6}
+                disabled={otpLoading || otp.join("").length < 6 || otpExpired}
                 className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
                 data-testid="button-verify-otp"
               >
@@ -287,7 +355,7 @@ export default function AdminLogin() {
               </button>
               <div>
                 <button
-                  onClick={() => { setScreen("login"); setError(""); }}
+                  onClick={() => { setScreen("login"); setError(""); setOtpExpired(false); }}
                   className="text-white/30 hover:text-white/60 text-xs transition-colors flex items-center gap-1 mx-auto"
                   data-testid="button-otp-back"
                 >

@@ -9,8 +9,47 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useToast } from "@/hooks/use-toast";
-import { Eye, EyeOff, MessageCircle, ShieldCheck, ArrowLeft } from "lucide-react";
+import { Eye, EyeOff, MessageCircle, ShieldCheck, ArrowLeft, Clock } from "lucide-react";
 import { Logo } from "@/components/Logo";
+
+const OTP_SECONDS = 5 * 60;
+
+function OtpCountdown({ secondsLeft }: { secondsLeft: number }) {
+  const pct = secondsLeft / OTP_SECONDS;
+  const isAmber = secondsLeft <= 120 && secondsLeft > 60;
+  const isRed = secondsLeft <= 60;
+  const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
+  const ss = String(secondsLeft % 60).padStart(2, "0");
+  const color = isRed ? "#ef4444" : isAmber ? "#f59e0b" : "hsl(var(--primary))";
+
+  return (
+    <div className="flex items-center gap-3 py-2 px-4 rounded-xl bg-muted/50 border border-border/50">
+      <div className="relative w-10 h-10 shrink-0">
+        <svg className="w-10 h-10 -rotate-90" viewBox="0 0 40 40">
+          <circle cx="20" cy="20" r="16" fill="none" stroke="currentColor" strokeWidth="3" className="text-muted" />
+          <circle
+            cx="20" cy="20" r="16" fill="none"
+            stroke={color}
+            strokeWidth="3"
+            strokeLinecap="round"
+            strokeDasharray={`${2 * Math.PI * 16}`}
+            strokeDashoffset={`${2 * Math.PI * 16 * (1 - pct)}`}
+            style={{ transition: "stroke-dashoffset 1s linear, stroke 0.5s" }}
+          />
+        </svg>
+        <div className="absolute inset-0 flex items-center justify-center">
+          <Clock className="w-3.5 h-3.5" style={{ color }} />
+        </div>
+      </div>
+      <div>
+        <p className="font-mono text-base font-bold tabular-nums" style={{ color }}>{mm}:{ss}</p>
+        <p className="text-xs text-muted-foreground">
+          {isRed ? "Code expiring now!" : isAmber ? "Code expiring soon" : "Code expires in"}
+        </p>
+      </div>
+    </div>
+  );
+}
 
 const loginSchema = z.object({
   email: z.string().email("Enter a valid email address"),
@@ -41,6 +80,8 @@ export default function Login() {
   const [reactivation, setReactivation] = useState<{ userId: string; maskedEmail: string } | null>(null);
   const [otpValue, setOtpValue] = useState("");
   const [otpError, setOtpError] = useState("");
+  const [otpSecondsLeft, setOtpSecondsLeft] = useState(OTP_SECONDS);
+  const [otpExpired, setOtpExpired] = useState(false);
 
   const [deviceId] = useState<string>(() => getOrCreateDeviceId());
 
@@ -48,6 +89,19 @@ export default function Login() {
     resolver: zodResolver(loginSchema),
     defaultValues: { email: "", password: "" },
   });
+
+  // OTP expiry countdown
+  useEffect(() => {
+    if (!reactivation) return;
+    if (otpSecondsLeft <= 0) { setOtpExpired(true); return; }
+    const t = setInterval(() => {
+      setOtpSecondsLeft((s) => {
+        if (s <= 1) { setOtpExpired(true); return 0; }
+        return s - 1;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [reactivation, otpSecondsLeft]);
 
   useEffect(() => {
     const params = new URLSearchParams(location.split("?")[1]);
@@ -68,6 +122,8 @@ export default function Login() {
     onSuccess: (data) => {
       if (data?.code === "REQUIRES_REACTIVATION") {
         setReactivation({ userId: data.userId, maskedEmail: data.maskedEmail });
+        setOtpSecondsLeft(OTP_SECONDS);
+        setOtpExpired(false);
         return;
       }
       queryClient.setQueryData(["/api/auth/user"], data);
@@ -171,6 +227,17 @@ export default function Login() {
                 </p>
               </div>
 
+              {/* Countdown timer */}
+              {!otpExpired && <OtpCountdown secondsLeft={otpSecondsLeft} />}
+
+              {/* Expired state */}
+              {otpExpired && (
+                <div className="rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 px-4 py-3 text-center">
+                  <p className="text-sm font-semibold text-red-700 dark:text-red-400">Code expired</p>
+                  <p className="text-xs text-red-600 dark:text-red-500 mt-0.5">Go back and log in again to receive a new code.</p>
+                </div>
+              )}
+
               <div className="space-y-2">
                 <label className="text-sm font-medium text-foreground">Verification Code</label>
                 <Input
@@ -180,20 +247,21 @@ export default function Login() {
                   maxLength={6}
                   placeholder="Enter 6-digit code"
                   value={otpValue}
+                  disabled={otpExpired}
                   onChange={(e) => {
                     setOtpValue(e.target.value.replace(/\D/g, "").slice(0, 6));
                     setOtpError("");
                   }}
-                  className={`text-center text-2xl tracking-[0.5em] font-mono h-14 ${otpError ? "border-red-500" : ""}`}
+                  className={`text-center text-2xl tracking-[0.5em] font-mono h-14 ${otpError ? "border-red-500" : ""} ${otpExpired ? "opacity-40" : ""}`}
                 />
                 {otpError && <p className="text-xs text-red-500">{otpError}</p>}
-                <p className="text-xs text-muted-foreground">Code expires in 10 minutes. Check your spam folder if you don't see it.</p>
+                {!otpExpired && <p className="text-xs text-muted-foreground">Check your spam folder if you don't see it.</p>}
               </div>
 
               <Button
                 data-testid="button-verify-otp"
                 className="w-full rounded-full font-semibold"
-                disabled={otpValue.length < 6 || reactivateMutation.isPending}
+                disabled={otpValue.length < 6 || reactivateMutation.isPending || otpExpired}
                 onClick={() => reactivateMutation.mutate()}
               >
                 {reactivateMutation.isPending ? "Verifying..." : "Verify & Log In"}
@@ -201,7 +269,7 @@ export default function Login() {
 
               <div className="text-center">
                 <button
-                  onClick={() => { setReactivation(null); setOtpValue(""); setOtpError(""); form.reset(); }}
+                  onClick={() => { setReactivation(null); setOtpValue(""); setOtpError(""); setOtpExpired(false); form.reset(); }}
                   className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mx-auto transition-colors"
                   data-testid="button-otp-back"
                 >

@@ -19,7 +19,7 @@ import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 
 export const CBN_REACTIVATION_DAILY_LIMIT = 20_000;
 export const CBN_REACTIVATION_HOURS = 24;
-const OTP_EXPIRY_MINUTES = 10;
+const OTP_EXPIRY_MINUTES = 5;
 const MAX_OTP_ATTEMPTS = 5; // burn the OTP after this many wrong guesses (brute-force protection)
 
 // ── Email template ─────────────────────────────────────────────────────────────

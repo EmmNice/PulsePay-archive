@@ -3772,12 +3772,12 @@ export async function registerRoutes(
 
       // Rate-limit: don't send more than one OTP per 60s
       const existing = adminOtpStore.get(userId);
-      if (existing && existing.expiresAt.getTime() - Date.now() > 9 * 60 * 1000) {
+      if (existing && existing.expiresAt.getTime() - Date.now() > 4 * 60 * 1000) {
         return res.status(429).json({ message: "An OTP was already sent recently. Please wait before requesting another." });
       }
 
       const code = Math.floor(100000 + Math.random() * 900000).toString();
-      adminOtpStore.set(userId, { code, expiresAt: new Date(Date.now() + 10 * 60 * 1000), attempts: 0 });
+      adminOtpStore.set(userId, { code, expiresAt: new Date(Date.now() + 5 * 60 * 1000), attempts: 0 });
 
       const otpHtml = `
         <div style="font-family:sans-serif;max-width:480px;margin:0 auto;background:#0a0a12;border-radius:16px;padding:32px;color:#fff">
@@ -3792,7 +3792,7 @@ export async function registerRoutes(
           <div style="background:#ffffff10;border:1px solid #ffffff20;border-radius:12px;padding:20px;text-align:center;margin-bottom:20px">
             <span style="font-size:36px;font-weight:800;letter-spacing:12px;color:#818cf8">${code}</span>
           </div>
-          <p style="color:#ffffff50;font-size:12px;text-align:center">Expires in 10 minutes. Do not share this code with anyone.</p>
+          <p style="color:#ffffff50;font-size:12px;text-align:center">Expires in 5 minutes. Do not share this code with anyone.</p>
         </div>`;
 
       if (process.env.RESEND_API_KEY) {
