@@ -8,14 +8,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { apiRequest, queryClient } from "@/lib/queryClient";
-import { useToast } from "@/hooks/use-toast";
-import { useMutation } from "@tanstack/react-query";
-import { Tv, Wallet } from "lucide-react";
-import { useState } from "react";
-import { ApiError } from "@/lib/queryClient";
+import { Tv } from "lucide-react";
+import { useBillPayment } from "@/hooks/use-bill-payment";
+import { WalletBalanceBar } from "@/components/WalletBalanceBar";
+import { InsufficientFundsAlert } from "@/components/InsufficientFundsAlert";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
-import { useLocation } from "wouter";
 
 const cablePlans = {
   DSTV: [
@@ -50,9 +47,6 @@ type CableForm = z.infer<typeof cableSchema>;
 
 export default function CableTV() {
   const { data: wallet } = useWallet();
-  const { toast } = useToast();
-  const [, navigate] = useLocation();
-  const [showDuplicateModal, setShowDuplicateModal] = useState(false);
   
   const form = useForm<CableForm>({
     resolver: zodResolver(cableSchema),
@@ -70,35 +64,14 @@ export default function CableTV() {
   const balance = parseFloat(wallet?.balance ?? "0");
   const isInsufficientFunds = selectedPlan ? selectedPlan.price > balance : false;
 
-  const mutation = useMutation({
-    mutationFn: async (values: CableForm) => {
+  const { mutation, showDuplicateModal, closeDuplicateModal, viewHistory } = useBillPayment({
+    endpoint: "/api/cable/pay",
+    transformPayload: (values) => {
       const plan = plans.find(p => p.name === values.planName);
-      const res = await apiRequest("POST", "/api/cable/pay", {
-        ...values,
-        amount: plan?.price.toString() || "0",
-      });
-      return res.json();
+      return { ...values, amount: plan?.price.toString() || "0" };
     },
-    onSuccess: () => {
-      toast({
-        title: "Success",
-        description: `Cable TV subscription for ${form.getValues("smartcardNumber")} successful!`,
-      });
-      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
-      form.reset();
-    },
-    onError: (error: Error) => {
-      if (error instanceof ApiError && error.code === "DUPLICATE_TRANSACTION") {
-        setShowDuplicateModal(true);
-        return;
-      }
-      toast({
-        title: "Failed",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
+    successMessage: (values) => `Cable TV subscription for ${values.smartcardNumber} successful!`,
+    onSuccess: () => form.reset(),
   });
 
   return (
@@ -109,19 +82,10 @@ export default function CableTV() {
           <p className="text-muted-foreground">Renew your TV subscriptions instantly.</p>
         </div>
 
-        {/* Wallet balance */}
-        <div className="flex items-center justify-between px-4 py-3 bg-muted/50 border border-border/50 rounded-xl">
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Wallet className="w-4 h-4" />
-            <span>Wallet Balance</span>
-          </div>
-          <span className="font-bold text-sm">₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
-        </div>
+        <WalletBalanceBar balance={balance} />
 
         {isInsufficientFunds && selectedPlan && (
-          <div className="px-4 py-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-700 dark:text-red-400 font-medium">
-            Insufficient balance. You need ₦{selectedPlan.price.toLocaleString()} but have ₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}.
-          </div>
+          <InsufficientFundsAlert amountNeeded={selectedPlan.price} balance={balance} />
         )}
 
         <Card className="border-border/50 shadow-sm rounded-2xl">
@@ -205,8 +169,8 @@ export default function CableTV() {
 
       <DuplicateTransactionModal
         open={showDuplicateModal}
-        onClose={() => setShowDuplicateModal(false)}
-        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
+        onClose={closeDuplicateModal}
+        onViewHistory={viewHistory}
       />
     </Layout>
   );

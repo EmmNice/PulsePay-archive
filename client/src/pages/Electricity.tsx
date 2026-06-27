@@ -8,15 +8,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { apiRequest, queryClient } from "@/lib/queryClient";
-import { useToast } from "@/hooks/use-toast";
-import { useMutation } from "@tanstack/react-query";
-import { Zap, Wallet } from "lucide-react";
-import { ApiError } from "@/lib/queryClient";
-import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
-import { useLocation } from "wouter";
+import { Zap } from "lucide-react";
 import { useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { useBillPayment } from "@/hooks/use-bill-payment";
+import { WalletBalanceBar } from "@/components/WalletBalanceBar";
+import { InsufficientFundsAlert } from "@/components/InsufficientFundsAlert";
+import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
 
 const discos = [
   "IKEDC (Ikeja)",
@@ -41,10 +39,7 @@ type ElectricityForm = z.infer<typeof electricitySchema>;
 
 export default function Electricity() {
   const { data: wallet } = useWallet();
-  const { toast } = useToast();
   const [successToken, setSuccessToken] = useState<string | null>(null);
-  const [, navigate] = useLocation();
-  const [showDuplicateModal, setShowDuplicateModal] = useState(false);
   
   const form = useForm<ElectricityForm>({
     resolver: zodResolver(electricitySchema),
@@ -60,40 +55,16 @@ export default function Electricity() {
   const watchedAmount = form.watch("amount");
   const isInsufficientFunds = watchedAmount ? parseFloat(watchedAmount) > balance : false;
 
-  const mutation = useMutation({
-    mutationFn: async (values: ElectricityForm) => {
-      const res = await apiRequest("POST", "/api/electricity/pay", values);
-      return res.json();
-    },
+  const { mutation, showDuplicateModal, closeDuplicateModal, viewHistory } = useBillPayment({
+    endpoint: "/api/electricity/pay",
+    successMessage: (values) => `Electricity bill of ₦${values.amount} paid successfully!`,
     onSuccess: (data) => {
       const note = data.note || "";
       const tokenMatch = note.match(/Token: ([\d-]+)/);
       if (tokenMatch) {
         setSuccessToken(tokenMatch[1]);
-        toast({
-          title: "Payment Successful",
-          description: `Electricity bill of ₦${form.getValues("amount")} paid successfully!`,
-        });
-      } else {
-        toast({
-          title: "Success",
-          description: `Electricity bill of ₦${form.getValues("amount")} paid successfully!`,
-        });
       }
-      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       form.reset();
-    },
-    onError: (error: Error) => {
-      if (error instanceof ApiError && error.code === "DUPLICATE_TRANSACTION") {
-        setShowDuplicateModal(true);
-        return;
-      }
-      toast({
-        title: "Failed",
-        description: error.message,
-        variant: "destructive",
-      });
     },
   });
 
@@ -105,19 +76,10 @@ export default function Electricity() {
           <p className="text-muted-foreground">Pay your utility bills quickly and securely.</p>
         </div>
 
-        {/* Wallet balance */}
-        <div className="flex items-center justify-between px-4 py-3 bg-muted/50 border border-border/50 rounded-xl">
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Wallet className="w-4 h-4" />
-            <span>Wallet Balance</span>
-          </div>
-          <span className="font-bold text-sm">₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
-        </div>
+        <WalletBalanceBar balance={balance} />
 
         {isInsufficientFunds && (
-          <div className="px-4 py-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-700 dark:text-red-400 font-medium">
-            Insufficient balance. You need ₦{parseFloat(watchedAmount).toLocaleString()} but have ₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}.
-          </div>
+          <InsufficientFundsAlert amountNeeded={parseFloat(watchedAmount)} balance={balance} />
         )}
 
         <Card className="border-border/50 shadow-sm rounded-2xl">
@@ -222,8 +184,8 @@ export default function Electricity() {
 
       <DuplicateTransactionModal
         open={showDuplicateModal}
-        onClose={() => setShowDuplicateModal(false)}
-        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
+        onClose={closeDuplicateModal}
+        onViewHistory={viewHistory}
       />
     </Layout>
   );

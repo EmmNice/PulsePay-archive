@@ -40,6 +40,8 @@ import { runVerificationSuite } from "./verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "./tx-guard";
 import { runAuditSuite } from "./audit-suite";
 import webpush from "web-push";
+import { formatAmount, notifyUser, getUserEmailInfo, handleWalletError, createRoleMiddleware } from "./utils";
+import { createBillPaymentHandler } from "./bill-handler";
 
 // ── VAPID setup ───────────────────────────────────────────────────────────────
 const VAPID_PUBLIC  = process.env.VAPID_PUBLIC_KEY  ?? "";
@@ -77,18 +79,7 @@ import {
   verifyNinWithPaystack,
 } from "./kyc";
 
-// Helper: fetch user email+name for notifications (non-blocking)
-async function notifyUser(userId: string, subject: string, html: string) {
-  try {
-    const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-    if (u?.email) sendEmail({ to: u.email, subject, html }).catch(() => {});
-  } catch (_) {}
-}
-
-// Format naira amount for email subjects
-function formatAmount(amount: number): string {
-  return `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
+// notifyUser and formatAmount are now imported from "./utils"
 
 // Unified auth middleware — works for both local session and Replit OIDC
 const isAuthenticated = async (req: any, res: any, next: any) => {
@@ -299,104 +290,44 @@ export async function registerRoutes(
     res.json(txs);
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const input = api.transactions.airtime.input.parse(req.body);
-      const amount = parseFloat(input.amount);
-      const discountedAmount = parseFloat((amount * 0.95).toFixed(2));
+  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, createBillPaymentHandler({
+    transactionType: "airtime",
+    emailIcon: "⚡",
+    emailLabel: "Airtime",
+    parseInput: (body) => api.transactions.airtime.input.parse(body),
+    getDebitAmount: (input) => parseFloat((parseFloat(input.amount) * 0.95).toFixed(2)),
+    getDuplicateKey: (input) => input.phoneNumber,
+    buildDescription: (input) => `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
+    fallbackError: "Failed to process airtime",
+  }));
 
-      const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical phone + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, discountedAmount, input.phoneNumber, "airtime")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
-      }
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(
-        wallet.id,
-        discountedAmount,
-        `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
-        "airtime",
-      );
-      // Email notification
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      if (u?.email) {
-        sendEmail({
-          to: u.email,
-          subject: `⚡ Airtime Top-up of ${formatAmount(discountedAmount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "⚡", type: "Airtime", amount: discountedAmount, description: `${input.network} airtime for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
-        }).catch(() => {});
-      }
-      res.status(201).json(transaction);
-    } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process airtime" });
-    }
-  });
+  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, enforceKycLimits, createBillPaymentHandler({
+    transactionType: "data",
+    emailIcon: "📶",
+    emailLabel: "Data",
+    parseInput: (body) => api.transactions.data.input.parse(body),
+    getDebitAmount: (input) => parseFloat(input.amount),
+    getDuplicateKey: (input) => input.phoneNumber,
+    buildDescription: (input) => `Data bundle (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
+    fallbackError: "Failed to process data purchase",
+  }));
 
-  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const input = api.transactions.data.input.parse(req.body);
-      const amount = parseFloat(input.amount);
-
-      const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical phone + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, amount, input.phoneNumber, "data")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
-      }
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(
-        wallet.id,
-        amount,
-        `Data bundle (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
-        "data",
-      );
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      if (u?.email) {
-        sendEmail({
-          to: u.email,
-          subject: `📶 Data Purchase of ${formatAmount(amount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📶", type: "Data", amount, description: `${input.network} data for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
-        }).catch(() => {});
-      }
-      res.status(201).json(transaction);
-    } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process data purchase" });
-    }
-  });
-
-  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const input = api.transactions.electricity.input.parse(req.body);
-      const amount = parseFloat(input.amount);
-
+  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, enforceKycLimits, createBillPaymentHandler({
+    transactionType: "electricity",
+    emailIcon: "💡",
+    emailLabel: "Electricity",
+    parseInput: (body) => api.transactions.electricity.input.parse(body),
+    getDebitAmount: (input) => parseFloat(input.amount),
+    getDuplicateKey: (input) => input.meterNumber,
+    buildDescription: (input) => {
       const token = Math.floor(1000 + Math.random() * 9000) + "-" +
                     Math.floor(1000 + Math.random() * 9000) + "-" +
                     Math.floor(1000 + Math.random() * 9000) + "-" +
                     Math.floor(1000 + Math.random() * 9000);
-
-      const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical meter + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, amount, input.meterNumber, "electricity")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
-      }
-      const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`;
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, amount, desc, "electricity");
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      if (u?.email) {
-        sendEmail({
-          to: u.email,
-          subject: `💡 Electricity Payment of ${formatAmount(amount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💡", type: "Electricity", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
-        }).catch(() => {});
-      }
-      res.status(201).json(transaction);
-    } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process electricity payment" });
-    }
-  });
+      return `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`;
+    },
+    fallbackError: "Failed to process electricity payment",
+  }));
 
   // --- Subscription Routes ---
 
@@ -523,50 +454,25 @@ export async function registerRoutes(
     next();
   };
 
-  const isSuperAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (!userRecord?.isSuperAdmin) {
-      logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Non-super-admin attempted super-admin route" });
-      return res.status(403).json({ message: "You do not have permission to access this section." });
-    }
-    next();
-  };
+  const isSuperAdminMiddleware = createRoleMiddleware(
+    "Super Admin",
+    (user) => !!user.isSuperAdmin,
+  );
 
-  // Finance Admin: super-admin OR isFinanceAdmin — allowed on revenue, balance-adjustment, reconciliation routes
-  const isFinanceAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (userRecord?.isSuperAdmin || userRecord?.isFinanceAdmin) return next();
-    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Finance Admin required" });
-    return res.status(403).json({ message: "Finance Admin access required for this action." });
-  };
+  const isFinanceAdminMiddleware = createRoleMiddleware(
+    "Finance Admin",
+    (user) => !!(user.isSuperAdmin || user.isFinanceAdmin),
+  );
 
-  // Support Admin: super-admin OR isAdmin OR isSupportAdmin — allowed on support/chat routes
-  const isSupportAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isSupportAdmin) return next();
-    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Support Admin required" });
-    return res.status(403).json({ message: "Support Admin access required for this action." });
-  };
+  const isSupportAdminMiddleware = createRoleMiddleware(
+    "Support Admin",
+    (user) => !!(user.isSuperAdmin || user.isAdmin || user.isSupportAdmin),
+  );
 
-  // Card Admin: super-admin OR isAdmin OR isCardAdmin — allowed on card management + card support routes
-  const isCardAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isCardAdmin) return next();
-    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Card Admin required" });
-    return res.status(403).json({ message: "Card Admin access required for this action." });
-  };
+  const isCardAdminMiddleware = createRoleMiddleware(
+    "Card Admin",
+    (user) => !!(user.isSuperAdmin || user.isAdmin || user.isCardAdmin),
+  );
 
   // ── Admin Session Lock ───────────────────────────────────────────────────────
   // Verify admin password to unlock an idle session (no session change — just confirms identity)
@@ -748,33 +654,16 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const input = api.transactions.cable.input.parse(req.body);
-      const amount = parseFloat(input.amount);
-
-      const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical smartcard + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, amount, input.smartcardNumber, "cable")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
-      }
-      const desc = `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`;
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, amount, desc, "cable");
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      if (u?.email) {
-        sendEmail({
-          to: u.email,
-          subject: `📺 Cable TV Payment of ${formatAmount(amount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📺", type: "Cable TV", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
-        }).catch(() => {});
-      }
-      res.status(201).json(transaction);
-    } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process cable TV payment" });
-    }
-  });
+  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, enforceKycLimits, createBillPaymentHandler({
+    transactionType: "cable",
+    emailIcon: "📺",
+    emailLabel: "Cable TV",
+    parseInput: (body) => api.transactions.cable.input.parse(body),
+    getDebitAmount: (input) => parseFloat(input.amount),
+    getDuplicateKey: (input) => input.smartcardNumber,
+    buildDescription: (input) => `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`,
+    fallbackError: "Failed to process cable TV payment",
+  }));
 
   // Admin: suspend / unsuspend a user
   app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, async (req: any, res) => {

@@ -8,14 +8,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { apiRequest, queryClient } from "@/lib/queryClient";
-import { useToast } from "@/hooks/use-toast";
-import { useMutation } from "@tanstack/react-query";
-import { Smartphone, Wallet } from "lucide-react";
-import { useState } from "react";
-import { ApiError } from "@/lib/queryClient";
+import { Smartphone } from "lucide-react";
+import { useBillPayment } from "@/hooks/use-bill-payment";
+import { WalletBalanceBar } from "@/components/WalletBalanceBar";
+import { InsufficientFundsAlert } from "@/components/InsufficientFundsAlert";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
-import { useLocation } from "wouter";
 
 const airtimeSchema = z.object({
   network: z.enum(['MTN', 'Glo', 'Airtel', '9mobile']),
@@ -27,9 +24,6 @@ type AirtimeForm = z.infer<typeof airtimeSchema>;
 
 export default function Airtime() {
   const { data: wallet } = useWallet();
-  const { toast } = useToast();
-  const [, navigate] = useLocation();
-  const [showDuplicateModal, setShowDuplicateModal] = useState(false);
   
   const form = useForm<AirtimeForm>({
     resolver: zodResolver(airtimeSchema),
@@ -46,31 +40,10 @@ export default function Airtime() {
   const costToPay = amount ? parseFloat((parseFloat(amount) * 0.95).toFixed(2)) : 0;
   const isInsufficientFunds = costToPay > 0 && costToPay > balance;
 
-  const mutation = useMutation({
-    mutationFn: async (values: AirtimeForm) => {
-      const res = await apiRequest("POST", "/api/airtime/topup", values);
-      return res.json();
-    },
-    onSuccess: (data) => {
-      toast({
-        title: "Success",
-        description: `Airtime of ₦${form.getValues("amount")} sent to ${form.getValues("phoneNumber")} successfully!`,
-      });
-      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
-      form.reset();
-    },
-    onError: (error: Error) => {
-      if (error instanceof ApiError && error.code === "DUPLICATE_TRANSACTION") {
-        setShowDuplicateModal(true);
-        return;
-      }
-      toast({
-        title: "Failed",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
+  const { mutation, showDuplicateModal, closeDuplicateModal, viewHistory } = useBillPayment({
+    endpoint: "/api/airtime/topup",
+    successMessage: (values) => `Airtime of ₦${values.amount} sent to ${values.phoneNumber} successfully!`,
+    onSuccess: () => form.reset(),
   });
 
   return (
@@ -81,19 +54,10 @@ export default function Airtime() {
           <p className="text-muted-foreground">Recharge your phone instantly with a 5% discount.</p>
         </div>
 
-        {/* Wallet balance */}
-        <div className="flex items-center justify-between px-4 py-3 bg-muted/50 border border-border/50 rounded-xl">
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Wallet className="w-4 h-4" />
-            <span>Wallet Balance</span>
-          </div>
-          <span className="font-bold text-sm">₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
-        </div>
+        <WalletBalanceBar balance={balance} />
 
         {isInsufficientFunds && (
-          <div className="px-4 py-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-700 dark:text-red-400 font-medium">
-            Insufficient balance. You need ₦{costToPay.toLocaleString()} but have ₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}.
-          </div>
+          <InsufficientFundsAlert amountNeeded={costToPay} balance={balance} />
         )}
 
         <Card className="border-border/50 shadow-sm rounded-2xl">
@@ -161,14 +125,12 @@ export default function Airtime() {
             </form>
           </CardContent>
         </Card>
-
-        {/* Balance check removed for direct pay simulation */}
       </div>
 
       <DuplicateTransactionModal
         open={showDuplicateModal}
-        onClose={() => setShowDuplicateModal(false)}
-        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
+        onClose={closeDuplicateModal}
+        onViewHistory={viewHistory}
       />
     </Layout>
   );
