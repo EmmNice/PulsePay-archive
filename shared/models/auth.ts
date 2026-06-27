@@ -74,6 +74,8 @@ export const users = pgTable("users", {
   reactivationOtpAttempts: integer("reactivation_otp_attempts").default(0).notNull(), // brute-force counter
   // Admin-granted permission: user may edit their own name/email once
   allowNameEdit: boolean("allow_name_edit").default(false).notNull(),
+  // Email OTP verification — must be true before the account can be used
+  isVerified: boolean("is_verified").default(false).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

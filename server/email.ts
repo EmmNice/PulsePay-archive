@@ -142,6 +142,30 @@ export function guestTicketAlertEmailHtml(opts: {
   </td></tr>`);
 }
 
+export function otpEmailHtml(firstName: string, code: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 32px;">
+    <h1 style="margin:0 0 8px;font-size:24px;font-weight:700;color:#111827;">Verify your email address</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Hi ${firstName}, enter the code below to confirm your PulsePay account. This code expires in <strong>5 minutes</strong>.
+    </p>
+
+    <div style="text-align:center;margin:0 0 32px;">
+      <div style="display:inline-block;background:#f0f4ff;border:2px dashed #3b82f6;border-radius:16px;padding:24px 40px;">
+        <p style="margin:0 0 6px;font-size:12px;font-weight:600;color:#6b7280;letter-spacing:2px;text-transform:uppercase;">Your verification code</p>
+        <p style="margin:0;font-size:42px;font-weight:800;color:#1d4ed8;letter-spacing:10px;font-family:monospace;">${code}</p>
+      </div>
+    </div>
+
+    <p style="margin:0 0 8px;font-size:13px;color:#9ca3af;text-align:center;">
+      Do not share this code with anyone — PulsePay will never ask for it.
+    </p>
+    <p style="margin:0;font-size:13px;color:#9ca3af;text-align:center;">
+      If you didn't create a PulsePay account, please ignore this email.
+    </p>
+  </td></tr>`);
+}
+
 export function welcomeEmailHtml(firstName: string): string {
   return emailWrapper(`
   <tr><td style="padding:48px 48px 32px;">

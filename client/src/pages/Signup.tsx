@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useLocation, Link } from "wouter";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -9,9 +9,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi } from "lucide-react";
+import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi, MailCheck, RefreshCw } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { motion, AnimatePresence } from "framer-motion";
+import { useToast } from "@/hooks/use-toast";
 
 const signupSchema = z.object({
   lastName: z.string().min(1, "Surname is required").max(50),
@@ -31,6 +32,221 @@ const signupSchema = z.object({
 
 type SignupForm = z.infer<typeof signupSchema>;
 
+// ── OTP Verification Screen ───────────────────────────────────────────────────
+function OtpVerificationScreen({
+  email,
+  firstName,
+  onSuccess,
+}: {
+  email: string;
+  firstName: string;
+  onSuccess: () => void;
+}) {
+  const { toast } = useToast();
+  const [otp, setOtp] = useState(["", "", "", "", "", ""]);
+  const [timeLeft, setTimeLeft] = useState(5 * 60);
+  const [isExpired, setIsExpired] = useState(false);
+  const [verifyError, setVerifyError] = useState("");
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [isResending, setIsResending] = useState(false);
+  const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
+
+  // 5-minute countdown
+  useEffect(() => {
+    const t = setInterval(() => {
+      setTimeLeft((s) => {
+        if (s <= 1) { setIsExpired(true); clearInterval(t); return 0; }
+        return s - 1;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const mm = String(Math.floor(timeLeft / 60)).padStart(2, "0");
+  const ss = String(timeLeft % 60).padStart(2, "0");
+
+  const handleChange = (i: number, value: string) => {
+    if (!/^\d?$/.test(value)) return;
+    const next = [...otp];
+    next[i] = value;
+    setOtp(next);
+    setVerifyError("");
+    if (value && i < 5) inputRefs.current[i + 1]?.focus();
+    if (value && next.every((c) => c !== "") && i === 5) {
+      submitOtp(next.join(""));
+    }
+  };
+
+  const handleKeyDown = (i: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Backspace" && !otp[i] && i > 0) {
+      inputRefs.current[i - 1]?.focus();
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    e.preventDefault();
+    const text = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
+    if (!text.length) return;
+    const next = [...otp];
+    for (let i = 0; i < text.length; i++) next[i] = text[i];
+    setOtp(next);
+    const focus = Math.min(text.length, 5);
+    inputRefs.current[focus]?.focus();
+    if (text.length === 6) submitOtp(text);
+  };
+
+  const submitOtp = async (code: string) => {
+    if (isVerifying) return;
+    setIsVerifying(true);
+    setVerifyError("");
+    try {
+      const res = await apiRequest("POST", "/api/auth/verify-otp", { email, code });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.code === "OTP_EXPIRED") {
+          setIsExpired(true);
+          setVerifyError("Code expired. Please request a new one.");
+        } else {
+          setVerifyError(data.message || "Invalid code. Please try again.");
+        }
+        setOtp(["", "", "", "", "", ""]);
+        inputRefs.current[0]?.focus();
+        return;
+      }
+      onSuccess();
+    } catch {
+      setVerifyError("Network error. Please try again.");
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
+  const handleResend = async () => {
+    if (!isExpired || isResending) return;
+    setIsResending(true);
+    try {
+      const res = await apiRequest("POST", "/api/auth/resend-otp", { email });
+      if (res.ok) {
+        setTimeLeft(5 * 60);
+        setIsExpired(false);
+        setOtp(["", "", "", "", "", ""]);
+        setVerifyError("");
+        inputRefs.current[0]?.focus();
+        toast({ title: "Code resent", description: "A new 6-digit code has been sent to your email." });
+      } else {
+        const d = await res.json();
+        toast({ title: "Could not resend", description: d.message, variant: "destructive" });
+      }
+    } catch {
+      toast({ title: "Network error", description: "Please check your connection.", variant: "destructive" });
+    } finally {
+      setIsResending(false);
+    }
+  };
+
+  const maskedEmail = email.replace(/(.{2}).+(@.+)/, "$1***$2");
+
+  return (
+    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
+      <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
+
+      <header className="border-b border-border/40 backdrop-blur-md bg-background/70 sticky top-0 z-50">
+        <div className="container mx-auto px-4 h-16 flex items-center justify-between">
+          <Logo />
+        </div>
+      </header>
+
+      <main className="flex-1 flex items-center justify-center px-4 py-12 relative z-10">
+        <div className="w-full max-w-sm">
+
+          <div className="text-center mb-8">
+            <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
+              <MailCheck className="w-8 h-8 text-primary" />
+            </div>
+            <h1 className="text-2xl font-display font-bold text-foreground select-none">Check your email</h1>
+            <p className="text-muted-foreground mt-2 text-sm select-none">
+              We sent a 6-digit code to <span className="font-semibold text-foreground">{maskedEmail}</span>
+            </p>
+          </div>
+
+          <div className="glass-card p-6 space-y-6">
+            {/* 6-box OTP input */}
+            <div className="flex gap-2 justify-center" onPaste={handlePaste}>
+              {otp.map((digit, i) => (
+                <input
+                  key={i}
+                  ref={(el) => { inputRefs.current[i] = el; }}
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={1}
+                  value={digit}
+                  onChange={(e) => handleChange(i, e.target.value)}
+                  onKeyDown={(e) => handleKeyDown(i, e)}
+                  disabled={isVerifying}
+                  autoFocus={i === 0}
+                  className="w-11 h-13 text-center text-xl font-bold border-2 rounded-xl bg-background border-border focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all disabled:opacity-50"
+                  style={{ height: "52px" }}
+                  data-testid={`input-otp-${i}`}
+                />
+              ))}
+            </div>
+
+            {/* Error message */}
+            {verifyError && (
+              <p className="text-destructive text-sm text-center font-medium">{verifyError}</p>
+            )}
+
+            {/* Countdown timer */}
+            <div className="flex items-center justify-center gap-2 select-none">
+              {isExpired ? (
+                <span className="text-sm text-destructive font-medium">Code expired</span>
+              ) : (
+                <>
+                  <div className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+                  <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                    {mm}:{ss}
+                  </span>
+                  <span className="text-sm text-muted-foreground select-none">remaining</span>
+                </>
+              )}
+            </div>
+
+            {/* Submit button */}
+            <Button
+              className="w-full h-11 font-semibold"
+              onClick={() => submitOtp(otp.join(""))}
+              disabled={isVerifying || otp.some((c) => !c)}
+              data-testid="button-verify-otp"
+            >
+              {isVerifying ? "Verifying…" : "Verify Email"}
+            </Button>
+
+            {/* Resend */}
+            <div className="text-center select-none">
+              <button
+                onClick={handleResend}
+                disabled={!isExpired || isResending}
+                className="text-sm text-primary font-semibold disabled:text-muted-foreground disabled:cursor-not-allowed flex items-center gap-1.5 mx-auto transition-colors hover:opacity-80 disabled:hover:opacity-100"
+                data-testid="button-resend-otp"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isResending ? "animate-spin" : ""}`} />
+                {isResending ? "Resending…" : isExpired ? "Resend code" : "Resend available after timer expires"}
+              </button>
+            </div>
+          </div>
+
+          <p className="text-center text-xs text-muted-foreground mt-4 select-none">
+            Wrong email?{" "}
+            <Link href="/signup" className="text-primary font-semibold hover:underline">Start over</Link>
+          </p>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+// ── Welcome Screen (after OTP verified) ──────────────────────────────────────
 function WelcomeScreen({ firstName }: { firstName: string }) {
   const [, navigate] = useLocation();
   const [countdown, setCountdown] = useState(4);
@@ -38,11 +254,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
   useEffect(() => {
     const timer = setInterval(() => {
       setCountdown((c) => {
-        if (c <= 1) {
-          clearInterval(timer);
-          navigate("/");
-          return 0;
-        }
+        if (c <= 1) { clearInterval(timer); navigate("/"); return 0; }
         return c - 1;
       });
     }, 1000);
@@ -136,12 +348,15 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
   );
 }
 
+// ── Main Signup Page ──────────────────────────────────────────────────────────
 export default function Signup() {
   const [, navigate] = useLocation();
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [welcomeUser, setWelcomeUser] = useState<{ firstName: string } | null>(null);
+  const [step, setStep] = useState<"form" | "otp" | "welcome">("form");
+  const [pendingEmail, setPendingEmail] = useState("");
+  const [pendingFirstName, setPendingFirstName] = useState("");
 
   const form = useForm<SignupForm>({
     resolver: zodResolver(signupSchema),
@@ -152,21 +367,39 @@ export default function Signup() {
     mutationFn: async (data: SignupForm) => {
       const { confirmPassword: _, termsAccepted: __, ...body } = data;
       const res = await apiRequest("POST", "/api/auth/signup", body);
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.message || "Could not create your account.");
+      }
       return res.json();
     },
-    onSuccess: (user) => {
-      queryClient.setQueryData(["/api/auth/user"], user);
-      setWelcomeUser({ firstName: user.firstName || "there" });
+    onSuccess: (data) => {
+      setPendingEmail(data.email);
+      setPendingFirstName(data.firstName || form.getValues("firstName"));
+      setStep("otp");
     },
     onError: (err: any) => {
-      form.setError("root", {
-        message: err.message || "Could not create your account. Please try again.",
-      });
+      form.setError("root", { message: err.message || "Could not create your account. Please try again." });
     },
   });
 
-  if (welcomeUser) {
-    return <WelcomeScreen firstName={welcomeUser.firstName} />;
+  const handleOtpSuccess = () => {
+    queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+    setStep("welcome");
+  };
+
+  if (step === "otp") {
+    return (
+      <OtpVerificationScreen
+        email={pendingEmail}
+        firstName={pendingFirstName}
+        onSuccess={handleOtpSuccess}
+      />
+    );
+  }
+
+  if (step === "welcome") {
+    return <WelcomeScreen firstName={pendingFirstName} />;
   }
 
   return (
@@ -283,9 +516,7 @@ export default function Signup() {
                   name="phone"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>
-                        Phone number
-                      </FormLabel>
+                      <FormLabel>Phone number</FormLabel>
                       <FormControl>
                         <Input
                           data-testid="input-phone"
@@ -313,15 +544,13 @@ export default function Signup() {
                             type={showPassword ? "text" : "password"}
                             placeholder="Min. 8 characters"
                             autoComplete="new-password"
-                            autoCapitalize="none"
-                            autoCorrect="off"
-                            spellCheck={false}
                             {...field}
                           />
                           <button
                             type="button"
-                            onClick={() => setShowPassword(!showPassword)}
+                            onClick={() => setShowPassword((p) => !p)}
                             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                            tabIndex={-1}
                           >
                             {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </button>
@@ -349,8 +578,9 @@ export default function Signup() {
                           />
                           <button
                             type="button"
-                            onClick={() => setShowConfirm(!showConfirm)}
+                            onClick={() => setShowConfirm((p) => !p)}
                             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                            tabIndex={-1}
                           >
                             {showConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </button>
@@ -365,64 +595,50 @@ export default function Signup() {
                   control={form.control}
                   name="termsAccepted"
                   render={({ field }) => (
-                    <FormItem>
-                      <div className="flex items-start gap-3 rounded-xl border border-border bg-muted/30 px-4 py-3">
-                        <FormControl>
-                          <Checkbox
-                            data-testid="checkbox-terms"
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                            className="mt-0.5 shrink-0"
-                          />
-                        </FormControl>
-                        <div className="text-sm text-muted-foreground leading-relaxed">
-                          I have read and agree to PulsePay's{" "}
-                          <a
-                            href="/terms"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-primary font-medium hover:underline"
-                            data-testid="link-terms-checkbox"
-                          >
+                    <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-xl border border-border/50 p-4">
+                      <FormControl>
+                        <Checkbox
+                          data-testid="checkbox-terms"
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                        />
+                      </FormControl>
+                      <div className="space-y-1 leading-none">
+                        <FormLabel className="text-sm cursor-pointer font-normal">
+                          I agree to the{" "}
+                          <a href="/terms" className="text-primary font-semibold hover:underline" target="_blank" rel="noopener noreferrer">
                             Terms of Service
                           </a>{" "}
                           and{" "}
-                          <a
-                            href="/privacy"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-primary font-medium hover:underline"
-                            data-testid="link-privacy-checkbox"
-                          >
+                          <a href="/privacy" className="text-primary font-semibold hover:underline" target="_blank" rel="noopener noreferrer">
                             Privacy Policy
                           </a>
-                          , including the collection and processing of my personal data in compliance with the NDPR.
-                        </div>
+                        </FormLabel>
+                        <FormMessage />
                       </div>
-                      <FormMessage />
                     </FormItem>
                   )}
                 />
 
                 <Button
-                  data-testid="button-signup"
                   type="submit"
-                  className="w-full rounded-full font-semibold mt-2"
-                  disabled={signupMutation.isPending || !form.watch("termsAccepted")}
+                  className="w-full h-12 rounded-full text-base font-semibold shadow-lg shadow-primary/20"
+                  disabled={signupMutation.isPending}
+                  data-testid="button-signup-submit"
                 >
-                  {signupMutation.isPending ? "Creating account..." : "Create account"}
+                  {signupMutation.isPending ? "Creating account…" : "Create account"}
+                  {!signupMutation.isPending && <ArrowRight className="ml-2 w-4 h-4" />}
                 </Button>
+
+                <p className="text-center text-sm text-muted-foreground">
+                  Already have an account?{" "}
+                  <Link href="/login" className="text-primary font-semibold hover:underline">
+                    Sign in
+                  </Link>
+                </p>
               </form>
             </Form>
-
           </div>
-
-          <p className="text-center text-sm text-muted-foreground mt-6">
-            Already have an account?{" "}
-            <Link href="/login" className="text-primary font-semibold hover:underline">
-              Sign in
-            </Link>
-          </p>
         </div>
       </main>
     </div>

@@ -1,73 +1,37 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useEffect, useCallback, useRef } from "react";
 import { apiRequest } from "@/lib/queryClient";
 
-const LOCK_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
-const LOCK_FLAG_KEY = "adminSessionLocked";
+const LOGOUT_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
 const ACTIVITY_EVENTS = ["mousemove", "keydown", "click", "scroll"] as const;
 
-export function useAdminLock() {
-  const [isLocked, setIsLocked] = useState(false);
-  const [lockError, setLockError] = useState("");
-  const [isVerifying, setIsVerifying] = useState(false);
+/**
+ * Auto-logs the admin out after 10 minutes of inactivity.
+ * No lock screen — the session is fully destroyed and the admin is
+ * redirected to /admin-login. Tracks the four standard activity events
+ * and resets the timer on every interaction.
+ */
+export function useAdminInactivityLogout() {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // On mount: if the page was refreshed while locked, force a full logout
+  const forceLogout = useCallback(async () => {
+    try { await apiRequest("POST", "/api/auth/logout"); } catch (_) {}
+    try { localStorage.clear(); } catch (_) {}
+    try { sessionStorage.clear(); } catch (_) {}
+    window.location.replace("/admin-login");
+  }, []);
+
   useEffect(() => {
-    if (sessionStorage.getItem(LOCK_FLAG_KEY) === "true") {
-      try { localStorage.clear(); } catch (_) {}
-      try { sessionStorage.clear(); } catch (_) {}
-      window.location.replace("/admin-login");
-    }
-  }, []);
-
-  const lock = useCallback(() => {
-    sessionStorage.setItem(LOCK_FLAG_KEY, "true");
-    setIsLocked(true);
-    setLockError("");
-  }, []);
-
-  const unlock = useCallback(() => {
-    sessionStorage.removeItem(LOCK_FLAG_KEY);
-    setIsLocked(false);
-    setLockError("");
-  }, []);
-
-  const verifyPassword = useCallback(async (password: string) => {
-    if (!password.trim()) { setLockError("Password is required."); return; }
-    setIsVerifying(true);
-    setLockError("");
-    try {
-      const res = await apiRequest("POST", "/api/admin/verify-lock", { password });
-      if (res.ok) {
-        unlock();
-      } else {
-        const data = await res.json().catch(() => ({}));
-        setLockError(data.message || "Incorrect password. Please try again.");
-      }
-    } catch {
-      setLockError("Network error. Please check your connection.");
-    } finally {
-      setIsVerifying(false);
-    }
-  }, [unlock]);
-
-  // Inactivity timer — resets on any activity, triggers lock after 10 min idle
-  useEffect(() => {
-    if (isLocked) return; // No tracking while locked
-
     const reset = () => {
       if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(lock, LOCK_TIMEOUT_MS);
+      timerRef.current = setTimeout(forceLogout, LOGOUT_TIMEOUT_MS);
     };
 
     ACTIVITY_EVENTS.forEach(e => window.addEventListener(e, reset, { passive: true }));
-    reset(); // arm the timer immediately
+    reset(); // arm timer immediately on mount
 
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
       ACTIVITY_EVENTS.forEach(e => window.removeEventListener(e, reset));
     };
-  }, [isLocked, lock]);
-
-  return { isLocked, verifyPassword, lockError, isVerifying, lock };
+  }, [forceLogout]);
 }

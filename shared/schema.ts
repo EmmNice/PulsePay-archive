@@ -1,4 +1,4 @@
-import { pgTable, text, serial, integer, boolean, timestamp, numeric, varchar, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, integer, boolean, timestamp, numeric, varchar, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { users } from "./models/auth";
@@ -459,3 +459,16 @@ export type InsertTransaction = z.infer<typeof insertTransactionSchema>;
 export type InsertSubscription = z.infer<typeof insertSubscriptionSchema>;
 export type InsertSupportMessage = z.infer<typeof insertSupportMessageSchema>;
 export type InsertVault = z.infer<typeof insertVaultSchema>;
+
+// ── OTP Verifications (email verification on signup) ─────────────────────────
+export const otpVerifications = pgTable(
+  "otp_verifications",
+  {
+    id: serial("id").primaryKey(),
+    email: text("email").notNull(),
+    code: text("code").notNull(),
+    createdAt: timestamp("created_at").defaultNow(),
+    expiresAt: timestamp("expires_at").notNull(),
+  },
+  (t) => [index("idx_otp_verifications_email").on(t.email)]
+);

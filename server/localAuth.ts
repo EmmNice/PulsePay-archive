@@ -3,10 +3,10 @@ import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { db } from "./db";
 import { users } from "@shared/models/auth";
-import { passwordResetTokens, activeSessions } from "@shared/schema";
-import { eq, and, gt, sql } from "drizzle-orm";
+import { passwordResetTokens, activeSessions, otpVerifications } from "@shared/schema";
+import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { storage } from "./storage";
-import { sendEmail, welcomeEmailHtml, passwordResetEmailHtml } from "./email";
+import { sendEmail, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml } from "./email";
 import { authLimiter, registrationLimiter } from "./security";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import {
@@ -20,72 +20,165 @@ function generateId() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
+function generateOtp(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
 export function registerLocalAuthRoutes(app: Express) {
-  // Sign up — rate-limited: 10 auth attempts / 15 min + 5 new registrations / hour per IP
+  // Sign up — Step 1: create unverified account + send OTP
   app.post("/api/auth/signup", authLimiter, registrationLimiter, async (req: any, res) => {
     try {
       const { email, password, firstName, lastName, middleName, phone } = req.body;
+      const normalEmail = (email || "").toLowerCase().trim();
 
-      if (!email || !password || !firstName || !lastName) {
+      if (!normalEmail || !password || !firstName || !lastName) {
         return res.status(400).json({ message: "Email, password, surname and first name are required" });
       }
 
-      // Strong password policy: min 8 chars, at least 1 letter, 1 number
-      if (password.length < 8) {
-        return res.status(400).json({ message: "Password must be at least 8 characters" });
-      }
-      if (!/[a-zA-Z]/.test(password)) {
-        return res.status(400).json({ message: "Password must contain at least one letter" });
-      }
-      if (!/[0-9]/.test(password)) {
-        return res.status(400).json({ message: "Password must contain at least one number" });
+      // Strong password policy
+      if (password.length < 8) return res.status(400).json({ message: "Password must be at least 8 characters" });
+      if (!/[a-zA-Z]/.test(password)) return res.status(400).json({ message: "Password must contain at least one letter" });
+      if (!/[0-9]/.test(password)) return res.status(400).json({ message: "Password must contain at least one number" });
+
+      // Admin email is pre-seeded — never allow it through signup
+      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
+      if (normalEmail === ADMIN_EMAIL) {
+        return res.status(409).json({ message: "An account with this email already exists" });
       }
 
-      const [existing] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
+      const [existing] = await db.select().from(users).where(eq(users.email, normalEmail));
       if (existing) {
-        return res.status(409).json({ message: "An account with this email already exists" });
+        if (existing.isVerified) {
+          return res.status(409).json({ message: "An account with this email already exists" });
+        }
+        // Unverified stale account — delete it so we can re-register cleanly
+        await db.execute(sql`DELETE FROM wallets WHERE user_id = ${existing.id}`);
+        await db.delete(users).where(eq(users.id, existing.id));
       }
 
       const passwordHash = await bcrypt.hash(password, 12);
       const id = generateId();
 
-      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
-      const isAdminEmail = email.toLowerCase().trim() === ADMIN_EMAIL;
-
-      const [user] = await db.insert(users).values({
+      await db.insert(users).values({
         id,
-        email: email.toLowerCase().trim(),
+        email: normalEmail,
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         middleName: middleName?.trim() || null,
         phone: phone?.trim() || null,
         passwordHash,
         authProvider: "local",
-        isAdmin: isAdminEmail,
-        isSuperAdmin: isAdminEmail,
-      }).returning();
+        isVerified: false,
+      });
 
-      // Create wallet for new user
-      await storage.createWallet(user.id);
+      // Generate OTP and persist it
+      const code = generateOtp();
+      const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+      await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+      await db.insert(otpVerifications).values({ email: normalEmail, code, expiresAt });
 
-      // Send welcome email (non-blocking — don't fail signup if email fails)
-      if (user.email) {
-        sendEmail({
-          to: user.email,
-          subject: "Welcome to PulsePay! 🎉",
-          html: welcomeEmailHtml(user.firstName || "there"),
-        }).catch(() => {});
+      // Send verification email — if it fails, roll back so the user can try again
+      try {
+        await sendEmail({
+          to: normalEmail,
+          subject: "Your PulsePay Registration Code",
+          html: otpEmailHtml(firstName.trim(), code),
+        });
+      } catch (emailErr) {
+        console.error("OTP email failed:", emailErr);
+        return res.status(500).json({ message: "Could not send verification email. Please try again." });
       }
 
-      // Log them in immediately
-      req.session.userId = user.id;
-      req.session.authProvider = "local";
-
-      const { passwordHash: _, ...safeUser } = user;
-      res.status(201).json(safeUser);
+      logSecurityEvent("signup_otp_sent", { userId: id, ipAddress: getClientIp(req), endpoint: "/api/auth/signup", details: "OTP sent for email verification" });
+      return res.status(201).json({ pendingVerification: true, email: normalEmail, firstName: firstName.trim() });
     } catch (err: any) {
       console.error("Signup error:", err);
       res.status(500).json({ message: "Signup failed. Please try again." });
+    }
+  });
+
+  // Sign up — Step 2: verify OTP and activate account
+  app.post("/api/auth/verify-otp", authLimiter, async (req: any, res) => {
+    try {
+      const { email, code } = req.body;
+      const normalEmail = (email || "").toLowerCase().trim();
+      if (!normalEmail || !code) return res.status(400).json({ message: "Email and code are required" });
+
+      const [record] = await db.select().from(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+      if (!record) {
+        return res.status(400).json({ message: "No pending verification found. Please sign up again." });
+      }
+      if (new Date() > record.expiresAt!) {
+        await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+        return res.status(400).json({ code: "OTP_EXPIRED", message: "Verification code has expired. Please sign up again." });
+      }
+      if (record.code !== String(code).trim()) {
+        return res.status(400).json({ message: "Invalid verification code. Please try again." });
+      }
+
+      // Mark user as verified
+      const [user] = await db.update(users)
+        .set({ isVerified: true })
+        .where(eq(users.email, normalEmail))
+        .returning();
+      if (!user) return res.status(400).json({ message: "Account not found. Please sign up again." });
+
+      // Create wallet now that the account is confirmed
+      await storage.createWallet(user.id);
+
+      // Clean up OTP record
+      await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+
+      // Send welcome email (non-blocking)
+      sendEmail({
+        to: user.email!,
+        subject: "Welcome to PulsePay! 🎉",
+        html: welcomeEmailHtml(user.firstName || "there"),
+      }).catch(() => {});
+
+      // Create authenticated session
+      req.session.userId = user.id;
+      req.session.authProvider = "local";
+
+      logSecurityEvent("signup_verified", { userId: user.id, ipAddress: getClientIp(req), endpoint: "/api/auth/verify-otp", details: "Email verified, account activated" });
+      const { passwordHash: _, ...safeUser } = user;
+      return res.status(200).json(safeUser);
+    } catch (err: any) {
+      console.error("verify-otp error:", err);
+      res.status(500).json({ message: "Verification failed. Please try again." });
+    }
+  });
+
+  // Sign up — resend OTP (after expiry)
+  app.post("/api/auth/resend-otp", authLimiter, async (req: any, res) => {
+    try {
+      const { email } = req.body;
+      const normalEmail = (email || "").toLowerCase().trim();
+      if (!normalEmail) return res.status(400).json({ message: "Email is required" });
+
+      const [user] = await db.select().from(users).where(eq(users.email, normalEmail));
+      if (!user) return res.status(404).json({ message: "No account found for this email." });
+      if (user.isVerified) return res.status(400).json({ message: "This account is already verified." });
+
+      const code = generateOtp();
+      const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+      await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+      await db.insert(otpVerifications).values({ email: normalEmail, code, expiresAt });
+
+      try {
+        await sendEmail({
+          to: normalEmail,
+          subject: "Your PulsePay Registration Code",
+          html: otpEmailHtml(user.firstName || "there", code),
+        });
+      } catch {
+        return res.status(500).json({ message: "Could not send verification email. Please try again." });
+      }
+
+      return res.json({ success: true });
+    } catch (err: any) {
+      console.error("resend-otp error:", err);
+      res.status(500).json({ message: "Could not resend code. Please try again." });
     }
   });
 
@@ -135,6 +228,16 @@ export function registerLocalAuthRoutes(app: Express) {
       // Successful — reset failed attempt counter
       if ((user.passwordAttempts ?? 0) > 0) {
         await db.update(users).set({ passwordAttempts: 0 }).where(eq(users.id, user.id));
+      }
+
+      // Block unverified accounts from logging in
+      if (!user.isVerified && !user.isAdmin && !user.isSuperAdmin) {
+        logSecurityEvent("login_unverified", { userId: user.id, ipAddress: getClientIp(req), endpoint: "/api/auth/login", details: "Login attempt by unverified user" });
+        return res.status(403).json({
+          code: "EMAIL_NOT_VERIFIED",
+          message: "Please verify your email address before logging in.",
+          email: user.email,
+        });
       }
 
       if (user.isSuspended) {

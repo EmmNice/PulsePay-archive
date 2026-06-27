@@ -249,6 +249,17 @@ async function ensureNewColumns() {
       device_fingerprint TEXT,
       created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
     )`,
+    // Email OTP verification — existing users default to verified; new signups start false
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT true`,
+    // OTP records table (5-minute expiry codes for signup verification)
+    `CREATE TABLE IF NOT EXISTS otp_verifications (
+      id SERIAL PRIMARY KEY,
+      email TEXT NOT NULL,
+      code TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      expires_at TIMESTAMPTZ NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_otp_verifications_email ON otp_verifications(email)`,
   ];
   for (const stmt of migrations) {
     try { await db.execute(sql.raw(stmt)); } catch (err) { log(`Migration skipped: ${err}`, "startup"); }

@@ -134,6 +134,14 @@ export default function Login() {
       const code = (err as any).code;
       if (code === "LOGIN_BLOCKED") {
         setLoginBlocked(true);
+      } else if (code === "EMAIL_NOT_VERIFIED") {
+        // Redirect to signup so they can complete OTP verification
+        navigate("/signup");
+        toast({
+          title: "Email not verified",
+          description: "Please complete email verification to access your account.",
+          variant: "destructive",
+        });
       } else if (message.includes("suspended")) {
         toast({
           title: "Account suspended",
