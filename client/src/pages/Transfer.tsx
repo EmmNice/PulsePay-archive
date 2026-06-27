@@ -9,7 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest, ApiError } from "@/lib/queryClient";
+import { apiRequest, ApiError, API_BASE } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
 import { useLocation } from "wouter";
 import { ArrowRight, Loader2, CheckCircle2, Users, Building2, X, Share2, Download, Clock, ChevronDown, ChevronUp, Search, Copy, BadgeCheck } from "lucide-react";
@@ -285,7 +285,7 @@ export default function Transfer() {
   // ── Lookup PulsePay user by account number ───────────────────────────────
   const lookupMutation = useMutation({
     mutationFn: async (acctNum: string) => {
-      const res = await fetch(`/api/users/by-account?accountNumber=${encodeURIComponent(acctNum)}`, { credentials: "include" });
+      const res = await fetch(`${API_BASE}/api/users/by-account?accountNumber=${encodeURIComponent(acctNum)}`, { credentials: "include" });
       if (!res.ok) {
         const err = await res.json();
         throw new Error(err.message || "User not found");

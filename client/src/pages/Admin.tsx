@@ -25,7 +25,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { Logo } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, API_BASE } from "@/lib/queryClient";
 import { useChat, type ChatMessage, type ChatRoom } from "@/hooks/use-chat";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -147,7 +147,7 @@ function MonnifyInflowPanel() {
   const { data, isLoading, refetch } = useQuery<any>({
     queryKey: ["/api/admin/monnify/inflows", days],
     queryFn: async () => {
-      const r = await fetch(`/api/admin/monnify/inflows?days=${days}`, { credentials: "include" });
+      const r = await fetch(`${API_BASE}/api/admin/monnify/inflows?days=${days}`, { credentials: "include" });
       if (!r.ok) throw new Error("Failed to load");
       return r.json();
     },
@@ -701,7 +701,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
       const r = await apiRequest("GET", `/api/admin/kyc/docs/generate/${userId}`);
       if (!r.ok) throw new Error("Could not generate document link");
       const d = await r.json();
-      setDocUrl(d.url);
+      setDocUrl(`${API_BASE}${d.url}`);
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
     } finally { setLoadingDoc(false); }
@@ -1065,7 +1065,7 @@ export default function Admin() {
   const { data: cardSupportCards, isLoading: cardSupportCardsLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/users", cardSupportUserId, "cards"],
     queryFn: async () => {
-      const r = await fetch(`/api/admin/users/${cardSupportUserId}/cards`, { credentials: "include" });
+      const r = await fetch(`${API_BASE}/api/admin/users/${cardSupportUserId}/cards`, { credentials: "include" });
       if (!r.ok) throw new Error("Failed to load user cards");
       return r.json();
     },
@@ -1075,7 +1075,7 @@ export default function Admin() {
   const { data: cardSupportTxs, isLoading: cardSupportTxsLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/users", cardSupportUserId, "card-transactions"],
     queryFn: async () => {
-      const r = await fetch(`/api/admin/users/${cardSupportUserId}/card-transactions`, { credentials: "include" });
+      const r = await fetch(`${API_BASE}/api/admin/users/${cardSupportUserId}/card-transactions`, { credentials: "include" });
       if (!r.ok) throw new Error("Failed to load user card transactions");
       return r.json();
     },
@@ -1088,7 +1088,7 @@ export default function Admin() {
   }>({
     queryKey: ["/api/admin/card-support/search", cardSearchTriggered, cardSearchTypeTriggered],
     queryFn: async () => {
-      const r = await fetch(`/api/admin/card-support/search?q=${encodeURIComponent(cardSearchTriggered)}&type=${cardSearchTypeTriggered}`, { credentials: "include" });
+      const r = await fetch(`${API_BASE}/api/admin/card-support/search?q=${encodeURIComponent(cardSearchTriggered)}&type=${cardSearchTypeTriggered}`, { credentials: "include" });
       if (!r.ok) { const e = await r.json(); throw new Error(e.message || "Search failed"); }
       return r.json();
     },
@@ -1100,7 +1100,7 @@ export default function Admin() {
     queryKey: ["/api/admin/card-disputes", cardDisputeFilter],
     queryFn: async () => {
       const params = cardDisputeFilter !== "ALL" ? `?status=${cardDisputeFilter}` : "";
-      const r = await fetch(`/api/admin/card-disputes${params}`, { credentials: "include" });
+      const r = await fetch(`${API_BASE}/api/admin/card-disputes${params}`, { credentials: "include" });
       if (!r.ok) throw new Error("Failed to load disputes");
       return r.json();
     },
@@ -1323,7 +1323,7 @@ export default function Admin() {
   }>({
     queryKey: ["/api/admin/users", selectedUserId, "details"],
     queryFn: async () => {
-      const r = await fetch(`/api/admin/users/${selectedUserId}/details`, { credentials: "include" });
+      const r = await fetch(`${API_BASE}/api/admin/users/${selectedUserId}/details`, { credentials: "include" });
       if (!r.ok) throw new Error(`Failed to load user details (${r.status})`);
       return r.json();
     },
@@ -1899,7 +1899,7 @@ export default function Admin() {
               <Button
                 variant="outline" size="sm"
                 className="gap-1.5 text-xs shrink-0 rounded-lg"
-                onClick={() => { const a = document.createElement("a"); a.href = "/api/admin/export?type=users"; a.download = ""; document.body.appendChild(a); a.click(); document.body.removeChild(a); }}
+                onClick={() => { const a = document.createElement("a"); a.href = `${API_BASE}/api/admin/export?type=users`; a.download = ""; document.body.appendChild(a); a.click(); document.body.removeChild(a); }}
                 data-testid="btn-export-users-csv"
               >
                 <FileDown className="w-3.5 h-3.5" /> Export CSV
@@ -2215,7 +2215,7 @@ export default function Admin() {
               <Button
                 variant="outline" size="sm"
                 className="gap-1.5 text-xs shrink-0 rounded-lg"
-                onClick={() => { const a = document.createElement("a"); a.href = "/api/admin/export?type=transactions&days=30"; a.download = ""; document.body.appendChild(a); a.click(); document.body.removeChild(a); }}
+                onClick={() => { const a = document.createElement("a"); a.href = `${API_BASE}/api/admin/export?type=transactions&days=30`; a.download = ""; document.body.appendChild(a); a.click(); document.body.removeChild(a); }}
                 data-testid="btn-export-txs-csv"
               >
                 <FileDown className="w-3.5 h-3.5" /> Export CSV
@@ -3241,7 +3241,7 @@ export default function Admin() {
               <Button
                 variant="outline" size="sm"
                 className="gap-1.5 text-xs shrink-0 rounded-lg mt-1"
-                onClick={() => { const a = document.createElement("a"); a.href = "/api/admin/export?type=revenue&days=30"; a.download = ""; document.body.appendChild(a); a.click(); document.body.removeChild(a); }}
+                onClick={() => { const a = document.createElement("a"); a.href = `${API_BASE}/api/admin/export?type=revenue&days=30`; a.download = ""; document.body.appendChild(a); a.click(); document.body.removeChild(a); }}
                 data-testid="btn-export-revenue-csv"
               >
                 <FileDown className="w-3.5 h-3.5" /> Export CSV

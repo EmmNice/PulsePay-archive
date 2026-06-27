@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, buildUrl } from "@shared/routes";
 import { z } from "zod";
+import { API_BASE } from "@/lib/queryClient";
 
 // ============================================
 // Wallet & User Hooks
@@ -10,7 +11,7 @@ export function useWallet() {
   return useQuery({
     queryKey: [api.wallet.get.path],
     queryFn: async () => {
-      const res = await fetch(api.wallet.get.path, { credentials: "include" });
+      const res = await fetch(`${API_BASE}${api.wallet.get.path}`, { credentials: "include" });
       if (!res.ok) {
         if (res.status === 404) return null;
         throw new Error("Failed to fetch wallet");
@@ -26,7 +27,7 @@ export function useSearchUsers(query: string) {
     queryKey: [api.wallet.searchUsers.path, query],
     queryFn: async () => {
       if (!query || query.length < 2) return [];
-      const url = `${api.wallet.searchUsers.path}?q=${encodeURIComponent(query)}`;
+      const url = `${API_BASE}${api.wallet.searchUsers.path}?q=${encodeURIComponent(query)}`;
       const res = await fetch(url, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to search users");
       return api.wallet.searchUsers.responses[200].parse(await res.json());
@@ -43,7 +44,7 @@ export function useTransactions() {
   return useQuery({
     queryKey: [api.transactions.list.path],
     queryFn: async () => {
-      const res = await fetch(api.transactions.list.path, { credentials: "include" });
+      const res = await fetch(`${API_BASE}${api.transactions.list.path}`, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to fetch transactions");
       return api.transactions.list.responses[200].parse(await res.json());
     },
@@ -58,7 +59,7 @@ export function useSendMoney() {
   return useMutation({
     mutationFn: async (data: SendMoneyInput) => {
       const validated = api.transactions.send.input.parse(data);
-      const res = await fetch(api.transactions.send.path, {
+      const res = await fetch(`${API_BASE}${api.transactions.send.path}`, {
         method: api.transactions.send.method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(validated),
@@ -88,7 +89,7 @@ export function useRequestMoney() {
   return useMutation({
     mutationFn: async (data: RequestMoneyInput) => {
       const validated = api.transactions.request.input.parse(data);
-      const res = await fetch(api.transactions.request.path, {
+      const res = await fetch(`${API_BASE}${api.transactions.request.path}`, {
         method: api.transactions.request.method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(validated),
@@ -118,7 +119,7 @@ export function useSubscriptions() {
   return useQuery({
     queryKey: [api.subscriptions.list.path],
     queryFn: async () => {
-      const res = await fetch(api.subscriptions.list.path, { credentials: "include" });
+      const res = await fetch(`${API_BASE}${api.subscriptions.list.path}`, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to fetch subscriptions");
       return api.subscriptions.list.responses[200].parse(await res.json());
     },
@@ -132,7 +133,7 @@ export function useCreateSubscription() {
   return useMutation({
     mutationFn: async (data: CreateSubscriptionInput) => {
       const validated = api.subscriptions.create.input.parse(data);
-      const res = await fetch(api.subscriptions.create.path, {
+      const res = await fetch(`${API_BASE}${api.subscriptions.create.path}`, {
         method: api.subscriptions.create.method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(validated),
@@ -159,7 +160,7 @@ export function useCancelSubscription() {
   return useMutation({
     mutationFn: async (id: number) => {
       const url = buildUrl(api.subscriptions.cancel.path, { id });
-      const res = await fetch(url, {
+      const res = await fetch(`${API_BASE}${url}`, {
         method: api.subscriptions.cancel.method,
         credentials: "include",
       });

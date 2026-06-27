@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, API_BASE } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { format } from "date-fns";
@@ -561,7 +561,7 @@ export default function VirtualCards() {
   const { data: cardHistory = [], isLoading: cardHistoryLoading } = useQuery<any[]>({
     queryKey: ["/api/cards", detailCardId, "transactions"],
     queryFn: async () => {
-      const r = await fetch(`/api/cards/${detailCardId}/transactions`, { credentials: "include" });
+      const r = await fetch(`${API_BASE}/api/cards/${detailCardId}/transactions`, { credentials: "include" });
       if (!r.ok) return [];
       return r.json();
     },
@@ -575,7 +575,7 @@ export default function VirtualCards() {
   const { data: merchantTokens = [], isLoading: merchantsLoading, refetch: refetchMerchants } = useQuery<MerchantToken[]>({
     queryKey: ["/api/cards", activeCardId, "merchant-tokens"],
     queryFn: async () => {
-      const r = await fetch(`/api/cards/${activeCardId}/merchant-tokens`, { credentials: "include" });
+      const r = await fetch(`${API_BASE}/api/cards/${activeCardId}/merchant-tokens`, { credentials: "include" });
       if (!r.ok) { const e = await r.json(); throw new Error(e.message || "Failed to load merchant tokens"); }
       return r.json();
     },
@@ -881,7 +881,7 @@ export default function VirtualCards() {
               }
               setRevealLoading(true);
               try {
-                const r = await fetch(`/api/cards/${card.cardId}/reveal`, { credentials: "include" });
+                const r = await fetch(`${API_BASE}/api/cards/${card.cardId}/reveal`, { credentials: "include" });
                 if (!r.ok) throw new Error((await r.json()).message || "Failed");
                 const data = await r.json();
                 setRevealedCard(data);
