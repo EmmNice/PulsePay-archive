@@ -35,65 +35,113 @@ export interface PinVerifyResult {
  * - Checks existing lockout first.
  * - Wrong PIN increments attempts; at 4 → locks account for 24h.
  * - Correct PIN resets attempt counter.
+ * 
+ * CRITICAL: This function is called by both transfer endpoints and card verification.
+ * Always returns structured result object — never throws.
  */
 export async function verifyTransferPin(userId: string, pin: string): Promise<PinVerifyResult> {
-  const [u] = await db
-    .select({
-      transferPinHash: users.transferPinHash,
-      pinAttempts: users.pinAttempts,
-      accountLockedUntil: users.accountLockedUntil,
-      isManuallyLocked: users.isManuallyLocked,
-    })
-    .from(users)
-    .where(eq(users.id, userId));
+  try {
+    const [u] = await db
+      .select({
+        transferPinHash: users.transferPinHash,
+        pinAttempts: users.pinAttempts,
+        accountLockedUntil: users.accountLockedUntil,
+        isManuallyLocked: users.isManuallyLocked,
+      })
+      .from(users)
+      .where(eq(users.id, userId));
 
-  if (!u) return { valid: false, locked: false };
+    // User not found
+    if (!u) {
+      return { valid: false, locked: false };
+    }
 
-  // Already locked?
-  const timeLocked = !!u.accountLockedUntil && u.accountLockedUntil > new Date();
-  if (u.isManuallyLocked || timeLocked) {
-    return { valid: false, locked: true, lockedUntil: u.accountLockedUntil ?? undefined };
-  }
+    // Check if account is already locked (time-based or manual)
+    const timeLocked = !!u.accountLockedUntil && u.accountLockedUntil > new Date();
+    if (u.isManuallyLocked || timeLocked) {
+      return { 
+        valid: false, 
+        locked: true, 
+        lockedUntil: u.accountLockedUntil ?? undefined 
+      };
+    }
 
-  // No PIN set yet
-  if (!u.transferPinHash) {
-    return { valid: false, locked: false, noPinSet: true };
-  }
+    // No PIN set yet
+    if (!u.transferPinHash) {
+      return { valid: false, locked: false, noPinSet: true };
+    }
 
-  const match = await bcrypt.compare(pin, u.transferPinHash);
+    // Compare provided PIN with stored hash
+    const match = await bcrypt.compare(pin, u.transferPinHash);
 
-  if (match) {
-    await db.update(users).set({ pinAttempts: 0 }).where(eq(users.id, userId));
-    return { valid: true, locked: false };
-  }
+    if (match) {
+      // Correct PIN: reset attempt counter
+      await db
+        .update(users)
+        .set({ pinAttempts: 0 })
+        .where(eq(users.id, userId));
+      return { valid: true, locked: false };
+    }
 
-  // Wrong PIN — track and possibly lock
-  const newAttempts = (u.pinAttempts ?? 0) + 1;
-  if (newAttempts >= 4) {
-    const lockedUntil = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    // Wrong PIN: increment attempts and check for lockout threshold
+    const newAttempts = (u.pinAttempts ?? 0) + 1;
+    
+    if (newAttempts >= 4) {
+      // Lock account for 24 hours
+      const lockedUntil = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      await db
+        .update(users)
+        .set({ 
+          pinAttempts: newAttempts,  // Keep tracking attempts while locked
+          accountLockedUntil: lockedUntil, 
+          isManuallyLocked: false 
+        })
+        .where(eq(users.id, userId));
+      return { valid: false, locked: true, lockedUntil };
+    }
+
+    // Still has attempts left
     await db
       .update(users)
-      .set({ pinAttempts: 0, accountLockedUntil: lockedUntil, isManuallyLocked: false })
+      .set({ pinAttempts: newAttempts })
       .where(eq(users.id, userId));
-    return { valid: false, locked: true, lockedUntil };
+    
+    return { 
+      valid: false, 
+      locked: false, 
+      attemptsLeft: 4 - newAttempts 
+    };
+  } catch (error) {
+    console.error("[verifyTransferPin] Unexpected error:", error);
+    // Return safe default on any error
+    return { valid: false, locked: false };
   }
-
-  await db.update(users).set({ pinAttempts: newAttempts }).where(eq(users.id, userId));
-  return { valid: false, locked: false, attemptsLeft: 4 - newAttempts };
 }
 
 /** Quick lockout check — no PIN verification. Used by non-transfer financial routes. */
 export async function checkLockout(userId: string): Promise<{ locked: boolean; lockedUntil?: Date; isManuallyLocked?: boolean }> {
-  const [u] = await db
-    .select({ accountLockedUntil: users.accountLockedUntil, isManuallyLocked: users.isManuallyLocked })
-    .from(users)
-    .where(eq(users.id, userId));
+  try {
+    const [u] = await db
+      .select({ 
+        accountLockedUntil: users.accountLockedUntil, 
+        isManuallyLocked: users.isManuallyLocked 
+      })
+      .from(users)
+      .where(eq(users.id, userId));
 
-  if (!u) return { locked: false };
+    if (!u) return { locked: false };
 
-  const timeLocked = !!u.accountLockedUntil && u.accountLockedUntil > new Date();
-  if (u.isManuallyLocked || timeLocked) {
-    return { locked: true, lockedUntil: u.accountLockedUntil ?? undefined, isManuallyLocked: u.isManuallyLocked };
+    const timeLocked = !!u.accountLockedUntil && u.accountLockedUntil > new Date();
+    if (u.isManuallyLocked || timeLocked) {
+      return { 
+        locked: true, 
+        lockedUntil: u.accountLockedUntil ?? undefined, 
+        isManuallyLocked: u.isManuallyLocked 
+      };
+    }
+    return { locked: false };
+  } catch (error) {
+    console.error("[checkLockout] Unexpected error:", error);
+    return { locked: false };
   }
-  return { locked: false };
 }
