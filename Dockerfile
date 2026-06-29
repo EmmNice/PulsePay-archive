@@ -2,12 +2,18 @@ FROM node:20-slim
 
 WORKDIR /app
 
-# Install production dependencies only — no tsx/vite needed, no build step
-COPY package*.json package-lock.json .npmrc ./
-RUN npm config set registry https://registry.npmjs.org/ && npm ci --omit=dev
+# Install ALL dependencies (including devDeps needed for build)
+COPY package*.json ./
+RUN npm config set registry https://registry.npmjs.org/ && npm ci
 
-# Copy pre-built server + frontend (built in CI, committed to repo)
-COPY dist/ ./dist/
+# Copy full source
+COPY . .
+
+# Build frontend (vite) + backend (esbuild) -> produces dist/
+RUN npm run build
+
+# Remove dev dependencies after build
+RUN npm prune --omit=dev
 
 ENV NODE_ENV=production
 
