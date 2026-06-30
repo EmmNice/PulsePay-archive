@@ -597,7 +597,7 @@ export default function Transfer() {
                   onClick={() => {
                     const data = { toUserId: resolvedUser!.userId, amount: parseFloat(internalAmount), note: internalNote, type: "internal" };
                     setPendingTransfer(data);
-                    if (!(user as any)?.hasPin || (user as any)?.forcesPinReset) { setShowPinSetup(true); }
+                    if (!(user as any)?.pinReady) { setShowPinSetup(true); }
                     else { setPinError(null); setShowPinVerify(true); }
                   }}
                   data-testid="button-send-internal"
@@ -875,7 +875,7 @@ export default function Transfer() {
                       type: "external",
                     };
                     setPendingTransfer(data);
-                    if (!(user as any)?.hasPin || (user as any)?.forcesPinReset) { setShowPinSetup(true); }
+                    if (!(user as any)?.pinReady) { setShowPinSetup(true); }
                     else { setPinError(null); setShowPinVerify(true); }
                   }}
                   data-testid="button-send-external"
@@ -926,7 +926,7 @@ export default function Transfer() {
       {showPinSetup && (
         <PinSetupModal
           open={showPinSetup}
-          hasPin={(user as any)?.hasPin && !(user as any)?.forcesPinReset}
+          hasPin={!!(user as any)?.pinReady}
           onClose={() => setShowPinSetup(false)}
           onSuccess={async () => {
             setShowPinSetup(false);
