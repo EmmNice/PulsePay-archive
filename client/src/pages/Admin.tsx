@@ -3228,54 +3228,150 @@ export default function Admin() {
 
         {/* ── Kill Switches / Controls Tab ── */}
         {tab === "controls" && (
-          <div className="space-y-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-xl font-bold">Kill Switches & Controls</h2>
-                <p className="text-sm text-muted-foreground">Toggle services and configure system parameters.</p>
-              </div>
+          <div className="space-y-8">
+            {/* Header */}
+            <div>
+              <h2 className="text-2xl font-bold tracking-tight">System Controls</h2>
+              <p className="text-sm text-muted-foreground mt-1">Manage live service toggles and financial parameters. Changes apply instantly.</p>
             </div>
+
             {controlsLoading ? (
-              <div className="space-y-3">{[...Array(6)].map((_, i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
-            ) : (
-              <div className="grid gap-3">
-                {(controls ?? []).map((ctrl: any) => {
-                  const isBool = ctrl.value === "true" || ctrl.value === "false";
-                  const boolVal = ctrl.value === "true";
-                  return (
-                    <div key={ctrl.key} className="bg-card border border-border/60 rounded-2xl p-4 flex items-center gap-4" data-testid={`control-row-${ctrl.key}`}>
-                      <div className="flex-1 min-w-0">
-                        <p className="font-semibold text-sm font-mono">{ctrl.key}</p>
-                        <p className="text-xs text-muted-foreground mt-0.5">{ctrl.description || "No description"}</p>
-                        {ctrl.updatedAt && <p className="text-[10px] text-muted-foreground mt-1">Updated {format(new Date(ctrl.updatedAt), "MMM d, yyyy HH:mm")}</p>}
-                      </div>
-                      {isBool ? (
-                        <button
-                          onClick={() => controlMutation.mutate({ key: ctrl.key, value: String(!boolVal) })}
-                          disabled={controlMutation.isPending}
-                          className="shrink-0"
-                          data-testid={`toggle-${ctrl.key}`}
-                        >
-                          {boolVal
-                            ? <ToggleRight className="w-10 h-10 text-green-500" />
-                            : <ToggleLeft className="w-10 h-10 text-muted-foreground" />}
-                        </button>
-                      ) : (
-                        <div className="flex items-center gap-2 shrink-0">
-                          <input
-                            type="number"
-                            defaultValue={ctrl.value}
-                            onBlur={(e) => { if (e.target.value !== ctrl.value) controlMutation.mutate({ key: ctrl.key, value: e.target.value }); }}
-                            className="w-24 border border-border rounded-lg px-2 py-1 text-sm bg-muted text-center"
-                            data-testid={`input-${ctrl.key}`}
+              <div className="space-y-3">{[...Array(8)].map((_, i) => <Skeleton key={i} className="h-[72px] rounded-2xl" />)}</div>
+            ) : (() => {
+              const boolCtrls = (controls ?? []).filter((c: any) => c.value === "true" || c.value === "false");
+              const numCtrls = (controls ?? []).filter((c: any) => c.value !== "true" && c.value !== "false");
+
+              const ctrlLabel: Record<string, string> = {
+                transfers_enabled: "Bank Transfers",
+                airtime_enabled: "Airtime Topup",
+                data_enabled: "Data Bundles",
+                electricity_enabled: "Electricity Bills",
+                cable_enabled: "Cable TV",
+                virtual_cards_enabled: "Virtual Cards",
+                vault_enabled: "Vault / Savings",
+                wallet_funding_enabled: "Wallet Funding",
+                maintenance_mode: "Maintenance Mode",
+              };
+              const ctrlDesc: Record<string, string> = {
+                transfers_enabled: "Allow users to send money to bank accounts",
+                airtime_enabled: "Enable airtime purchase for all networks",
+                data_enabled: "Enable data bundle purchases",
+                electricity_enabled: "Enable electricity bill payments",
+                cable_enabled: "Enable DSTV, GOtv, Startimes payments",
+                virtual_cards_enabled: "Allow users to create & fund virtual cards",
+                vault_enabled: "Enable the savings vault feature",
+                wallet_funding_enabled: "Allow users to add funds to wallet",
+                maintenance_mode: "Take the entire app offline for maintenance",
+                transfer_fee_percent: "Fee charged per bank transfer (%)",
+                max_daily_transfer_ngn: "Maximum total transfers per user per day (₦)",
+                max_single_transfer_ngn: "Maximum single transfer amount (₦)",
+                min_transfer_ngn: "Minimum transfer amount (₦)",
+                max_add_funds_daily_ngn: "Maximum wallet funding per user per day (₦)",
+                float_alert_threshold_usd: "Alert threshold for card provider float (USD)",
+              };
+
+              return (
+                <div className="space-y-8">
+                  {/* ── Service Toggles ── */}
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground mb-3">Service Toggles</p>
+                    <div className="grid gap-3">
+                      {boolCtrls.map((ctrl: any) => {
+                        const isOn = ctrl.value === "true";
+                        const isMaintenance = ctrl.key === "maintenance_mode";
+                        return (
+                          <div
+                            key={ctrl.key}
+                            className={[
+                              "flex items-center gap-4 px-5 py-4 rounded-2xl border transition-all",
+                              isOn && !isMaintenance ? "bg-emerald-500/5 border-emerald-500/20" : "",
+                              isMaintenance && isOn ? "bg-destructive/5 border-destructive/20" : "",
+                              !isOn ? "bg-card border-border/50" : "",
+                            ].join(" ")}
+                            data-testid={`control-row-${ctrl.key}`}
+                          >
+                            {/* Status dot */}
+                            <div className={["w-2 h-2 rounded-full shrink-0 mt-0.5", isOn && !isMaintenance ? "bg-emerald-500" : isMaintenance && isOn ? "bg-destructive" : "bg-muted-foreground/30"].join(" ")} />
+                            <div className="flex-1 min-w-0">
+                              <p className="text-sm font-semibold text-foreground">{ctrlLabel[ctrl.key] ?? ctrl.key}</p>
+                              <p className="text-xs text-muted-foreground mt-0.5">{ctrlDesc[ctrl.key] ?? ctrl.description ?? ""}</p>
+                            </div>
+                            {/* Premium toggle switch */}
+                            <button
+                              role="switch"
+                              aria-checked={isOn}
+                              onClick={() => controlMutation.mutate({ key: ctrl.key, value: String(!isOn) })}
+                              disabled={controlMutation.isPending}
+                              className={[
+                                "relative shrink-0 inline-flex h-6 w-11 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50",
+                                isOn && !isMaintenance ? "bg-emerald-500" : isMaintenance && isOn ? "bg-destructive" : "bg-muted-foreground/25",
+                              ].join(" ")}
+                              data-testid={`toggle-${ctrl.key}`}
+                            >
+                              <span className={["pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-md ring-0 transition-transform duration-200 ease-in-out", isOn ? "translate-x-5" : "translate-x-0"].join(" ")} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* ── Financial Parameters ── */}
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground mb-3">Financial Parameters</p>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {numCtrls.filter((c: any) => c.key !== "maintenance_message").map((ctrl: any) => (
+                        <div key={ctrl.key} className="bg-card border border-border/60 rounded-2xl p-4" data-testid={`control-row-${ctrl.key}`}>
+                          <p className="text-sm font-semibold text-foreground">{ctrlLabel[ctrl.key] ?? ctrl.key.replace(/_/g, " ")}</p>
+                          <p className="text-xs text-muted-foreground mt-0.5 mb-3">{ctrlDesc[ctrl.key] ?? ctrl.description ?? ""}</p>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              key={ctrl.value}
+                              defaultValue={ctrl.value}
+                              onBlur={(e) => { if (e.target.value !== ctrl.value) controlMutation.mutate({ key: ctrl.key, value: e.target.value }); }}
+                              className="flex-1 border border-border rounded-xl px-3 py-2 text-sm bg-muted text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                              data-testid={`input-${ctrl.key}`}
+                            />
+                            <button
+                              onClick={(e) => {
+                                const inp = (e.currentTarget.previousElementSibling as HTMLInputElement);
+                                controlMutation.mutate({ key: ctrl.key, value: inp.value });
+                              }}
+                              disabled={controlMutation.isPending}
+                              className="px-3 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors disabled:opacity-50"
+                            >
+                              Save
+                            </button>
+                          </div>
+                          {ctrl.updatedAt && <p className="text-[10px] text-muted-foreground mt-2">Last updated {format(new Date(ctrl.updatedAt), "MMM d, HH:mm")}</p>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* ── Maintenance Message ── */}
+                  {numCtrls.find((c: any) => c.key === "maintenance_message") && (() => {
+                    const mc = numCtrls.find((c: any) => c.key === "maintenance_message");
+                    return (
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground mb-3">Maintenance Message</p>
+                        <div className="bg-card border border-border/60 rounded-2xl p-4">
+                          <p className="text-xs text-muted-foreground mb-2">Shown to users when maintenance mode is active</p>
+                          <textarea
+                            key={mc.value}
+                            defaultValue={mc.value}
+                            rows={3}
+                            onBlur={(e) => { if (e.target.value !== mc.value) controlMutation.mutate({ key: mc.key, value: e.target.value }); }}
+                            className="w-full border border-border rounded-xl px-3 py-2 text-sm bg-muted text-foreground resize-none focus:outline-none focus:ring-2 focus:ring-ring"
                           />
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                      </div>
+                    );
+                  })()}
+                </div>
+              );
+            })()}
 
             {/* ── Velocity Limits (Super Admin only) ── */}
             {isSuperAdmin && <VelocityLimitsPanel />}
