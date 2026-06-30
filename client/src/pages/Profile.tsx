@@ -6,7 +6,7 @@ import { useAuth } from "@/hooks/use-auth";
 import {
   ShieldCheck, User, ChevronRight, Settings, Camera,
   Mail, Phone, CheckCircle2, Pencil, X, Loader2,
-  CreditCard, BadgeCheck, Lock, HelpCircle, Star,
+  BadgeCheck, HelpCircle, Star,
 } from "lucide-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient, API_BASE } from "@/lib/queryClient";
