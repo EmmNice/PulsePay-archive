@@ -4538,6 +4538,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   // ── Notifications ──────────────────────────────────────────────────────────
 
+  // Public: transfer fee % for frontend display (read from admin controls)
+  app.get("/api/controls/transfer-fee", async (_req, res) => {
+    try {
+      const fee = await getControlNumber("transfer_fee_percent");
+      res.json({ fee });
+    } catch { res.json({ fee: 0 }); }
+  });
+
   app.get("/api/notifications", isAuthenticated, async (req, res) => {
     try {
       const userId = getUserId(req);
@@ -4565,6 +4573,28 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await storage.markNotificationRead(id, userId);
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // Delete a single notification (called from app when user dismisses)
+  app.delete("/api/notifications/:id", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) return res.status(400).json({ message: "Invalid notification id" });
+      await storage.deleteNotification(userId, id);
+      res.json({ ok: true });
+    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to delete notification" }); }
+  });
+
+  // Delete ALL notifications for this user
+  app.delete("/api/notifications", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      await storage.deleteAllNotifications(userId);
+      res.json({ ok: true });
+    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to delete notifications" }); }
   });
 
   app.post("/api/admin/notifications/send", isAuthenticated, isAdminMiddleware, async (req, res) => {
