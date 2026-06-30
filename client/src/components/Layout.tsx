@@ -503,7 +503,17 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
           {/* Header */}
           <div className="flex items-center justify-between mb-4 shrink-0">
             <h2 className="text-base font-bold text-foreground">Notifications</h2>
-            <span className="text-xs text-muted-foreground">{notifs.length} total</span>
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-muted-foreground">{notifs.length} total</span>
+              {notifs.length > 0 && (
+                <button
+                  onClick={() => deleteAllNotifMutation.mutate()}
+                  className="text-xs text-destructive font-semibold hover:underline"
+                >
+                  Clear all
+                </button>
+              )}
+            </div>
           </div>
 
           {/* List */}
