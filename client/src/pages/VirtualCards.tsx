@@ -612,6 +612,11 @@ export default function VirtualCards() {
     onError: (e: any) => toast({ title: "Failed to revoke", description: e.message, variant: "destructive" }),
   });
 
+  // ── PIN GATE (after all hooks — Rules of Hooks compliant) ──────────────────
+  if (hasPin && !pinUnlocked) {
+    return <PinGate onUnlocked={() => setPinUnlocked(true)} userId={user?.id ?? ""} />;
+  }
+
   /* ── CONNECTED SUBSCRIPTIONS / MERCHANT CONTROLS SCREEN ── */
   if (view.screen === "merchants") {
     const card = view.card;
