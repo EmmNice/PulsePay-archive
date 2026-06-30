@@ -4659,6 +4659,17 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
+
+  // Client-side audit log (frontend calls this for UI actions)
+  app.post("/api/admin/audit-log/client", isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { action, category, targetId, details } = req.body;
+      if (!action || !category) return res.status(400).json({ message: "action and category required" });
+      await logAdminAction(req, { action, category, targetId, details });
+      return res.json({ success: true });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
   // 22-point security audit suite (super-admin only)
   app.get("/api/admin/security/audit", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
     try {
