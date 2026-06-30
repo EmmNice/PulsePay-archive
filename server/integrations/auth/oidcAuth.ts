@@ -32,6 +32,10 @@ export function getSession() {
     ttl: sessionTtl,
     tableName: "sessions",
   });
+  // The frontend (Vercel) and backend (Railway) are ALWAYS on different domains in production.
+  // SameSite=None + Secure is required for cross-origin credentialed cookies to work.
+  // SameSite=Lax is used only in local dev (no HTTPS) where domains match.
+  const isProduction = process.env.NODE_ENV === "production";
   return session({
     secret: process.env.SESSION_SECRET!,
     store: sessionStore,
@@ -39,10 +43,8 @@ export function getSession() {
     saveUninitialized: false,
     cookie: {
       httpOnly: true,
-      // SameSite=None REQUIRES Secure — if CORS_ORIGINS is set (cross-origin mode),
-      // force secure:true regardless of NODE_ENV, so browsers don't silently drop the cookie.
-      secure: process.env.CORS_ORIGINS ? true : process.env.NODE_ENV === "production",
-      sameSite: process.env.CORS_ORIGINS ? ("none" as const) : ("strict" as const),
+      secure: isProduction,           // HTTPS required for SameSite=None
+      sameSite: isProduction ? ("none" as const) : ("lax" as const),
       maxAge: sessionTtl,
     },
   });
