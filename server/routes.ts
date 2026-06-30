@@ -194,6 +194,25 @@ export async function registerRoutes(
 
 
   // Health check — Railway uses this to confirm the app is up
+  // ── Health Check ─────────────────────────────────────────────────────────
+  // Railway uses this to confirm the new deploy is healthy before cutting traffic.
+  // If this returns non-200, Railway keeps the old container running.
+  app.get("/health", async (_req, res) => {
+    try {
+      // Quick DB ping to confirm database connectivity
+      await db.execute(sql`SELECT 1`);
+      res.status(200).json({
+        status: "ok",
+        uptime: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString(),
+        version: process.env.npm_package_version || "1.0.0",
+      });
+    } catch (e: any) {
+      // DB unreachable — report degraded so Railway holds the old version
+      res.status(503).json({ status: "degraded", error: e.message });
+    }
+  });
+
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 
   // ONE-TIME ADMIN PASSWORD RESET — remove after use
