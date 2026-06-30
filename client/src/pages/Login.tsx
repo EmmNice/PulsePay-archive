@@ -228,7 +228,7 @@ export default function Login() {
               </p>
             </div>
 
-            <div className="glass-card p-8 space-y-5">
+            <div className="bg-card border border-border/50 rounded-3xl p-6 space-y-5">
               <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-4">
                 <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 mb-1">⚠ CBN Regulatory Notice</p>
                 <p className="text-xs text-amber-600 dark:text-amber-500 leading-relaxed">
@@ -305,7 +305,7 @@ export default function Login() {
             <p className="text-muted-foreground mt-2">Sign in to your PulsePay account</p>
           </div>
 
-          <div className="glass-card p-8">
+          <div className="bg-card border border-border/50 rounded-3xl p-6 shadow-sm">
             {loginBlocked && (
               <div className="mb-5 p-4 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800">
                 <p className="text-sm font-semibold text-red-700 dark:text-red-400 mb-1">Login blocked</p>
