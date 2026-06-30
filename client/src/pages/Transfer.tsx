@@ -57,9 +57,15 @@ interface SuccessReceipt {
   reference: string;
   type: string;
   amount: number;
-  recipient: string;
-  destination: string;
+  recipient?: string;
+  destination?: string;
   timestamp: string;
+  status?: string;
+  fee?: number;
+  senderName?: string;
+  recipientName?: string;
+  recipientAccount?: string;
+  recipientBank?: string;
 }
 
 function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: () => void }) {
@@ -386,7 +392,7 @@ export default function Transfer() {
       setSuccessReceipt(data.receipt ?? {
         reference: `PP-INT-${Date.now()}`,
         type: "internal",
-        amount: parseFloat(internalAmount.replace(/,/g, "")),
+        amount: parseFloat(String(internalAmount).replace(/,/g, "")),
         recipient: resolvedUser?.accountName || "Recipient",
         destination: "PulsePay Wallet",
         timestamp: new Date().toISOString(),
@@ -435,7 +441,7 @@ export default function Transfer() {
       setSuccessReceipt(data.receipt ?? {
         reference: `PP-EXT-${Date.now()}`,
         type: "external",
-        amount: parseFloat(externalAmount.replace(/,/g, "")),
+        amount: parseFloat(String(externalAmount).replace(/,/g, "")),
         recipient: verifiedAccount?.accountName || accountNumber,
         destination: selectedBankName || "Bank Account",
         timestamp: new Date().toISOString(),
@@ -483,7 +489,10 @@ export default function Transfer() {
     return (
       <Layout>
         <PaymentReceipt
-          receipt={{ ...successReceipt, status: (successReceipt as any).status || "SUCCESSFUL" }}
+          receipt={{
+            ...successReceipt,
+            status: (successReceipt.status as "SUCCESSFUL" | "FAILED" | "PENDING") || "SUCCESSFUL",
+          }}
           onDone={() => { setSuccessReceipt(null); navigate("/dashboard"); }}
         />
       </Layout>
