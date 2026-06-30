@@ -5476,7 +5476,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }).catch(() => {});
       }
 
-      res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transaction
+      res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transactionId: result.transaction?.id });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
   // ── Bank Statement Request ────────────────────────────────────────────────
   app.post("/api/transactions/statement", isAuthenticated, async (req: any, res) => {
     try {
