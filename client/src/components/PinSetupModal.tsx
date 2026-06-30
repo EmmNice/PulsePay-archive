@@ -11,9 +11,12 @@ interface PinSetupModalProps {
   onClose: () => void;
   onSuccess?: () => void;
   isReset?: boolean;
+  hasPin?: boolean; // true when user already has a PIN — requires old PIN verification
 }
 
-type Step = "enter" | "confirm" | "success";
+// Steps: if hasPin: old → enter → confirm → success
+//        if !hasPin:          enter → confirm → success
+type Step = "old" | "enter" | "confirm" | "success";
 
 function PinInput({
   value,
@@ -88,8 +91,10 @@ function PinInput({
   );
 }
 
-export function PinSetupModal({ open, onClose, onSuccess, isReset }: PinSetupModalProps) {
-  const [step, setStep] = useState<Step>("enter");
+export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: PinSetupModalProps) {
+  const initialStep: Step = hasPin ? "old" : "enter";
+  const [step, setStep] = useState<Step>(initialStep);
+  const [oldPin, setOldPin] = useState("");
   const [pin, setPin] = useState("");
   const [confirmPin, setConfirmPin] = useState("");
   const [loading, setLoading] = useState(false);
@@ -98,7 +103,8 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset }: PinSetupMod
   const queryClient = useQueryClient();
 
   const reset = () => {
-    setStep("enter");
+    setStep(hasPin ? "old" : "enter");
+    setOldPin("");
     setPin("");
     setConfirmPin("");
     setError("");
@@ -107,6 +113,20 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset }: PinSetupMod
   useEffect(() => {
     if (!open) reset();
   }, [open]);
+
+  // Update initial step if hasPin changes
+  useEffect(() => {
+    setStep(hasPin ? "old" : "enter");
+  }, [hasPin]);
+
+  const handleOldPinNext = () => {
+    if (oldPin.length !== 4) {
+      setError("Please enter your current 4-digit PIN");
+      return;
+    }
+    setError("");
+    setStep("enter");
+  };
 
   const handleNext = () => {
     if (pin.length !== 4) {
@@ -131,11 +151,19 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset }: PinSetupMod
     setLoading(true);
     setError("");
     try {
-      await apiRequest("POST", "/api/user/pin/set", { pin });
+      const body: any = { pin };
+      if (hasPin && oldPin) body.oldPin = oldPin;
+      await apiRequest("POST", "/api/user/pin/set", body);
       await queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
       setStep("success");
     } catch (e: any) {
-      setError(e.message || "Failed to set PIN. Please try again.");
+      const msg = e.message || "Failed to set PIN. Please try again.";
+      setError(msg);
+      // If wrong old PIN, go back to old PIN step
+      if (msg.toLowerCase().includes("current pin") || msg.toLowerCase().includes("wrong") || msg.toLowerCase().includes("incorrect")) {
+        setStep("old");
+        setOldPin("");
+      }
     } finally {
       setLoading(false);
     }
@@ -144,6 +172,18 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset }: PinSetupMod
   const handleSuccess = () => {
     onClose();
     onSuccess?.();
+  };
+
+  const headerTitle = () => {
+    if (step === "success") return "PIN Set Successfully!";
+    if (step === "old") return "Change Transfer PIN";
+    if (isReset) return "Set New Transfer PIN";
+    return "Create Transfer PIN";
+  };
+
+  const headerSub = () => {
+    if (step === "success") return "Your account is secured";
+    return "Required to authorise all transactions";
   };
 
   return (
@@ -156,12 +196,10 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset }: PinSetupMod
           </div>
           <DialogHeader>
             <DialogTitle className="text-primary-foreground text-xl font-bold text-center">
-              {isReset ? "Set New Transfer PIN" : step === "success" ? "PIN Set Successfully!" : "Create Transfer PIN"}
+              {headerTitle()}
             </DialogTitle>
           </DialogHeader>
-          <p className="text-primary-foreground/80 text-sm mt-1">
-            {step === "success" ? "Your account is secured" : "Required to authorise all transactions"}
-          </p>
+          <p className="text-primary-foreground/80 text-sm mt-1">{headerSub()}</p>
         </div>
 
         <div className="px-6 py-6 space-y-5 -mt-4 bg-card rounded-t-3xl">
@@ -171,16 +209,37 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset }: PinSetupMod
                 <CheckCircle2 className="w-9 h-9 text-green-600" />
               </div>
               <p className="text-center text-muted-foreground text-sm">
-                Your 4-digit Transfer PIN has been {isReset ? "updated" : "created"} successfully. You'll need it to confirm all transfers and payments.
+                Your 4-digit Transfer PIN has been {hasPin ? "updated" : "created"} successfully. You'll need it to confirm all transfers and payments.
               </p>
               <Button className="w-full rounded-xl h-12" onClick={handleSuccess} data-testid="button-pin-success">
                 Continue
               </Button>
             </div>
+          ) : step === "old" ? (
+            <div className="space-y-5">
+              <p className="text-center text-sm text-muted-foreground">
+                Enter your <strong>current PIN</strong> to continue
+              </p>
+              <PinInput value={oldPin} onChange={setOldPin} autoFocus />
+              {error && <p className="text-sm text-destructive text-center">{error}</p>}
+              <div className="space-y-2">
+                <Button
+                  className="w-full rounded-xl h-12"
+                  onClick={handleOldPinNext}
+                  disabled={oldPin.length !== 4}
+                  data-testid="button-old-pin-next"
+                >
+                  Continue
+                </Button>
+                <Button variant="ghost" className="w-full rounded-xl" onClick={onClose}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
           ) : step === "enter" ? (
             <div className="space-y-5">
               <p className="text-center text-sm text-muted-foreground">
-                Choose a 4-digit PIN. {isReset ? "Your previous PIN has been cleared." : "Don't share it with anyone."}
+                {hasPin ? "Choose your new 4-digit PIN" : "Choose a 4-digit PIN. Don't share it with anyone."}
               </p>
               <PinInput value={pin} onChange={setPin} autoFocus />
               {error && <p className="text-sm text-destructive text-center">{error}</p>}
@@ -193,15 +252,15 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset }: PinSetupMod
                 >
                   Continue
                 </Button>
-                <Button variant="ghost" className="w-full rounded-xl" onClick={onClose}>
-                  Cancel
+                <Button variant="ghost" className="w-full rounded-xl" onClick={hasPin ? () => { setStep("old"); setPin(""); setError(""); } : onClose}>
+                  {hasPin ? "Back" : "Cancel"}
                 </Button>
               </div>
             </div>
           ) : (
             <div className="space-y-5">
               <p className="text-center text-sm text-muted-foreground">
-                Re-enter your PIN to confirm it
+                Re-enter your {hasPin ? "new" : ""} PIN to confirm
               </p>
               <PinInput value={confirmPin} onChange={setConfirmPin} autoFocus />
               {error && <p className="text-sm text-destructive text-center">{error}</p>}
@@ -213,7 +272,7 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset }: PinSetupMod
                   data-testid="button-pin-confirm"
                 >
                   {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-                  {loading ? "Securing your account…" : "Set PIN"}
+                  {loading ? "Securing your account…" : hasPin ? "Change PIN" : "Set PIN"}
                 </Button>
                 <Button variant="ghost" className="w-full rounded-xl" onClick={() => { setStep("enter"); setConfirmPin(""); setError(""); }}>
                   Back
