@@ -292,6 +292,31 @@ async function ensureNewColumns() {
       created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
       updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS admin_audit_logs (
+      id SERIAL PRIMARY KEY,
+      admin_id TEXT NOT NULL,
+      admin_email TEXT NOT NULL,
+      admin_role TEXT NOT NULL,
+      action TEXT NOT NULL,
+      category TEXT NOT NULL,
+      target_id TEXT,
+      target_type TEXT,
+      details TEXT,
+      ip_address TEXT,
+      user_agent TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    `CREATE TABLE IF NOT EXISTS guest_support_messages (
+      id SERIAL PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      guest_name TEXT NOT NULL DEFAULT 'Guest',
+      guest_email TEXT,
+      message TEXT NOT NULL,
+      is_admin_reply BOOLEAN NOT NULL DEFAULT FALSE,
+      admin_id TEXT,
+      is_read BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
   ];
   for (const stmt of migrations) {
     try { await db.execute(sql.raw(stmt)); } catch (err) { log(`Migration skipped: ${err}`, "startup"); }
