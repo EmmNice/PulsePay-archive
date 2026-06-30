@@ -1873,13 +1873,13 @@ export default function Admin() {
               <Shield className="w-4 h-4 text-white" />
             </div>
             <div>
-              <p className="text-sm font-bold text-white">PulsePay</p>
-              <p className="text-[10px] font-semibold text-indigo-400 uppercase tracking-widest">Admin Console</p>
+              <p className="text-sm font-bold text-foreground">PulsePay</p>
+              <p className="text-[10px] font-semibold text-primary uppercase tracking-widest">Admin Console</p>
             </div>
           </div>
           <div className="mt-4 flex items-center gap-2 px-3 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20">
             {isSuperAdmin ? <Crown className="w-3.5 h-3.5 text-yellow-400 shrink-0" /> : <ShieldCheck className="w-3.5 h-3.5 text-indigo-400 shrink-0" />}
-            <span className="text-xs font-semibold text-indigo-300">{isSuperAdmin ? "Super Administrator" : "Administrator"}</span>
+            <span className="text-xs font-semibold text-primary">{isSuperAdmin ? "Super Administrator" : "Administrator"}</span>
           </div>
         </div>
 
@@ -1893,7 +1893,7 @@ export default function Admin() {
               className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all ${
                 tab === t.key
                   ? "bg-indigo-600 text-white shadow-lg shadow-indigo-500/25"
-                  : "text-muted-foreground hover:bg-slate-700/50 hover:text-slate-100"
+                  : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
               }`}
             >
               <t.icon className="w-4 h-4 shrink-0" />
@@ -1915,7 +1915,7 @@ export default function Admin() {
           >
             <LogOut className="w-4 h-4" /> Sign out
           </button>
-          <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-slate-800/60 border border-border mt-2">
+          <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-muted border border-border mt-2">
             {user?.profileImageUrl ? (
               <img src={user.profileImageUrl} className="w-8 h-8 rounded-full object-cover ring-2 ring-indigo-500/30 shrink-0" alt="avatar" />
             ) : (
