@@ -740,7 +740,17 @@ export class DatabaseStorage implements IStorage {
   }
 
   async markAllNotificationsRead(userId: string): Promise<void> {
-    await db.update(notifications).set({ isRead: true }).where(eq(notifications.userId, userId));
+    await db.update(notifications).set({ isRead: true }
+
+  async deleteNotification(userId: string, notificationId: number): Promise<void> {
+    await db.delete(notifications).where(
+      and(eq(notifications.id, notificationId), eq(notifications.userId, userId))
+    );
+  }
+
+  async deleteAllNotifications(userId: string): Promise<void> {
+    await db.delete(notifications).where(eq(notifications.userId, userId));
+  }).where(eq(notifications.userId, userId));
   }
 
   async createNotification(params: { userId: string; title: string; body: string; type?: string }): Promise<Notification> {
