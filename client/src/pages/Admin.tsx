@@ -2062,17 +2062,17 @@ export default function Admin() {
         {/* Logo area */}
         <div className="px-5 py-5 border-b border-border">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 shrink-0">
-              <Shield className="w-4 h-4 text-white" />
+            <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center shadow-sm shrink-0">
+              <Shield className="w-4 h-4 text-primary-foreground" />
             </div>
             <div>
               <p className="text-sm font-bold text-foreground">PulsePay</p>
               <p className="text-[10px] font-semibold text-primary uppercase tracking-widest">Admin Console</p>
             </div>
           </div>
-          <div className="mt-4 flex items-center gap-2 px-3 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20">
-            {isSuperAdmin ? <Crown className="w-3.5 h-3.5 text-yellow-400 shrink-0" /> : <ShieldCheck className="w-3.5 h-3.5 text-indigo-400 shrink-0" />}
-            <span className="text-xs font-semibold text-primary">{isSuperAdmin ? "Super Administrator" : "Administrator"}</span>
+          <div className="mt-3 flex items-center gap-2 px-3 py-2 rounded-xl bg-muted border border-border">
+            {isSuperAdmin ? <Crown className="w-3 h-3 text-yellow-500 shrink-0" /> : <ShieldCheck className="w-3 h-3 text-primary shrink-0" />}
+            <span className="text-xs font-semibold text-foreground">{isSuperAdmin ? "Super Administrator" : "Administrator"}</span>
           </div>
         </div>
 
@@ -2083,16 +2083,16 @@ export default function Admin() {
               key={t.key}
               onClick={() => navigateToTab(t.key)}
               data-testid={`admin-tab-${t.key}`}
-              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all ${
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-150 ${
                 tab === t.key
-                  ? "bg-indigo-600 text-white shadow-lg shadow-indigo-500/25"
-                  : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                  ? "bg-primary/10 text-primary font-semibold"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
               <t.icon className="w-4 h-4 shrink-0" />
               <span className="flex-1 text-left">{t.label}</span>
               {t.count !== undefined && (
-                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold min-w-[1.4rem] text-center ${tab === t.key ? "bg-white/20 text-white" : "bg-muted text-muted-foreground"}`}>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold min-w-[1.4rem] text-center ${tab === t.key ? "bg-primary/20 text-primary" : "bg-muted text-muted-foreground"}`}>
                   {t.count}
                 </span>
               )}
@@ -2112,7 +2112,7 @@ export default function Admin() {
             {user?.profileImageUrl ? (
               <img src={user.profileImageUrl} className="w-8 h-8 rounded-full object-cover ring-2 ring-indigo-500/30 shrink-0" alt="avatar" />
             ) : (
-              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white text-xs font-bold shrink-0">
+              <div className="w-8 h-8 rounded-full bg-primary flex items-center justify-center text-primary-foreground text-xs font-bold shrink-0">
                 {(user?.firstName?.[0] || "A").toUpperCase()}
               </div>
             )}
@@ -2130,7 +2130,7 @@ export default function Admin() {
       {/* Main content */}
       <main className="flex-1 min-w-0 flex flex-col">
         {/* Top header bar */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-card shrink-0 shadow-sm">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-border/60 bg-card/95 backdrop-blur-sm shrink-0">
           <div>
             <h2 className="font-bold text-base text-foreground capitalize leading-tight">{tab.replace(/-/g, " ")}</h2>
             <p className="text-[11px] text-muted-foreground font-medium">PulsePay Admin Console</p>
@@ -2208,7 +2208,7 @@ export default function Admin() {
                         {u.profileImageUrl ? (
                           <img src={u.profileImageUrl} className="w-8 h-8 rounded-full object-cover" alt="avatar" />
                         ) : (
-                          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold">
+                          <div className="w-8 h-8 rounded-full bg-muted border border-border flex items-center justify-center text-foreground text-xs font-bold">
                             {(u.firstName?.[0] || "U").toUpperCase()}
                           </div>
                         )}
