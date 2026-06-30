@@ -42,8 +42,10 @@ async function throwIfResNotOk(res: Response) {
 // On the same host (Railway / Replit dev), use relative URLs.
 const _envBase = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 const _hostname = typeof window !== "undefined" ? window.location.hostname : "";
-const _isVercel = _hostname.endsWith(".vercel.app");
-export const API_BASE = _envBase || (_isVercel ? "https://pulsepay.com.ng" : "");
+// Route API calls to Railway backend whenever we are NOT on Railway itself.
+// Covers Vercel (.vercel.app), custom Vercel domain (pulsepay.com.ng on Vercel), etc.
+const _isRailwayBackend = _hostname === "localhost" || _hostname === "127.0.0.1" || _hostname.endsWith(".railway.app") || _hostname.endsWith(".up.railway.app");
+export const API_BASE = _envBase || (_isRailwayBackend ? "" : "https://pulsepay.com.ng");
 
 export async function apiRequest(
   method: string,
