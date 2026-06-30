@@ -1021,7 +1021,7 @@ export default function Admin() {
         </div>
         <h1 className="text-xl font-bold text-white">Access Restricted</h1>
         <p className="text-white/50 max-w-sm text-sm">This area is for PulsePay administrators only.</p>
-        <a href="/" className="mt-3 px-6 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-sm font-semibold transition-colors">
+        <a href="/" className="mt-3 px-6 py-2.5 rounded-xl bg-muted hover:bg-muted/80 text-foreground text-sm font-semibold transition-colors">
           Return to PulsePay
         </a>
       </div>
@@ -1925,7 +1925,7 @@ export default function Admin() {
               data-testid={`admin-tab-mobile-${t.key}`}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                 tab === t.key
-                  ? "bg-indigo-600 text-white shadow-sm"
+                  ? "bg-primary text-primary-foreground shadow-sm"
                   : "bg-muted border border-border text-muted-foreground hover:bg-accent"
               }`}
             >
