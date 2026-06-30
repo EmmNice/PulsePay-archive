@@ -256,6 +256,9 @@ export default function Transfer() {
   // ── PIN / security state ─────────────────────────────────────────────────
   const { user } = useAuth();
   const [showPinSetup, setShowPinSetup] = useState(false);
+  const [transferFee, setTransferFee] = useState<number | null>(null);
+  const [bankSearch, setBankSearch] = useState("");
+  const [showBankDropdown, setShowBankDropdown] = useState(false);
   const [showPinVerify, setShowPinVerify] = useState(false);
   const [pendingTransfer, setPendingTransfer] = useState<any>(null);
   const [pinError, setPinError] = useState<string | null>(null);
@@ -303,6 +306,12 @@ export default function Transfer() {
   });
 
   // Auto-lookup when 10 digits entered
+  useEffect(() => {
+    // Fetch transfer fee from admin controls
+    fetch(`${API_BASE}/api/controls/transfer-fee`, { credentials: "include" })
+      .then(r => r.json()).then(d => setTransferFee(d.fee ?? 0)).catch(() => setTransferFee(0));
+  }, []);
+
   useEffect(() => {
     if (internalAccountNumber.length === 10) {
       lookupMutation.mutate(internalAccountNumber);
@@ -669,7 +678,7 @@ export default function Transfer() {
                 >
                   {internalTransferMutation.isPending
                     ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Sending…</>
-                    : <><ArrowRight className="w-4 h-4 mr-2" /> Send ₦{internalAmount ? Number(internalAmount).toLocaleString() : "0"}</>}
+                    : <><ArrowRight className="w-4 h-4 mr-2" /> {internalAmount && parseFloat(internalAmount) > 0 ? `Send ₦${Number(internalAmount).toLocaleString()}` : "Send Money"}</>}
                 </Button>
 
                 {/* Instant transfer note */}
@@ -890,23 +899,55 @@ export default function Transfer() {
                       </button>
                     </div>
                   ) : (
-                    <Select
-                      value={selectedBank}
-                      onValueChange={(v) => {
-                        setSelectedBank(v);
-                        setSelectedBankName(banks.find(b => b.code === v)?.name || "");
-                        setVerifiedAccount(null);
-                      }}
-                    >
-                      <SelectTrigger data-testid="select-bank">
-                        <SelectValue placeholder="Select bank..." />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {banks.map((b) => (
-                          <SelectItem key={b.code} value={b.code}>{b.name}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <div className="relative">
+                      <div className="relative">
+                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+                        <input
+                          type="text"
+                          placeholder={selectedBankName || "Search bank..."}
+                          value={bankSearch}
+                          onChange={(e) => { setBankSearch(e.target.value); setShowBankDropdown(true); }}
+                          onFocus={() => setShowBankDropdown(true)}
+                          onBlur={() => setTimeout(() => setShowBankDropdown(false), 200)}
+                          className="w-full pl-9 pr-4 py-3 rounded-xl border border-border/60 bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                          data-testid="input-bank-search"
+                        />
+                        {selectedBankName && !bankSearch && (
+                          <button type="button" onClick={() => { setSelectedBank(""); setSelectedBankName(""); setBankSearch(""); setVerifiedAccount(null); }}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                      {showBankDropdown && (
+                        <div className="absolute z-50 top-full left-0 right-0 mt-1 bg-background border border-border rounded-xl shadow-xl overflow-hidden max-h-56 overflow-y-auto">
+                          {banks
+                            .filter(b => !bankSearch || b.name.toLowerCase().includes(bankSearch.toLowerCase()))
+                            .map((b) => (
+                              <button
+                                key={b.code}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  setSelectedBank(b.code);
+                                  setSelectedBankName(b.name);
+                                  setBankSearch("");
+                                  setShowBankDropdown(false);
+                                  setVerifiedAccount(null);
+                                }}
+                                className={`w-full text-left px-4 py-2.5 text-sm hover:bg-muted/60 transition-colors flex items-center justify-between ${selectedBank === b.code ? "bg-primary/5 font-semibold text-primary" : ""}`}
+                                data-testid={`bank-option-${b.code}`}
+                              >
+                                <span>{b.name}</span>
+                                {selectedBank === b.code && <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />}
+                              </button>
+                            ))}
+                          {banks.filter(b => !bankSearch || b.name.toLowerCase().includes(bankSearch.toLowerCase())).length === 0 && (
+                            <p className="text-sm text-muted-foreground text-center py-4">No banks match "{bankSearch}"</p>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -932,7 +973,9 @@ export default function Transfer() {
                       </button>
                     ))}
                   </div>
-                  <p className="text-xs text-muted-foreground">₦10 processing fee applies to bank transfers</p>
+                  {transferFee !== null && transferFee > 0 && (
+                  <p className="text-xs text-muted-foreground">Transfer fee: {transferFee}% · Set by admin in Bank Controls</p>
+                )}
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Narration <span className="font-normal normal-case">(optional)</span></Label>
