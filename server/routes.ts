@@ -1448,7 +1448,11 @@ export async function registerRoutes(
 
       if (room.mode === "ai") {
         // AI-only mode — handover is triggered exclusively by the AI (via [HANDOVER] tag)
-        const context = u ? `User: ${u.firstName || "User"}, KYC Tier: ${u.kycTier ?? 0}` : undefined;
+        const tierNames: Record<number, string> = { 0: "Unverified", 1: "Tier 1 (BVN)", 2: "Tier 2 (Full KYC)", 3: "Tier 3 (Premium)" };
+        const context = u ? [
+          `User: ${u.firstName || "User"}`,
+          `KYC: ${tierNames[u.kycTier ?? 0] ?? "Unverified"}`,
+        ].join(" | ") : undefined;
         const rawAiText = await askAssistant(message.trim(), context, true);
         const aiWantsHandover = /\[HANDOVER\]\s*$/i.test(rawAiText);
         const aiText = rawAiText.replace(/\[HANDOVER\]\s*$/i, "").trim();
@@ -4313,6 +4317,11 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       console.error("[PulseAssist] Error:", e.message);
       res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat for immediate help." });
     }
+  });
+
+  // GET /api/ai/status — lets frontend know if PulseAssist is available
+  app.get("/api/ai/status", (_req, res) => {
+    res.json({ available: geminiEnabled, model: geminiEnabled ? "gemini-2.5-flash" : null });
   });
 
   app.post("/api/ai/chat/public", async (req, res) => {
