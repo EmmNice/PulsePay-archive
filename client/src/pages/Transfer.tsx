@@ -928,9 +928,11 @@ export default function Transfer() {
           open={showPinSetup}
           hasPin={(user as any)?.hasPin && !(user as any)?.forcesPinReset}
           onClose={() => setShowPinSetup(false)}
-          onSuccess={() => {
+          onSuccess={async () => {
             setShowPinSetup(false);
             setPinError(null);
+            // Small delay to let the user cache refresh before opening verify modal
+            await new Promise(r => setTimeout(r, 300));
             setShowPinVerify(true);
           }}
         />
