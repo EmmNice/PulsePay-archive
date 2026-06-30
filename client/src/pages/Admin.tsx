@@ -1184,8 +1184,33 @@ export default function Admin() {
     }
   }, []);
 
-  // Protect admin page — wait for auth to resolve before checking
-  if (authLoading) {
+  // ── Admin session guard ─────────────────────────────────────────────────
+  // We use the /api/admin/session endpoint instead of just useAuth because:
+  //  1. useAuth uses OIDC which doesn't work on Railway (non-Replit env)
+  //  2. /api/admin/session checks both the DB-level admin flag AND the OTP verified flag
+  //  3. This correctly handles the Vercel→Railway cross-origin session cookie flow
+  const [adminSessionState, setAdminSessionState] = React.useState<"checking" | "ok" | "redirect">("checking");
+  React.useEffect(() => {
+    let cancelled = false;
+    const checkSession = async () => {
+      try {
+        const r = await fetch(`${API_BASE}/api/admin/session`, { credentials: "include" });
+        const data = await r.json();
+        if (cancelled) return;
+        if (data.ok) {
+          setAdminSessionState("ok");
+        } else {
+          setAdminSessionState("redirect");
+        }
+      } catch {
+        if (!cancelled) setAdminSessionState("redirect");
+      }
+    };
+    checkSession();
+    return () => { cancelled = true; };
+  }, []);
+
+  if (adminSessionState === "checking" || authLoading) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
         <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
@@ -1193,17 +1218,12 @@ export default function Admin() {
     );
   }
 
-  if (!user?.isAdmin && !user?.isSuperAdmin) {
+  if (adminSessionState === "redirect") {
+    // Redirect to admin login — use location.replace so back button doesn't loop
+    window.location.replace("/admin-login");
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen gap-4 p-6 text-center bg-[#0a0a12]">
-        <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center text-white text-2xl mb-1">
-          <Shield className="w-7 h-7" />
-        </div>
-        <h1 className="text-xl font-bold text-white">Access Restricted</h1>
-        <p className="text-white/50 max-w-sm text-sm">This area is for PulsePay administrators only.</p>
-        <a href="/" className="mt-3 px-6 py-2.5 rounded-xl bg-muted hover:bg-muted/80 text-foreground text-sm font-semibold transition-colors">
-          Return to PulsePay
-        </a>
+      <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
+        <p className="text-white/50 text-sm">Redirecting to login…</p>
       </div>
     );
   }
