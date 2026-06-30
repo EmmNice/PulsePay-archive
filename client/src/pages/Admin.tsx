@@ -67,12 +67,12 @@ type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
 
 function StatCard({ icon: Icon, label, value, color, sub }: { icon: any; label: string; value: string | number; color: string; sub?: string }) {
   return (
-    <div className="bg-white border border-gray-200/80 rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow duration-200 select-none" style={{ userSelect: "none" }}>
+    <div className="bg-card border border-border rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow duration-200 select-none" style={{ userSelect: "none" }}>
       <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-4 ${color} shadow-sm`}>
         <Icon className="w-5 h-5 text-white" />
       </div>
-      <div className="text-2xl font-bold text-slate-800 leading-tight break-all">{value}</div>
-      <div className="text-xs text-slate-500 mt-1 font-medium">{label}</div>
+      <div className="text-2xl font-bold text-foreground leading-tight break-all">{value}</div>
+      <div className="text-xs text-muted-foreground mt-1 font-medium">{label}</div>
       {sub && <div className="text-xs text-indigo-600 font-semibold mt-1">{sub}</div>}
     </div>
   );
@@ -106,22 +106,22 @@ function AdminProfilePanel({ user }: { user: any }) {
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm" data-testid="admin-profile-panel">
+    <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm" data-testid="admin-profile-panel">
       {/* Header row */}
-      <div className="px-5 py-4 flex items-center gap-3 border-b border-slate-100">
+      <div className="px-5 py-4 flex items-center gap-3 border-b border-border">
         <div className="w-10 h-10 rounded-full bg-indigo-600 flex items-center justify-center text-white font-bold text-sm shrink-0">
           {initials}
         </div>
         <div className="flex-1 min-w-0">
-          <p className="font-semibold text-slate-900 text-sm leading-tight">{fullName}</p>
-          <p className="text-xs text-slate-500 truncate">{user?.email}</p>
+          <p className="font-semibold text-foreground text-sm leading-tight">{fullName}</p>
+          <p className="text-xs text-muted-foreground truncate">{user?.email}</p>
         </div>
         <span className="shrink-0 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
           {roleLabel}
         </span>
         <button
           onClick={() => { setEditing(v => !v); setFirstName(user?.firstName || ""); setLastName(user?.lastName || ""); setPhone(user?.phone || ""); }}
-          className="shrink-0 ml-1 text-xs font-medium text-slate-500 hover:text-slate-800 underline underline-offset-2 transition-colors"
+          className="shrink-0 ml-1 text-xs font-medium text-muted-foreground hover:text-foreground underline underline-offset-2 transition-colors"
           data-testid="btn-toggle-edit-profile"
         >
           {editing ? "Cancel" : "Edit"}
@@ -130,35 +130,35 @@ function AdminProfilePanel({ user }: { user: any }) {
 
       {/* Inline edit form — only visible when editing */}
       {editing && (
-        <div className="px-5 py-4 space-y-3 bg-slate-50">
+        <div className="px-5 py-4 space-y-3 bg-muted/40">
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-xs font-medium text-slate-500">First Name</label>
+              <label className="text-xs font-medium text-muted-foreground">First Name</label>
               <input
                 value={firstName}
                 onChange={e => setFirstName(e.target.value)}
                 placeholder="First name"
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
                 data-testid="input-admin-firstname"
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs font-medium text-slate-500">Last Name</label>
+              <label className="text-xs font-medium text-muted-foreground">Last Name</label>
               <input
                 value={lastName}
                 onChange={e => setLastName(e.target.value)}
                 placeholder="Last name"
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
                 data-testid="input-admin-lastname"
               />
             </div>
             <div className="col-span-2 space-y-1">
-              <label className="text-xs font-medium text-slate-500">Phone (optional)</label>
+              <label className="text-xs font-medium text-muted-foreground">Phone (optional)</label>
               <input
                 value={phone}
                 onChange={e => setPhone(e.target.value)}
                 placeholder="+2348012345678"
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
                 data-testid="input-admin-phone"
               />
             </div>
@@ -1819,7 +1819,7 @@ export default function Admin() {
   const resolvedCount = (supportMsgs ?? []).filter(m => m.status === "resolved").length;
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-background">
     <div className="flex min-h-screen">
       {/* Sidebar — visible on desktop */}
       <aside className="hidden lg:flex flex-col w-64 shrink-0 border-r border-slate-700/50 bg-[#0d1526]">
@@ -1897,8 +1897,8 @@ export default function Admin() {
         {/* Top header bar */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-card shrink-0 shadow-sm">
           <div>
-            <h2 className="font-bold text-base text-slate-800 capitalize leading-tight">{tab.replace(/-/g, " ")}</h2>
-            <p className="text-[11px] text-slate-400 font-medium">PulsePay Admin Console</p>
+            <h2 className="font-bold text-base text-foreground capitalize leading-tight">{tab.replace(/-/g, " ")}</h2>
+            <p className="text-[11px] text-muted-foreground font-medium">PulsePay Admin Console</p>
           </div>
           <div className="flex items-center gap-2">
             <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700">
@@ -1918,7 +1918,7 @@ export default function Admin() {
         </div>
 
         {/* Mobile tab bar */}
-        <div className="lg:hidden flex gap-1.5 overflow-x-auto px-4 py-3 border-b border-gray-200/70 bg-white scrollbar-hide shrink-0">
+        <div className="lg:hidden flex gap-1.5 overflow-x-auto px-4 py-3 border-b border-border bg-card scrollbar-hide shrink-0">
           {tabs.map((t) => (
             <button
               key={t.key}
@@ -1927,7 +1927,7 @@ export default function Admin() {
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                 tab === t.key
                   ? "bg-indigo-600 text-white shadow-sm"
-                  : "bg-gray-100 border border-gray-200 text-slate-600 hover:bg-gray-200"
+                  : "bg-muted border border-border text-muted-foreground hover:bg-accent"
               }`}
             >
               <t.icon className="w-3.5 h-3.5" />
@@ -4094,4 +4094,5 @@ export default function Admin() {
     </div>
   );
 }
+
 
