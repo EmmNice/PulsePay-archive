@@ -306,10 +306,16 @@ function PinGate({ onUnlocked }: { onUnlocked: () => void }) {
     setLoading(true);
     setError("");
     try {
-      const res = await apiRequest("POST", "/api/pin/verify", { pin });
+      // Use fetch directly so we always get the response body even on non-2xx
+      const res = await fetch(`${API_BASE}/api/pin/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+        credentials: "include",
+      });
       const data = await res.json();
 
-      if (data.noPinSet) {
+      if (data.noPinSet || data.valid) {
         onUnlocked();
         return;
       }
@@ -317,10 +323,6 @@ function PinGate({ onUnlocked }: { onUnlocked: () => void }) {
         setLocked(true);
         setError("Too many wrong attempts. Your card access is locked for 24 hours. Please contact support.");
         setLoading(false);
-        return;
-      }
-      if (data.valid) {
-        onUnlocked();
         return;
       }
       if (data.error) {
@@ -334,8 +336,7 @@ function PinGate({ onUnlocked }: { onUnlocked: () => void }) {
         : "Incorrect PIN. Please try again.");
       setDigits([]);
     } catch (e: any) {
-      // apiRequest threw — extract message if available
-      setError(e?.message || "Could not verify PIN. Please check your connection and try again.");
+      setError("Connection error. Please check your internet and try again.");
       setDigits([]);
     }
     setLoading(false);
