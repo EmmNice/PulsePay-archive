@@ -1373,7 +1373,7 @@ export default function Admin() {
   const [disputeAdminNotes, setDisputeAdminNotes] = useState("");
   const [disputeNewStatus, setDisputeNewStatus] = useState("");
 
-  const { data: adminDisputes = [], refetch: refetchDisputes } = useQuery<any[]>({
+  const { data: txDisputesList = [], refetch: refetchTxDisputes } = useQuery<any[]>({
     queryKey: ["/api/admin/disputes"],
     queryFn: async () => {
       const res = await apiRequest("GET", "/api/admin/disputes");
@@ -1383,13 +1383,13 @@ export default function Admin() {
     refetchInterval: 15000,
   });
 
-  const updateDisputeMutation = useMutation({
+  const updateTxDisputeMutation = useMutation({
     mutationFn: async ({ id, status, adminNotes }: { id: string; status: string; adminNotes: string }) => {
       const res = await apiRequest("PATCH", `/api/admin/disputes/${id}`, { status, adminNotes });
       return res.json();
     },
     onSuccess: () => {
-      refetchDisputes();
+      refetchTxDisputes();
       setSelectedDispute(null);
       toast({ title: "Dispute updated. User has been notified." });
     },
@@ -3310,9 +3310,9 @@ export default function Admin() {
                         </div>
                         {d.notes && <p className="text-[10px] bg-muted/60 rounded-lg px-3 py-2 text-muted-foreground">{d.notes}</p>}
                         <div className="flex gap-1.5 flex-wrap">
-                          {d.status === "OPEN" && <button onClick={() => updateDisputeMutation.mutate({ id: d.id, status: "INVESTIGATING" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-blue-100 text-blue-700 hover:bg-blue-200 transition-colors" data-testid={`dispute-investigate-${d.id}`}>Mark Investigating</button>}
-                          {d.status !== "RESOLVED" && <button onClick={() => updateDisputeMutation.mutate({ id: d.id, status: "RESOLVED" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-green-100 text-green-700 hover:bg-green-200 transition-colors" data-testid={`dispute-resolve-${d.id}`}>Mark Resolved</button>}
-                          {d.status === "OPEN" && <button onClick={() => updateDisputeMutation.mutate({ id: d.id, status: "REJECTED" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-red-100 text-red-700 hover:bg-red-200 transition-colors" data-testid={`dispute-reject-${d.id}`}>Reject</button>}
+                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "INVESTIGATING" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-blue-100 text-blue-700 hover:bg-blue-200 transition-colors" data-testid={`dispute-investigate-${d.id}`}>Mark Investigating</button>}
+                          {d.status !== "RESOLVED" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "RESOLVED" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-green-100 text-green-700 hover:bg-green-200 transition-colors" data-testid={`dispute-resolve-${d.id}`}>Mark Resolved</button>}
+                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "REJECTED" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-red-100 text-red-700 hover:bg-red-200 transition-colors" data-testid={`dispute-reject-${d.id}`}>Reject</button>}
                         </div>
                       </div>
                     ))}
@@ -4102,13 +4102,13 @@ export default function Admin() {
                 <h2 className="text-xl font-bold">Dispute Management</h2>
                 <p className="text-sm text-muted-foreground">All filed transaction disputes. Click a row to review and resolve.</p>
               </div>
-              <span className="text-xs bg-muted text-muted-foreground px-2.5 py-1 rounded-full font-semibold">{adminDisputes.length} total</span>
+              <span className="text-xs bg-muted text-muted-foreground px-2.5 py-1 rounded-full font-semibold">{txDisputesList.length} total</span>
             </div>
 
             {/* Status filter tabs */}
             <div className="flex gap-2 flex-wrap">
               {["ALL", "PENDING", "INVESTIGATING", "RESOLUTION_PENDING", "RESOLVED"].map(s => {
-                const count = s === "ALL" ? adminDisputes.length : adminDisputes.filter((d: any) => d.status === s).length;
+                const count = s === "ALL" ? txDisputesList.length : txDisputesList.filter((d: any) => d.status === s).length;
                 return (
                   <button key={s} onClick={() => {}} className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
                     s === "PENDING" ? "border-amber-300 bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:border-amber-700 dark:text-amber-400"
@@ -4122,7 +4122,7 @@ export default function Admin() {
               })}
             </div>
 
-            {adminDisputes.length === 0 ? (
+            {txDisputesList.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-16 text-center">
                 <div className="w-14 h-14 rounded-2xl bg-muted flex items-center justify-center mb-3">
                   <AlertTriangle className="w-6 h-6 text-muted-foreground/40" />
@@ -4141,7 +4141,7 @@ export default function Admin() {
                   <span>Filed</span>
                 </div>
 
-                {adminDisputes.map((d: any) => (
+                {txDisputesList.map((d: any) => (
                   <button
                     key={d.id}
                     onClick={() => { setSelectedDispute(d); setDisputeAdminNotes(d.adminNotes || ""); setDisputeNewStatus(d.status); }}
@@ -4269,11 +4269,11 @@ export default function Admin() {
 
                 {/* Save */}
                 <button
-                  onClick={() => updateDisputeMutation.mutate({ id: selectedDispute.id, status: disputeNewStatus, adminNotes: disputeAdminNotes })}
-                  disabled={updateDisputeMutation.isPending}
+                  onClick={() => updateTxDisputeMutation.mutate({ id: selectedDispute.id, status: disputeNewStatus, adminNotes: disputeAdminNotes })}
+                  disabled={updateTxDisputeMutation.isPending}
                   className="w-full h-12 rounded-2xl bg-primary text-primary-foreground font-bold text-sm flex items-center justify-center gap-2 hover:opacity-90 transition-opacity disabled:opacity-50"
                 >
-                  {updateDisputeMutation.isPending ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</> : "Save & Notify User"}
+                  {updateTxDisputeMutation.isPending ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</> : "Save & Notify User"}
                 </button>
               </div>
             </div>
