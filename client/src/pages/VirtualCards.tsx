@@ -32,6 +32,12 @@ interface VirtualCard {
   status: string;
   alertsEnabled: boolean;
   createdAt?: string;
+  // Card security controls
+  cardPinHash?: string | null;
+  onlinePaymentsEnabled?: boolean;
+  contactlessEnabled?: boolean;
+  spendingLimitUsd?: string | null;
+  cardPinAttempts?: number;
 }
 
 function CurrencyBadge({ currency }: { currency: string }) {
@@ -292,6 +298,8 @@ type ViewState =
   | { screen: "detail"; card: VirtualCard }
   | { screen: "fund"; card: VirtualCard }
   | { screen: "withdraw"; card: VirtualCard }
+  | { screen: "card-pin"; card: VirtualCard }
+  | { screen: "card-controls"; card: VirtualCard }
   | { screen: "merchants"; card: VirtualCard }
   | { screen: "create" };
 
