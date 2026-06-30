@@ -402,14 +402,8 @@ function BiometricScreen({ onBack }: { onBack: () => void }) {
   return (
     <Layout>
       <div className="max-w-md mx-auto">
-        <div className="flex items-center gap-3 px-1 pt-2 pb-6">
-          <button
-            onClick={onBack}
-            className="w-9 h-9 flex items-center justify-center rounded-xl hover:bg-muted transition-colors"
-            data-testid="biometric-back-btn"
-          >
-            <ArrowLeft className="w-5 h-5 text-foreground" />
-          </button>
+        <div className="px-1 pt-2 pb-6">
+          {/* Layout header provides the back arrow */}
           <h1 className="text-lg font-bold text-foreground">Biometric Login</h1>
         </div>
 
