@@ -1883,6 +1883,37 @@ export async function registerRoutes(
       if (user.email) {
         sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked 🏆", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
       }
+
+      // ── Ensure Allawee customer exists (retry if Tier 1 pre-reg failed) ──
+      // This guarantees card creation is instant — no extra wait for the user.
+      setImmediate(async () => {
+        try {
+          if (allawee.allaweeEnabled && !user.allaweeCustomerId) {
+            // Fetch BVN + DOB from DB (encrypted at Tier 1)
+            const [freshUser] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
+            const bvnPlain = freshUser?.bvnEncrypted ? decryptPii(freshUser.bvnEncrypted) : "";
+            const dob      = freshUser?.dateOfBirth ?? "";
+            const phone    = freshUser?.phone ?? "";
+            const customer = await allawee.createCustomer({
+              firstName: user.firstName || "",
+              lastName:  user.lastName  || "",
+              email:     user.email     || "",
+              bvn: bvnPlain,
+              dateOfBirth: dob,
+              phone,
+            });
+            await db.update(users).set({ allaweeCustomerId: customer.id, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
+            console.log(\`[KYC Tier2] Allawee customer confirmed: \${customer.id} for user \${userId}\`);
+          } else if (user.allaweeCustomerId) {
+            // Customer already exists — just mark as VERIFIED
+            await db.update(users).set({ allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
+            console.log(\`[KYC Tier2] Allawee customer already pre-registered: \${user.allaweeCustomerId}\`);
+          }
+        } catch (err: any) {
+          console.warn(\`[KYC Tier2] Allawee customer ensure failed for \${userId}:\`, err.message);
+        }
+      });
+
       res.json({ success: true, message: result.message, kycTier: 2 });
     } catch (e: any) {
       console.error("[KYC NIN] Error:", e);
