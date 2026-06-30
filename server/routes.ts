@@ -2796,7 +2796,11 @@ export async function registerRoutes(
         if (!pinResult2.valid && !pinResult2.noPinSet) return res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult2.attemptsLeft ?? 0} attempt${pinResult2.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult2.attemptsLeft });
       }
 
-      const TRANSFER_FEE = 10;
+      // Read transfer fee live from admin controls (flat fee in NGN)
+      const transferFeePercent = await getControlNumber("transfer_fee_percent");
+      const TRANSFER_FEE = transferFeePercent > 0
+        ? Math.round((parsed * transferFeePercent) / 100)
+        : 0;
       const total = parsed + TRANSFER_FEE;
       const wallet = await getOrCreateWallet(userId);
 
