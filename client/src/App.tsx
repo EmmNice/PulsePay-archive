@@ -111,6 +111,137 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
   }
 }
 
+// ── App Lock (inlined — no separate file) ────────────────────────────────────
+const LOCK_AFTER_MS = 5 * 60 * 1000; // 5 min
+
+function useAppLock() {
+  const [isLocked, setIsLocked] = useState(false);
+  const bgTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hiddenAt = useRef<number | null>(null);
+  const lock = useCallback(() => setIsLocked(true), []);
+  const unlock = useCallback(() => { setIsLocked(false); hiddenAt.current = null; }, []);
+  useEffect(() => {
+    function onVisibility() {
+      if (document.visibilityState === "hidden") {
+        hiddenAt.current = Date.now();
+        bgTimer.current = setTimeout(lock, LOCK_AFTER_MS);
+      } else {
+        if (bgTimer.current) clearTimeout(bgTimer.current);
+        if (hiddenAt.current && Date.now() - hiddenAt.current >= LOCK_AFTER_MS) lock();
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (bgTimer.current) clearTimeout(bgTimer.current);
+    };
+  }, [lock]);
+  return { isLocked, unlock };
+}
+
+function AppLockScreen({ onUnlocked }: { onUnlocked: () => void }) {
+  const [digits, setDigits] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [bioAvailable, setBioAvailable] = useState(false);
+  const [bioLoading, setBioLoading] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        if (window.PublicKeyCredential) {
+          setBioAvailable(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
+        }
+      } catch {}
+    })();
+  }, []);
+
+  async function handleBio() {
+    setBioLoading(true); setError("");
+    try {
+      const challenge = new Uint8Array(32);
+      crypto.getRandomValues(challenge);
+      await navigator.credentials.get({
+        publicKey: { challenge, timeout: 60000, userVerification: "required", rpId: window.location.hostname, allowCredentials: [] },
+      });
+      onUnlocked();
+    } catch { setError("Biometric failed. Enter your PIN instead."); }
+    setBioLoading(false);
+  }
+
+  async function submitPin(pin: string) {
+    setLoading(true); setError("");
+    try {
+      const res = await apiRequest("POST", "/api/pin/verify", { pin });
+      const data = await res.json();
+      if (data.valid || data.noPinSet) { onUnlocked(); return; }
+      if (data.locked) { setError("Access locked for 24 hours."); setDigits([]); setLoading(false); return; }
+      setError(data.attemptsLeft != null ? `Wrong PIN. ${data.attemptsLeft} attempt${data.attemptsLeft !== 1 ? "s" : ""} left.` : "Incorrect PIN.");
+      setDigits([]);
+    } catch { setError("Could not verify. Check connection."); setDigits([]); }
+    setLoading(false);
+  }
+
+  function pressDigit(d: string) {
+    if (loading) return;
+    const next = [...digits, d];
+    setDigits(next);
+    if (next.length === 4) submitPin(next.join(""));
+  }
+
+  const pad = ["1","2","3","4","5","6","7","8","9","","0","⌫"];
+
+  return (
+    <div className="fixed inset-0 z-[9999] bg-background flex flex-col items-center justify-center px-6">
+      <div className="w-full max-w-xs text-center">
+        <div className="w-20 h-20 rounded-3xl bg-primary/10 flex items-center justify-center mx-auto mb-6">
+          <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-primary"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+        </div>
+        <h1 className="text-2xl font-bold text-foreground mb-1">App Locked</h1>
+        <p className="text-sm text-muted-foreground mb-8">{bioAvailable ? "Fingerprint / Face ID, or enter PIN" : "Enter your PIN to continue"}</p>
+        {bioAvailable && (
+          <button onClick={handleBio} disabled={bioLoading || loading}
+            className="w-full mb-6 flex items-center justify-center gap-3 py-4 rounded-2xl border-2 border-primary/30 bg-primary/5 hover:bg-primary/10 active:scale-[0.98] transition-all">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-primary"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            <span className="font-semibold text-primary">{bioLoading ? "Verifying..." : "Fingerprint / Face ID"}</span>
+          </button>
+        )}
+        <div className="flex justify-center gap-4 mb-6">
+          {[0,1,2,3].map(i => (
+            <div key={i} className={`w-3.5 h-3.5 rounded-full border-2 transition-all ${i < digits.length ? "bg-primary border-primary scale-110" : "border-border"}`} />
+          ))}
+        </div>
+        {error && <p className="text-xs text-destructive font-medium mb-4">{error}</p>}
+        {loading ? (
+          <div className="flex justify-center mb-4">
+            <svg className="animate-spin w-5 h-5 text-primary" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
+          </div>
+        ) : (
+          <div className="grid grid-cols-3 gap-3">
+            {pad.map((key, i) => {
+              if (key === "") return <div key={i} />;
+              if (key === "⌫") return (
+                <button key={i} onClick={() => { setDigits(d => d.slice(0,-1)); setError(""); }}
+                  className="h-14 rounded-2xl flex items-center justify-center text-muted-foreground hover:bg-muted active:scale-95 transition-all">
+                  <svg width="20" height="16" viewBox="0 0 20 16" fill="none"><path d="M7 1L1 8l6 7h12V1H7z" stroke="currentColor" strokeWidth="1.5" fill="none"/><path d="M12 5l4 6M16 5l-4 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
+                </button>
+              );
+              return (
+                <button key={i} onClick={() => pressDigit(key)}
+                  className="h-14 rounded-2xl bg-card border border-border/60 text-xl font-semibold text-foreground hover:bg-muted active:scale-95 transition-all shadow-sm">
+                  {key}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <p className="text-xs text-muted-foreground mt-6 opacity-60">PulsePay · Secured</p>
+      </div>
+    </div>
+  );
+}
+// ── End App Lock ──────────────────────────────────────────────────────────────
+
 function AdminProtectedRoute({ component: Component }: { component: React.ComponentType }) {
   const { isAuthenticated, isLoading, user } = useAuth();
   const [, navigate] = useLocation();
