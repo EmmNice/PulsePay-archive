@@ -1642,7 +1642,23 @@ export async function registerRoutes(
       kycStatus: users.kycStatus,
       kycDocPath: users.kycDocPath,
     }).from(users).where(eq(users.id, userId));
-    res.json(user || { kycTier: 0, bvnVerified: false, ninVerified: false });
+
+    if (!user) return res.json({ kycTier: 0, bvnVerified: false, ninVerified: false });
+
+    // ── Auto-correct tier mismatch ──────────────────────────────────────────
+    // If user has completed BVN (Tier 1) but kycTier is still 0, fix it
+    let correctedTier = user.kycTier;
+    if (user.bvnVerified && correctedTier < 1) correctedTier = 1;
+    // If user has completed NIN (Tier 2) but kycTier is still 1, fix it
+    if (user.ninVerified && correctedTier < 2) correctedTier = 2;
+    // If tier was wrong, persist the correction silently
+    if (correctedTier !== user.kycTier) {
+      await db.update(users).set({ kycTier: correctedTier, updatedAt: new Date() }).where(eq(users.id, userId));
+      console.log(\`[KYC] Auto-corrected tier mismatch for user \${userId}: \${user.kycTier} → \${correctedTier}\`);
+      user.kycTier = correctedTier;
+    }
+
+    res.json(user);
   });
 
   // POST /api/kyc/tier1 — BVN verify → Monnify account → fire-and-forget Allawee customer creation
@@ -4269,15 +4285,33 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   // ── PulseAssist AI Chat ──────────────────────────────────────────────────
   app.post("/api/ai/chat", isAuthenticated, async (req: any, res) => {
     try {
-      const { message } = req.body;
+      const { message, history } = req.body;
       if (!message?.trim()) return res.status(400).json({ message: "Message required" });
       const userId = getUserId(req);
-      const [u] = await db.select({ firstName: users.firstName, kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
-      const context = u ? `User: ${u.firstName || "User"}, KYC Tier: ${u.kycTier ?? 0}` : undefined;
+      const [u] = await db.select({
+        firstName: users.firstName,
+        kycTier: users.kycTier,
+        bvnVerified: users.bvnVerified,
+        ninVerified: users.ninVerified,
+        isActive: users.isActive,
+      }).from(users).where(eq(users.id, userId));
+
+      if (!u) return res.status(404).json({ reply: "Account not found." });
+
+      // Build rich context for PulseAssist
+      const tierNames: Record<number, string> = { 0: "Unverified", 1: "Tier 1 (BVN verified)", 2: "Tier 2 (Full KYC)", 3: "Tier 3 (Premium)" };
+      const context = [
+        `User: ${u.firstName || "User"}`,
+        `KYC: ${tierNames[u.kycTier ?? 0] ?? "Unverified"}`,
+        `BVN verified: ${u.bvnVerified ? "Yes" : "No"}`,
+        `NIN verified: ${u.ninVerified ? "Yes" : "No"}`,
+      ].join(" | ");
+
       const reply = await askAssistant(message, context, true);
       res.json({ reply });
     } catch (e: any) {
-      res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat or WhatsApp support." });
+      console.error("[PulseAssist] Error:", e.message);
+      res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat for immediate help." });
     }
   });
 
