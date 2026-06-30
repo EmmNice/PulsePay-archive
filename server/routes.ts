@@ -5810,5 +5810,49 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     // Set up WebSocket chat server
   setupChatWebSocket(httpServer);
 
+
+  // ── Uptime Monitor ────────────────────────────────────────────────────────
+  // Checks /health every 5 minutes internally. If it fails 3x in a row,
+  // sends an alert email to ALERT_EMAIL (set in Railway env vars).
+  (() => {
+    let failCount = 0;
+    const ALERT_EMAIL = process.env.ALERT_EMAIL || process.env.ADMIN_EMAIL || "";
+    const CHECK_INTERVAL = 5 * 60 * 1000; // 5 minutes
+
+    setInterval(async () => {
+      try {
+        await db.execute(sql`SELECT 1`);
+        if (failCount > 0) {
+          failCount = 0;
+          // Recovery alert
+          if (ALERT_EMAIL) {
+            sendEmail({
+              to: ALERT_EMAIL,
+              subject: "✅ PulsePay is back online",
+              html: `<p>PulsePay recovered at ${new Date().toISOString()}. Database is responding normally.</p>`,
+            }).catch(() => {});
+          }
+        }
+      } catch (err: any) {
+        failCount++;
+        console.error(\`[Monitor] Health check failed (\${failCount}/3):\`, err.message);
+        if (failCount >= 3 && ALERT_EMAIL) {
+          sendEmail({
+            to: ALERT_EMAIL,
+            subject: "🚨 PulsePay is DOWN — database unreachable",
+            html: \`
+              <h2 style="color:#dc2626">🚨 PulsePay Alert</h2>
+              <p><strong>Time:</strong> \${new Date().toISOString()}</p>
+              <p><strong>Issue:</strong> Database health check failed 3 times in a row.</p>
+              <p><strong>Error:</strong> \${err.message}</p>
+              <p>Check Railway dashboard immediately: <a href="https://railway.app">railway.app</a></p>
+            \`,
+          }).catch(() => {});
+          failCount = 0; // reset to avoid spam
+        }
+      }
+    }, CHECK_INTERVAL);
+  })();
+
   return httpServer;
 }
