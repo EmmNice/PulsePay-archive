@@ -117,8 +117,14 @@ function PublicSupportForm() {
           </a>
           <div className="opacity-40 cursor-not-allowed">
             <button disabled className="w-full flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-4 py-4 text-left" data-testid="button-whatsapp-support">
-              <div className="w-8 h-8 rounded-lg bg-green-500/10 text-green-600 dark:text-green-400 flex items-center justify-center shrink-0"><MessageSquare className="w-4 h-4" /></div>
-              <div><p className="font-semibold text-sm select-none">WhatsApp (Coming Soon)</p><p className="text-xs text-muted-foreground select-none">Available soon</p></div>
+              <div className="w-10 h-10 rounded-xl bg-green-100 dark:bg-green-900/20 flex items-center justify-center shrink-0">
+                <MessageSquare className="w-5 h-5 text-green-600" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold text-sm text-foreground">WhatsApp</p>
+                <p className="text-xs text-muted-foreground">Coming Soon</p>
+                <p className="text-[10px] text-muted-foreground/60 mt-0.5">Available soon</p>
+              </div>
             </button>
           </div>
         </div>
