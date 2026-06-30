@@ -1,4 +1,5 @@
-import { Link, useLocation } from "wouter";
+import { X,
+ Link, useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -26,7 +27,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   AlertCircle,
-} from "lucide-react";
+X } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ThemeToggle } from "./ThemeToggle";
 import { useTheme } from "@/hooks/use-theme";
@@ -248,6 +249,16 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
 
   const markAllMutation = useMutation({
     mutationFn: () => apiRequest("PATCH", "/api/notifications/read-all"),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
+  });
+
+  const deleteNotifMutation = useMutation({
+    mutationFn: (id: number) => apiRequest("DELETE", `/api/notifications/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
+  });
+
+  const deleteAllNotifMutation = useMutation({
+    mutationFn: () => apiRequest("DELETE", "/api/notifications"),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
   });
 
@@ -513,7 +524,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                   <div
                     key={n.id}
                     data-testid={`notif-item-${n.id}`}
-                    className="w-full flex items-start gap-3 px-3 py-3.5 rounded-2xl bg-muted/30 border border-border/30"
+                    className="w-full flex items-start gap-3 px-3 py-3.5 rounded-2xl bg-muted/30 border border-border/30 group"
                   >
                     <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${style.bg}`}>
                       <Icon className={`w-5 h-5 ${style.iconColor}`} />
@@ -525,6 +536,13 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                         {format(new Date(n.createdAt), "MMM d, h:mm a")}
                       </p>
                     </div>
+                    <button
+                      onClick={() => deleteNotifMutation.mutate(n.id)}
+                      className="shrink-0 p-1 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive text-muted-foreground transition-all"
+                      title="Delete notification"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
                 );
               })
