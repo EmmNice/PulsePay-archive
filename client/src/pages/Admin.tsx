@@ -4226,38 +4226,43 @@ export default function Admin() {
             </div>
 
             {/* ── Sent Notifications History (Admin Delete) ── */}
-            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
+            <div className="bg-card border border-border/50 rounded-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-5 py-4 border-b border-border/50">
                 <div>
                   <h3 className="font-bold text-base">Sent Notifications</h3>
-                  <p className="text-xs text-muted-foreground mt-0.5">Delete a notification to remove it from all user inboxes instantly.</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">Deleting removes it from all user inboxes instantly.</p>
                 </div>
-                <span className="text-xs bg-muted text-muted-foreground px-2.5 py-1 rounded-full font-semibold">{adminNotifList.length}</span>
+                <span className="text-xs bg-primary/10 text-primary px-2.5 py-1 rounded-full font-bold">{adminNotifList.length} sent</span>
               </div>
 
               {adminNotifList.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-10 text-center">
-                  <Bell className="w-8 h-8 text-muted-foreground/40 mb-2" />
-                  <p className="text-sm text-muted-foreground">No notifications sent yet.</p>
+                <div className="flex flex-col items-center justify-center py-12 text-center">
+                  <Bell className="w-8 h-8 text-muted-foreground/30 mb-2" />
+                  <p className="text-sm font-medium text-muted-foreground">No notifications sent yet</p>
                 </div>
               ) : (
-                <div className="space-y-2 max-h-96 overflow-y-auto pr-0.5">
+                <div className="divide-y divide-border/40 max-h-[480px] overflow-y-auto">
                   {adminNotifList.map((n: any) => (
-                    <div key={n.id} className="flex items-start gap-3 p-3.5 rounded-xl bg-muted/30 border border-border/30 group">
-                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${
-                        n.type === "success" ? "bg-green-100 text-green-700" :
+                    <div key={n.id} className="flex items-start gap-3 px-5 py-3.5 hover:bg-muted/30 transition-colors group">
+                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-xs font-bold mt-0.5 ${
+                        n.type === "success" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" :
                         n.type === "warning" ? "bg-amber-100 text-amber-700" :
-                        n.type === "alert"   ? "bg-red-100 text-red-700" :
+                        n.type === "alert"   ? "bg-red-100 text-red-600" :
                                                "bg-blue-100 text-blue-700"
                       }`}>
                         {n.type === "success" ? "✓" : n.type === "warning" ? "!" : n.type === "alert" ? "✕" : "i"}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm font-semibold text-foreground">{n.title}</p>
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-sm font-semibold text-foreground">{n.title}</p>
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 mt-0.5 ${n.target === "all" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
+                            {n.target === "all" ? "All users" : "Specific"}
+                          </span>
+                        </div>
                         <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed line-clamp-2">{n.body}</p>
-                        <p className="text-[10px] text-muted-foreground/60 mt-1 font-medium">
-                          {n.target === "all" ? "All users" : `User: ${n.recipientEmail || n.userId || "specific"}`}
-                          {n.createdAt && ` · ${new Date(n.createdAt).toLocaleDateString("en-NG", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`}
+                        <p className="text-[10px] text-muted-foreground/50 mt-1">
+                          {n.target !== "all" && (n.recipientEmail || n.userId) && <span className="mr-2">→ {n.recipientEmail || n.userId}</span>}
+                          {n.createdAt && new Date(n.createdAt).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
                         </p>
                       </div>
                       <button
@@ -4267,10 +4272,10 @@ export default function Admin() {
                           }
                         }}
                         disabled={deleteAdminNotifMutation.isPending}
-                        className="shrink-0 p-1.5 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-red-50 hover:text-red-600 text-muted-foreground transition-all"
+                        className="shrink-0 p-1.5 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive text-muted-foreground transition-all mt-0.5"
                         title="Delete from all inboxes"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   ))}
