@@ -4104,16 +4104,27 @@ export async function registerRoutes(
       if (!pin || typeof pin !== "string" || !/^\d{4}$/.test(pin)) {
         return res.status(400).json({ message: "PIN must be exactly 4 digits." });
       }
-      const [u] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, userId));
-      if (u?.transferPinHash) {
+      const [u] = await db.select({
+        transferPinHash: users.transferPinHash,
+        forcesPinReset: users.forcesPinReset,
+      }).from(users).where(eq(users.id, userId));
+
+      const hasExistingPin = !!u?.transferPinHash;
+      const isPinReset = !!u?.forcesPinReset; // admin cleared PIN or forced reset
+
+      // Only require old PIN when:
+      // 1. User actually has a PIN set in the DB, AND
+      // 2. This is NOT a forced reset (admin-triggered or device-cleared reset)
+      if (hasExistingPin && !isPinReset) {
         if (!oldPin) return res.status(400).json({ code: "OLD_PIN_REQUIRED", message: "Your current PIN is required to change it." });
         const result = await verifyTransferPin(userId, oldPin);
         if (result.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Account locked. Too many failed attempts.", lockedUntil: result.lockedUntil });
         if (!result.valid) return res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft });
       }
+
       await setTransferPin(userId, pin);
-      logSecurityEvent("pin_set", { userId, ipAddress: getClientIp(req), details: u?.transferPinHash ? "Transfer PIN changed" : "Transfer PIN set for first time" });
-      res.json({ success: true, hasPin: true, message: u?.transferPinHash ? "PIN changed successfully." : "PIN set successfully." });
+      logSecurityEvent("pin_set", { userId, ipAddress: getClientIp(req), details: hasExistingPin ? "Transfer PIN changed" : "Transfer PIN set for first time" });
+      res.json({ success: true, hasPin: true, message: hasExistingPin ? "PIN updated successfully." : "PIN set successfully." });
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to set PIN." });
     }
