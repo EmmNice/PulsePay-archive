@@ -5576,9 +5576,6 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
-Id: result.transaction.id });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
-  });
 
   // Set up WebSocket chat server
   setupChatWebSocket(httpServer);
