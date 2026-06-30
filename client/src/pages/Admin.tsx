@@ -978,6 +978,190 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
   );
 }
 
+// ── Admin helper: frontend action logger ────────────────────────────────────
+async function logAdminAction(action: string, category: string, targetId?: string, details?: Record<string, unknown>) {
+  try {
+    await apiRequest("POST", "/api/admin/audit-log/client", { action, category, targetId, details });
+  } catch (_) {} // silent — audit log failure should never block UI
+}
+
+// ── Guest Chat Panel ─────────────────────────────────────────────────────────
+function GuestChatPanel({ apiBase, logAction }: { apiBase: string; logAction: Function }) {
+  const [threads, setThreads] = React.useState<any[]>([]);
+  const [selected, setSelected] = React.useState<string | null>(null);
+  const [reply, setReply] = React.useState("");
+  const [sending, setSending] = React.useState(false);
+  const { toast } = useToast();
+
+  const load = React.useCallback(async () => {
+    try {
+      const res = await apiRequest("GET", "/api/admin/guest-support");
+      const d = await res.json();
+      setThreads(d.threads || []);
+    } catch (_) {}
+  }, []);
+
+  React.useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+
+  const selectedThread = threads.find(t => t.sessionId === selected);
+
+  async function sendReply() {
+    if (!reply.trim() || !selected) return;
+    setSending(true);
+    try {
+      await apiRequest("POST", `/api/admin/guest-support/${selected}/reply`, { message: reply });
+      setReply("");
+      await load();
+      await logAction("GUEST_CHAT_REPLY", "CHAT", selected);
+    } catch (e: any) {
+      toast({ title: "Failed to send", description: e.message, variant: "destructive" });
+    }
+    setSending(false);
+  }
+
+  const unreadTotal = threads.reduce((sum, t) => sum + (t.unreadCount || 0), 0);
+
+  return (
+    <div className="flex gap-4 h-[70vh]">
+      {/* Thread list */}
+      <div className="w-72 shrink-0 border border-border rounded-xl bg-card overflow-y-auto">
+        <div className="px-4 py-3 border-b border-border">
+          <h3 className="font-bold text-sm text-foreground">Guest Inquiries</h3>
+          {unreadTotal > 0 && <span className="text-xs text-primary font-semibold">{unreadTotal} unread</span>}
+        </div>
+        {threads.length === 0 && (
+          <p className="text-xs text-muted-foreground p-4">No guest messages yet.</p>
+        )}
+        {threads.map(t => (
+          <button key={t.sessionId} onClick={() => { setSelected(t.sessionId); apiRequest("PATCH", `/api/admin/guest-support/${t.sessionId}/read`); }}
+            className={`w-full text-left px-4 py-3 border-b border-border transition-all ${selected === t.sessionId ? "bg-primary/10 border-l-2 border-l-primary" : "hover:bg-accent"}`}>
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold text-foreground truncate">{t.guestName || "Guest"}</p>
+              {t.unreadCount > 0 && <span className="w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center shrink-0">{t.unreadCount}</span>}
+            </div>
+            {t.guestEmail && <p className="text-[10px] text-muted-foreground truncate">{t.guestEmail}</p>}
+            <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{t.lastMessage?.message?.slice(0,50)}…</p>
+          </button>
+        ))}
+      </div>
+      {/* Chat window */}
+      <div className="flex-1 flex flex-col border border-border rounded-xl bg-card overflow-hidden">
+        {!selectedThread ? (
+          <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Select a conversation</div>
+        ) : (
+          <>
+            <div className="px-4 py-3 border-b border-border bg-muted/30">
+              <p className="font-bold text-sm text-foreground">{selectedThread.guestName}</p>
+              {selectedThread.guestEmail && <p className="text-xs text-muted-foreground">{selectedThread.guestEmail}</p>}
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {(selectedThread.messages || []).map((msg: any) => (
+                <div key={msg.id} className={`flex ${msg.isAdminReply ? "justify-end" : "justify-start"}`}>
+                  <div className={`max-w-[75%] px-3 py-2 rounded-2xl text-xs ${msg.isAdminReply ? "bg-primary text-primary-foreground rounded-br-sm" : "bg-muted text-foreground rounded-bl-sm"}`}>
+                    <p>{msg.message}</p>
+                    <p className={`text-[10px] mt-1 ${msg.isAdminReply ? "text-primary-foreground/60" : "text-muted-foreground"}`}>
+                      {new Date(msg.createdAt).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"})}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="px-4 py-3 border-t border-border flex gap-2">
+              <input value={reply} onChange={e => setReply(e.target.value)}
+                onKeyDown={e => e.key === "Enter" && !e.shiftKey && sendReply()}
+                placeholder="Type a reply…" className="flex-1 text-xs px-3 py-2 rounded-xl border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30" />
+              <button onClick={sendReply} disabled={sending || !reply.trim()}
+                className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold disabled:opacity-50">
+                {sending ? "…" : "Send"}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Audit Log Panel ───────────────────────────────────────────────────────────
+function AuditLogPanel({ apiBase }: { apiBase: string }) {
+  const [logs, setLogs] = React.useState<any[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [category, setCategory] = React.useState("ALL");
+
+  React.useEffect(() => {
+    (async () => {
+      setLoading(true);
+      try {
+        const res = await apiRequest("GET", "/api/admin/audit-log");
+        const d = await res.json();
+        setLogs(d.logs || []);
+      } catch (_) {}
+      setLoading(false);
+    })();
+  }, []);
+
+  const categories = ["ALL","USERS","TRANSACTIONS","CONTROLS","SECURITY","CHAT","CARDS","NOTIFICATIONS","KYC"];
+  const filtered = category === "ALL" ? logs : logs.filter(l => l.category === category);
+  const categoryColors: Record<string,string> = {
+    USERS: "bg-blue-100 text-blue-700", TRANSACTIONS: "bg-emerald-100 text-emerald-700",
+    CONTROLS: "bg-amber-100 text-amber-700", SECURITY: "bg-red-100 text-red-700",
+    CHAT: "bg-purple-100 text-purple-700", CARDS: "bg-indigo-100 text-indigo-700",
+    NOTIFICATIONS: "bg-sky-100 text-sky-700", KYC: "bg-orange-100 text-orange-700",
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-bold text-foreground">Admin Audit Log</h2>
+          <p className="text-xs text-muted-foreground">Every admin action is recorded and immutable.</p>
+        </div>
+        <div className="flex gap-1 flex-wrap">
+          {categories.map(c => (
+            <button key={c} onClick={() => setCategory(c)}
+              className={`px-2 py-1 rounded-lg text-[10px] font-semibold border transition-all ${category === c ? "bg-primary text-primary-foreground border-primary" : "border-border text-muted-foreground hover:bg-accent"}`}>
+              {c}
+            </button>
+          ))}
+        </div>
+      </div>
+      {loading ? (
+        <div className="py-12 text-center text-muted-foreground text-sm">Loading audit log…</div>
+      ) : filtered.length === 0 ? (
+        <div className="py-12 text-center text-muted-foreground text-sm">No audit entries yet.</div>
+      ) : (
+        <div className="border border-border rounded-xl overflow-hidden">
+          <table className="w-full text-xs">
+            <thead className="bg-muted/50">
+              <tr>
+                <th className="px-4 py-3 text-left text-muted-foreground font-semibold">Time</th>
+                <th className="px-4 py-3 text-left text-muted-foreground font-semibold">Admin</th>
+                <th className="px-4 py-3 text-left text-muted-foreground font-semibold">Role</th>
+                <th className="px-4 py-3 text-left text-muted-foreground font-semibold">Action</th>
+                <th className="px-4 py-3 text-left text-muted-foreground font-semibold">Category</th>
+                <th className="px-4 py-3 text-left text-muted-foreground font-semibold">Target</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {filtered.map((log: any) => (
+                <tr key={log.id} className="hover:bg-muted/30 transition-colors">
+                  <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">{new Date(log.createdAt).toLocaleString("en-NG", {dateStyle:"short",timeStyle:"short"})}</td>
+                  <td className="px-4 py-3 font-medium text-foreground truncate max-w-[120px]">{log.adminEmail?.split("@")[0]}</td>
+                  <td className="px-4 py-3"><span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary font-semibold text-[10px]">{log.adminRole}</span></td>
+                  <td className="px-4 py-3 font-semibold text-foreground">{log.action.replace(/_/g," ")}</td>
+                  <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${categoryColors[log.category] || "bg-muted text-muted-foreground"}`}>{log.category}</span></td>
+                  <td className="px-4 py-3 text-muted-foreground truncate max-w-[100px]">{log.targetId || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
 export default function Admin() {
   const { user, isLoading: authLoading, logout } = useAuth();
   const { toast } = useToast();
@@ -4175,6 +4359,17 @@ export default function Admin() {
             )}
           </div>
         )}
+
+        {/* ── Guest Support Chat ──────────────────────────────────────────── */}
+        {tab === "guest-chat" && (
+          <GuestChatPanel apiBase={API_BASE} logAction={logAdminAction} />
+        )}
+
+        {/* ── Admin Audit Log ─────────────────────────────────────────────── */}
+        {tab === "audit-log" && (
+          <AuditLogPanel apiBase={API_BASE} />
+        )}
+
 
         {/* ── Dispute Detail Sidebar ── */}
         {selectedDispute && (
