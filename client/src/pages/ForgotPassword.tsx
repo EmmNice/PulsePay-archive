@@ -62,7 +62,7 @@ export default function ForgotPassword() {
                 <p className="text-muted-foreground mt-2">Enter your email and we'll send you a reset link.</p>
               </div>
 
-              <div className="glass-card p-8">
+              <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-8">
                 <Form {...form}>
                   <form onSubmit={form.handleSubmit((d) => mutation.mutate(d))} className="space-y-5">
                     <FormField
@@ -98,7 +98,7 @@ export default function ForgotPassword() {
               </div>
             </>
           ) : (
-            <div className="glass-card p-8 text-center">
+            <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-8 text-center">
               <div className="w-16 h-16 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center mx-auto mb-4">
                 <CheckCircle className="w-8 h-8 text-green-600 dark:text-green-400" />
               </div>
