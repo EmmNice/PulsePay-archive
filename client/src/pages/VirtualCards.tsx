@@ -580,6 +580,25 @@ export default function VirtualCards() {
     onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
   });
 
+  const controlsMutation = useMutation({
+    mutationFn: ({ cardId, updates }: { cardId: string; updates: Record<string, any> }) =>
+      apiRequest("PATCH", `/api/cards/${cardId}/controls`, updates).then((r) => r.json()),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
+      toast({ title: "Card settings updated" });
+    },
+    onError: (e: any) => toast({ title: "Update failed", description: e.message, variant: "destructive" }),
+  });
+
+  // ── Card PIN state ────────────────────────────────────────────────────────
+  const [cardPinStep, setCardPinStep] = useState<"enter" | "confirm" | "success">("enter");
+  const [cardPinValue, setCardPinValue] = useState("");
+  const [cardPinConfirm, setCardPinConfirm] = useState("");
+  const [cardPinLoading, setCardPinLoading] = useState(false);
+  const [cardPinError, setCardPinError] = useState("");
+  const [spendLimitInput, setSpendLimitInput] = useState("");
+
+
   // ── Card Transaction History (card-specific, not shown on dashboard) ───────
   const detailCardId = view.screen === "detail" ? view.card.cardId : null;
   const { data: cardHistory = [], isLoading: cardHistoryLoading } = useQuery<any[]>({
