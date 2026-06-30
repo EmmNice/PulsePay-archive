@@ -963,11 +963,12 @@ export default function Transfer() {
                 <div className="space-y-1">
                   <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Amount</Label>
                   <div className="relative flex items-center">
-                    <span className="absolute left-3 text-lg font-bold text-muted-foreground pointer-events-none">₦</span>
-                    <Input
-                      type="number"
-                      placeholder="0.00"
-                      min="100"
+                    <span className="absolute left-3 text-2xl font-bold text-muted-foreground pointer-events-none select-none">₦</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="0"
+                      autoComplete="off"
                       value={externalAmount ? Number(externalAmount.replace(/,/g, "")).toLocaleString("en-NG") : ""}
                       onChange={(e) => {
                         const raw = e.target.value.replace(/,/g, "").replace(/[^0-9]/g, "");
@@ -977,6 +978,11 @@ export default function Transfer() {
                       data-testid="input-external-amount"
                     />
                   </div>
+                  {externalAmount && Number(externalAmount) > 0 && (
+                    <p className="text-xs text-muted-foreground pl-1">
+                      {new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", minimumFractionDigits: 2 }).format(Number(externalAmount))}
+                    </p>
+                  )}
                   <div className="flex gap-2 flex-wrap">
                     {[1000, 2000, 5000, 10000, 20000].map(amt => (
                       <button key={amt} type="button" onClick={() => setExternalAmount(String(amt))}
