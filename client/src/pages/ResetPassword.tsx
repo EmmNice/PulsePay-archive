@@ -54,7 +54,7 @@ export default function ResetPassword() {
   if (!token) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center px-4">
-        <div className="glass-card p-8 max-w-md w-full text-center">
+        <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-8 max-w-md w-full text-center">
           <XCircle className="w-12 h-12 text-destructive mx-auto mb-4" />
           <h2 className="text-xl font-bold mb-2">Invalid link</h2>
           <p className="text-muted-foreground text-sm mb-6">This reset link is missing or malformed.</p>
@@ -81,7 +81,7 @@ export default function ResetPassword() {
       <main className="flex-1 flex items-center justify-center px-4 py-16 relative z-10">
         <div className="w-full max-w-md">
           {done ? (
-            <div className="glass-card p-8 text-center">
+            <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-8 text-center">
               <div className="w-16 h-16 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center mx-auto mb-4">
                 <CheckCircle className="w-8 h-8 text-green-600 dark:text-green-400" />
               </div>
@@ -103,7 +103,7 @@ export default function ResetPassword() {
                 <p className="text-muted-foreground mt-2">Choose a strong password for your account.</p>
               </div>
 
-              <div className="glass-card p-8">
+              <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-8">
                 {error && (
                   <div className="mb-5 p-4 rounded-xl bg-destructive/10 border border-destructive/30 flex items-start gap-3">
                     <XCircle className="w-4 h-4 text-destructive mt-0.5 shrink-0" />
