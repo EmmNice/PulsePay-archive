@@ -5,7 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage } from "./storage";
 import { db } from "./db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications } from "@shared/schema";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications , disputes, type Dispute, type InsertDispute, insertDisputeSchema, disputeIssueTypeEnum, disputeStatusEnum } from "@shared/schema";
 import { eq, desc, and, sql, gte, isNull, gt, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
@@ -4673,6 +4673,136 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         and(eq(notifications.title, target.title), eq(notifications.body, target.body))
       );
       res.json({ ok: true });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+
+  // ═══════════════════════════════════════════════════
+  // DISPUTE MANAGEMENT ROUTES
+  // ═══════════════════════════════════════════════════
+
+  // User: File a dispute
+  app.post("/api/disputes", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId;
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+
+      const parsed = insertDisputeSchema.safeParse({ ...req.body, userId });
+      if (!parsed.success) return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+
+      const [dispute] = await db.insert(disputes).values(parsed.data).returning();
+
+      // Notify user: dispute received
+      await db.insert(notifications).values({
+        userId,
+        title: "Dispute Filed",
+        body: `Your dispute for transaction ${dispute.transactionRef} has been received. We'll review it and update you shortly.`,
+        type: "info",
+      });
+
+      res.json({ ok: true, dispute });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // User: Get their own disputes
+  app.get("/api/disputes/my", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId;
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      const myDisputes = await db.select().from(disputes)
+        .where(eq(disputes.userId, userId))
+        .orderBy(desc(disputes.createdAt));
+      res.json(myDisputes);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // Admin: List ALL disputes
+  app.get("/api/admin/disputes", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const allDisputes = await db
+        .select({
+          id: disputes.id,
+          transactionRef: disputes.transactionRef,
+          transactionType: disputes.transactionType,
+          amount: disputes.amount,
+          userId: disputes.userId,
+          issueType: disputes.issueType,
+          status: disputes.status,
+          userComment: disputes.userComment,
+          adminNotes: disputes.adminNotes,
+          recipientName: disputes.recipientName,
+          recipientBank: disputes.recipientBank,
+          createdAt: disputes.createdAt,
+          updatedAt: disputes.updatedAt,
+          userEmail: users.email,
+          userFirstName: users.firstName,
+          userLastName: users.lastName,
+          userPhone: users.phone,
+        })
+        .from(disputes)
+        .leftJoin(users, eq(disputes.userId, users.id))
+        .orderBy(desc(disputes.createdAt));
+      res.json(allDisputes);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // Admin: Update dispute status + notes
+  app.patch("/api/admin/disputes/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const { status, adminNotes } = req.body;
+
+      const [updated] = await db.update(disputes)
+        .set({ status, adminNotes, updatedAt: new Date() })
+        .where(eq(disputes.id, id))
+        .returning();
+
+      if (!updated) return res.status(404).json({ message: "Dispute not found" });
+
+      // Send notification to user when status changes to INVESTIGATING or RESOLVED
+      if (status === "INVESTIGATING" || status === "RESOLVED") {
+        const statusMessages: Record<string, { title: string; body: string; type: string }> = {
+          INVESTIGATING: {
+            title: "Dispute Update — Under Investigation",
+            body: `Your dispute for transaction ${updated.transactionRef} is now being actively investigated by our team. We'll resolve this within 24–72 hours.`,
+            type: "warning",
+          },
+          RESOLVED: {
+            title: "Dispute Resolved ✓",
+            body: `Your dispute for transaction ${updated.transactionRef} has been resolved. Please check your wallet balance or contact support if you need further assistance.`,
+            type: "success",
+          },
+        };
+
+        const notif = statusMessages[status];
+        await db.insert(notifications).values({
+          userId: updated.userId,
+          title: notif.title,
+          body: notif.body,
+          type: notif.type as any,
+        });
+
+        // Also send email
+        const [userRow] = await db.select({ email: users.email, firstName: users.firstName })
+          .from(users).where(eq(users.id, updated.userId));
+
+        if (userRow?.email) {
+          sendEmail({
+            to: userRow.email,
+            subject: `PulsePay — ${notif.title}`,
+            html: \`<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px">
+              <h2 style="color:#4f46e5">PulsePay</h2>
+              <p>Hello \${userRow.firstName || "Customer"},</p>
+              <p>\${notif.body}</p>
+              <p style="font-size:12px;color:#888;margin-top:24px">Transaction Reference: <strong>\${updated.transactionRef}</strong></p>
+              <p style="font-size:12px;color:#888">Dispute ID: \${updated.id}</p>
+              <p style="font-size:11px;color:#aaa;margin-top:16px">PulsePay · pulsepay.com.ng</p>
+            </div>\`,
+          }).catch(() => {});
+        }
+      }
+
+      res.json({ ok: true, dispute: updated });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
