@@ -2061,6 +2061,9 @@ export async function registerRoutes(
         if (user.email) {
           sendEmail({ to: user.email, subject: "Account Upgraded to Premium (Tier 3) 🌟", html: kycApprovedEmailHtml(user.firstName || "there") }).catch(() => {});
         }
+        if (user.phone) {
+          sendSms(user.phone, smsKycApproved(3)).catch(() => {});
+        }
         res.json({ success: true, message: "KYC approved — user upgraded to Tier 3", kycTier: 3 });
       } else {
         if (!reason) return res.status(400).json({ message: "Rejection reason is required" });
@@ -2557,9 +2560,11 @@ export async function registerRoutes(
           // Send deposit received email (Item 19, non-blocking)
           const [userRec2] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, va.userId)).catch(() => []);
           if (userRec2?.email) {
+            const fmtAmt = `₦${amountPaid.toLocaleString("en-NG")}`;
+            const fmtBal = `₦${parseFloat(updatedWallet?.balance ?? "0").toLocaleString("en-NG")}`;
             sendEmail({
               to: userRec2.email,
-              subject: `₦${amountPaid.toLocaleString("en-NG")} received in your PulsePay wallet`,
+              subject: `${fmtAmt} received in your PulsePay wallet`,
               html: depositReceivedEmailHtml({
                 firstName: userRec2.firstName || "there",
                 amount: amountPaid,
@@ -2569,6 +2574,11 @@ export async function registerRoutes(
                 newBalance: parseFloat(updatedWallet?.balance ?? "0"),
               }),
             }).catch(() => {});
+            // Also send SMS credit alert to user's phone
+            const [userPhoneRec] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, va.userId)).catch(() => [{}] as any);
+            if (userPhoneRec?.phone) {
+              sendSms(userPhoneRec.phone, smsCreditAlert(fmtAmt, customerName || "Bank Deposit", fmtBal)).catch(() => {});
+            }
           }
 
         } catch (e: any) {
