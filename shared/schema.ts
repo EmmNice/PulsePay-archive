@@ -275,7 +275,9 @@ export const insertWalletSchema = createInsertSchema(wallets).omit({ id: true })
 export const insertTransactionSchema = createInsertSchema(transactions).omit({ id: true, createdAt: true });
 export const insertSubscriptionSchema = createInsertSchema(subscriptions, {
   nextPaymentDate: z.string().or(z.date()),
-}).omit({ id: true, createdAt: true });
+}).omit({ id: true, createdAt: true   assignedAdminId: integer("assigned_admin_id"),
+  transferNote: text("transfer_note"),
+});
 
 export const insertSupportMessageSchema = createInsertSchema(supportMessages)
   .omit({ id: true, createdAt: true, status: true, resolvedAt: true })
