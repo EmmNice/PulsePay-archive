@@ -37,6 +37,8 @@ import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
 import { useInactivityLogout } from "@/hooks/use-inactivity-logout";
+import { useAppLock } from "@/hooks/use-app-lock";
+import { AppLockScreen } from "@/components/AppLockScreen";
 import { useToast } from "@/hooks/use-toast";
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -147,6 +149,7 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
   const [, navigate] = useLocation();
   const { toast } = useToast();
   const [warnShown, setWarnShown] = useState(false);
+  const { isLocked, unlock } = useAppLock();
 
   useInactivityLogout({
     disabled: !isAuthenticated,
@@ -163,10 +166,15 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
     onLogout: () => setWarnShown(false),
   });
 
+  // Show app lock screen if user has been away and app is locked
+  if (isAuthenticated && isLocked) {
+    return <AppLockScreen onUnlocked={unlock} />;
+  }
+
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
       // replace() removes the protected URL from history so back-button cannot return to it
-      navigate("/login", { replace: true });
+      navigate("/login");
     }
   }, [isLoading, isAuthenticated, navigate]);
 
