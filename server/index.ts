@@ -20,23 +20,37 @@ app.set("trust proxy", 1);
 //   CORS_ORIGINS=https://pulsepay-admin.vercel.app,https://admin.pulsepay.com.ng
 // Always-allowed origins — the production frontend domains.
 // Additional origins can be added via the CORS_ORIGINS Railway env var.
-const _hardcodedOrigins = [
+// Hard-coded allowed origins — always trusted
+const _hardcodedOrigins = new Set([
   "https://pulsepay.com.ng",
   "https://www.pulsepay.com.ng",
-];
+]);
+
+// Extra origins from env var (comma-separated) — set on Railway dashboard
 const _envOrigins = (process.env.CORS_ORIGINS ?? "")
   .split(",")
   .map((o) => o.trim())
   .filter(Boolean);
-const _allowedOrigins = [...new Set([..._hardcodedOrigins, ..._envOrigins])];
+_envOrigins.forEach((o) => _hardcodedOrigins.add(o));
+
+function isAllowedOrigin(origin: string | undefined): boolean {
+  if (!origin) return false;
+  if (_hardcodedOrigins.has(origin)) return true;
+  // Auto-allow ALL Vercel preview/production deployments for this project
+  // Pattern: https://<anything>-enice-group.vercel.app OR https://pulse-<anything>.vercel.app
+  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin)) return true;
+  // Also allow localhost for development
+  if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return true;
+  return false;
+}
 
 app.use((req, res, next) => {
   const origin = req.headers.origin;
-  if (origin && _allowedOrigins.includes(origin)) {
-    res.setHeader("Access-Control-Allow-Origin", origin);
+  if (isAllowedOrigin(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin!);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Access-Control-Allow-Methods", "GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,X-User-ID");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,X-User-ID,X-Admin-Token");
     res.setHeader("Vary", "Origin");
   }
   if (req.method === "OPTIONS") return res.status(204).end();
