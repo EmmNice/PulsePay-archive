@@ -468,7 +468,7 @@ export default function Transfer() {
 
   // ── Premium Success Screen ────────────────────────────────────────────────
   if (successReceipt) {
-    return <SuccessScreen receipt={successReceipt} onHome={() => { setSuccessReceipt(null); navigate("/"); }} />;
+    return <SuccessScreen receipt={successReceipt} onHome={() => { setSuccessReceipt(null); navigate("/dashboard"); }} />;
   }
 
   return (
@@ -1081,7 +1081,7 @@ export default function Transfer() {
       <DuplicateTransactionModal
         open={showDuplicateModal}
         onClose={() => setShowDuplicateModal(false)}
-        onViewHistory={() => { setShowDuplicateModal(false); navigate("/"); }}
+        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
       />
     </Layout>
   );
