@@ -1,4 +1,4 @@
-# cache-bust: 2026-06-30 21:11:46
+# cache-bust: 2026-06-30 23:16:54
 FROM node:20-slim
 
 WORKDIR /app
@@ -8,7 +8,7 @@ COPY package*.json ./
 RUN npm config set registry https://registry.npmjs.org/ && npm ci
 
 # Cache bust arg — changing this invalidates the COPY layer
-ARG BUST=20260630_211146
+ARG BUST=20260630_231654
 
 # Copy full source — includes all latest fixes
 COPY . .
