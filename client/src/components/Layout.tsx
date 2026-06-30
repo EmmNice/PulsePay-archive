@@ -321,9 +321,10 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
           <>
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <button
-                onClick={() => navigate(prevPrevLocation.current || "/")}
+                onClick={() => window.history.back()}
                 className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors -ml-1 shrink-0"
                 data-testid="button-back"
+                aria-label="Go back"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
