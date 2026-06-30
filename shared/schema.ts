@@ -413,7 +413,9 @@ export const notifications = pgTable("notifications", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 export type Notification = typeof notifications.$inferSelect;
-export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true, creat
+export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true, createdAt: true });
+export type InsertNotification = typeof notifications.$inferInsert;
+
 // ── Disputes ──────────────────────────────────────────────────────────────────
 export const disputeIssueTypeEnum = pgEnum("dispute_issue_type", [
   "FAILED_TRANSFER",
@@ -449,7 +451,6 @@ export type Dispute = typeof disputes.$inferSelect;
 export type InsertDispute = typeof disputes.$inferInsert;
 export const insertDisputeSchema = createInsertSchema(disputes).omit({ id: true, createdAt: true, updatedAt: true });
 edAt: true });
-export type InsertNotification = z.infer<typeof insertNotificationSchema>;
 
 // ── Push Subscriptions (Web Push API) ─────────────────────────────────────────
 export const pushSubscriptions = pgTable("push_subscriptions", {
