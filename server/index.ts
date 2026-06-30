@@ -322,7 +322,7 @@ async function ensureAdminAccount() {
         updates.passwordHash = await bcrypt.default.hash(ADMIN_PASSWORD, 12);
       }
       await db.update(users).set(updates).where(eq(users.email, ADMIN_EMAIL));
-      log(`Admin account synced (flags + block cleared${ADMIN_PASSWORD ? " + password updated" : ""}) for ${ADMIN_EMAIL} ✅`, "startup");
+      log(`Admin account synced (flags + block cleared${ADMIN_PASSWORD ? " + password RESET [1782838745]" : " — no env var set"}) for ${ADMIN_EMAIL} ✅`, "startup");
       return;
     }
 
