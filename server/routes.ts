@@ -4232,15 +4232,19 @@ export async function registerRoutes(
   // ── Standalone PIN verify (used by card gate) ────────────────────────────────
   app.post("/api/pin/verify", async (req: any, res) => {
     try {
-      // Resolve userId from local session OR Replit OIDC — never fail with 401
+      // Resolve userId: try session first, then OIDC, then the userId sent from frontend
+      // (frontend sends userId as a fallback for cross-origin deployments where cookies may not be sent)
       let userId: string | undefined;
       if (req.session?.userId) {
         userId = req.session.userId;
       } else if (req.isAuthenticated && req.isAuthenticated() && req.user?.claims?.sub) {
         userId = req.user.claims.sub;
+      } else if (req.body?.userId) {
+        // Validate the userId actually exists in the DB before trusting it
+        const [u] = await db.select({ id: users.id }).from(users).where(eq(users.id, req.body.userId));
+        if (u) userId = u.id;
       }
       if (!userId) {
-        // Session missing — cookie not sent. Return a clear error message.
         return res.json({ valid: false, error: "Session expired. Please log in again." });
       }
       const { pin } = req.body;
