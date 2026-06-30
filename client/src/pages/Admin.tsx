@@ -1822,9 +1822,9 @@ export default function Admin() {
     <div className="min-h-screen bg-background">
     <div className="flex min-h-screen">
       {/* Sidebar — visible on desktop */}
-      <aside className="hidden lg:flex flex-col w-64 shrink-0 border-r border-slate-700/50 bg-[#0d1526]">
+      <aside className="hidden lg:flex flex-col w-64 shrink-0 border-r border-border bg-card">
         {/* Logo area */}
-        <div className="px-5 py-5 border-b border-slate-700/50">
+        <div className="px-5 py-5 border-b border-border">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 shrink-0">
               <Shield className="w-4 h-4 text-white" />
@@ -1850,13 +1850,13 @@ export default function Admin() {
               className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all ${
                 tab === t.key
                   ? "bg-indigo-600 text-white shadow-lg shadow-indigo-500/25"
-                  : "text-slate-400 hover:bg-slate-700/50 hover:text-slate-100"
+                  : "text-muted-foreground hover:bg-slate-700/50 hover:text-slate-100"
               }`}
             >
               <t.icon className="w-4 h-4 shrink-0" />
               <span className="flex-1 text-left">{t.label}</span>
               {t.count !== undefined && (
-                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold min-w-[1.4rem] text-center ${tab === t.key ? "bg-white/20 text-white" : "bg-slate-700 text-slate-300"}`}>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold min-w-[1.4rem] text-center ${tab === t.key ? "bg-white/20 text-white" : "bg-slate-700 text-muted-foreground"}`}>
                   {t.count}
                 </span>
               )}
@@ -1865,14 +1865,14 @@ export default function Admin() {
         </nav>
 
         {/* Bottom user/actions */}
-        <div className="border-t border-slate-700/50 px-3 py-4 space-y-1">
+        <div className="border-t border-border px-3 py-4 space-y-1">
           <button
             onClick={() => logout()}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-slate-400 hover:bg-red-500/10 hover:text-red-400 transition-all"
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-red-500/10 hover:text-red-400 transition-all"
           >
             <LogOut className="w-4 h-4" /> Sign out
           </button>
-          <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-slate-800/60 border border-slate-700/50 mt-2">
+          <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-slate-800/60 border border-border mt-2">
             {user?.profileImageUrl ? (
               <img src={user.profileImageUrl} className="w-8 h-8 rounded-full object-cover ring-2 ring-indigo-500/30 shrink-0" alt="avatar" />
             ) : (
@@ -1882,12 +1882,11 @@ export default function Admin() {
             )}
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-1">
-                <p className="text-xs font-bold text-white truncate">{user?.firstName || "Admin"}</p>
+                <p className="text-xs font-bold text-foreground truncate">{user?.firstName || "Admin"}</p>
                 {isSuperAdmin && <Crown className="w-3 h-3 text-yellow-400 shrink-0" />}
               </div>
-              <p className="text-[10px] text-slate-500 truncate">{user?.email}</p>
+              <p className="text-[10px] text-muted-foreground truncate">{user?.email}</p>
             </div>
-            <ThemeToggle />
           </div>
         </div>
       </aside>
@@ -1900,7 +1899,7 @@ export default function Admin() {
             <h2 className="font-bold text-base text-foreground capitalize leading-tight">{tab.replace(/-/g, " ")}</h2>
             <p className="text-[11px] text-muted-foreground font-medium">PulsePay Admin Console</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3">
             <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700">
               <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               Live
