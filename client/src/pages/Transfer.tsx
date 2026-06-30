@@ -466,15 +466,15 @@ export default function Transfer() {
     <Layout>
       <div className="max-w-2xl mx-auto space-y-6">
         <div>
-          <h1 className="text-2xl font-bold">Transfer</h1>
-          <p className="text-muted-foreground mt-1">Send money to another PulsePay user or any Nigerian bank account.</p>
+          <h1 className="text-2xl font-bold">Send Money</h1>
+          <p className="text-sm text-muted-foreground mt-0.5">Instant · No fees within PulsePay</p>
         </div>
 
         <Tabs defaultValue="internal">
-          <TabsList className="grid grid-cols-2 w-full">
-            <TabsTrigger value="internal" data-testid="tab-internal-transfer">
-              <Users className="w-4 h-4 mr-2" />
-              PulsePay Users
+          <TabsList className="grid grid-cols-2 w-full h-11 rounded-xl p-1">
+            <TabsTrigger value="internal" className="rounded-lg font-semibold" data-testid="tab-internal-transfer">
+              <Users className="w-4 h-4 mr-1.5" />
+              PulsePay
             </TabsTrigger>
             <TabsTrigger value="external" data-testid="tab-external-transfer">
               <Building2 className="w-4 h-4 mr-2" />
