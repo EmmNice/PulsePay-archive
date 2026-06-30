@@ -18,10 +18,17 @@ app.set("trust proxy", 1);
 // make credentialed requests to this Railway backend.
 // Set CORS_ORIGINS in Railway env vars, e.g.:
 //   CORS_ORIGINS=https://pulsepay-admin.vercel.app,https://admin.pulsepay.com.ng
-const _allowedOrigins = (process.env.CORS_ORIGINS ?? "")
+// Always-allowed origins — the production frontend domains.
+// Additional origins can be added via the CORS_ORIGINS Railway env var.
+const _hardcodedOrigins = [
+  "https://pulsepay.com.ng",
+  "https://www.pulsepay.com.ng",
+];
+const _envOrigins = (process.env.CORS_ORIGINS ?? "")
   .split(",")
   .map((o) => o.trim())
   .filter(Boolean);
+const _allowedOrigins = [...new Set([..._hardcodedOrigins, ..._envOrigins])];
 
 app.use((req, res, next) => {
   const origin = req.headers.origin;
