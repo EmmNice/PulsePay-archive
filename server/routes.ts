@@ -2976,7 +2976,7 @@ export async function registerRoutes(
           details: `Attempted card creation with kycTier=${user?.kycTier ?? 0} (minimum Tier 2 required)`,
         });
         return res.status(403).json({
-          message: "NIN verification (Tier 2) required to create virtual cards. Please complete your identity verification.",
+          message: "Tier 2 verification (NIN) is required before creating a virtual card. Complete your KYC from Profile → KYC Verification.",
           code: "KYC_TIER_REQUIRED",
         });
       }
@@ -2990,6 +2990,25 @@ export async function registerRoutes(
       const { currency = "USD" } = req.body;
       const normalizedCurrency = (currency === "NGN" ? "NGN" : "USD") as "NGN" | "USD";
       const nameOnCard = `${user?.firstName || ""} ${user?.lastName || ""}`.trim().toUpperCase() || "PULSEPAY USER";
+
+      // Ensure Allawee customer is registered before card creation (lazy guarantee)
+      if (allawee.allaweeEnabled && !user.allaweeCustomerId) {
+        try {
+          const [fu] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
+          const bvnPlain = fu?.bvnEncrypted ? decryptPii(fu.bvnEncrypted) : "";
+          const customer = await allawee.createCustomer({
+            firstName: user?.firstName || "", lastName: user?.lastName || "", email: user?.email || "",
+            bvn: bvnPlain, dateOfBirth: fu?.dateOfBirth ?? "", phone: fu?.phone ?? "",
+          });
+          await db.update(users).set({ allaweeCustomerId: customer.id, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
+          // Refresh user object
+          (user as any).allaweeCustomerId = customer.id;
+          console.log(\`[Cards] Allawee customer created on-demand before card: \${customer.id}\`);
+        } catch (err: any) {
+          console.error(\`[Cards] Allawee customer creation failed — cannot create card:\`, err.message);
+          return res.status(503).json({ message: "Card service pre-registration failed. Please try again in a moment." });
+        }
+      }
 
       const card = await cardAdapter.createCard({ userId, currency: normalizedCurrency, nameOnCard });
       const dbCard = await storage.createVirtualCard({
