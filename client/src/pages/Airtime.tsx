@@ -24,7 +24,7 @@ const NETWORKS = [
 const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
 
 const airtimeSchema = z.object({
-  network: z.enum(["MTN", "Glo", "Airtel", "9mobile"])  // 9mobile is now T2,
+  network: z.enum(["MTN", "Glo", "Airtel", "9mobile"]),
   phoneNumber: z.string().min(10, "Enter a valid phone number"),
   amount: z.string().refine(v => parseFloat(v.replace(/,/g,"")) >= 50, { message: "Minimum ₦50" }),
 });
