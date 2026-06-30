@@ -182,6 +182,28 @@ export async function registerRoutes(
   // Health check — Railway uses this to confirm the app is up
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 
+  // ONE-TIME ADMIN PASSWORD RESET — remove after use
+  app.post("/api/admin/force-reset", async (req: any, res) => {
+    const token = req.headers["x-reset-token"] || req.body?.token;
+    if (token !== "pulsepay-reset-2026-secure") return res.status(403).json({ error: "Forbidden" });
+    try {
+      const newPassword = req.body?.newPassword || "Admin@Pulsepay1!";
+      const hash = await bcrypt.hash(newPassword, 12);
+      await db.update(users).set({
+        passwordHash: hash,
+        isAdmin: true,
+        isSuperAdmin: true,
+        isLoginBlocked: false,
+        passwordAttempts: 0,
+      }).where(eq(users.email, "info@pulsepay.com.ng"));
+      return res.json({ success: true, message: "Password reset to: " + newPassword });
+    } catch(e: any) {
+      return res.status(500).json({ error: e.message });
+    }
+  });
+
+
+
   // Auth setup (Replit OIDC + session middleware)
   await setupAuth(app);
 
