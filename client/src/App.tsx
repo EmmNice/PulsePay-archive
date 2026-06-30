@@ -1,5 +1,5 @@
 import { Switch, Route, useLocation } from "wouter";
-import { queryClient, API_BASE } from "./lib/queryClient";
+import { queryClient, API_BASE, apiRequest } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -32,7 +32,7 @@ import KYC from "@/pages/KYC";
 import Settings from "@/pages/Settings";
 import Demo from "@/pages/Demo";
 import { useAuth } from "@/hooks/use-auth";
-import { useEffect, useState, Component } from "react";
+import { useEffect, useState, useRef, useCallback, Component } from "react";
 import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
