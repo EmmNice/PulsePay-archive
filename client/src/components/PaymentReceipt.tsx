@@ -215,8 +215,8 @@ export function PaymentReceipt({ receipt, onDone, onDispute }: Props) {
           {/* Footer note */}
           <div className="px-5 py-3.5 bg-muted/30 border-t border-border/40">
             <p className="text-[11px] text-muted-foreground leading-relaxed">
-              PulsePay is a licensed payment service. This receipt is your proof of transaction.
-              Keep it safe for your records.
+              Every transaction. Every naira. Secured and accounted for.
+              Your money moves with confidence on PulsePay.
             </p>
           </div>
         </div>
@@ -253,7 +253,7 @@ export function PaymentReceipt({ receipt, onDone, onDispute }: Props) {
 
         {/* PulsePay branding — subtle, professional */}
         <p className="text-center text-[11px] text-muted-foreground/50 mt-5 font-medium tracking-wide">
-          PulsePay · Secure · Reliable · Fast
+          Move money with confidence · PulsePay
         </p>
       </div>
     </div>
