@@ -18,13 +18,13 @@ const NETWORKS = [
   { id: "MTN",     label: "MTN",     color: "#FFC003", bg: "#FFF8DC" },
   { id: "Glo",     label: "Glo",     color: "#008751", bg: "#E8F5E9" },
   { id: "Airtel",  label: "Airtel",  color: "#E40000", bg: "#FFEBEE" },
-  { id: "9mobile", label: "9mobile", color: "#006E51", bg: "#E0F2EF" },
+  { id: "9mobile", label: "T2 (9mobile)", color: "#006E51", bg: "#E0F2EF" },
 ];
 
 const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
 
 const airtimeSchema = z.object({
-  network: z.enum(["MTN", "Glo", "Airtel", "9mobile"]),
+  network: z.enum(["MTN", "Glo", "Airtel", "9mobile"])  // 9mobile is now T2,
   phoneNumber: z.string().min(10, "Enter a valid phone number"),
   amount: z.string().refine(v => parseFloat(v.replace(/,/g,"")) >= 50, { message: "Minimum ₦50" }),
 });
