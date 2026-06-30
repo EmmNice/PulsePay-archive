@@ -69,6 +69,7 @@ async function sendWebPush(sub: { endpoint: string; p256dh: string; auth: string
 import {
   enforceKycLimits,
   encryptPii,
+  decryptPii,
   generateDocToken,
   verifyDocToken,
   kycUpload,
@@ -1681,7 +1682,7 @@ export async function registerRoutes(
     // If tier was wrong, persist the correction silently
     if (correctedTier !== user.kycTier) {
       await db.update(users).set({ kycTier: correctedTier, updatedAt: new Date() }).where(eq(users.id, userId));
-      console.log(\`[KYC] Auto-corrected tier mismatch for user \${userId}: \${user.kycTier} → \${correctedTier}\`);
+      console.log(`[KYC] Auto-corrected tier mismatch for user \${userId}: \${user.kycTier} → \${correctedTier}`);
       user.kycTier = correctedTier;
     }
 
@@ -1752,7 +1753,7 @@ export async function registerRoutes(
               const result = await monnify.createVirtualAccount({
                 accountReference: accountRef,
                 accountName,
-                customerEmail: user.email || \`\${userId}@pulsepay.app\`,
+                customerEmail: user.email || `\${userId}@pulsepay.app`,
                 customerName: accountName,
                 bvn,
               });
@@ -1766,12 +1767,12 @@ export async function registerRoutes(
                   contractCode: result.contractCode,
                 });
                 await db.update(users).set({ monnifyAccountReference: accountRef, updatedAt: new Date() }).where(eq(users.id, userId));
-                console.log(\`[KYC Tier1] Monnify virtual account created: \${primaryAcct.accountNumber} for user \${userId}\`);
+                console.log(`[KYC Tier1] Monnify virtual account created: \${primaryAcct.accountNumber} for user \${userId}`);
               }
             }
           }
         } catch (err: any) {
-          console.warn(\`[KYC Tier1] Monnify VA auto-create failed for \${userId} (user can trigger manually):\`, err.message);
+          console.warn(`[KYC Tier1] Monnify VA auto-create failed for \${userId} (user can trigger manually):`, err.message);
         }
 
         // Step 3b: Pre-register Allawee customer simultaneously (card readiness)
@@ -1790,9 +1791,9 @@ export async function registerRoutes(
               allaweeStatus: "PENDING",
               updatedAt: new Date(),
             }).where(eq(users.id, userId));
-            console.log(\`[KYC Tier1] Allawee customer pre-registered: \${customer.id} for user \${userId}\`);
+            console.log(`[KYC Tier1] Allawee customer pre-registered: \${customer.id} for user \${userId}`);
           } catch (err: any) {
-            console.warn(\`[KYC Tier1] Allawee pre-registration failed for \${userId} (will retry at Tier 2):\`, err.message);
+            console.warn(`[KYC Tier1] Allawee pre-registration failed for \${userId} (will retry at Tier 2):`, err.message);
           }
         }
       });
@@ -1903,14 +1904,14 @@ export async function registerRoutes(
               phone,
             });
             await db.update(users).set({ allaweeCustomerId: customer.id, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
-            console.log(\`[KYC Tier2] Allawee customer confirmed: \${customer.id} for user \${userId}\`);
+            console.log(`[KYC Tier2] Allawee customer confirmed: \${customer.id} for user \${userId}`);
           } else if (user.allaweeCustomerId) {
             // Customer already exists — just mark as VERIFIED
             await db.update(users).set({ allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
-            console.log(\`[KYC Tier2] Allawee customer already pre-registered: \${user.allaweeCustomerId}\`);
+            console.log(`[KYC Tier2] Allawee customer already pre-registered: \${user.allaweeCustomerId}`);
           }
         } catch (err: any) {
-          console.warn(\`[KYC Tier2] Allawee customer ensure failed for \${userId}:\`, err.message);
+          console.warn(`[KYC Tier2] Allawee customer ensure failed for \${userId}:`, err.message);
         }
       });
 
@@ -3003,9 +3004,9 @@ export async function registerRoutes(
           await db.update(users).set({ allaweeCustomerId: customer.id, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
           // Refresh user object
           (user as any).allaweeCustomerId = customer.id;
-          console.log(\`[Cards] Allawee customer created on-demand before card: \${customer.id}\`);
+          console.log(`[Cards] Allawee customer created on-demand before card: \${customer.id}`);
         } catch (err: any) {
-          console.error(\`[Cards] Allawee customer creation failed — cannot create card:\`, err.message);
+          console.error(`[Cards] Allawee customer creation failed — cannot create card:`, err.message);
           return res.status(503).json({ message: "Card service pre-registration failed. Please try again in a moment." });
         }
       }
