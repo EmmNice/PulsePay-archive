@@ -21,6 +21,21 @@ const NETWORKS = [
   { id: "9mobile", label: "T2", color: "#FF6B00", bg: "#FFF0E6" },
 ];
 
+
+function detectNetwork(phone: string): string | null {
+  const clean = phone.replace(/\D/g, "");
+  const p = clean.startsWith("0") ? clean.slice(0, 4) : "0" + clean.slice(0, 3);
+  const MTN    = ["0803","0806","0813","0816","0703","0706","0903","0906","0913","0916"];
+  const GLO    = ["0805","0807","0815","0905","0915","0705"];
+  const AIRTEL = ["0802","0808","0812","0902","0907","0912","0708"];
+  const T2     = ["0809","0817","0818","0908","0909"];
+  if (MTN.includes(p))    return "MTN";
+  if (GLO.includes(p))    return "Glo";
+  if (AIRTEL.includes(p)) return "Airtel";
+  if (T2.includes(p))     return "9mobile";
+  return null;
+}
+
 const DATA_PLANS: Record<string, {id:string;label:string;size:string;validity:string;price:number}[]> = {
   MTN: [
     { id:"mtn-1", label:"1GB",   size:"1GB",   validity:"1 Day",   price:350 },
@@ -130,7 +145,17 @@ export default function DataTopup() {
           <div>
             <label className="text-sm font-semibold text-foreground mb-1.5 block">Phone Number</label>
             <Input {...form.register("phoneNumber")} type="tel" inputMode="numeric"
-              placeholder="08012345678" className="h-13 text-base rounded-xl border-border/60" />
+              placeholder="08012345678" className="h-13 text-base rounded-xl border-border/60"
+              onChange={e => {
+                form.setValue("phoneNumber", e.target.value);
+                const detected = detectNetwork(e.target.value);
+                if (detected) {
+                  setSelectedNetwork(detected);
+                  setSelectedPlan("");
+                  form.setValue("network", detected as any);
+                  form.setValue("planId", "");
+                }
+              }} />
             {form.formState.errors.phoneNumber && <p className="text-xs text-destructive mt-1">{form.formState.errors.phoneNumber.message}</p>}
           </div>
 
