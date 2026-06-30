@@ -18,7 +18,7 @@ const NETWORKS = [
   { id: "MTN",     label: "MTN",     color: "#FFC003", bg: "#FFF8DC" },
   { id: "Glo",     label: "Glo",     color: "#008751", bg: "#E8F5E9" },
   { id: "Airtel",  label: "Airtel",  color: "#E40000", bg: "#FFEBEE" },
-  { id: "9mobile", label: "9mobile", color: "#006E51", bg: "#E0F2EF" },
+  { id: "9mobile", label: "T2", color: "#006E51", bg: "#E0F2EF" },
 ];
 
 const DATA_PLANS: Record<string, {id:string;label:string;size:string;validity:string;price:number}[]> = {
