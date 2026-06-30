@@ -21,7 +21,7 @@ import * as monnify from "./monnify";
 import * as allawee from "./allawee";
 import { registerChatRoutes } from "./integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
-import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites } from "@shared/schema";
+import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { adminClearDeviceBinding } from "./device-auth";
 import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml } from "./email";
@@ -528,6 +528,40 @@ export async function registerRoutes(
   const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
 
   const ADMIN_SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+
+  // ══ Admin Audit Logger ══════════════════════════════════════════════════════
+  // Call this inside every admin route handler to create an immutable log entry.
+  async function logAdminAction(req: any, opts: {
+    action: string;
+    category: "USERS" | "TRANSACTIONS" | "CONTROLS" | "SECURITY" | "CHAT" | "CARDS" | "NOTIFICATIONS" | "KYC";
+    targetId?: string;
+    targetType?: string;
+    details?: Record<string, unknown>;
+  }) {
+    try {
+      const userId = getUserId(req);
+      const user = userId ? await storage.getUserById(userId) : null;
+      const role = user?.isSuperAdmin ? "SUPER_ADMIN"
+        : user?.isFinanceAdmin ? "FINANCE"
+        : user?.isSupportAdmin ? "SUPPORT"
+        : user?.isCardAdmin ? "CARD"
+        : user?.isAdmin ? "ADMIN" : "UNKNOWN";
+      await db.insert(adminAuditLogs).values({
+        adminId: userId || "unknown",
+        adminEmail: user?.email || "unknown",
+        adminRole: role,
+        action: opts.action,
+        category: opts.category,
+        targetId: opts.targetId,
+        targetType: opts.targetType,
+        details: opts.details ? JSON.stringify(opts.details) : null,
+        ipAddress: req.ip || req.headers["x-forwarded-for"] as string || null,
+        userAgent: req.headers["user-agent"] || null,
+      });
+    } catch (e) {
+      console.error("[AuditLog] Failed to write audit entry:", e);
+    }
+  }
 
   const isAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
