@@ -1,3 +1,4 @@
+import React from 'react';
 import { useState, useEffect, useRef, useCallback } from "react";
 import { Layout } from "@/components/Layout";
 import { useAuth } from "@/hooks/use-auth";
@@ -383,6 +384,86 @@ function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
 
 // ── Biometric Screen ────────────────────────────────────────────────────────
 
+
+// ── App Lock Settings Screen ─────────────────────────────────────────────────
+
+type LockMode = "immediately" | "1min" | "5min" | "10min" | "never";
+
+const LOCK_OPTIONS: { value: LockMode; label: string; desc: string }[] = [
+  { value: "immediately", label: "Immediately",    desc: "Lock as soon as you leave the app" },
+  { value: "1min",        label: "After 1 minute", desc: "Lock after 1 min in background" },
+  { value: "5min",        label: "After 5 minutes",desc: "Lock after 5 min in background" },
+  { value: "10min",       label: "After 10 minutes",desc: "Lock after 10 min in background" },
+  { value: "never",       label: "Never",           desc: "Stay unlocked — not recommended" },
+];
+
+function AppLockSettingsScreen({ onBack }: { onBack: () => void }) {
+  const [mode, setMode] = React.useState<LockMode>(
+    () => (localStorage.getItem("pulsepay_lock_mode") as LockMode) ?? "5min"
+  );
+
+  function select(v: LockMode) {
+    setMode(v);
+    localStorage.setItem("pulsepay_lock_mode", v);
+  }
+
+  return (
+    <Layout>
+      <div className="max-w-md mx-auto pb-10">
+        <div className="space-y-5">
+          <p className="text-sm text-muted-foreground leading-relaxed">
+            Choose when PulsePay locks and requires your PIN or biometric to re-enter.
+            We recommend <span className="font-semibold text-foreground">Immediately</span> for maximum security.
+          </p>
+
+          {/* Warning for "never" */}
+          {mode === "never" && (
+            <div className="flex gap-3 p-4 rounded-2xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40">
+              <svg className="w-5 h-5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+              </svg>
+              <p className="text-xs text-amber-700 dark:text-amber-400 leading-relaxed font-medium">
+                Disabling app lock means anyone with access to your device can open PulsePay without verification.
+              </p>
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-border/50 bg-card overflow-hidden divide-y divide-border/40">
+            {LOCK_OPTIONS.map(opt => (
+              <button key={opt.value} type="button"
+                onClick={() => select(opt.value)}
+                className="w-full flex items-center justify-between px-5 py-4 hover:bg-muted/40 transition-colors active:scale-[0.99]"
+              >
+                <div className="text-left">
+                  <p className={`text-sm font-semibold ${opt.value === "never" ? "text-amber-600 dark:text-amber-400" : "text-foreground"}`}>
+                    {opt.label}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">{opt.desc}</p>
+                </div>
+                <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all ${
+                  mode === opt.value
+                    ? "border-primary bg-primary"
+                    : "border-border/60 bg-transparent"
+                }`}>
+                  {mode === opt.value && (
+                    <svg className="w-2.5 h-2.5 text-primary-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="20 6 9 17 4 12"/>
+                    </svg>
+                  )}
+                </div>
+              </button>
+            ))}
+          </div>
+
+          <p className="text-xs text-muted-foreground text-center px-4">
+            This setting takes effect immediately on your next app background.
+          </p>
+        </div>
+      </div>
+    </Layout>
+  );
+}
+
 function BiometricScreen({ onBack }: { onBack: () => void }) {
   const STORAGE_KEY = "pulsepay_biometric_enabled";
   const [enabled, setEnabled] = useState(() => localStorage.getItem(STORAGE_KEY) === "true");
@@ -528,7 +609,7 @@ function SectionHeader({ label }: { label: string }) {
 
 // ── Main Settings Page ──────────────────────────────────────────────────────
 
-type AppScreen = "main" | "pin" | "biometric";
+type AppScreen = "main" | "pin" | "biometric" | "app-lock-settings";
 
 export default function Settings() {
   const { user, logout } = useAuth();
@@ -586,6 +667,10 @@ export default function Settings() {
   if (screen === "pin") {
     return <PinScreen onBack={() => setScreen("main")} user={user} />;
   }
+  if (screen === "app-lock-settings") {
+    return <AppLockSettingsScreen onBack={() => setScreen("main")} />;
+  }
+
   if (screen === "biometric") {
     return <BiometricScreen onBack={() => setScreen("main")} />;
   }
@@ -742,6 +827,33 @@ export default function Settings() {
                       )}
                       <ChevronRight className="w-4 h-4 text-muted-foreground" />
                     </div>
+                  </button>
+                </div>
+
+                {/* App Lock Timeout */}
+                <div className="border-t border-border/30">
+                  <button
+                    onClick={() => setScreen("app-lock-settings")}
+                    className="w-full flex items-center gap-3.5 px-4 py-3.5 hover:bg-muted/40 transition-colors active:scale-[0.99] text-left"
+                  >
+                    <div className="w-9 h-9 rounded-xl bg-blue-500/10 flex items-center justify-center shrink-0">
+                      <svg className="w-4.5 h-4.5 text-blue-600 dark:text-blue-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                      </svg>
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-semibold text-foreground">App Lock</p>
+                      <p className="text-xs text-muted-foreground mt-0.5 capitalize">
+                        {(() => {
+                          const m = localStorage.getItem("pulsepay_lock_mode") ?? "5min";
+                          const labels: Record<string,string> = { immediately: "Locks immediately", "1min": "Locks after 1 min", "5min": "Locks after 5 mins", "10min": "Locks after 10 mins", never: "Never locks" };
+                          return labels[m] ?? "Locks after 5 mins";
+                        })()}
+                      </p>
+                    </div>
+                    <svg className="w-4 h-4 text-muted-foreground shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="9 18 15 12 9 6"/>
+                    </svg>
                   </button>
                 </div>
 
