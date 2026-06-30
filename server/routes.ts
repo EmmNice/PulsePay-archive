@@ -4625,6 +4625,57 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   // ── Web Push ────────────────────────────────────────────────────────────────
+  // Admin: list all sent notifications (distinct by title+body, latest first)
+  app.get("/api/admin/notifications/list", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const rows = await db.select({
+        id: notifications.id,
+        title: notifications.title,
+        body: notifications.body,
+        type: notifications.type,
+        userId: notifications.userId,
+        createdAt: notifications.createdAt,
+      })
+      .from(notifications)
+      .orderBy(desc(notifications.createdAt))
+      .limit(200);
+
+      // Group by title+body to show unique broadcasts (de-duplicate per-user copies)
+      const seen = new Map<string, any>();
+      for (const row of rows) {
+        const key = `${row.title}||${row.body}`;
+        if (!seen.has(key)) {
+          seen.set(key, { ...row, recipientCount: 1 });
+        } else {
+          seen.get(key).recipientCount++;
+          // if it was sent to multiple users, mark as "all"
+          if (seen.get(key).recipientCount > 1) {
+            seen.get(key).target = "all";
+          }
+        }
+      }
+      const unique = Array.from(seen.values());
+      res.json(unique);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // Admin: delete a notification broadcast — removes from ALL user inboxes
+  app.delete("/api/admin/notifications/:id", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) return res.status(400).json({ message: "Invalid id" });
+      // Get the notification to find its title+body (so we can delete all copies)
+      const [target] = await db.select({ title: notifications.title, body: notifications.body })
+        .from(notifications).where(eq(notifications.id, id));
+      if (!target) return res.status(404).json({ message: "Notification not found" });
+      // Delete ALL notifications with the same title+body (the full broadcast)
+      await db.delete(notifications).where(
+        and(eq(notifications.title, target.title), eq(notifications.body, target.body))
+      );
+      res.json({ ok: true });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
   app.get("/api/push/vapid-key", (_req, res) => {
     const pub = VAPID_PUBLIC || (globalThis as any).__ephemeralVapidPublic || "";
     res.json({ publicKey: pub });
