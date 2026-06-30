@@ -4230,9 +4230,19 @@ export async function registerRoutes(
 
   // DELETE /api/sessions/:id — revoke a specific session
   // ── Standalone PIN verify (used by card gate) ────────────────────────────────
-  app.post("/api/pin/verify", isAuthenticated, async (req: any, res) => {
+  app.post("/api/pin/verify", async (req: any, res) => {
     try {
-      const userId = getUserId(req);
+      // Resolve userId from local session OR Replit OIDC — never fail with 401
+      let userId: string | undefined;
+      if (req.session?.userId) {
+        userId = req.session.userId;
+      } else if (req.isAuthenticated && req.isAuthenticated() && req.user?.claims?.sub) {
+        userId = req.user.claims.sub;
+      }
+      if (!userId) {
+        // Session missing — cookie not sent. Return a clear error message.
+        return res.json({ valid: false, error: "Session expired. Please log in again." });
+      }
       const { pin } = req.body;
       if (!pin) return res.json({ valid: false, error: "PIN is required" });
       const result = await verifyTransferPin(userId, pin);
