@@ -422,6 +422,14 @@ function ChatView({
   const [adminTyping, setAdminTyping] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [msgsLoaded, setMsgsLoaded] = useState(false);
+
+  // Check if PulseAssist (Gemini) is available
+  const { data: aiStatus } = useQuery<{ available: boolean }>({
+    queryKey: ["/api/ai/status"],
+    staleTime: 60_000,
+    retry: false,
+  });
+  const pulseAssistAvailable = aiStatus?.available !== false;
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
