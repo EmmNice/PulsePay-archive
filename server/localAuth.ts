@@ -7,6 +7,7 @@ import { passwordResetTokens, activeSessions, otpVerifications } from "@shared/s
 import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { sendEmail, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml } from "./email";
+import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
 import { authLimiter, registrationLimiter } from "./security";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import {
@@ -84,6 +85,10 @@ export function registerLocalAuthRoutes(app: Express) {
           subject: "Your PulsePay Registration Code",
           html: otpEmailHtml(firstName.trim(), code),
         });
+        // Also send OTP via SMS if phone provided
+        if (phone) {
+          sendSms(phone, smsOtp(code)).catch(() => {});
+        }
       } catch (emailErr) {
         console.error("OTP email failed:", emailErr);
         return res.status(500).json({ message: "Could not send verification email. Please try again." });
@@ -316,15 +321,21 @@ export function registerLocalAuthRoutes(app: Express) {
       } catch (_) {}
 
       // Fire login security alert (non-blocking) — standard banking notification
-      if (user.email && !user.isAdmin && !user.isSuperAdmin) {
+      if (!user.isAdmin && !user.isSuperAdmin) {
         const ip = getClientIp(req) || "Unknown";
         const ua = ((req.headers["user-agent"] as string) || "Unknown device").slice(0, 80);
         const time = new Date().toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
-        sendEmail({
-          to: user.email,
-          subject: "New Sign-In to Your PulsePay Account",
-          html: loginAlertEmailHtml(user.firstName || "there", ua, ip, time),
-        }).catch(() => {});
+        if (user.email) {
+          sendEmail({
+            to: user.email,
+            subject: "New Sign-In to Your PulsePay Account",
+            html: loginAlertEmailHtml(user.firstName || "there", ua, ip, time),
+          }).catch(() => {});
+        }
+        // SMS login alert
+        if (user.phone) {
+          sendSms(user.phone, smsLoginAlert(time)).catch(() => {});
+        }
       }
       const { passwordHash: _, ...safeUser } = user;
       res.json(safeUser);
