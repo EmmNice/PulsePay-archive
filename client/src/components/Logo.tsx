@@ -1,6 +1,19 @@
-import generatedLogo from "@assets/generated_images/two-color_professional_lightning_logo.png";
 import { Link } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
+
+// Clean SVG lightning bolt — no external image dependency, no broken rendering
+function PulsePayIcon({ size = 36 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <rect width="36" height="36" rx="10" fill="hsl(var(--primary))" />
+      <path
+        d="M21 5L10 20H18L15 31L26 16H18L21 5Z"
+        fill="white"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 export function Logo({ className = "" }: { className?: string }) {
   const { isAuthenticated } = useAuth();
@@ -8,18 +21,11 @@ export function Logo({ className = "" }: { className?: string }) {
 
   return (
     <Link href={dest}>
-      <div className={`flex items-center gap-2 cursor-pointer group ${className}`}>
-        <div className="relative flex items-center justify-center">
-          <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center shadow-lg shadow-primary/30 transition-transform group-hover:scale-105 overflow-hidden">
-            <img 
-              src={generatedLogo} 
-              alt="PulsePay Logo" 
-              className="w-full h-full object-cover" 
-            />
-          </div>
-          <div className="absolute -top-1 -right-1 w-3 h-3 bg-accent rounded-full border-2 border-background animate-bounce" />
+      <div className={`flex items-center gap-2.5 cursor-pointer group ${className}`}>
+        <div className="transition-transform group-hover:scale-105 shrink-0">
+          <PulsePayIcon size={36} />
         </div>
-        <span className="text-xl font-display font-bold text-foreground tracking-tight">
+        <span className="text-xl font-bold text-foreground tracking-tight">
           Pulse<span className="text-primary">Pay</span>
         </span>
       </div>
