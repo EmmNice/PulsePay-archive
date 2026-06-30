@@ -896,6 +896,268 @@ export default function VirtualCards() {
     );
   }
 
+  /* ── CARD PIN SCREEN ── */
+  if (view.screen === "card-pin") {
+    const card = view.card;
+    const hasCardPin = !!card.cardPinHash;
+
+    const handleCardPinSubmit = async () => {
+      if (cardPinStep === "enter") {
+        if (cardPinValue.length !== 4) { setCardPinError("Enter all 4 digits"); return; }
+        setCardPinError("");
+        setCardPinStep("confirm");
+        return;
+      }
+      if (cardPinConfirm !== cardPinValue) {
+        setCardPinError("PINs do not match");
+        setCardPinConfirm("");
+        return;
+      }
+      setCardPinLoading(true);
+      setCardPinError("");
+      try {
+        const res = await fetch(`${API_BASE}/api/cards/${card.cardId}/pin/set`, {
+          method: "POST", credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin: cardPinValue }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || "Failed to set card PIN");
+        queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
+        setCardPinStep("success");
+      } catch (e: any) {
+        setCardPinError(e.message);
+      } finally {
+        setCardPinLoading(false);
+      }
+    };
+
+    const numPad = [["1","2","3"],["4","5","6"],["7","8","9"],["","0","⌫"]];
+    const activePin = cardPinStep === "confirm" ? cardPinConfirm : cardPinValue;
+    const setActive = cardPinStep === "confirm" ? setCardPinConfirm : setCardPinValue;
+
+    return (
+      <Layout>
+        <div className="max-w-sm mx-auto">
+          <button onClick={() => setView({ screen: "detail", card })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-8">
+            <ChevronRight className="w-4 h-4 rotate-180" /> Back
+          </button>
+
+          {cardPinStep === "success" ? (
+            <div className="flex flex-col items-center gap-5 py-8">
+              <div className="w-20 h-20 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
+                <CheckCircle2 className="w-10 h-10 text-green-600" />
+              </div>
+              <div className="text-center">
+                <h2 className="text-2xl font-bold mb-2">Card PIN {hasCardPin ? "Updated" : "Set"}!</h2>
+                <p className="text-muted-foreground text-sm">Your card PIN is now active. Use it for POS, ATM and online payments.</p>
+              </div>
+              <Button className="w-full h-12 rounded-xl" onClick={() => setView({ screen: "detail", card })}>
+                Done
+              </Button>
+            </div>
+          ) : (
+            <>
+              <div className="text-center mb-8">
+                <div className="w-16 h-16 bg-violet-100 dark:bg-violet-900/30 rounded-2xl flex items-center justify-center mx-auto mb-4">
+                  <KeyRound className="w-8 h-8 text-violet-600 dark:text-violet-400" />
+                </div>
+                <h2 className="text-xl font-bold">
+                  {cardPinStep === "confirm" ? "Confirm Card PIN" : hasCardPin ? "Change Card PIN" : "Set Card PIN"}
+                </h2>
+                <p className="text-sm text-muted-foreground mt-1">
+                  {cardPinStep === "confirm" ? "Re-enter your PIN to confirm" : "Used for POS, ATM & online purchases"}
+                </p>
+              </div>
+
+              {/* PIN dots */}
+              <div className="flex justify-center gap-4 mb-6">
+                {[0,1,2,3].map(i => (
+                  <div key={i} className={`w-4 h-4 rounded-full border-2 transition-all ${
+                    activePin.length > i ? "bg-primary border-primary" : "border-muted-foreground/40"
+                  }`} />
+                ))}
+              </div>
+
+              {cardPinError && (
+                <p className="text-center text-sm text-destructive mb-4">{cardPinError}</p>
+              )}
+
+              {/* Numpad */}
+              <div className="grid grid-cols-3 gap-3 mb-6">
+                {numPad.flat().map((key, idx) => (
+                  <button
+                    key={idx}
+                    disabled={!key || cardPinLoading}
+                    onClick={() => {
+                      if (!key) return;
+                      if (key === "⌫") {
+                        setActive(p => p.slice(0, -1));
+                      } else if (activePin.length < 4) {
+                        setActive(p => p + key);
+                      }
+                    }}
+                    className={`h-14 rounded-2xl text-xl font-semibold transition-all ${
+                      key ? "bg-card border border-border hover:bg-accent active:scale-95" : "invisible"
+                    }`}
+                  >
+                    {key === "⌫" ? <span className="text-base">⌫</span> : key}
+                  </button>
+                ))}
+              </div>
+
+              <Button
+                className="w-full h-12 rounded-xl"
+                disabled={activePin.length !== 4 || cardPinLoading}
+                onClick={handleCardPinSubmit}
+              >
+                {cardPinLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
+                {cardPinStep === "confirm" ? (cardPinLoading ? "Setting PIN…" : "Confirm PIN") : "Continue"}
+              </Button>
+
+              {cardPinStep === "confirm" && (
+                <Button variant="ghost" className="w-full mt-2" onClick={() => { setCardPinStep("enter"); setCardPinConfirm(""); setCardPinError(""); }}>
+                  Back
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      </Layout>
+    );
+  }
+
+  /* ── CARD CONTROLS SCREEN ── */
+  if (view.screen === "card-controls") {
+    const card = view.card;
+    const onlineEnabled = card.onlinePaymentsEnabled ?? true;
+    const contactlessOn = card.contactlessEnabled ?? true;
+    const spendLimit = card.spendingLimitUsd;
+
+    const toggle = (field: string, current: boolean) => {
+      controlsMutation.mutate({ cardId: card.cardId, updates: { [field]: !current } });
+      queryClient.setQueryData(["/api/cards"], (old: any) =>
+        old?.map((c: VirtualCard) => c.cardId === card.cardId ? { ...c, [field]: !current } : c)
+      );
+    };
+
+    return (
+      <Layout>
+        <div className="max-w-sm mx-auto">
+          <button onClick={() => setView({ screen: "detail", card })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
+            <ChevronRight className="w-4 h-4 rotate-180" /> Back
+          </button>
+
+          <div className="mb-6">
+            <h2 className="text-xl font-bold">Card Controls</h2>
+            <p className="text-sm text-muted-foreground mt-1">{card.maskedNumber || "Virtual Card"}</p>
+          </div>
+
+          <div className="space-y-3">
+            {/* Online Payments */}
+            <div className={`flex items-center gap-4 p-4 rounded-2xl border transition-all ${
+              onlineEnabled ? "bg-card border-border" : "bg-muted/50 border-dashed border-border"
+            }`}>
+              <div className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
+                onlineEnabled ? "bg-primary/10" : "bg-muted"
+              }`}>
+                <Globe className={`w-6 h-6 ${onlineEnabled ? "text-primary" : "text-muted-foreground"}`} />
+              </div>
+              <div className="flex-1">
+                <p className="font-semibold text-sm">Online Payments</p>
+                <p className="text-xs text-muted-foreground">E-commerce & web purchases</p>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
+                  onlineEnabled ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" : "bg-red-100 text-red-600"
+                }`}>{onlineEnabled ? "Enabled" : "Blocked"}</span>
+              </div>
+              <button
+                onClick={() => toggle("onlinePaymentsEnabled", onlineEnabled)}
+                disabled={controlsMutation.isPending}
+                className={`relative w-12 h-6 rounded-full transition-colors ${onlineEnabled ? "bg-primary" : "bg-muted-foreground/30"}`}
+              >
+                <span className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${onlineEnabled ? "translate-x-6" : "translate-x-0.5"}`} />
+              </button>
+            </div>
+
+            {/* Contactless */}
+            <div className={`flex items-center gap-4 p-4 rounded-2xl border transition-all ${
+              contactlessOn ? "bg-card border-border" : "bg-muted/50 border-dashed border-border"
+            }`}>
+              <div className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
+                contactlessOn ? "bg-primary/10" : "bg-muted"
+              }`}>
+                <Wifi className={`w-6 h-6 ${contactlessOn ? "text-primary" : "text-muted-foreground"}`} />
+              </div>
+              <div className="flex-1">
+                <p className="font-semibold text-sm">Contactless / Tap-to-Pay</p>
+                <p className="text-xs text-muted-foreground">NFC & tap payments at POS</p>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
+                  contactlessOn ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" : "bg-red-100 text-red-600"
+                }`}>{contactlessOn ? "Enabled" : "Blocked"}</span>
+              </div>
+              <button
+                onClick={() => toggle("contactlessEnabled", contactlessOn)}
+                disabled={controlsMutation.isPending}
+                className={`relative w-12 h-6 rounded-full transition-colors ${contactlessOn ? "bg-primary" : "bg-muted-foreground/30"}`}
+              >
+                <span className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${contactlessOn ? "translate-x-6" : "translate-x-0.5"}`} />
+              </button>
+            </div>
+
+            {/* Spending Limit */}
+            <div className="p-4 rounded-2xl border bg-card">
+              <div className="flex items-center gap-3 mb-3">
+                <div className="w-12 h-12 rounded-xl bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center shrink-0">
+                  <DollarSign className="w-6 h-6 text-orange-600 dark:text-orange-400" />
+                </div>
+                <div>
+                  <p className="font-semibold text-sm">Per-Transaction Limit</p>
+                  <p className="text-xs text-muted-foreground">Max spend per transaction (USD)</p>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  type="number"
+                  placeholder={spendLimit ? `Current: $${spendLimit}` : "No limit set"}
+                  value={spendLimitInput}
+                  onChange={e => setSpendLimitInput(e.target.value)}
+                  className="h-10 text-sm"
+                  min="1"
+                />
+                <Button
+                  size="sm"
+                  className="h-10 px-4"
+                  disabled={controlsMutation.isPending}
+                  onClick={() => controlsMutation.mutate({
+                    cardId: card.cardId,
+                    updates: { spendingLimitUsd: spendLimitInput ? parseFloat(spendLimitInput) : null }
+                  })}
+                >
+                  {controlsMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Save"}
+                </Button>
+                {spendLimit && (
+                  <Button size="sm" variant="outline" className="h-10 px-3" onClick={() => {
+                    setSpendLimitInput("");
+                    controlsMutation.mutate({ cardId: card.cardId, updates: { spendingLimitUsd: null } });
+                  }}>Clear</Button>
+                )}
+              </div>
+              {spendLimit && <p className="text-xs text-muted-foreground mt-2">Current limit: <strong>${spendLimit}</strong> per transaction</p>}
+            </div>
+
+            {/* Security notice */}
+            <div className="flex items-start gap-3 p-4 rounded-2xl bg-amber-50 dark:bg-amber-900/10 border border-amber-200/60 dark:border-amber-800/40">
+              <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <p className="text-xs text-amber-700 dark:text-amber-400">
+                Changes take effect immediately. Blocking online payments prevents all e-commerce purchases but does not affect ATM withdrawals.
+              </p>
+            </div>
+          </div>
+        </div>
+      </Layout>
+    );
+  }
+
   /* ── CARD DETAIL SCREEN ── */
   if (view.screen === "detail") {
     const card = view.card;
