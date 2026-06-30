@@ -618,22 +618,31 @@ export default function Transfer() {
                   </div>
                 )}
 
-                {/* Amount — big number input */}
+                {/* Amount — formatted number input */}
                 {resolvedUser && (
                   <div className="space-y-2">
                     <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Amount</Label>
                     <div className="relative flex items-center">
-                      <span className="absolute left-3 text-lg font-bold text-muted-foreground">₦</span>
-                      <Input
-                        type="number"
-                        placeholder="0.00"
-                        min="10"
-                        value={internalAmount}
-                        onChange={(e) => setInternalAmount(e.target.value)}
-                        className="h-14 text-2xl font-bold pl-8 pr-4 rounded-xl border-border/60 focus:border-primary"
+                      <span className="absolute left-3 text-2xl font-bold text-muted-foreground pointer-events-none select-none">₦</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="0"
+                        value={internalAmount ? Number(internalAmount.replace(/,/g, "")).toLocaleString("en-NG") : ""}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/,/g, "").replace(/[^0-9]/g, "");
+                          setInternalAmount(raw);
+                        }}
+                        className="w-full h-16 text-3xl font-bold pl-10 pr-4 rounded-xl border border-border/60 bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary tracking-tight"
                         data-testid="input-internal-amount"
+                        autoComplete="off"
                       />
                     </div>
+                    {internalAmount && Number(internalAmount) > 0 && (
+                      <p className="text-xs text-muted-foreground pl-1">
+                        {new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", minimumFractionDigits: 2 }).format(Number(internalAmount))}
+                      </p>
+                    )}
                     {/* Quick amount chips */}
                     <div className="flex gap-2 flex-wrap">
                       {[500, 1000, 2000, 5000, 10000].map(amt => (
@@ -959,9 +968,12 @@ export default function Transfer() {
                       type="number"
                       placeholder="0.00"
                       min="100"
-                      value={externalAmount}
-                      onChange={(e) => setExternalAmount(e.target.value)}
-                      className="h-14 text-2xl font-bold pl-8 pr-4 rounded-xl border-border/60"
+                      value={externalAmount ? Number(externalAmount.replace(/,/g, "")).toLocaleString("en-NG") : ""}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(/,/g, "").replace(/[^0-9]/g, "");
+                        setExternalAmount(raw);
+                      }}
+                      className="w-full h-16 text-3xl font-bold pl-10 pr-4 rounded-xl border border-border/60 bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary tracking-tight"
                       data-testid="input-external-amount"
                     />
                   </div>
@@ -974,7 +986,7 @@ export default function Transfer() {
                     ))}
                   </div>
                   {transferFee !== null && transferFee > 0 && (
-                  <p className="text-xs text-muted-foreground">Transfer fee: {transferFee}% · Set by admin in Bank Controls</p>
+                  <p className="text-xs text-muted-foreground">Transfer fee: {transferFee}% applies</p>
                 )}
                 </div>
                 <div className="space-y-1">
