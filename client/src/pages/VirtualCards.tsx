@@ -15,7 +15,7 @@ import {
   Eye, EyeOff, ArrowDownLeft, ArrowUpRight,
   ChevronRight, Settings, Bell, BellOff, HelpCircle, Wifi,
   X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw,
-  History, Trash2, AlertTriangle
+  History, Trash2, AlertTriangle, Globe, DollarSign, KeyRound, Smartphone, WifiOff,
 } from "lucide-react";
 
 interface VirtualCard {
