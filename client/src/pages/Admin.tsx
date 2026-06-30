@@ -983,25 +983,14 @@ export default function Admin() {
   const { toast } = useToast();
   useAdminInactivityLogout();
 
-  // Admin panel uses its own fixed dark-navy + light-content theme.
-  // The global ThemeProvider (App root) keeps re-adding "dark" to <html> via its
-  // own useEffect, so a one-shot removal races and loses. A MutationObserver
-  // watches <html> class changes and strips "dark" instantly whenever it reappears,
-  // for as long as Admin is mounted. On unmount we restore the original state.
+  // Theme is fully controlled by the ThemeToggle in the admin header.
+  // Admin defaults to light mode on first visit if no preference is saved.
   useEffect(() => {
-    const html = document.documentElement;
-    const wasDark = html.classList.contains("dark");
-    html.classList.remove("dark");
-
-    const observer = new MutationObserver(() => {
-      if (html.classList.contains("dark")) html.classList.remove("dark");
-    });
-    observer.observe(html, { attributes: true, attributeFilter: ["class"] });
-
-    return () => {
-      observer.disconnect();
-      if (wasDark) html.classList.add("dark");
-    };
+    const saved = localStorage.getItem("pulsepay-theme");
+    if (!saved) {
+      localStorage.setItem("pulsepay-theme", "light");
+      document.documentElement.classList.remove("dark");
+    }
   }, []);
 
   // Protect admin page — wait for auth to resolve before checking
