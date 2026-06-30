@@ -294,15 +294,11 @@ export default function Profile() {
             onClick={() => setView("details")} iconBg="bg-blue-500/10 text-blue-600 dark:text-blue-400" />
           <NavRow icon={ShieldCheck} label="KYC Verification" desc={tierCfg.desc}
             onClick={() => navigate("/kyc")} iconBg="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" />
-          <NavRow icon={CreditCard} label="Virtual Card" desc="Manage your PulsePay Mastercard"
-            onClick={() => navigate("/virtual-card")} iconBg="bg-violet-500/10 text-violet-600 dark:text-violet-400" />
         </div>
 
         <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4 divide-y divide-border/40">
-          <NavRow icon={Settings} label="Settings" desc="Security, notifications, preferences"
+          <NavRow icon={Settings} label="Settings" desc="Security, notifications & preferences"
             onClick={() => navigate("/settings")} iconBg="bg-slate-500/10 text-slate-600 dark:text-slate-400" />
-          <NavRow icon={Lock} label="Change Password" desc="Update your account password"
-            onClick={() => navigate("/settings")} iconBg="bg-amber-500/10 text-amber-600 dark:text-amber-400" />
           <NavRow icon={HelpCircle} label="Help & Support" desc="Chat with PulseAssist or live support"
             onClick={() => navigate("/support")} iconBg="bg-teal-500/10 text-teal-600 dark:text-teal-400" />
         </div>
