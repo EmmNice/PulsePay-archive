@@ -441,12 +441,6 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
               onClick={() => { setProfileOpen(false); navigate("/profile"); }}
             />
             <ProfileMenuItem
-              icon={Settings}
-              label="Settings"
-              subtitle="Security, preferences, and more"
-              onClick={() => { setProfileOpen(false); navigate("/settings"); }}
-            />
-            <ProfileMenuItem
               icon={ShieldCheck}
               label="KYC Verification"
               subtitle={kycTier >= 1 ? "BVN verified — upgrade to NIN" : "Verify BVN to unlock transfers"}
