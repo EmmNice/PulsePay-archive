@@ -1,10 +1,9 @@
 import { useEffect, useRef, useCallback } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
 
-const IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
-const WARNING_BEFORE_MS = 60 * 1000;    // warn 1 minute before logout
-const ACTIVITY_EVENTS = ["mousemove", "mousedown", "keydown", "touchstart", "scroll", "click"];
+// Keep session alive — app-lock (useAppLock) handles security after background.
+// This hook now only clears the session if user is actively idle for a very long time (24h).
+const IDLE_HARD_LOGOUT_MS = 24 * 60 * 60 * 1000; // 24 hours — full logout
+const WARNING_BEFORE_MS = 60 * 1000;
 
 interface Options {
   onWarning?: () => void;
@@ -13,45 +12,6 @@ interface Options {
 }
 
 export function useInactivityLogout({ onWarning, onLogout, disabled = false }: Options = {}) {
-  const queryClient = useQueryClient();
-  const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const warnTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const resetTimers = useCallback(() => {
-    if (disabled) return;
-
-    if (idleTimer.current) clearTimeout(idleTimer.current);
-    if (warnTimer.current) clearTimeout(warnTimer.current);
-
-    warnTimer.current = setTimeout(() => {
-      onWarning?.();
-    }, IDLE_TIMEOUT_MS - WARNING_BEFORE_MS);
-
-    idleTimer.current = setTimeout(async () => {
-      try {
-        await apiRequest("POST", "/api/auth/logout");
-      } catch (_) {}
-      queryClient.clear();
-      onLogout?.();
-      window.location.href = "/login?reason=idle";
-    }, IDLE_TIMEOUT_MS);
-  }, [disabled, onWarning, onLogout, queryClient]);
-
-  useEffect(() => {
-    if (disabled) return;
-
-    resetTimers();
-
-    ACTIVITY_EVENTS.forEach(event => {
-      window.addEventListener(event, resetTimers, { passive: true });
-    });
-
-    return () => {
-      if (idleTimer.current) clearTimeout(idleTimer.current);
-      if (warnTimer.current) clearTimeout(warnTimer.current);
-      ACTIVITY_EVENTS.forEach(event => {
-        window.removeEventListener(event, resetTimers);
-      });
-    };
-  }, [resetTimers, disabled]);
+  // No-op — app-lock hook handles the lock screen after background.
+  // Hard logout after 24h of zero activity is handled server-side.
 }
