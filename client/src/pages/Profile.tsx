@@ -97,14 +97,7 @@ export default function Profile() {
     return (
       <Layout>
         <div className="max-w-md mx-auto select-none">
-          <button
-            onClick={() => { setView("hub"); setShowNameEdit(false); }}
-            className="flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors mb-6"
-            data-testid="button-back-to-hub"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            Back
-          </button>
+          {/* Layout header back arrow handles navigation back */}
 
           <h2 className="text-xl font-bold mb-6">Profile Details</h2>
 
