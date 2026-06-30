@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
+import { PaymentReceipt, type ReceiptData } from "@/components/PaymentReceipt";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -384,11 +385,16 @@ export default function Transfer() {
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       setSuccessReceipt(data.receipt ?? {
         reference: `PP-INT-${Date.now()}`,
-        type: "PulsePay Transfer",
-        amount: parseFloat(internalAmount),
+        type: "internal",
+        amount: parseFloat(internalAmount.replace(/,/g, "")),
         recipient: resolvedUser?.accountName || "Recipient",
         destination: "PulsePay Wallet",
         timestamp: new Date().toISOString(),
+        status: "SUCCESSFUL",
+        fee: 0,
+        senderName: user ? `${user.firstName || ""} ${user.lastName || ""}`.trim() : undefined,
+        recipientName: resolvedUser?.accountName || "Recipient",
+        recipientBank: "PulsePay Wallet",
       });
       setResolvedUser(null);
       setInternalAmount("");
@@ -428,11 +434,17 @@ export default function Transfer() {
       queryClient.invalidateQueries({ queryKey: ["/api/transfers/history"] });
       setSuccessReceipt(data.receipt ?? {
         reference: `PP-EXT-${Date.now()}`,
-        type: "Bank Transfer",
-        amount: parseFloat(externalAmount),
+        type: "external",
+        amount: parseFloat(externalAmount.replace(/,/g, "")),
         recipient: verifiedAccount?.accountName || accountNumber,
         destination: selectedBankName || "Bank Account",
         timestamp: new Date().toISOString(),
+        status: "SUCCESSFUL",
+        fee: 10,
+        senderName: user ? `${user.firstName || ""} ${user.lastName || ""}`.trim() : undefined,
+        recipientName: verifiedAccount?.accountName || accountNumber,
+        recipientAccount: accountNumber,
+        recipientBank: selectedBankName,
       });
       setSelectedBank("");
       setSelectedBankName("");
@@ -468,7 +480,14 @@ export default function Transfer() {
 
   // ── Premium Success Screen ────────────────────────────────────────────────
   if (successReceipt) {
-    return <SuccessScreen receipt={successReceipt} onHome={() => { setSuccessReceipt(null); navigate("/dashboard"); }} />;
+    return (
+      <Layout>
+        <PaymentReceipt
+          receipt={{ ...successReceipt, status: (successReceipt as any).status || "SUCCESSFUL" }}
+          onDone={() => { setSuccessReceipt(null); navigate("/dashboard"); }}
+        />
+      </Layout>
+    );
   }
 
   return (
@@ -992,7 +1011,7 @@ export default function Transfer() {
                     ))}
                   </div>
                   {transferFee !== null && transferFee > 0 && (
-                  <p className="text-xs text-muted-foreground">Transfer fee: {transferFee}% applies</p>
+                  {/* Transfer fee: hidden */}
                 )}
                 </div>
                 <div className="space-y-1">
