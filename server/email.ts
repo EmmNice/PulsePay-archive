@@ -686,3 +686,108 @@ export function adminInviteEmailHtml(opts: { inviterName: string; email: string;
     </div>
   </body></html>`;
 }
+
+// ─── Banking Standard Email Templates (missing ones) ─────────────────────────
+
+export function loginAlertEmailHtml(firstName: string, device: string, ip: string, time: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 32px;">
+    <div style="width:48px;height:48px;background:#fef3c7;border-radius:12px;display:flex;align-items:center;justify-content:center;margin-bottom:20px;">
+      <span style="font-size:24px;">🔐</span>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">New Sign-In Detected</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, we noticed a new sign-in to your PulsePay account.</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#f9fafb;border-radius:12px;padding:20px;margin-bottom:24px;">
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">Device</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${device}</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">IP Address</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${ip}</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">Time</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${time}</td></tr>
+    </table>
+    <p style="margin:0 0 20px;font-size:14px;color:#6b7280;line-height:1.6;">If this was you, no action is needed. If you did not sign in, <strong>secure your account immediately</strong>.</p>
+    <a href="https://pulsepay.com.ng/settings" style="display:inline-block;background:#dc2626;color:#ffffff;text-decoration:none;padding:14px 28px;border-radius:10px;font-weight:600;font-size:14px;">Secure My Account</a>
+  </td></tr>`);
+}
+
+export function debitAlertEmailHtml(firstName: string, amount: string, recipient: string, balance: string, ref: string, time: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 32px;">
+    <h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#111827;">Money Sent</h1>
+    <p style="margin:0 0 24px;font-size:14px;color:#6b7280;">Hi ${firstName}, your transfer has been processed.</p>
+    <div style="background:#fef2f2;border-radius:14px;padding:24px;text-align:center;margin-bottom:24px;">
+      <p style="margin:0 0 4px;font-size:13px;color:#ef4444;font-weight:600;text-transform:uppercase;letter-spacing:1px;">Amount Debited</p>
+      <p style="margin:0;font-size:36px;font-weight:800;color:#dc2626;">-${amount}</p>
+    </div>
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#f9fafb;border-radius:12px;padding:20px;margin-bottom:24px;">
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">To</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${recipient}</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">Reference</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${ref}</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">Time</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${time}</td></tr>
+      <tr style="border-top:1px solid #e5e7eb;"><td style="padding:10px 0 0;font-size:13px;color:#6b7280;font-weight:700;">Available Balance</td><td style="padding:10px 0 0;font-size:15px;color:#111827;font-weight:800;text-align:right;">${balance}</td></tr>
+    </table>
+    <p style="margin:0;font-size:12px;color:#9ca3af;">Not you? Contact support immediately at <a href="mailto:help@pulsepay.com.ng" style="color:#1d4ed8;">help@pulsepay.com.ng</a></p>
+  </td></tr>`);
+}
+
+export function creditAlertEmailHtml(firstName: string, amount: string, sender: string, balance: string, ref: string, time: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 32px;">
+    <h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#111827;">Money Received</h1>
+    <p style="margin:0 0 24px;font-size:14px;color:#6b7280;">Hi ${firstName}, funds have been credited to your PulsePay wallet.</p>
+    <div style="background:#f0fdf4;border-radius:14px;padding:24px;text-align:center;margin-bottom:24px;">
+      <p style="margin:0 0 4px;font-size:13px;color:#16a34a;font-weight:600;text-transform:uppercase;letter-spacing:1px;">Amount Credited</p>
+      <p style="margin:0;font-size:36px;font-weight:800;color:#15803d;">+${amount}</p>
+    </div>
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#f9fafb;border-radius:12px;padding:20px;margin-bottom:24px;">
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">From</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${sender}</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;font-size:13px;color:#6b7280;">Reference</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${ref}</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">Time</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${time}</td></tr>
+      <tr style="border-top:1px solid #e5e7eb;"><td style="padding:10px 0 0;font-size:13px;color:#6b7280;font-weight:700;">Available Balance</td><td style="padding:10px 0 0;font-size:15px;color:#111827;font-weight:800;text-align:right;">${balance}</td></tr>
+    </table>
+  </td></tr>`);
+}
+
+export function accountLockedEmailHtml(firstName: string, reason: string, unlockTime: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 32px;">
+    <div style="width:48px;height:48px;background:#fee2e2;border-radius:12px;display:flex;align-items:center;justify-content:center;margin-bottom:20px;">
+      <span style="font-size:24px;">🔒</span>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#dc2626;">Account Temporarily Locked</h1>
+    <p style="margin:0 0 20px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, your PulsePay account has been temporarily locked.</p>
+    <div style="background:#fef2f2;border-left:4px solid #dc2626;padding:16px 20px;border-radius:0 8px 8px 0;margin-bottom:24px;">
+      <p style="margin:0;font-size:14px;color:#7f1d1d;font-weight:600;">${reason}</p>
+    </div>
+    <p style="margin:0 0 20px;font-size:14px;color:#6b7280;">Your account will unlock at: <strong>${unlockTime}</strong></p>
+    <a href="https://pulsepay.com.ng/support" style="display:inline-block;background:#1d4ed8;color:#ffffff;text-decoration:none;padding:14px 28px;border-radius:10px;font-weight:600;font-size:14px;">Contact Support</a>
+  </td></tr>`);
+}
+
+export function passwordChangedEmailHtml(firstName: string, time: string, ip: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Password Changed</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, your PulsePay account password was successfully changed.</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#f9fafb;border-radius:12px;padding:20px;margin-bottom:24px;">
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">Time</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${time}</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">IP Address</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${ip}</td></tr>
+    </table>
+    <p style="margin:0 0 20px;font-size:14px;color:#6b7280;">If you did not make this change, contact support immediately.</p>
+    <a href="https://pulsepay.com.ng/support" style="display:inline-block;background:#dc2626;color:#ffffff;text-decoration:none;padding:14px 28px;border-radius:10px;font-weight:600;font-size:14px;">Report Unauthorised Change</a>
+  </td></tr>`);
+}
+
+export function largeTxAlertEmailHtml(firstName: string, amount: string, txType: string, ref: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 32px;">
+    <div style="background:#fffbeb;border-radius:14px;padding:20px;text-align:center;margin-bottom:24px;">
+      <span style="font-size:32px;">⚠️</span>
+      <p style="margin:8px 0 0;font-size:13px;font-weight:700;color:#92400e;text-transform:uppercase;letter-spacing:1px;">Large Transaction Alert</p>
+    </div>
+    <p style="margin:0 0 20px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, a high-value transaction was processed on your account.</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#f9fafb;border-radius:12px;padding:20px;margin-bottom:24px;">
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">Type</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${txType}</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">Amount</td><td style="padding:6px 0;font-size:15px;color:#111827;font-weight:800;text-align:right;">${amount}</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#6b7280;">Reference</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;text-align:right;">${ref}</td></tr>
+    </table>
+    <p style="margin:0 0 20px;font-size:14px;color:#6b7280;">If you did not authorise this, contact our team immediately.</p>
+    <a href="https://pulsepay.com.ng/support" style="display:inline-block;background:#d97706;color:#ffffff;text-decoration:none;padding:14px 28px;border-radius:10px;font-weight:600;font-size:14px;">Report Transaction</a>
+  </td></tr>`);
+}
