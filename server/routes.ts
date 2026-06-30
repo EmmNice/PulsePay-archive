@@ -4453,8 +4453,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (!userId) return res.status(401).json({ ok: false, reason: "not_logged_in" });
       const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ ok: false, reason: "not_admin" });
-      const isSuperAdmin = userId === SUPER_ADMIN_ID;
+      const superAdminId = process.env.ADMIN_USER_ID || "61070832";
+      const isSuperAdmin = userId === superAdminId;
+      // Super-admin: always ok — no OTP required
+      // Regular admin: must have adminOtpVerified in session
       const otpVerified = isSuperAdmin || !!(req.session as any).adminOtpVerified;
+      // Refresh session activity timestamp on every successful check
+      if (otpVerified) {
+        (req.session as any).adminLastActivity = Date.now();
+      }
       return res.json({ ok: otpVerified, isSuperAdmin, userId });
     } catch (e: any) {
       res.status(500).json({ ok: false, reason: e.message });
