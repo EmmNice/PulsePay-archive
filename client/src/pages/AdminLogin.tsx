@@ -157,9 +157,20 @@ export default function AdminLogin() {
       const res = await apiRequest("POST", "/api/admin/otp/verify", { code });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Verification failed");
+      // Small pause to let the cross-origin session cookie propagate before navigating
+      // This prevents the admin portal from immediately bouncing back to login
+      await new Promise((r) => setTimeout(r, 500));
+      // Confirm session is live before redirect
+      try {
+        const check = await fetch(`${(await import("@/lib/queryClient")).API_BASE}/api/admin/session`, { credentials: "include" });
+        const sessionData = await check.json();
+        if (!sessionData.ok) throw new Error("Session not ready");
+      } catch {
+        // If check fails, still try to navigate — may work on same origin
+      }
       navigate("/admin");
     } catch (err: any) {
-      setOtpError(err.message || "Invalid code");
+      setOtpError(err.message || "Invalid code. Please check and try again.");
     } finally {
       setOtpLoading(false);
     }
