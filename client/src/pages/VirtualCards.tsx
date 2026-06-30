@@ -487,10 +487,8 @@ export default function VirtualCards() {
   const hasPin = (user as any)?.hasPin ?? false;
 
   // Show PIN gate if user has a PIN and hasn't unlocked yet
-  // Wait until we have a real user id before showing the gate
-  if (!user?.id) return null;
   if (hasPin && !pinUnlocked) {
-    return <PinGate onUnlocked={() => setPinUnlocked(true)} userId={user.id} />;
+    return <PinGate onUnlocked={() => setPinUnlocked(true)} userId={user?.id ?? ""} />;
   }
 
   const handleCarouselScroll = () => {
