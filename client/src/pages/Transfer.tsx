@@ -926,6 +926,7 @@ export default function Transfer() {
       {showPinSetup && (
         <PinSetupModal
           open={showPinSetup}
+          hasPin={(user as any)?.hasPin && !(user as any)?.forcesPinReset}
           onClose={() => setShowPinSetup(false)}
           onSuccess={() => {
             setShowPinSetup(false);
