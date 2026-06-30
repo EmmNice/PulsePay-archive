@@ -679,9 +679,12 @@ export default function Transfer() {
           </TabsContent>
 
           <TabsContent value="external" className="space-y-4 mt-4">
-            <Card>
-              <CardHeader><CardTitle className="text-base">Send to Bank Account</CardTitle></CardHeader>
-              <CardContent className="space-y-4">
+            <div className="rounded-2xl border bg-card shadow-sm overflow-hidden">
+              <div className="px-4 pt-4 pb-3 border-b border-border/60">
+                <h3 className="font-bold text-sm">Send to Bank Account</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">All Nigerian banks · Usually instant</p>
+              </div>
+              <CardContent className="space-y-4 p-4">
 
                 {/* ── Recent Recipients ── */}
                 {(() => {
