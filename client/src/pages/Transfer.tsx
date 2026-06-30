@@ -494,6 +494,9 @@ export default function Transfer() {
             status: (successReceipt.status as "SUCCESSFUL" | "FAILED" | "PENDING") || "SUCCESSFUL",
           }}
           onDone={() => { setSuccessReceipt(null); navigate("/dashboard"); }}
+          onDispute={() => {
+            navigate(`/support?ref=${encodeURIComponent(successReceipt.reference)}&type=dispute`);
+          }}
         />
       </Layout>
     );
