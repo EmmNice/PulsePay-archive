@@ -1137,6 +1137,39 @@ export default function VirtualCards() {
                     : <BellOff className="w-4 h-4 text-muted-foreground shrink-0" />}
                 </button>
 
+                
+                {/* ── Card PIN ── */}
+                <button
+                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-accent transition-colors text-left"
+                  onClick={() => { setView({ screen: "card-pin", card }); setSettingsOpen(false); setCardPinStep("enter"); setCardPinValue(""); setCardPinConfirm(""); setCardPinError(""); }}
+                  data-testid="settings-card-pin"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center shrink-0">
+                    <KeyRound className="w-5 h-5 text-violet-600 dark:text-violet-400" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="font-semibold text-sm">Card PIN</p>
+                    <p className="text-xs text-muted-foreground">{card.cardPinHash ? "Change your card PIN for POS & ATM" : "Set a PIN to authorise card payments"}</p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-muted-foreground" />
+                </button>
+
+                {/* ── Card Controls ── */}
+                <button
+                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-accent transition-colors text-left"
+                  onClick={() => { setView({ screen: "card-controls", card }); setSettingsOpen(false); setSpendLimitInput(card.spendingLimitUsd ?? ""); }}
+                  data-testid="settings-card-controls"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center shrink-0">
+                    <Smartphone className="w-5 h-5 text-orange-600 dark:text-orange-400" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="font-semibold text-sm">Card Controls</p>
+                    <p className="text-xs text-muted-foreground">Online payments, contactless & spending limits</p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-muted-foreground" />
+                </button>
+
                 {/* Delete card */}
                 <button
                   className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors text-left"
