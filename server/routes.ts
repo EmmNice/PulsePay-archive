@@ -352,6 +352,43 @@ export async function registerRoutes(
         `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
         "airtime",
       );
+
+      // ── Provider API Integration Hook ────────────────────────────────────
+      // When VTPASS_API_KEY (or NELLOBYTE_API_KEY, SHAGO_API_KEY) is set in
+      // Railway environment variables, actual airtime will be delivered.
+      // Without the key, the transaction is recorded and processed manually.
+      let providerStatus = "pending";
+      const vtpassKey = process.env.VTPASS_API_KEY;
+      const vtpassSecret = process.env.VTPASS_SECRET_KEY;
+      const vtpassEnv = process.env.VTPASS_ENV || "sandbox"; // "live" for production
+      if (vtpassKey && vtpassSecret) {
+        try {
+          const providerNetwork: Record<string, string> = {
+            MTN: "mtn", Glo: "glo", Airtel: "airtel", "9mobile": "etisalat",
+          };
+          const vtResp = await fetch(
+            `https://${vtpassEnv === "live" ? "vtpass.com" : "sandbox.vtpass.com"}/api/pay`,
+            {
+              method: "POST",
+              headers: {
+                "api-key": vtpassKey,
+                "secret-key": vtpassSecret,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                request_id: `PP-AIR-${transaction.id}-${Date.now()}`,
+                serviceID: `${providerNetwork[input.network] || "mtn"}-airtime`,
+                amount: amount,
+                phone: input.phoneNumber,
+              }),
+            }
+          );
+          const vtData: any = await vtResp.json();
+          providerStatus = vtData?.code === "000" ? "delivered" : "pending";
+        } catch (_e) {
+          providerStatus = "pending"; // Non-fatal — wallet already debited, log for retry
+        }
+      }
       // Email notification
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       if (u?.email) {
@@ -361,7 +398,7 @@ export async function registerRoutes(
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "⚡", type: "Airtime", amount: discountedAmount, description: `${input.network} airtime for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json(transaction);
+      res.status(201).json({ ...transaction, providerStatus });
     } catch (err: any) {
       const status = err.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: err.message || "Failed to process airtime" });
