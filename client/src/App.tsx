@@ -159,6 +159,37 @@ function AppLockScreen({ onUnlocked }: Props) {
     })();
   }, []);
 
+  // ── WebAuthn / Biometric unlock ────────────────────────────────────────
+  async function tryBiometric(): Promise<boolean> {
+    try {
+      if (!window.PublicKeyCredential) return false;
+      const ok = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+      if (!ok) return false;
+
+      // Use a simple get() credential assertion to verify the platform authenticator.
+      // We use a random challenge — the goal is just to confirm the user's identity
+      // locally (FaceID / Fingerprint); no server-side verification needed for app unlock.
+      const challenge = new Uint8Array(32);
+      window.crypto.getRandomValues(challenge);
+
+      const credential = await navigator.credentials.get({
+        publicKey: {
+          challenge,
+          timeout: 60000,
+          userVerification: "required",
+          rpId: window.location.hostname,
+          allowCredentials: [], // any registered credential on this device
+        },
+      });
+
+      return !!credential;
+    } catch (err: any) {
+      // User cancelled or no credential registered
+      console.warn("Biometric error:", err?.message || err);
+      return false;
+    }
+  }
+
   async function handleBiometric() {
     setBiometricLoading(true);
     setError("");
