@@ -261,7 +261,7 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
 }
 
 // ── User Inactivity Session Expiry ────────────────────────────────────────────
-const USER_INACTIVITY_MS = 15 * 60 * 1000; // 15 minutes
+const USER_INACTIVITY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days — app-lock handles security on the frontend
 
 /**
  * Tracks last-activity timestamp on every authenticated request.
