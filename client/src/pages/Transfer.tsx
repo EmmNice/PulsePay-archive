@@ -911,19 +911,31 @@ export default function Transfer() {
                 </div>
 
                 <div className="space-y-1">
-                  <Label>Amount (₦)</Label>
-                  <Input
-                    type="number"
-                    placeholder="Min ₦100"
-                    min="100"
-                    value={externalAmount}
-                    onChange={(e) => setExternalAmount(e.target.value)}
-                    data-testid="input-external-amount"
-                  />
-                  <p className="text-xs text-muted-foreground">₦10 processing fee applies</p>
+                  <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Amount</Label>
+                  <div className="relative flex items-center">
+                    <span className="absolute left-3 text-lg font-bold text-muted-foreground pointer-events-none">₦</span>
+                    <Input
+                      type="number"
+                      placeholder="0.00"
+                      min="100"
+                      value={externalAmount}
+                      onChange={(e) => setExternalAmount(e.target.value)}
+                      className="h-14 text-2xl font-bold pl-8 pr-4 rounded-xl border-border/60"
+                      data-testid="input-external-amount"
+                    />
+                  </div>
+                  <div className="flex gap-2 flex-wrap">
+                    {[1000, 2000, 5000, 10000, 20000].map(amt => (
+                      <button key={amt} type="button" onClick={() => setExternalAmount(String(amt))}
+                        className="px-3 py-1.5 rounded-lg border border-border/60 text-xs font-semibold hover:bg-accent hover:border-primary/40 transition-colors">
+                        ₦{amt.toLocaleString()}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground">₦10 processing fee applies to bank transfers</p>
                 </div>
                 <div className="space-y-1">
-                  <Label>Narration (optional)</Label>
+                  <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Narration <span className="font-normal normal-case">(optional)</span></Label>
                   <Input
                     placeholder="e.g. Rent payment"
                     value={narration}
@@ -932,7 +944,7 @@ export default function Transfer() {
                   />
                 </div>
                 <Button
-                  className="w-full rounded-xl font-bold py-5 text-sm mt-2"
+                  className="w-full h-12 rounded-xl font-bold text-sm"
                   disabled={!verifiedAccount || !externalAmount || parseFloat(externalAmount) < 100 || externalTransferMutation.isPending}
                   onClick={() => {
                     const data = {
