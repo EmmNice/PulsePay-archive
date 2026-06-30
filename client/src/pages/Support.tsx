@@ -420,10 +420,12 @@ function ChatView({
   // Load message history via REST
   const { data: restMessages, refetch: refetchMessages } = useQuery<ChatMessage[]>({
     queryKey: ["/api/chat/rooms", roomId, "messages"],
-    queryFn: () => fetch(`/api/chat/rooms/${roomId}/messages`).then(r => r.json()),
+    queryFn: () => fetch(`${API_BASE}/api/chat/rooms/${roomId}/messages`, { credentials: 'include' }).then(r => r.json()),
     refetchInterval: isActive ? 5000 : false,
   });
 
+  // Reset messages when switching rooms — prevents bleed-over between sessions
+  useEffect(() => { setMessages([]); setMsgsLoaded(false); }, [roomId]);
   useEffect(() => {
     if (restMessages) { setMessages(restMessages); setMsgsLoaded(true); }
   }, [restMessages]);
@@ -437,7 +439,7 @@ function ChatView({
   useEffect(() => {
     return addHandler((msg) => {
       if (msg.type === "history" && msg.roomId === roomId) { setMessages(msg.messages); setMsgsLoaded(true); }
-      if (msg.type === "message" && msg.message.roomId === roomId) {
+      if (msg.type === "message" && String(msg.message.roomId) === String(roomId)) {
         setMessages(prev => prev.find(m => m.id === msg.message.id) ? prev : [...prev, msg.message]);
       }
       if (msg.type === "typing" && msg.isAdmin) {
