@@ -1368,6 +1368,34 @@ export default function Admin() {
     },
   });
 
+  // ── Admin Disputes ─────────────────────────────────────────────────────────
+  const [selectedDispute, setSelectedDispute] = useState<any>(null);
+  const [disputeAdminNotes, setDisputeAdminNotes] = useState("");
+  const [disputeNewStatus, setDisputeNewStatus] = useState("");
+
+  const { data: adminDisputes = [], refetch: refetchDisputes } = useQuery<any[]>({
+    queryKey: ["/api/admin/disputes"],
+    queryFn: async () => {
+      const res = await apiRequest("GET", "/api/admin/disputes");
+      return res.json();
+    },
+    enabled: tab === "disputes",
+    refetchInterval: 15000,
+  });
+
+  const updateDisputeMutation = useMutation({
+    mutationFn: async ({ id, status, adminNotes }: { id: string; status: string; adminNotes: string }) => {
+      const res = await apiRequest("PATCH", `/api/admin/disputes/${id}`, { status, adminNotes });
+      return res.json();
+    },
+    onSuccess: () => {
+      refetchDisputes();
+      setSelectedDispute(null);
+      toast({ title: "Dispute updated. User has been notified." });
+    },
+    onError: (e: any) => toast({ title: "Update failed", description: e.message, variant: "destructive" }),
+  });
+
   const sendNotifMutation = useMutation({
     mutationFn: async (data: { target: "all" | "user"; userId?: string; title: string; body: string; type: string }) => {
       const res = await apiRequest("POST", "/api/admin/notifications/send", data);
@@ -4061,6 +4089,192 @@ export default function Admin() {
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* ── Disputes Tab ── */}
+        {tab === "disputes" && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-xl font-bold">Dispute Management</h2>
+                <p className="text-sm text-muted-foreground">All filed transaction disputes. Click a row to review and resolve.</p>
+              </div>
+              <span className="text-xs bg-muted text-muted-foreground px-2.5 py-1 rounded-full font-semibold">{adminDisputes.length} total</span>
+            </div>
+
+            {/* Status filter tabs */}
+            <div className="flex gap-2 flex-wrap">
+              {["ALL", "PENDING", "INVESTIGATING", "RESOLUTION_PENDING", "RESOLVED"].map(s => {
+                const count = s === "ALL" ? adminDisputes.length : adminDisputes.filter((d: any) => d.status === s).length;
+                return (
+                  <button key={s} onClick={() => {}} className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+                    s === "PENDING" ? "border-amber-300 bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:border-amber-700 dark:text-amber-400"
+                    : s === "INVESTIGATING" ? "border-blue-300 bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:border-blue-700 dark:text-blue-400"
+                    : s === "RESOLVED" ? "border-green-300 bg-green-50 text-green-700 dark:bg-green-900/20 dark:border-green-700 dark:text-green-400"
+                    : "border-border text-muted-foreground bg-muted/40"
+                  }`}>
+                    {s} <span className="ml-1 opacity-70">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {adminDisputes.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-16 text-center">
+                <div className="w-14 h-14 rounded-2xl bg-muted flex items-center justify-center mb-3">
+                  <AlertTriangle className="w-6 h-6 text-muted-foreground/40" />
+                </div>
+                <p className="font-semibold text-foreground">No disputes filed yet</p>
+                <p className="text-sm text-muted-foreground mt-1">When users report problems, they appear here.</p>
+              </div>
+            ) : (
+              <div className="bg-card border border-border/50 rounded-2xl overflow-hidden">
+                {/* Table header */}
+                <div className="hidden md:grid grid-cols-6 px-4 py-2.5 bg-muted/50 border-b border-border/40 text-[10px] font-bold text-muted-foreground uppercase tracking-wider gap-3">
+                  <span className="col-span-2">Reference / User</span>
+                  <span>Issue</span>
+                  <span>Amount</span>
+                  <span>Status</span>
+                  <span>Filed</span>
+                </div>
+
+                {adminDisputes.map((d: any) => (
+                  <button
+                    key={d.id}
+                    onClick={() => { setSelectedDispute(d); setDisputeAdminNotes(d.adminNotes || ""); setDisputeNewStatus(d.status); }}
+                    className="w-full grid grid-cols-2 md:grid-cols-6 gap-3 px-4 py-3.5 border-b border-border/30 hover:bg-muted/30 transition-colors text-left last:border-0"
+                    data-testid={`dispute-row-${d.id}`}
+                  >
+                    <div className="col-span-2 md:col-span-2">
+                      <p className="text-xs font-mono font-bold text-foreground truncate">{d.transactionRef}</p>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">{d.userFirstName} {d.userLastName} · {d.userEmail}</p>
+                    </div>
+                    <div className="hidden md:block">
+                      <p className="text-xs font-semibold text-foreground">{d.issueType?.replace(/_/g, " ")}</p>
+                    </div>
+                    <div className="hidden md:block">
+                      <p className="text-xs font-bold text-foreground">₦{parseFloat(d.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
+                    </div>
+                    <div>
+                      <span className={`inline-flex text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        d.status === "PENDING" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+                        : d.status === "INVESTIGATING" ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
+                        : d.status === "RESOLUTION_PENDING" ? "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400"
+                        : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
+                      }`}>{d.status}</span>
+                    </div>
+                    <div className="hidden md:block">
+                      <p className="text-[11px] text-muted-foreground">{d.createdAt ? new Date(d.createdAt).toLocaleDateString("en-NG", { day: "2-digit", month: "short", year: "numeric" }) : "-"}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ── Dispute Detail Sidebar ── */}
+        {selectedDispute && (
+          <div className="fixed inset-0 z-50 flex items-stretch justify-end bg-black/50 backdrop-blur-sm" onClick={() => setSelectedDispute(null)}>
+            <div
+              className="w-full max-w-xl bg-card h-full overflow-y-auto shadow-2xl border-l border-border/50"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Sidebar Header */}
+              <div className="flex items-center justify-between px-5 py-4 border-b border-border/40 sticky top-0 bg-card/95 backdrop-blur-sm z-10">
+                <div>
+                  <h3 className="font-bold text-base">Dispute Detail</h3>
+                  <p className="text-xs text-muted-foreground font-mono">{selectedDispute.transactionRef}</p>
+                </div>
+                <button onClick={() => setSelectedDispute(null)} className="p-1.5 rounded-lg hover:bg-muted transition-colors">
+                  <X className="w-4 h-4 text-muted-foreground" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-5">
+                {/* Mini Receipt */}
+                <div className="bg-muted/40 rounded-2xl border border-border/40 overflow-hidden">
+                  <div className="bg-gradient-to-r from-primary to-primary/70 px-4 py-2.5 flex items-center justify-between">
+                    <p className="text-xs font-bold text-white uppercase tracking-wide">Transaction Receipt</p>
+                    <span className="text-[10px] text-white/80 font-semibold bg-white/20 px-2 py-0.5 rounded-full">{selectedDispute.transactionType?.toUpperCase()}</span>
+                  </div>
+                  <div className="px-4 py-3 space-y-2">
+                    {[
+                      ["Amount", `₦${parseFloat(selectedDispute.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`],
+                      ["User", `${selectedDispute.userFirstName || ""} ${selectedDispute.userLastName || ""} (${selectedDispute.userEmail})`],
+                      ["Recipient", selectedDispute.recipientName || "—"],
+                      ["Bank", selectedDispute.recipientBank || "—"],
+                      ["Filed", selectedDispute.createdAt ? new Date(selectedDispute.createdAt).toLocaleString("en-NG") : "—"],
+                    ].map(([label, value]) => (
+                      <div key={label} className="flex items-start justify-between gap-4">
+                        <span className="text-[11px] text-muted-foreground shrink-0">{label}</span>
+                        <span className="text-[11px] font-semibold text-foreground text-right break-words max-w-[60%]">{value}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* User Report */}
+                <div className="space-y-2">
+                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">User Report</p>
+                  <div className="bg-muted/30 rounded-xl p-3.5 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        selectedDispute.issueType === "FAILED_TRANSFER" ? "bg-red-100 text-red-700"
+                        : selectedDispute.issueType === "DOUBLE_DEBIT" ? "bg-orange-100 text-orange-700"
+                        : "bg-muted text-muted-foreground"
+                      }`}>{selectedDispute.issueType?.replace(/_/g, " ")}</span>
+                    </div>
+                    <p className="text-sm text-foreground leading-relaxed">{selectedDispute.userComment || <em className="text-muted-foreground">No comment provided</em>}</p>
+                  </div>
+                </div>
+
+                {/* Admin Investigation Notes */}
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Admin Investigation Notes</label>
+                  <textarea
+                    value={disputeAdminNotes}
+                    onChange={e => setDisputeAdminNotes(e.target.value)}
+                    placeholder="Internal notes visible only to admins…"
+                    rows={4}
+                    className="w-full px-3 py-2.5 text-sm rounded-xl border border-input bg-background resize-none focus:outline-none focus:ring-2 focus:ring-ring/40 text-foreground"
+                  />
+                </div>
+
+                {/* Status Update */}
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Update Status</label>
+                  <div className="relative">
+                    <select
+                      value={disputeNewStatus}
+                      onChange={e => setDisputeNewStatus(e.target.value)}
+                      className="w-full h-11 pl-3 pr-8 rounded-xl border border-input bg-background text-sm appearance-none focus:outline-none focus:ring-2 focus:ring-ring/40 text-foreground"
+                    >
+                      <option value="PENDING">PENDING</option>
+                      <option value="INVESTIGATING">INVESTIGATING</option>
+                      <option value="RESOLUTION_PENDING">RESOLUTION PENDING</option>
+                      <option value="RESOLVED">RESOLVED</option>
+                    </select>
+                    <ChevronDown className="absolute right-3 top-3 w-4 h-4 text-muted-foreground pointer-events-none" />
+                  </div>
+                  {(disputeNewStatus === "INVESTIGATING" || disputeNewStatus === "RESOLVED") && (
+                    <p className="text-[11px] text-blue-600 dark:text-blue-400 font-medium flex items-center gap-1">
+                      <Bell className="w-3 h-3" /> User will be notified via in-app notification and email.
+                    </p>
+                  )}
+                </div>
+
+                {/* Save */}
+                <button
+                  onClick={() => updateDisputeMutation.mutate({ id: selectedDispute.id, status: disputeNewStatus, adminNotes: disputeAdminNotes })}
+                  disabled={updateDisputeMutation.isPending}
+                  className="w-full h-12 rounded-2xl bg-primary text-primary-foreground font-bold text-sm flex items-center justify-center gap-2 hover:opacity-90 transition-opacity disabled:opacity-50"
+                >
+                  {updateDisputeMutation.isPending ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</> : "Save & Notify User"}
+                </button>
+              </div>
             </div>
           </div>
         )}
