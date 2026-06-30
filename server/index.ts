@@ -351,7 +351,9 @@ async function ensureAdminAccount() {
     const [existing] = await db.select().from(users).where(eq(users.email, ADMIN_EMAIL));
     if (existing) {
       // Account exists — always clear login block + sync admin flags.
-      // Only update password hash when ADMIN_PASSWORD is set.
+      // IMPORTANT: Never overwrite the password on restarts — the admin may have
+      // changed it via the app. Only reset password if FORCE_ADMIN_PASSWORD_RESET=true.
+      const forceReset = process.env.FORCE_ADMIN_PASSWORD_RESET === "true";
       const updates: Record<string, any> = {
         isAdmin: true,
         isSuperAdmin: true,
@@ -359,11 +361,12 @@ async function ensureAdminAccount() {
         isLoginBlocked: false,
         passwordAttempts: 0,
       };
-      if (ADMIN_PASSWORD) {
+      if (ADMIN_PASSWORD && forceReset) {
         updates.passwordHash = await bcrypt.default.hash(ADMIN_PASSWORD, 12);
+        log(`Admin password FORCE-RESET from env var for ${ADMIN_EMAIL}`, "startup");
       }
       await db.update(users).set(updates).where(eq(users.email, ADMIN_EMAIL));
-      log(`Admin account synced (flags + block cleared${ADMIN_PASSWORD ? " + password RESET [1782838745]" : " — no env var set"}) for ${ADMIN_EMAIL} ✅`, "startup");
+      log(`Admin account synced (flags + block cleared${forceReset ? " + password RESET" : ""}) for ${ADMIN_EMAIL} ✅`, "startup");
       return;
     }
 
