@@ -4630,7 +4630,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const admin = await storage.getUserById(adminUserId!);
       const [row] = await db.insert(guestSupportMessages).values({
         sessionId: req.params.sessionId,
-        guestName: admin?.firstName ? \`\${admin.firstName} (Support)\` : "Support Agent",
+        guestName: admin?.firstName ? (admin.firstName + " (Support)") : "Support Agent",
         message: message.trim(),
         isAdminReply: true,
         adminId: adminUserId,
