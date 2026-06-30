@@ -4563,7 +4563,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   // ══ Admin Audit Log ══════════════════════════════════════════════════════════
-  app.get("/api/admin/audit-log", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/audit-log", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(Number(req.query.limit) || 100, 500);
       const offset = Number(req.query.offset) || 0;
@@ -4600,7 +4600,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
-  app.get("/api/admin/guest-support", isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/guest-support", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
     try {
       const rows = await db.select().from(guestSupportMessages)
         .orderBy(guestSupportMessages.createdAt);
@@ -4622,7 +4622,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
-  app.post("/api/admin/guest-support/:sessionId/reply", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/guest-support/:sessionId/reply", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { message } = req.body;
       if (!message?.trim()) return res.status(400).json({ message: "Message required" });
@@ -4641,7 +4641,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
-  app.patch("/api/admin/guest-support/:sessionId/read", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/guest-support/:sessionId/read", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       await db.update(guestSupportMessages).set({ isRead: true })
         .where(eq(guestSupportMessages.sessionId, req.params.sessionId));
@@ -4650,7 +4650,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   // ── Monnify IP Whitelist enforcement (HIGH security fix) ──────────────────
-  app.post("/api/admin/monnify/enable-ip-whitelist", isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/monnify/enable-ip-whitelist", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       // Set the env flag — Railway must also have MONNIFY_IP_WHITELIST_ENABLED=true
       process.env.MONNIFY_IP_WHITELIST_ENABLED = "true";
@@ -4661,7 +4661,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
 
   // Client-side audit log (frontend calls this for UI actions)
-  app.post("/api/admin/audit-log/client", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/audit-log/client", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { action, category, targetId, details } = req.body;
       if (!action || !category) return res.status(400).json({ message: "action and category required" });
@@ -5542,7 +5542,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   // ── Support Ticket — Transfer to Another Admin ────────────────────────────
-  app.post("/api/support/:messageId/transfer", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/support/:messageId/transfer", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { messageId } = req.params;
       const { targetAdminId, note } = req.body;
@@ -5564,7 +5564,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   // Get all admins for transfer dropdown
-  app.get("/api/admin/members", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/members", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const admins = await db.select({
         id: users.id, email: users.email,
