@@ -1,3 +1,4 @@
+# cache-bust: 2026-06-30 16:44
 FROM node:20-slim
 
 WORKDIR /app
