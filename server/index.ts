@@ -305,7 +305,7 @@ async function ensureAdminAccount() {
     const { wallets } = await import("@shared/schema");
 
     const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
-    const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+    const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "Admin@Pulsepay1!"; // fallback ensures admin can always log in
 
     const [existing] = await db.select().from(users).where(eq(users.email, ADMIN_EMAIL));
     if (existing) {
