@@ -445,14 +445,14 @@ export default function Dashboard() {
                   return (
                     <div
                       key={t.id}
-                      className="flex items-center gap-3 px-4 py-3.5 hover:bg-muted/20 transition-colors cursor-pointer active:bg-muted/40"
+                      className="flex items-center gap-3 px-4 py-3.5 hover:bg-muted/30 transition-colors cursor-pointer active:bg-muted/50"
                       data-testid={`tx-row-${t.id}`}
                       onClick={() => setSelectedTx(t)}
                     >
-                      <div className={`w-10 h-10 rounded-[13px] flex items-center justify-center shrink-0 ${
+                      <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
                         incoming
-                          ? "bg-green-50 text-green-600 dark:bg-green-900/25 dark:text-green-400"
-                          : "bg-slate-50 text-slate-500 dark:bg-slate-800/50 dark:text-slate-400"
+                          ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-900/25 dark:text-emerald-400"
+                          : "bg-muted/60 text-muted-foreground"
                       }`}>
                         <TxIcon className="w-[18px] h-[18px]" strokeWidth={1.8} />
                       </div>
@@ -460,21 +460,25 @@ export default function Dashboard() {
                         <p className="font-semibold text-sm text-foreground truncate">
                           {getTxLabel(t.note, t.type)}
                         </p>
-                        <p className="text-[11px] text-muted-foreground mt-0.5 font-medium">
-                          {format(new Date(t.createdAt), "MMM d, h:mm a")}
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span className="text-[10px] text-muted-foreground capitalize">{t.type?.replace(/_/g, " ")}</span>
+                          {t.status && t.status !== "completed" && (
+                            <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${t.status === "pending" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400" : "bg-red-100 text-red-500"}`}>
+                              {t.status}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-muted-foreground/60 mt-0.5">
+                          {format(new Date(t.createdAt), "d MMM · h:mm a")}
                         </p>
                       </div>
-                      <div className="text-right shrink-0 flex flex-col items-end gap-1">
-                        <span className={`font-bold text-sm ${incoming ? "text-green-600 dark:text-green-400" : "text-foreground"}`}>
-                          {incoming ? "+" : "−"}₦{Number(t.amount).toLocaleString("en-NG")}
-                        </span>
-                        <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${
-                          incoming
-                            ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400"
-                            : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
-                        }`}>
+                      <div className="text-right shrink-0">
+                        <p className={`font-bold text-sm ${incoming ? "text-emerald-600 dark:text-emerald-400" : "text-foreground"}`}>
+                          {incoming ? "+" : "−"}₦{Number(t.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+                        </p>
+                        <p className={`text-[10px] font-semibold mt-0.5 ${incoming ? "text-emerald-600/70 dark:text-emerald-400/70" : "text-muted-foreground"}`}>
                           {incoming ? "Credit" : "Debit"}
-                        </span>
+                        </p>
                       </div>
                     </div>
                   );
