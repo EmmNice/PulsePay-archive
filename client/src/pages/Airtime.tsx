@@ -1,28 +1,33 @@
 import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
-import { Smartphone, Wallet } from "lucide-react";
 import { useState } from "react";
 import { ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
 import { useLocation } from "wouter";
+import { CheckCircle2, Loader2 } from "lucide-react";
+
+const NETWORKS = [
+  { id: "MTN",     label: "MTN",     color: "#FFC003", bg: "#FFF8DC" },
+  { id: "Glo",     label: "Glo",     color: "#008751", bg: "#E8F5E9" },
+  { id: "Airtel",  label: "Airtel",  color: "#E40000", bg: "#FFEBEE" },
+  { id: "9mobile", label: "9mobile", color: "#006E51", bg: "#E0F2EF" },
+];
+
+const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
 
 const airtimeSchema = z.object({
-  network: z.enum(['MTN', 'Glo', 'Airtel', '9mobile']),
-  phoneNumber: z.string().min(10, "Phone number must be at least 10 digits"),
-  amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount").refine(v => parseFloat(v) >= 50, { message: "Minimum airtime amount is ₦50" }),
+  network: z.enum(["MTN", "Glo", "Airtel", "9mobile"]),
+  phoneNumber: z.string().min(10, "Enter a valid phone number"),
+  amount: z.string().refine(v => parseFloat(v.replace(/,/g,"")) >= 50, { message: "Minimum ₦50" }),
 });
-
 type AirtimeForm = z.infer<typeof airtimeSchema>;
 
 export default function Airtime() {
@@ -30,146 +35,146 @@ export default function Airtime() {
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
-  
+  const [selectedNetwork, setSelectedNetwork] = useState("MTN");
+  const [rawAmount, setRawAmount] = useState("");
+
   const form = useForm<AirtimeForm>({
     resolver: zodResolver(airtimeSchema),
-    defaultValues: {
-      network: 'MTN',
-      phoneNumber: '',
-      amount: '',
-    }
+    defaultValues: { network: "MTN", phoneNumber: "", amount: "" },
   });
 
-  const amount = form.watch("amount");
-  const discountedAmount = amount ? (parseFloat(amount) * 0.95).toFixed(2) : "0.00";
   const balance = parseFloat(wallet?.balance ?? "0");
-  const costToPay = amount ? parseFloat((parseFloat(amount) * 0.95).toFixed(2)) : 0;
-  const isInsufficientFunds = costToPay > 0 && costToPay > balance;
+  const numericAmount = parseFloat(rawAmount.replace(/,/g, "")) || 0;
+  const youPay = +(numericAmount * 0.95).toFixed(2);
+  const insufficient = youPay > 0 && youPay > balance;
 
   const mutation = useMutation({
-    mutationFn: async (values: AirtimeForm) => {
-      const res = await apiRequest("POST", "/api/airtime/topup", values);
+    mutationFn: async (v: AirtimeForm) => {
+      const res = await apiRequest("POST", "/api/airtime/topup", { ...v, amount: String(numericAmount) });
       return res.json();
     },
-    onSuccess: (data) => {
-      toast({
-        title: "Success",
-        description: `Airtime of ₦${form.getValues("amount")} sent to ${form.getValues("phoneNumber")} successfully!`,
-      });
+    onSuccess: () => {
+      toast({ title: "Airtime sent!", description: `₦${numericAmount.toLocaleString()} top-up successful.` });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
-      form.reset();
+      form.reset(); setRawAmount(""); setSelectedNetwork("MTN");
     },
-    onError: (error: Error) => {
-      if (error instanceof ApiError && error.code === "DUPLICATE_TRANSACTION") {
-        setShowDuplicateModal(true);
-        return;
-      }
-      toast({
-        title: "Failed",
-        description: error.message,
-        variant: "destructive",
-      });
+    onError: (e: any) => {
+      if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") { setShowDuplicateModal(true); return; }
+      toast({ title: "Failed", description: e.message, variant: "destructive" });
     },
   });
+
+  function handleAmountInput(val: string) {
+    const clean = val.replace(/[^0-9]/g, "");
+    setRawAmount(clean ? Number(clean).toLocaleString() : "");
+    form.setValue("amount", clean);
+  }
 
   return (
     <Layout>
-      <div className="max-w-2xl mx-auto space-y-8">
-        <div>
-          <h1 className="text-3xl font-display font-bold tracking-tight">Airtime Top-up</h1>
-          <p className="text-muted-foreground">Recharge your phone instantly with a 5% discount.</p>
+      <div className="max-w-md mx-auto pb-10">
+
+        {/* Balance pill */}
+        <div className="flex items-center justify-between bg-primary/8 border border-primary/20 rounded-2xl px-4 py-3 mb-6">
+          <div>
+            <p className="text-xs text-muted-foreground">Available Balance</p>
+            <p className="text-lg font-bold text-foreground">₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="hsl(var(--primary))" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>
+            </svg>
+          </div>
         </div>
 
-        {/* Wallet balance */}
-        <div className="flex items-center justify-between px-4 py-3 bg-muted/50 border border-border/50 rounded-xl">
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Wallet className="w-4 h-4" />
-            <span>Wallet Balance</span>
-          </div>
-          <span className="font-bold text-sm">₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
-        </div>
+        <form onSubmit={form.handleSubmit(d => mutation.mutate({ ...d, network: selectedNetwork as any }))} className="space-y-5">
 
-        {isInsufficientFunds && (
-          <div className="px-4 py-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-700 dark:text-red-400 font-medium">
-            Insufficient balance. You need ₦{costToPay.toLocaleString()} but have ₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}.
-          </div>
-        )}
-
-        <Card className="border-border/50 shadow-sm rounded-2xl">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Smartphone className="w-5 h-5 text-primary" />
-              Recharge Details
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={form.handleSubmit((data) => mutation.mutate(data))} className="space-y-6">
-              <div className="space-y-2">
-                <Label>Network Provider</Label>
-                <Select 
-                  value={form.watch("network")} 
-                  onValueChange={(v) => form.setValue("network", v as any)}
+          {/* Network selector */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mb-3">Select Network</p>
+            <div className="grid grid-cols-4 gap-2.5">
+              {NETWORKS.map(n => (
+                <button key={n.id} type="button"
+                  onClick={() => { setSelectedNetwork(n.id); form.setValue("network", n.id as any); }}
+                  className={`flex flex-col items-center gap-1.5 py-3 rounded-2xl border-2 transition-all active:scale-95 ${
+                    selectedNetwork === n.id ? "border-primary shadow-md shadow-primary/20 scale-105" : "border-border/50 bg-card"
+                  }`}
+                  style={{ background: selectedNetwork === n.id ? n.bg : undefined }}
                 >
-                  <SelectTrigger className="rounded-xl h-12">
-                    <SelectValue placeholder="Select network" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="MTN">MTN</SelectItem>
-                    <SelectItem value="Glo">Glo</SelectItem>
-                    <SelectItem value="Airtel">Airtel</SelectItem>
-                    <SelectItem value="9mobile">9mobile</SelectItem>
-                  </SelectContent>
-                </Select>
+                  <span className="text-[10px] font-bold leading-none" style={{ color: n.color }}>{n.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Phone number */}
+          <div>
+            <label className="text-sm font-semibold text-foreground mb-1.5 block">Phone Number</label>
+            <Input
+              {...form.register("phoneNumber")}
+              type="tel" inputMode="numeric" placeholder="08012345678"
+              className="h-13 text-base rounded-xl border-border/60 focus:border-primary"
+            />
+            {form.formState.errors.phoneNumber && (
+              <p className="text-xs text-destructive mt-1">{form.formState.errors.phoneNumber.message}</p>
+            )}
+          </div>
+
+          {/* Amount */}
+          <div>
+            <label className="text-sm font-semibold text-foreground mb-1.5 block">Amount</label>
+            <div className="relative">
+              <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-bold text-lg">₦</span>
+              <Input
+                value={rawAmount}
+                onChange={e => handleAmountInput(e.target.value)}
+                inputMode="numeric" placeholder="0"
+                className="h-14 text-xl font-bold pl-8 rounded-xl border-border/60 focus:border-primary"
+              />
+            </div>
+            {/* Quick amounts */}
+            <div className="grid grid-cols-3 gap-2 mt-3">
+              {QUICK_AMOUNTS.map(a => (
+                <button key={a} type="button"
+                  onClick={() => handleAmountInput(String(a))}
+                  className={`py-2 rounded-xl text-sm font-semibold border transition-all active:scale-95 ${
+                    numericAmount === a ? "bg-primary text-white border-primary" : "border-border/50 bg-card text-foreground hover:border-primary/40"
+                  }`}
+                >₦{a.toLocaleString()}</button>
+              ))}
+            </div>
+            {form.formState.errors.amount && <p className="text-xs text-destructive mt-1">{form.formState.errors.amount.message}</p>}
+          </div>
+
+          {/* Summary */}
+          {numericAmount > 0 && (
+            <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-2">
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Airtime value</span>
+                <span className="font-semibold">₦{numericAmount.toLocaleString()}</span>
               </div>
-
-              <div className="space-y-2">
-                <Label>Phone Number</Label>
-                <Input 
-                  {...form.register("phoneNumber")}
-                  placeholder="e.g. 08012345678"
-                  className="rounded-xl h-12"
-                />
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">5% discount</span>
+                <span className="font-semibold text-green-600">-₦{(numericAmount * 0.05).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
               </div>
-
-              <div className="space-y-2">
-                <Label>Amount (₦)</Label>
-                <Input 
-                  {...form.register("amount")}
-                  type="number"
-                  placeholder="Minimum ₦50"
-                  className="rounded-xl h-12"
-                />
-                {form.formState.errors.amount && (
-                  <p className="text-xs text-destructive">{form.formState.errors.amount.message}</p>
-                )}
-                {amount && !form.formState.errors.amount && (
-                  <p className="text-sm text-green-600 font-medium animate-in fade-in slide-in-from-top-1">
-                    You pay: ₦{discountedAmount} (5% off)
-                  </p>
-                )}
+              <div className="border-t border-border/50 pt-2 flex justify-between">
+                <span className="font-bold text-foreground">You pay</span>
+                <span className="font-bold text-lg text-primary">₦{youPay.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
               </div>
+              {insufficient && <p className="text-xs text-destructive font-medium">Insufficient balance</p>}
+            </div>
+          )}
 
-              <Button 
-                type="submit" 
-                className="w-full h-12 rounded-xl text-lg font-semibold"
-                disabled={mutation.isPending || isInsufficientFunds}
-                data-testid="button-pay-airtime"
-              >
-                {mutation.isPending ? "Processing..." : "Pay Now"}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
-
-        {/* Balance check removed for direct pay simulation */}
+          <Button type="submit" className="w-full h-14 rounded-2xl text-base font-bold"
+            disabled={mutation.isPending || insufficient || numericAmount < 50}>
+            {mutation.isPending ? <><Loader2 className="w-5 h-5 animate-spin mr-2" />Processing...</> : "Buy Airtime"}
+          </Button>
+        </form>
       </div>
 
-      <DuplicateTransactionModal
-        open={showDuplicateModal}
-        onClose={() => setShowDuplicateModal(false)}
-        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
-      />
+      <DuplicateTransactionModal open={showDuplicateModal} onClose={() => setShowDuplicateModal(false)}
+        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }} />
     </Layout>
   );
 }
