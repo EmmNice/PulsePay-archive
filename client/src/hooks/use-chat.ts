@@ -26,8 +26,8 @@ export interface ChatRoom {
 type MsgHandler = (msg: any) => void;
 
 function getWsUrl() {
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}/ws/chat`;
+  const proto = "wss:"; // Always use secure WebSocket to backend
+  return `${proto}//pulsepay.com.ng/ws/chat`;
 }
 
 export function useChat(userId: string, userName: string, isAdmin: boolean) {
@@ -115,3 +115,4 @@ export function useChat(userId: string, userName: string, isAdmin: boolean) {
 
   return { connected, error, joinRoom, sendMessage, sendTyping, getRooms, addHandler };
 }
+
