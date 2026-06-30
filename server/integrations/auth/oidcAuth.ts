@@ -32,20 +32,24 @@ export function getSession() {
     ttl: sessionTtl,
     tableName: "sessions",
   });
-  // The frontend (Vercel) and backend (Railway) are ALWAYS on different domains in production.
-  // SameSite=None + Secure is required for cross-origin credentialed cookies to work.
-  // SameSite=Lax is used only in local dev (no HTTPS) where domains match.
+  // The frontend (Vercel) and backend (Railway) are on different domains in production.
+  // SameSite=None + Secure is REQUIRED for cross-origin credentialed cookies.
+  // This is what allows the Vercel admin panel to send cookies to Railway.
   const isProduction = process.env.NODE_ENV === "production";
   return session({
-    secret: process.env.SESSION_SECRET!,
+    secret: process.env.SESSION_SECRET ?? "pulsepay-dev-secret-change-in-prod",
     store: sessionStore,
-    resave: false,
+    resave: true,           // force session re-save to keep it fresh across origins
     saveUninitialized: false,
+    rolling: true,          // reset expiry on every request (keeps admin sessions alive)
+    proxy: true,            // trust Railway's reverse proxy for secure cookie detection
     cookie: {
       httpOnly: true,
       secure: isProduction,           // HTTPS required for SameSite=None
       sameSite: isProduction ? ("none" as const) : ("lax" as const),
       maxAge: sessionTtl,
+      // Never set `domain` — it breaks cross-site cookies
+      // (setting domain to .pulsepay.com.ng won't help Vercel)
     },
   });
 }
