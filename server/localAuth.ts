@@ -418,6 +418,14 @@ export function registerLocalAuthRoutes(app: Express) {
         await db.delete(activeSessions).where(eq(activeSessions.userId, record.userId));
       } catch (_) {}
 
+      // Fire password changed security alert
+      try {
+        const [resetUser] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, record.userId));
+        if (resetUser?.email) {
+          const time = new Date().toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
+          sendEmail({ to: resetUser.email, subject: "Your PulsePay Password Was Changed", html: passwordChangedEmailHtml(resetUser.firstName || "there", time, "Password Reset Link") }).catch(() => {});
+        }
+      } catch {}
       res.json({ message: "Password reset successfully. Please log in with your new password." });
     } catch (err: any) {
       console.error("Reset password error:", err);
