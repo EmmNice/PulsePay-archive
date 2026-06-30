@@ -122,7 +122,17 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 }
 
 // ── App Lock (inlined — no separate file) ────────────────────────────────────
-const LOCK_AFTER_MS = 5 * 60 * 1000; // 5 min
+// Lock timeout driven by user preference stored in localStorage
+// Modes: "immediately" | "1min" | "5min" | "10min" | "never"
+function getLockAfterMs(): number | null {
+  const mode = localStorage.getItem("pulsepay_lock_mode") ?? "5min";
+  if (mode === "immediately") return 0;
+  if (mode === "1min")  return 1 * 60 * 1000;
+  if (mode === "5min")  return 5 * 60 * 1000;
+  if (mode === "10min") return 10 * 60 * 1000;
+  if (mode === "never") return null;
+  return 5 * 60 * 1000;
+}
 
 function useAppLock() {
   const [isLocked, setIsLocked] = useState(false);
@@ -130,22 +140,37 @@ function useAppLock() {
   const hiddenAt = useRef<number | null>(null);
   const lock = useCallback(() => setIsLocked(true), []);
   const unlock = useCallback(() => { setIsLocked(false); hiddenAt.current = null; }, []);
+
   useEffect(() => {
+    const ms = getLockAfterMs();
+    // "never" mode — no lock at all
+    if (ms === null) return;
+
     function onVisibility() {
       if (document.visibilityState === "hidden") {
         hiddenAt.current = Date.now();
-        bgTimer.current = setTimeout(lock, LOCK_AFTER_MS);
+        if (ms === 0) {
+          // "immediately" — lock the instant the app is hidden
+          lock();
+        } else {
+          bgTimer.current = setTimeout(lock, ms);
+        }
       } else {
         if (bgTimer.current) clearTimeout(bgTimer.current);
-        if (hiddenAt.current && Date.now() - hiddenAt.current >= LOCK_AFTER_MS) lock();
+        // If hidden long enough, lock on return
+        if (hiddenAt.current !== null && ms > 0) {
+          if (Date.now() - hiddenAt.current >= ms) lock();
+        }
       }
     }
+
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       if (bgTimer.current) clearTimeout(bgTimer.current);
     };
   }, [lock]);
+
   return { isLocked, unlock };
 }
 
