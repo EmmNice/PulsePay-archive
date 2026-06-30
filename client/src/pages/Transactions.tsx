@@ -1,409 +1,324 @@
-import { Layout } from "@/components/Layout";
-import { useTransactions, useWallet } from "@/hooks/use-wallet";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
-import { format, isWithinInterval, startOfDay, endOfDay } from "date-fns";
-import { ArrowUpRight, ArrowDownLeft, Filter, Download, X, PieChart as PieChartIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { useState, useMemo } from "react";
-import { TransactionReceipt } from "@/components/TransactionReceipt";
-import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from "recharts";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { Layout } from "@/components/Layout";
+import { useAuth } from "@/hooks/use-auth";
+import { apiRequest, API_BASE } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import { format, startOfMonth, endOfMonth, subMonths, isWithinInterval, parseISO } from "date-fns";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-} from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+  ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight,
+  Download, FileText, Search, Filter, Loader2, X, Mail,
+  Calendar, CheckCircle2, BarChart3, TrendingDown, TrendingUp,
+} from "lucide-react";
 
-// ── Spending breakdown ────────────────────────────────────────────────────────
-const SPEND_CATEGORIES = [
-  { label: "Transfers",      color: "#6366f1", types: ["transfer_out", "external_transfer", "bank_transfer"] },
-  { label: "Airtime",        color: "#f59e0b", types: ["airtime"] },
-  { label: "Data",           color: "#3b82f6", types: ["data"] },
-  { label: "Electricity",    color: "#10b981", types: ["electricity"] },
-  { label: "Cable TV",       color: "#ec4899", types: ["cable"] },
-  { label: "Card Funding",   color: "#8b5cf6", types: ["card_funding"] },
-  { label: "Vault",          color: "#14b8a6", types: ["vault_deposit", "vault", "vault_break_penalty"] },
-  { label: "Subscriptions",  color: "#f97316", types: ["subscription"] },
+const MONTHS = [
+  "January","February","March","April","May","June",
+  "July","August","September","October","November","December"
 ];
 
-const CREDIT_TYPES = new Set(["credit", "funding", "transfer_in", "topup", "vault_withdrawal", "card_withdrawal"]);
-
-function buildSpendingData(txs: any[]) {
-  const totals: Record<string, number> = {};
-  for (const t of txs) {
-    if (CREDIT_TYPES.has(t.type)) continue; // skip credits
-    const cat = SPEND_CATEGORIES.find(c => c.types.includes(t.type));
-    const label = cat?.label ?? "Other";
-    totals[label] = (totals[label] || 0) + parseFloat(t.amount || "0");
-  }
-  return Object.entries(totals)
-    .filter(([, v]) => v > 0)
-    .sort(([, a], [, b]) => b - a)
-    .map(([name, value]) => ({
-      name,
-      value: Math.round(value),
-      color: SPEND_CATEGORIES.find(c => c.label === name)?.color ?? "#94a3b8",
-    }));
+function fmt(n: number | string) {
+  const v = typeof n === "string" ? parseFloat(n) : n;
+  if (isNaN(v)) return "\u20a6--";
+  return "\u20a6" + v.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-// ── Label helpers (kept in sync with Dashboard.tsx) ──────────────────────────
-function isCredit(type: string) {
-  return CREDIT_TYPES.has(type);
+function typeLabel(t: string) {
+  const map: Record<string, string> = {
+    transfer: "Transfer", internal: "Transfer", external: "Transfer",
+    topup: "Top-up", credit: "Credit", debit: "Debit",
+    airtime: "Airtime", data: "Data", electricity: "Electricity",
+    cable: "Cable TV", vault: "Vault",
+  };
+  return map[t] || t;
 }
 
-function getTxLabel(note: string, type: string): string {
-  if (!note) return type.replace(/_/g, " ");
-  const n = note.toLowerCase();
-  // Strip legacy "admin credit" / "admin debit" prefixes (with or without colon)
-  if (/^admin credit/i.test(n)) return note.replace(/^admin credit:?\s*/i, "").trim() || "System Adjustment";
-  if (/^admin debit/i.test(n))  return note.replace(/^admin debit:?\s*/i, "").trim() || "Balance Adjustment";
-  if (n.includes("vault matured")) return note.replace(/admin credit:?\s*/i, "").trim();
-  return note.length > 48 ? note.slice(0, 48) + "…" : note;
+function typeIcon(t: string, isIn: boolean) {
+  if (isIn) return <ArrowDownLeft className="w-4 h-4 text-emerald-600" />;
+  return <ArrowUpRight className="w-4 h-4 text-red-500" />;
+}
+
+function isIncoming(t: any) {
+  return t.type === "topup" || t.type === "credit" || t.direction === "credit";
 }
 
 export default function Transactions() {
-  const { data: wallet } = useWallet();
-  const { data: transactions, isLoading } = useTransactions();
+  const { user } = useAuth();
+  const { toast } = useToast();
 
-  const [selectedTx, setSelectedTx] = useState<any | null>(null);
-  const [showBreakdown, setShowBreakdown] = useState(false);
+  const { data: transactions = [], isLoading } = useQuery<any[]>({
+    queryKey: ["/api/transactions"],
+  });
 
-  // Spending breakdown — computed from ALL transactions (not filtered)
-  const spendingData = useMemo(() => buildSpendingData(transactions ?? []), [transactions]);
-  const totalSpent = spendingData.reduce((s, d) => s + d.value, 0);
+  // ── Date navigation: month-based ────────────────────────────────
+  const now = new Date();
+  const [viewYear,  setViewYear]  = useState(now.getFullYear());
+  const [viewMonth, setViewMonth] = useState(now.getMonth()); // 0-indexed
 
-  // Filter States
-  const [filterType, setFilterType] = useState<string>("all");
-  const [minAmount, setMinAmount] = useState<string>("");
-  const [maxAmount, setMaxAmount] = useState<string>("");
-  const [startDate, setStartDate] = useState<string>("");
-  const [endDate, setEndDate] = useState<string>("");
+  const prevMonth = () => {
+    if (viewMonth === 0) { setViewMonth(11); setViewYear(y => y - 1); }
+    else setViewMonth(m => m - 1);
+  };
+  const nextMonth = () => {
+    const isCurrentMonth = viewYear === now.getFullYear() && viewMonth === now.getMonth();
+    if (isCurrentMonth) return;
+    if (viewMonth === 11) { setViewMonth(0); setViewYear(y => y + 1); }
+    else setViewMonth(m => m + 1);
+  };
 
-  const filteredTransactions = useMemo(() => {
-    if (!transactions) return [];
+  // ── Filter state ─────────────────────────────────────────────────
+  const [search, setSearch] = useState("");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [showFilter, setShowFilter] = useState(false);
 
-    return transactions.filter((t) => {
-      const amount = parseFloat(t.amount);
-      const date = new Date(t.createdAt!);
+  // ── Statement request modal ───────────────────────────────────────
+  const [showStatement, setShowStatement] = useState(false);
+  const [stmtEmail, setStmtEmail] = useState(user?.email || "");
+  const [stmtMonth, setStmtMonth] = useState(viewMonth);
+  const [stmtYear,  setStmtYear]  = useState(viewYear);
 
-      // Type Filter
-      if (filterType !== "all" && t.type !== filterType) return false;
+  const stmtMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/transactions/statement", {
+        email: stmtEmail,
+        month: stmtMonth + 1,
+        year: stmtYear,
+      });
+      return res.json();
+    },
+    onSuccess: () => {
+      toast({ title: "Statement requested ✓", description: "Your PDF statement will be sent to " + stmtEmail });
+      setShowStatement(false);
+    },
+    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+  });
 
-      // Amount Filter
-      if (minAmount && amount < parseFloat(minAmount)) return false;
-      if (maxAmount && amount > parseFloat(maxAmount)) return false;
+  // ── Filter transactions ─────────────────────────────────────────
+  const monthStart = startOfMonth(new Date(viewYear, viewMonth));
+  const monthEnd   = endOfMonth(new Date(viewYear, viewMonth));
 
-      // Date Filter
-      if (startDate && date < startOfDay(new Date(startDate))) return false;
-      if (endDate && date > endOfDay(new Date(endDate))) return false;
-
+  const filtered = useMemo(() => {
+    return (transactions || []).filter(t => {
+      const d = t.createdAt ? new Date(t.createdAt) : null;
+      if (!d) return false;
+      if (!isWithinInterval(d, { start: monthStart, end: monthEnd })) return false;
+      if (typeFilter !== "all" && t.type !== typeFilter) return false;
+      if (search) {
+        const q = search.toLowerCase();
+        const haystack = [t.type, t.note, t.reference, t.recipientName, t.recipientBank].filter(Boolean).join(" ").toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
       return true;
     });
-  }, [transactions, filterType, minAmount, maxAmount, startDate, endDate]);
+  }, [transactions, viewYear, viewMonth, typeFilter, search]);
 
-  const exportToCSV = () => {
-    if (!filteredTransactions.length) return;
-
-    const headers = ["Date", "Type", "From/To", "Amount", "Status", "Note"];
-    const rows = filteredTransactions.map((t) => {
-      const isIncoming = t.type === "topup" || t.type === "credit";
-      return [
-        format(new Date(t.createdAt!), "yyyy-MM-dd HH:mm:ss"),
-        t.type,
-        isIncoming ? "Received" : "Sent",
-        `${isIncoming ? "+" : "-"}${t.amount}`,
-        t.status,
-        t.note || "",
-      ];
+  // ── Monthly summary ─────────────────────────────────────────────
+  const summary = useMemo(() => {
+    let inflow = 0, outflow = 0;
+    filtered.forEach(t => {
+      const amt = parseFloat(t.amount || "0");
+      if (isIncoming(t)) inflow += amt;
+      else outflow += amt;
     });
+    return { inflow, outflow, net: inflow - outflow, count: filtered.length };
+  }, [filtered]);
 
-    const csvContent = [headers, ...rows].map((e) => e.join(",")).join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const link = document.createElement("a");
-    const url = URL.createObjectURL(blob);
-    link.setAttribute("href", url);
-    link.setAttribute("download", `pulsepay_transactions_${format(new Date(), "yyyyMMdd")}.csv`);
-    link.style.visibility = "hidden";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const resetFilters = () => {
-    setFilterType("all");
-    setMinAmount("");
-    setMaxAmount("");
-    setStartDate("");
-    setEndDate("");
-  };
-
-  const hasActiveFilters = filterType !== "all" || minAmount || maxAmount || startDate || endDate;
+  const isCurrentMonth = viewYear === now.getFullYear() && viewMonth === now.getMonth();
 
   return (
     <Layout>
-      <div className="space-y-8">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-display font-bold">Transaction History</h1>
-            <p className="text-muted-foreground">View details of all your past activity.</p>
-          </div>
-          <div className="flex gap-2">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant={hasActiveFilters ? "default" : "outline"} className="gap-2 rounded-xl">
-                  <Filter className="w-4 h-4" />
-                  Filter {hasActiveFilters && "•"}
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent className="w-80 p-4 rounded-2xl shadow-xl" align="end">
-                <div className="flex items-center justify-between mb-4">
-                  <DropdownMenuLabel className="p-0">Filter Transactions</DropdownMenuLabel>
-                  {hasActiveFilters && (
-                    <Button variant="ghost" size="sm" onClick={resetFilters} className="h-8 px-2 text-xs">
-                      Reset
-                    </Button>
-                  )}
-                </div>
-                <div className="space-y-4">
-                  <div className="space-y-2">
-                    <Label>Transaction Type</Label>
-                    <Select value={filterType} onValueChange={setFilterType}>
-                      <SelectTrigger className="rounded-xl">
-                        <SelectValue placeholder="All types" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="all">All Types</SelectItem>
-                        <SelectItem value="topup">Wallet Funding</SelectItem>
-                        <SelectItem value="funding">Bank Transfer In</SelectItem>
-                        <SelectItem value="credit">System Adjustment</SelectItem>
-                        <SelectItem value="debit">Balance Adjustment</SelectItem>
-                        <SelectItem value="transfer_out">Transfer Sent</SelectItem>
-                        <SelectItem value="transfer_in">Transfer Received</SelectItem>
-                        <SelectItem value="airtime">Airtime</SelectItem>
-                        <SelectItem value="data">Data Bundles</SelectItem>
-                        <SelectItem value="electricity">Electricity</SelectItem>
-                        <SelectItem value="cable">Cable TV</SelectItem>
-                        <SelectItem value="subscription">Subscriptions</SelectItem>
-                        <SelectItem value="card_funding">Card Funding</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-2">
-                      <Label>Min Amount</Label>
-                      <Input
-                        type="number"
-                        placeholder="0"
-                        value={minAmount}
-                        onChange={(e) => setMinAmount(e.target.value)}
-                        className="rounded-xl"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label>Max Amount</Label>
-                      <Input
-                        type="number"
-                        placeholder="Any"
-                        value={maxAmount}
-                        onChange={(e) => setMaxAmount(e.target.value)}
-                        className="rounded-xl"
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Date Range</Label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <Input
-                        type="date"
-                        value={startDate}
-                        onChange={(e) => setStartDate(e.target.value)}
-                        className="rounded-xl"
-                      />
-                      <Input
-                        type="date"
-                        value={endDate}
-                        onChange={(e) => setEndDate(e.target.value)}
-                        className="rounded-xl"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </DropdownMenuContent>
-            </DropdownMenu>
+      <div className="max-w-2xl mx-auto pb-24 space-y-4">
 
-            <Button variant="outline" className="gap-2 rounded-xl" onClick={exportToCSV}>
-              <Download className="w-4 h-4" />
-              Export
-            </Button>
+        {/* ── Header ── */}
+        <div className="flex items-center justify-between pt-1">
+          <h1 className="text-xl font-bold">Transactions</h1>
+          <button onClick={() => setShowStatement(true)}
+            className="flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl border border-border hover:bg-muted transition-colors">
+            <FileText className="w-3.5 h-3.5" />
+            Get Statement
+          </button>
+        </div>
+
+        {/* ── Month Navigator ── */}
+        <div className="flex items-center justify-between rounded-2xl border border-border bg-card px-4 py-3 shadow-sm">
+          <button onClick={prevMonth} className="p-2 rounded-xl hover:bg-muted">
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+          <div className="text-center">
+            <p className="font-bold text-base">{MONTHS[viewMonth]} {viewYear}</p>
+            <p className="text-xs text-muted-foreground">{summary.count} transaction{summary.count !== 1 ? "s" : ""}</p>
+          </div>
+          <button onClick={nextMonth} disabled={isCurrentMonth}
+            className="p-2 rounded-xl hover:bg-muted disabled:opacity-30">
+            <ChevronRight className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* ── Monthly Summary Cards ── */}
+        <div className="grid grid-cols-3 gap-3">
+          <div className="rounded-xl border border-border bg-card p-3 text-center">
+            <div className="flex items-center justify-center gap-1 mb-1">
+              <TrendingDown className="w-3.5 h-3.5 text-red-500" />
+              <span className="text-[10px] font-semibold text-muted-foreground uppercase">Spent</span>
+            </div>
+            <p className="font-bold text-sm text-foreground">{fmt(summary.outflow)}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-3 text-center">
+            <div className="flex items-center justify-center gap-1 mb-1">
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
+              <span className="text-[10px] font-semibold text-muted-foreground uppercase">Received</span>
+            </div>
+            <p className="font-bold text-sm text-foreground">{fmt(summary.inflow)}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-3 text-center">
+            <div className="flex items-center justify-center gap-1 mb-1">
+              <BarChart3 className="w-3.5 h-3.5 text-primary" />
+              <span className="text-[10px] font-semibold text-muted-foreground uppercase">Net</span>
+            </div>
+            <p className={"font-bold text-sm " + (summary.net >= 0 ? "text-emerald-600" : "text-red-500")}>{fmt(Math.abs(summary.net))}</p>
           </div>
         </div>
 
-        {/* Spending Breakdown Chart */}
-        {!isLoading && spendingData.length > 0 && (
-          <Card className="border-border/50 shadow-sm rounded-2xl overflow-hidden">
-            <button
-              className="w-full flex items-center justify-between px-5 py-4 hover:bg-muted/30 transition-colors"
-              onClick={() => setShowBreakdown(v => !v)}
-              data-testid="toggle-spending-breakdown"
-            >
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
-                  <PieChartIcon className="w-4 h-4 text-primary" />
-                </div>
-                <div className="text-left">
-                  <p className="font-semibold text-sm text-foreground">Spending Breakdown</p>
-                  <p className="text-xs text-muted-foreground">Total spent: ₦{totalSpent.toLocaleString("en-NG")}</p>
-                </div>
-              </div>
-              <span className="text-xs text-muted-foreground font-medium">{showBreakdown ? "Hide ▲" : "Show ▼"}</span>
-            </button>
+        {/* ── Search + Filter ── */}
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+            <input
+              value={search} onChange={e => setSearch(e.target.value)}
+              placeholder="Search transactions…"
+              className="w-full h-10 pl-9 pr-4 rounded-xl border border-border bg-card text-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
+            />
+          </div>
+          <div className="relative">
+            <select value={typeFilter} onChange={e => setTypeFilter(e.target.value)}
+              className="h-10 pl-3 pr-8 rounded-xl border border-border bg-card text-sm focus:outline-none appearance-none">
+              <option value="all">All types</option>
+              <option value="transfer">Transfer</option>
+              <option value="internal">PulsePay</option>
+              <option value="external">Bank</option>
+              <option value="topup">Top-up</option>
+              <option value="airtime">Airtime</option>
+              <option value="data">Data</option>
+              <option value="electricity">Electricity</option>
+              <option value="cable">Cable TV</option>
+            </select>
+            <Filter className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
+          </div>
+        </div>
 
-            {showBreakdown && (
-              <div className="border-t border-border/50 px-4 pb-5 pt-4">
-                <div className="flex flex-col md:flex-row items-center gap-6">
-                  {/* Donut chart */}
-                  <div className="w-full md:w-48 h-48 shrink-0">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={spendingData}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius="55%"
-                          outerRadius="80%"
-                          paddingAngle={2}
-                          dataKey="value"
-                        >
-                          {spendingData.map((entry, i) => (
-                            <Cell key={i} fill={entry.color} />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          formatter={(value: number) => [`₦${value.toLocaleString("en-NG")}`, ""]}
-                          contentStyle={{ borderRadius: "12px", fontSize: "12px", border: "1px solid hsl(var(--border))", background: "hsl(var(--background))" }}
-                        />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  </div>
-
-                  {/* Legend with amounts */}
-                  <div className="flex-1 w-full grid grid-cols-1 gap-2">
-                    {spendingData.map((d, i) => {
-                      const pct = totalSpent > 0 ? ((d.value / totalSpent) * 100).toFixed(1) : "0";
-                      return (
-                        <div key={i} className="flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <div className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: d.color }} />
-                            <span className="text-sm text-foreground truncate">{d.name}</span>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-xs text-muted-foreground">{pct}%</span>
-                            <span className="text-sm font-semibold font-mono text-foreground">₦{d.value.toLocaleString("en-NG")}</span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            )}
-          </Card>
-        )}
-
-        <Card className="border-border/50 shadow-sm rounded-2xl overflow-hidden">
-          <CardHeader className="bg-muted/30 border-b border-border/50">
-            <div className="grid grid-cols-12 text-sm font-medium text-muted-foreground px-4">
-              <div className="col-span-6 md:col-span-4">Transaction</div>
-              <div className="col-span-3 md:col-span-3 hidden md:block">Date</div>
-              <div className="col-span-3 md:col-span-3 hidden md:block">Status</div>
-              <div className="col-span-6 md:col-span-2 text-right">Amount</div>
+        {/* ── Transaction List ── */}
+        {isLoading ? (
+          <div className="space-y-3">
+            {[1,2,3,4,5].map(i => (
+              <div key={i} className="h-16 rounded-xl bg-muted animate-pulse" />
+            ))}
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="text-center py-16">
+            <div className="w-14 h-14 rounded-2xl bg-muted flex items-center justify-center mx-auto mb-3">
+              <Calendar className="w-7 h-7 text-muted-foreground" />
             </div>
-          </CardHeader>
-          <CardContent className="p-0">
-            <div className="divide-y divide-border/50">
-              {isLoading ? (
-                [1, 2, 3, 4, 5].map((i) => (
-                  <div key={i} className="p-4 flex flex-col gap-2">
-                    <Skeleton className="h-6 w-full" />
-                    <Skeleton className="h-4 w-2/3" />
+            <p className="font-semibold text-foreground">No transactions</p>
+            <p className="text-sm text-muted-foreground mt-1">{MONTHS[viewMonth]} {viewYear} has no matching records.</p>
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-border bg-card overflow-hidden shadow-sm">
+            {filtered.map((t, idx) => {
+              const incoming = isIncoming(t);
+              const amt = parseFloat(t.amount || "0");
+              const date = t.createdAt ? new Date(t.createdAt) : null;
+              const recipient = t.recipientName || t.note || typeLabel(t.type);
+              const bank = t.recipientBank || "";
+              return (
+                <div key={t.id || idx}
+                  className={"flex items-center gap-3 px-4 py-3.5 " + (idx < filtered.length - 1 ? "border-b border-border/50" : "")}>
+                  {/* Icon */}
+                  <div className={"w-10 h-10 rounded-xl flex items-center justify-center shrink-0 " + (incoming ? "bg-emerald-50 dark:bg-emerald-900/20" : "bg-red-50 dark:bg-red-900/20")}>
+                    {typeIcon(t.type, incoming)}
                   </div>
-                ))
-              ) : filteredTransactions.length === 0 ? (
-                <div className="p-12 text-center text-muted-foreground">
-                  No transactions found matching your filters.
-                </div>
-              ) : (
-                filteredTransactions.map((t) => {
-                  const incoming = isCredit(t.type);
-                  
-                  return (
-                    <div key={t.id} className="grid grid-cols-12 items-center p-4 hover:bg-muted/30 transition-colors group cursor-pointer" onClick={() => setSelectedTx(t)} data-testid={`tx-row-${t.id}`}>
-                      <div className="col-span-6 md:col-span-4 flex items-center gap-4">
-                        <div className={`
-                          w-10 h-10 rounded-full flex items-center justify-center shrink-0
-                          ${incoming 
-                            ? "bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400" 
-                            : "bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400"
-                          }
-                        `}>
-                          {incoming ? <ArrowDownLeft className="w-5 h-5" /> : <ArrowUpRight className="w-5 h-5" />}
-                        </div>
-                        <div className="min-w-0">
-                          <p className="font-semibold text-foreground truncate">
-                            {getTxLabel(t.note ?? "", t.type)}
-                          </p>
-                          <p className="text-xs text-muted-foreground capitalize md:hidden">
-                             {format(new Date(t.createdAt!), "MMM d")} • {t.status}
-                          </p>
-                        </div>
-                      </div>
-                      
-                      <div className="col-span-3 hidden md:block text-sm text-muted-foreground">
-                        {format(new Date(t.createdAt!), "MMM d, yyyy • h:mm a")}
-                      </div>
-                      
-                      <div className="col-span-3 hidden md:block">
-                        <span className={`
-                          text-xs font-medium px-2 py-1 rounded-full
-                          ${t.status === 'completed' 
-                            ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" 
-                            : "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400"
-                          }
-                        `}>
-                          {t.status}
-                        </span>
-                      </div>
-                      
-                      <div className="col-span-6 md:col-span-2 text-right">
-                        <span className={`font-bold font-mono ${incoming ? "text-green-600" : "text-foreground"}`}>
-                          {incoming ? "+" : "−"}₦{Number(t.amount).toLocaleString("en-NG")}
-                        </span>
-                      </div>
+                  {/* Info */}
+                  <div className="flex-1 min-w-0">
+                    <p className="font-semibold text-sm truncate">{recipient}</p>
+                    <div className="flex items-center gap-1.5 mt-0.5">
+                      <span className="text-xs text-muted-foreground">{typeLabel(t.type)}</span>
+                      {bank && <><span className="text-muted-foreground text-xs">·</span><span className="text-xs text-muted-foreground truncate max-w-[100px]">{bank}</span></>}
                     </div>
-                  );
-                })
-              )}
-            </div>
-          </CardContent>
-        </Card>
+                    {date && <p className="text-[10px] text-muted-foreground/70 mt-0.5">{format(date, "d MMM, h:mm a")}</p>}
+                  </div>
+                  {/* Amount + status */}
+                  <div className="text-right shrink-0">
+                    <p className={"font-bold text-sm " + (incoming ? "text-emerald-600 dark:text-emerald-400" : "text-foreground")}>
+                      {incoming ? "+" : "-"}{fmt(amt)}
+                    </p>
+                    <span className={"text-[10px] font-semibold px-1.5 py-0.5 rounded-full " + (t.status === "completed" || t.status === "successful" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" : t.status === "pending" ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-500")}>
+                      {t.status || "completed"}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      <TransactionReceipt
-        tx={selectedTx}
-        open={!!selectedTx}
-        onOpenChange={(o) => { if (!o) setSelectedTx(null); }}
-      />
+      {/* ── Bank Statement Modal ── */}
+      {showStatement && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md bg-card rounded-2xl shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border">
+              <div>
+                <h3 className="font-bold text-base">Request Bank Statement</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">PDF will be sent to your email</p>
+              </div>
+              <button onClick={() => setShowStatement(false)} className="p-2 rounded-xl hover:bg-muted">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              {/* Period selection */}
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Month</label>
+                  <select value={stmtMonth} onChange={e => setStmtMonth(+e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm focus:outline-none">
+                    {MONTHS.map((m, i) => <option key={i} value={i}>{m}</option>)}
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Year</label>
+                  <select value={stmtYear} onChange={e => setStmtYear(+e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm focus:outline-none">
+                    {[now.getFullYear(), now.getFullYear()-1, now.getFullYear()-2].map(y => (
+                      <option key={y} value={y}>{y}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              {/* Email */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Email Address</label>
+                <div className="relative">
+                  <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                  <input
+                    type="email"
+                    value={stmtEmail}
+                    onChange={e => setStmtEmail(e.target.value)}
+                    placeholder="your@email.com"
+                    className="w-full h-11 pl-9 pr-4 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
+                  />
+                </div>
+                <p className="text-xs text-muted-foreground">Statement for {MONTHS[stmtMonth]} {stmtYear} will be emailed as a PDF.</p>
+              </div>
+              <button
+                onClick={() => stmtMutation.mutate()}
+                disabled={!stmtEmail || stmtMutation.isPending}
+                className="w-full h-12 rounded-xl bg-primary text-primary-foreground font-semibold text-sm disabled:opacity-50 flex items-center justify-center gap-2">
+                {stmtMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
+                Send Statement to Email
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </Layout>
   );
 }
