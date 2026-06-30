@@ -309,7 +309,10 @@ function PinGate({ onUnlocked, userId }: { onUnlocked: () => void; userId: strin
       // Use fetch directly so we always get the response body even on non-2xx
       const res = await fetch(`${API_BASE}/api/pin/verify`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { 
+          "Content-Type": "application/json",
+          "X-User-ID": userId,
+        },
         body: JSON.stringify({ pin, userId }),
         credentials: "include",
       });
