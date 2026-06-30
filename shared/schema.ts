@@ -1,4 +1,4 @@
-import { pgTable, uuid, pgEnum, text, serial, integer, boolean, timestamp, numeric, varchar, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varchar, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { users } from "./models/auth";
@@ -417,28 +417,14 @@ export const insertNotificationSchema = createInsertSchema(notifications).omit({
 export type InsertNotification = typeof notifications.$inferInsert;
 
 // ── Disputes ──────────────────────────────────────────────────────────────────
-export const disputeIssueTypeEnum = pgEnum("dispute_issue_type", [
-  "FAILED_TRANSFER",
-  "DOUBLE_DEBIT",
-  "WRONG_RECIPIENT",
-  "OTHER",
-]);
-
-export const disputeStatusEnum = pgEnum("dispute_status", [
-  "PENDING",
-  "INVESTIGATING",
-  "RESOLUTION_PENDING",
-  "RESOLVED",
-]);
-
 export const disputes = pgTable("disputes", {
   id: uuid("id").primaryKey().defaultRandom(),
   transactionRef: text("transaction_ref").notNull(),
   transactionType: text("transaction_type").notNull().default("transfer"),
   amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
   userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  issueType: disputeIssueTypeEnum("issue_type").notNull(),
-  status: disputeStatusEnum("status").notNull().default("PENDING"),
+  issueType: text("issue_type").notNull(),
+  status: text("status").notNull().default("PENDING"),
   userComment: text("user_comment"),
   adminNotes: text("admin_notes"),
   recipientName: text("recipient_name"),
