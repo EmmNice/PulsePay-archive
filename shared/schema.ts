@@ -499,3 +499,40 @@ export const otpVerifications = pgTable(
   },
   (t) => [index("idx_otp_verifications_email").on(t.email)]
 );
+
+// ── Admin Audit Log ──────────────────────────────────────────────────────────
+// Every admin action is recorded here. Immutable — no UPDATE/DELETE allowed.
+export const adminAuditLogs = pgTable("admin_audit_logs", {
+  id: serial("id").primaryKey(),
+  adminId: text("admin_id").notNull(),       // who did the action
+  adminEmail: text("admin_email").notNull(), // denormalised for fast display
+  adminRole: text("admin_role").notNull(),   // SUPER_ADMIN | SUPPORT | FINANCE | CARD | COMPLIANCE
+  action: text("action").notNull(),          // e.g. "SUSPEND_USER", "UPDATE_FEE", "SEND_NOTIFICATION"
+  category: text("category").notNull(),      // USERS | TRANSACTIONS | CONTROLS | SECURITY | CHAT | CARDS
+  targetId: text("target_id"),               // entity acted on (user ID, transaction ID, etc.)
+  targetType: text("target_type"),           // "user" | "transaction" | "card" | "control"
+  details: text("details"),                  // JSON string with before/after or context
+  ipAddress: text("ip_address"),
+  userAgent: text("user_agent"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export type AdminAuditLog = typeof adminAuditLogs.$inferSelect;
+export type InsertAdminAuditLog = typeof adminAuditLogs.$inferInsert;
+
+// ── Guest/Pre-login Chat Messages ────────────────────────────────────────────
+// Messages from users who are NOT logged in (support page visible to all)
+export const guestSupportMessages = pgTable("guest_support_messages", {
+  id: serial("id").primaryKey(),
+  sessionId: text("session_id").notNull(),   // browser session identifier
+  guestName: text("guest_name").notNull().default("Guest"),
+  guestEmail: text("guest_email"),           // optional email they provide
+  message: text("message").notNull(),
+  isAdminReply: boolean("is_admin_reply").default(false).notNull(),
+  adminId: text("admin_id"),                 // set when admin replies
+  isRead: boolean("is_read").default(false).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export type GuestSupportMessage = typeof guestSupportMessages.$inferSelect;
+
