@@ -955,7 +955,7 @@ export default function Transfer() {
                     : <><ArrowRight className="w-4 h-4 mr-2" /> Confirm Transfer</>}
                 </Button>
               </CardContent>
-            </Card>
+            </div>
           </TabsContent>
         </Tabs>
 
