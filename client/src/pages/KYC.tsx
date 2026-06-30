@@ -116,7 +116,7 @@ export default function KYC() {
     return (
       <Layout>
         <div className="max-w-md mx-auto select-none">
-          <BackButton onClick={() => setView("checklist")} />
+          {/* Layout header back arrow handles navigation */}
           <h2 className="text-xl font-bold mb-1">BVN Verification</h2>
           <p className="text-sm text-muted-foreground mb-6">Enter your Bank Verification Number to confirm your identity and unlock wallet features.</p>
           <div className="space-y-4">
@@ -149,7 +149,7 @@ export default function KYC() {
     return (
       <Layout>
         <div className="max-w-md mx-auto select-none">
-          <BackButton onClick={() => setView("checklist")} />
+          {/* Layout header back arrow handles navigation */}
           <h2 className="text-xl font-bold mb-1">NIN Verification</h2>
           <p className="text-sm text-muted-foreground mb-6">Provide your National Identification Number to unlock USD cards and increased daily limits.</p>
           <div className="space-y-4">
@@ -174,7 +174,7 @@ export default function KYC() {
     return (
       <Layout>
         <div className="max-w-md mx-auto select-none">
-          <BackButton onClick={() => setView("checklist")} />
+          {/* Layout header back arrow handles navigation */}
           <h2 className="text-xl font-bold mb-1">Document & Address Verification</h2>
           <p className="text-sm text-muted-foreground mb-6">Provide your residential address and a supporting document to unlock unlimited limits.</p>
 
