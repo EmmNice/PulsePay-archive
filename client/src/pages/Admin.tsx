@@ -1835,6 +1835,7 @@ export default function Admin() {
     ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: adminUsers.length }] : []),
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
     { key: "kyc", label: "KYC Review", icon: ShieldCheck, count: pendingKyc.length || undefined },
+    { key: "disputes", label: "Disputes", icon: AlertTriangle },
     { key: "support", label: "Support", icon: HeadphonesIcon, count: stats?.totalSupportMessages },
     { key: "chat", label: "Live Chat", icon: MessageCircle, count: totalUnread || undefined },
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
