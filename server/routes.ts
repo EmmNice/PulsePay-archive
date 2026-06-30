@@ -179,6 +179,19 @@ export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
+  // ── Auto-migrate: add card security columns if missing ─────────────────────
+  try {
+    await db.execute(sql`
+      ALTER TABLE virtual_cards
+        ADD COLUMN IF NOT EXISTS card_pin_hash TEXT,
+        ADD COLUMN IF NOT EXISTS online_payments_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        ADD COLUMN IF NOT EXISTS contactless_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        ADD COLUMN IF NOT EXISTS spending_limit_usd NUMERIC(10,2),
+        ADD COLUMN IF NOT EXISTS card_pin_attempts INTEGER NOT NULL DEFAULT 0
+    `);
+  } catch (_) { /* columns already exist */ }
+
+
   // Health check — Railway uses this to confirm the app is up
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 
