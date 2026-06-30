@@ -485,114 +485,179 @@ export default function Transfer() {
           {/* ── Internal Transfer ── */}
           <TabsContent value="internal" className="space-y-4 mt-4">
 
-            {/* ── Recent Transfers (PulsePay users) ── */}
+            {/* ── Recent PulsePay Contacts ── */}
             {(() => {
-              const internalBeneficiaries = beneficiaries.filter(b => b.transferType === "internal");
-              if (internalBeneficiaries.length === 0) return null;
+              const internalBens = beneficiaries.filter(b => b.transferType === "internal");
+              if (internalBens.length === 0) return null;
               return (
-                <div className="space-y-2.5">
-                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Recent Transfers</p>
-                  <div className="flex gap-4 overflow-x-auto pb-1 -mx-1 px-1 scrollbar-hide">
-                    {internalBeneficiaries.slice(0, 8).map((b) => {
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold text-muted-foreground uppercase tracking-widest">Recent</p>
+                    <span className="text-xs text-muted-foreground">{internalBens.length} contact{internalBens.length !== 1 ? "s" : ""}</span>
+                  </div>
+
+                  {/* Horizontal avatar strip */}
+                  <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1 scrollbar-hide">
+                    {internalBens.slice(0, 10).map((b) => {
                       const colors = getAvatarColor(b.recipientAccountName);
-                      const firstName = b.recipientAccountName.split(" ")[0] || b.recipientAccountName;
+                      const parts = b.recipientAccountName.trim().split(" ");
+                      const first = parts[0] || "?";
+                      const initials = parts.length > 1 ? (first[0] + (parts[parts.length-1]?.[0] || "")).toUpperCase() : first[0].toUpperCase();
+                      const isSelected = internalAccountNumber === b.recipientAccountNumber && resolvedUser;
                       return (
                         <button
                           key={b.recipientAccountNumber}
                           type="button"
                           onClick={() => selectInternalBeneficiary(b)}
-                          className="flex flex-col items-center gap-1.5 shrink-0 w-14 group"
+                          className="flex flex-col items-center gap-1.5 shrink-0 w-16 group"
                           data-testid={`avatar-internal-${b.recipientAccountNumber}`}
                         >
                           <div
-                            className="w-12 h-12 rounded-full flex items-center justify-center text-base font-bold shadow-md ring-2 ring-transparent group-hover:ring-primary/30 transition-all"
+                            className={`w-13 h-13 w-[52px] h-[52px] rounded-2xl flex items-center justify-center text-base font-bold transition-all shadow-sm ${
+                              isSelected ? "ring-2 ring-primary scale-105" : "group-hover:scale-105 group-hover:shadow-md"
+                            }`}
                             style={{ backgroundColor: colors.bg, color: colors.text }}
                           >
-                            {(firstName[0] ?? "?").toUpperCase()}
+                            {initials}
                           </div>
-                          <p className="text-[11px] font-medium text-center leading-tight w-full truncate text-foreground">{firstName}</p>
+                          <p className="text-[10px] font-semibold text-center leading-tight w-full truncate text-foreground">{first}</p>
+                          {b.useCount && b.useCount > 1 && (
+                            <span className="text-[9px] text-muted-foreground">{b.useCount}x</span>
+                          )}
                         </button>
                       );
                     })}
                   </div>
+
+                  {/* Recent users as list (sorted by most used) */}
+                  {resolvedUser && (
+                    <div className="rounded-2xl bg-primary/5 border border-primary/20 p-3 flex items-center gap-3">
+                      <div
+                        className="w-11 h-11 rounded-xl flex items-center justify-center font-bold text-sm shrink-0"
+                        style={{ backgroundColor: getAvatarColor(resolvedUser.accountName).bg, color: getAvatarColor(resolvedUser.accountName).text }}
+                      >
+                        {((resolvedUser.firstName?.[0] || resolvedUser.accountName?.[0]) ?? "U").toUpperCase()}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-bold text-sm truncate">
+                          {resolvedUser.firstName && resolvedUser.lastName ? `${resolvedUser.firstName} ${resolvedUser.lastName}` : resolvedUser.accountName}
+                        </p>
+                        <p className="text-xs text-muted-foreground">{resolvedUser.accountNumber} · PulsePay</p>
+                      </div>
+                      <button onClick={() => { setResolvedUser(null); setInternalAccountNumber(""); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground">
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })()}
 
-            <Card className="shadow-sm rounded-2xl">
-              <CardHeader><CardTitle className="text-base">Send to PulsePay User</CardTitle></CardHeader>
-              <CardContent className="space-y-4">
+            {/* ── Search / Enter Account ── */}
+            <div className="rounded-2xl border bg-card shadow-sm overflow-hidden">
+              {/* Header */}
+              <div className="px-4 pt-4 pb-3 border-b border-border/60">
+                <h3 className="font-bold text-sm">Send to PulsePay User</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">Instant · No fees</p>
+              </div>
 
+              <div className="p-4 space-y-4">
+                {/* Account number input with live lookup */}
                 {!resolvedUser ? (
-                  <div className="space-y-3">
-                    <div className="space-y-1">
-                      <Label>PulsePay Account Number</Label>
-                      <div className="relative">
-                        <Input
-                          placeholder="Enter 10-digit account number"
-                          maxLength={10}
-                          value={internalAccountNumber}
-                          onChange={(e) => setInternalAccountNumber(e.target.value.replace(/\D/g, ""))}
-                          data-testid="input-internal-account-number"
-                        />
-                        {lookupMutation.isPending && (
-                          <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                            <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
-                          </div>
-                        )}
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {internalAccountNumber.length}/10 digits — enter the recipient's PulsePay account number
-                      </p>
+                  <div className="space-y-2">
+                    <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Account Number</Label>
+                    <div className="relative">
+                      <Input
+                        placeholder="Enter 10-digit account number"
+                        maxLength={10}
+                        value={internalAccountNumber}
+                        onChange={(e) => setInternalAccountNumber(e.target.value.replace(/\D/g, ""))}
+                        className="h-12 text-base pr-10 rounded-xl border-border/60 focus:border-primary"
+                        data-testid="input-internal-account-number"
+                      />
+                      {lookupMutation.isPending ? (
+                        <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                          <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                        </div>
+                      ) : internalAccountNumber.length === 10 ? (
+                        <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                          <CheckCircle2 className="w-4 h-4 text-green-500" />
+                        </div>
+                      ) : null}
                     </div>
+                    <p className="text-xs text-muted-foreground">
+                      {internalAccountNumber.length}/10 · Account lookup is instant
+                    </p>
                   </div>
                 ) : (
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-primary/5 border border-primary/20">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold text-sm">
-                        {(resolvedUser.firstName?.[0] || resolvedUser.accountName?.[0] || "U").toUpperCase()}
-                      </div>
-                      <div>
-                        <p className="font-semibold text-sm">
-                          {resolvedUser.firstName && resolvedUser.lastName
-                            ? `${resolvedUser.firstName} ${resolvedUser.lastName}`
-                            : resolvedUser.accountName}
-                        </p>
-                        <p className="text-xs text-muted-foreground">{resolvedUser.accountNumber} · {resolvedUser.bankName}</p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => { setResolvedUser(null); setInternalAccountNumber(""); }}
-                      className="p-1.5 rounded-lg hover:bg-muted transition-colors"
-                      data-testid="button-clear-recipient"
+                  <div className="rounded-xl bg-primary/5 border border-primary/20 p-3 flex items-center gap-3">
+                    <div
+                      className="w-11 h-11 rounded-xl flex items-center justify-center font-bold text-sm shrink-0"
+                      style={{ backgroundColor: getAvatarColor(resolvedUser.accountName).bg, color: getAvatarColor(resolvedUser.accountName).text }}
                     >
-                      <X className="w-4 h-4 text-muted-foreground" />
+                      {((resolvedUser.firstName?.[0] || resolvedUser.accountName?.[0]) ?? "U").toUpperCase()}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="font-bold text-sm truncate">
+                        {resolvedUser.firstName && resolvedUser.lastName ? `${resolvedUser.firstName} ${resolvedUser.lastName}` : resolvedUser.accountName}
+                      </p>
+                      <p className="text-xs text-muted-foreground">{resolvedUser.accountNumber} · PulsePay</p>
+                    </div>
+                    <button onClick={() => { setResolvedUser(null); setInternalAccountNumber(""); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground">
+                      <X className="w-4 h-4" />
                     </button>
                   </div>
                 )}
 
-                <div className="space-y-1">
-                  <Label>Amount (₦)</Label>
-                  <Input
-                    type="number"
-                    placeholder="0.00"
-                    min="10"
-                    value={internalAmount}
-                    onChange={(e) => setInternalAmount(e.target.value)}
-                    data-testid="input-internal-amount"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>Note (optional)</Label>
-                  <Input
-                    placeholder="What's this for?"
-                    value={internalNote}
-                    onChange={(e) => setInternalNote(e.target.value)}
-                    data-testid="input-internal-note"
-                  />
-                </div>
+                {/* Amount — big number input */}
+                {resolvedUser && (
+                  <div className="space-y-2">
+                    <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Amount</Label>
+                    <div className="relative flex items-center">
+                      <span className="absolute left-3 text-lg font-bold text-muted-foreground">₦</span>
+                      <Input
+                        type="number"
+                        placeholder="0.00"
+                        min="10"
+                        value={internalAmount}
+                        onChange={(e) => setInternalAmount(e.target.value)}
+                        className="h-14 text-2xl font-bold pl-8 pr-4 rounded-xl border-border/60 focus:border-primary"
+                        data-testid="input-internal-amount"
+                      />
+                    </div>
+                    {/* Quick amount chips */}
+                    <div className="flex gap-2 flex-wrap">
+                      {[500, 1000, 2000, 5000, 10000].map(amt => (
+                        <button
+                          key={amt}
+                          type="button"
+                          onClick={() => setInternalAmount(String(amt))}
+                          className="px-3 py-1.5 rounded-lg border border-border/60 text-xs font-semibold hover:bg-accent hover:border-primary/40 transition-colors"
+                        >
+                          ₦{amt.toLocaleString()}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Note */}
+                {resolvedUser && (
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Note <span className="font-normal normal-case">(optional)</span></Label>
+                    <Input
+                      placeholder="e.g. Rent, Food, Thanks 🙏"
+                      value={internalNote}
+                      onChange={(e) => setInternalNote(e.target.value)}
+                      className="h-11 rounded-xl border-border/60"
+                      data-testid="input-internal-note"
+                    />
+                  </div>
+                )}
+
+                {/* CTA */}
                 <Button
-                  className="w-full rounded-xl font-bold py-5 text-sm mt-2"
+                  className="w-full h-12 rounded-xl font-bold text-sm"
                   disabled={!resolvedUser || !internalAmount || parseFloat(internalAmount) <= 0 || internalTransferMutation.isPending}
                   onClick={() => {
                     const data = { toUserId: resolvedUser!.userId, amount: parseFloat(internalAmount), note: internalNote, type: "internal" };
@@ -603,14 +668,16 @@ export default function Transfer() {
                   data-testid="button-send-internal"
                 >
                   {internalTransferMutation.isPending
-                    ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Processing...</>
-                    : <><ArrowRight className="w-4 h-4 mr-2" /> Confirm Transfer</>}
+                    ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Sending…</>
+                    : <><ArrowRight className="w-4 h-4 mr-2" /> Send ₦{internalAmount ? Number(internalAmount).toLocaleString() : "0"}</>}
                 </Button>
-              </CardContent>
-            </Card>
+
+                {/* Instant transfer note */}
+                <p className="text-center text-xs text-muted-foreground">⚡ PulsePay transfers are instant and free</p>
+              </div>
+            </div>
           </TabsContent>
 
-          {/* ── External Transfer ── */}
           <TabsContent value="external" className="space-y-4 mt-4">
             <Card>
               <CardHeader><CardTitle className="text-base">Send to Bank Account</CardTitle></CardHeader>
