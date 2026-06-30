@@ -4239,9 +4239,11 @@ export async function registerRoutes(
         userId = req.session.userId;
       } else if (req.isAuthenticated && req.isAuthenticated() && req.user?.claims?.sub) {
         userId = req.user.claims.sub;
-      } else if (req.body?.userId) {
-        // Validate the userId actually exists in the DB before trusting it
-        const [u] = await db.select({ id: users.id }).from(users).where(eq(users.id, req.body.userId));
+      } else if (req.body?.userId || req.headers?.['x-user-id']) {
+        // Frontend sends userId in body or X-User-ID header as cross-origin fallback
+        // Always validate the userId exists in the DB before trusting it
+        const candidateId = (req.body?.userId || req.headers?.['x-user-id']) as string;
+        const [u] = await db.select({ id: users.id }).from(users).where(eq(users.id, candidateId));
         if (u) userId = u.id;
       }
       if (!userId) {
