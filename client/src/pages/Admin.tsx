@@ -1895,7 +1895,7 @@ export default function Admin() {
       {/* Main content */}
       <main className="flex-1 min-w-0 flex flex-col">
         {/* Top header bar */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200/70 bg-white shrink-0 shadow-sm">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-card shrink-0 shadow-sm">
           <div>
             <h2 className="font-bold text-base text-slate-800 capitalize leading-tight">{tab.replace(/-/g, " ")}</h2>
             <p className="text-[11px] text-slate-400 font-medium">PulsePay Admin Console</p>
@@ -1905,6 +1905,7 @@ export default function Admin() {
               <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               Live
             </div>
+            <ThemeToggle />
             <button
               onClick={() => logout()}
               data-testid="btn-admin-header-logout"
@@ -4093,3 +4094,4 @@ export default function Admin() {
     </div>
   );
 }
+
