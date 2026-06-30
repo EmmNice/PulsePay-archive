@@ -277,7 +277,7 @@ async function ensureNewColumns() {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_attempts INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_login_blocked BOOLEAN NOT NULL DEFAULT false`,
     // ── Dispute Management ─────────────────────────────────────────────────
-    \`CREATE TABLE IF NOT EXISTS disputes (
+    `CREATE TABLE IF NOT EXISTS disputes (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       transaction_ref TEXT NOT NULL,
       transaction_type TEXT NOT NULL DEFAULT 'transfer',
@@ -291,7 +291,7 @@ async function ensureNewColumns() {
       recipient_bank TEXT,
       created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
       updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
-    )\`,
+    )`,
   ];
   for (const stmt of migrations) {
     try { await db.execute(sql.raw(stmt)); } catch (err) { log(`Migration skipped: ${err}`, "startup"); }
