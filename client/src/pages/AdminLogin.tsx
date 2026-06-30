@@ -157,18 +157,28 @@ export default function AdminLogin() {
       const res = await apiRequest("POST", "/api/admin/otp/verify", { code });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Verification failed");
-      // Small pause to let the cross-origin session cookie propagate before navigating
-      // This prevents the admin portal from immediately bouncing back to login
-      await new Promise((r) => setTimeout(r, 500));
-      // Confirm session is live before redirect
-      try {
-        const check = await fetch(`${(await import("@/lib/queryClient")).API_BASE}/api/admin/session`, { credentials: "include" });
-        const sessionData = await check.json();
-        if (!sessionData.ok) throw new Error("Session not ready");
-      } catch {
-        // If check fails, still try to navigate — may work on same origin
+      
+      // Poll /api/admin/session until the session is confirmed live (max 5 tries)
+      // This is essential for Vercel→Railway cross-origin: the session cookie needs
+      // one round-trip to be written and confirmed by the pg store before we navigate.
+      let sessionOk = false;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await new Promise((r) => setTimeout(r, 400));
+        try {
+          const check = await fetch(`${API_BASE}/api/admin/session`, { credentials: "include" });
+          const sd = await check.json();
+          if (sd.ok) { sessionOk = true; break; }
+        } catch { /* continue retrying */ }
       }
-      navigate("/admin");
+      
+      if (!sessionOk) {
+        // Session verification timed out — redirect anyway (may still work on same-origin)
+        console.warn("[AdminLogin] Session poll timed out — attempting navigation anyway");
+      }
+      
+      // Use window.location.href instead of navigate() to force a full page reload
+      // This ensures the new React component tree picks up the fresh session state
+      window.location.href = "/admin";
     } catch (err: any) {
       setOtpError(err.message || "Invalid code. Please check and try again.");
     } finally {
