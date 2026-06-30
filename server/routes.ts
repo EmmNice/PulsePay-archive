@@ -278,7 +278,7 @@ export async function registerRoutes(
       
       const { passwordHash: _, transferPinHash: __, ...safeUser } = user as any;
       const isLocked = user.isManuallyLocked || (!!user.accountLockedUntil && user.accountLockedUntil > new Date());
-      res.json({ ...safeUser, hasPin: !!user.transferPinHash, isAccountLocked: isLocked });
+      res.json({ ...safeUser, hasPin: !!user.transferPinHash, pinReady: !!user.transferPinHash && !user.forcesPinReset, isAccountLocked: isLocked });
     } catch (error) {
       console.error("Error fetching user:", error);
       res.status(500).json({ message: "Failed to fetch user" });
