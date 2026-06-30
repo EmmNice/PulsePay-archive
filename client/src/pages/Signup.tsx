@@ -170,7 +170,7 @@ function OtpVerificationScreen({
             </p>
           </div>
 
-          <div className="glass-card p-6 space-y-6">
+          <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-6 space-y-6">
             {/* 6-box OTP input */}
             <div className="flex gap-2 justify-center" onPaste={handlePaste}>
               {otp.map((digit, i) => (
@@ -305,7 +305,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
             Your PulsePay wallet is ready. Here's what you can do right away:
           </p>
 
-          <div className="glass-card p-5 mb-8 text-left space-y-3">
+          <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-5 mb-8 text-left space-y-3">
             {perks.map((perk, i) => (
               <motion.div
                 key={perk.text}
@@ -425,7 +425,7 @@ export default function Signup() {
             <p className="text-muted-foreground mt-2">Get started with PulsePay for free</p>
           </div>
 
-          <div className="glass-card p-8">
+          <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-8">
             <AnimatePresence>
               {form.formState.errors.root && (
                 <motion.div
