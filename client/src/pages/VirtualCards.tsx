@@ -296,7 +296,7 @@ type ViewState =
   | { screen: "create" };
 
 // ── PIN Gate ────────────────────────────────────────────────────────────────
-function PinGate({ onUnlocked }: { onUnlocked: () => void }) {
+function PinGate({ onUnlocked, userId }: { onUnlocked: () => void; userId: string }) {
   const [digits, setDigits] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [locked, setLocked] = useState(false);
@@ -310,7 +310,7 @@ function PinGate({ onUnlocked }: { onUnlocked: () => void }) {
       const res = await fetch(`${API_BASE}/api/pin/verify`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin }),
+        body: JSON.stringify({ pin, userId }),
         credentials: "include",
       });
       const data = await res.json();
@@ -480,7 +480,7 @@ export default function VirtualCards() {
 
   // Show PIN gate if user has a PIN and hasn't unlocked yet
   if (hasPin && !pinUnlocked) {
-    return <PinGate onUnlocked={() => setPinUnlocked(true)} />;
+    return <PinGate onUnlocked={() => setPinUnlocked(true)} userId={user?.id ?? ""} />;
   }
 
   const handleCarouselScroll = () => {
