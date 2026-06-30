@@ -1,11 +1,28 @@
 {
-  "buildCommand": "npm ci && npm run build:client",
+  "buildCommand": "echo 'Using pre-built static files from dist/public'",
   "outputDirectory": "dist/public",
   "framework": null,
   "redirects": [
-    { "source": "/", "destination": "/admin-login", "permanent": false },
-    { "source": "/login", "destination": "/admin-login", "permanent": false },
-    { "source": "/signup", "destination": "/admin-login", "permanent": false }
+    {
+      "source": "/",
+      "destination": "/admin-login",
+      "permanent": false
+    },
+    {
+      "source": "/login",
+      "destination": "/admin-login",
+      "permanent": false
+    },
+    {
+      "source": "/signup",
+      "destination": "/admin-login",
+      "permanent": false
+    }
   ],
-  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
 }
