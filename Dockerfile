@@ -1,5 +1,4 @@
-# cache-bust: 2026-06-30 19:54
-# CACHE_BUST=20260630210859
+# cache-bust: 2026-06-30 21:11:46
 FROM node:20-slim
 
 WORKDIR /app
@@ -8,7 +7,10 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm config set registry https://registry.npmjs.org/ && npm ci
 
-# Copy full source — includes AppLockScreen.tsx and use-app-lock.ts
+# Cache bust arg — changing this invalidates the COPY layer
+ARG BUST=20260630_211146
+
+# Copy full source — includes all latest fixes
 COPY . .
 
 # Build frontend (vite) + backend (esbuild) -> produces dist/
