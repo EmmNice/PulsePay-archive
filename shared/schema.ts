@@ -25,6 +25,8 @@ export const transactions = pgTable("transactions", {
   status: text("status").default("completed").notNull(),
   note: text("note"),
   createdAt: timestamp("created_at").defaultNow(),
+  assignedAdminId: text("assigned_admin_id"),
+  transferNote: text("transfer_note"),
 });
 
 // ── Subscriptions ─────────────────────────────────────────────────────────────
@@ -275,9 +277,7 @@ export const insertWalletSchema = createInsertSchema(wallets).omit({ id: true })
 export const insertTransactionSchema = createInsertSchema(transactions).omit({ id: true, createdAt: true });
 export const insertSubscriptionSchema = createInsertSchema(subscriptions, {
   nextPaymentDate: z.string().or(z.date()),
-}).omit({ id: true, createdAt: true   assignedAdminId: integer("assigned_admin_id"),
-  transferNote: text("transfer_note"),
-});
+}).omit({ id: true, createdAt: true });
 
 export const insertSupportMessageSchema = createInsertSchema(supportMessages)
   .omit({ id: true, createdAt: true, status: true, resolvedAt: true })
