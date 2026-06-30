@@ -1736,9 +1736,46 @@ export async function registerRoutes(
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
-      // Step 3: Fire-and-forget Allawee customer creation (background)
-      if (allawee.allaweeEnabled) {
-        setImmediate(async () => {
+      // Step 3a: Create Monnify virtual account immediately (fire-and-forget, background)
+      // Account name format: PP / SURNAME FIRSTNAME MIDDLENAME (CBN standard with PulsePay prefix)
+      setImmediate(async () => {
+        try {
+          if (monnify.monnifyEnabled) {
+            const existingVa = await storage.getVirtualAccount(userId);
+            if (!existingVa) {
+              const surnamePart  = (user as any).lastName  || "";
+              const firstPart    = user.firstName || "";
+              const middlePart   = (user as any).middleName || "";
+              const fullName     = [surnamePart, firstPart, middlePart].filter(Boolean).join(" ").trim();
+              const accountName  = fullName ? `PP / ${fullName}` : `PP / ${user.email?.split("@")[0] || "USER"}`;
+              const accountRef   = `PP-${userId.slice(0, 8)}-${Date.now()}`;
+              const result = await monnify.createVirtualAccount({
+                accountReference: accountRef,
+                accountName,
+                customerEmail: user.email || \`\${userId}@pulsepay.app\`,
+                customerName: accountName,
+                bvn,
+              });
+              const accounts   = result.accounts ?? [];
+              const primaryAcct = accounts.find((a: any) => a.bankCode === "035" || a.bankName?.toLowerCase().includes("wema")) ?? accounts[0];
+              if (primaryAcct) {
+                await storage.createVirtualAccount({
+                  userId, accountReference: accountRef, accountName,
+                  accountNumber: primaryAcct.accountNumber, bankName: primaryAcct.bankName,
+                  bankCode: primaryAcct.bankCode, allAccounts: JSON.stringify(accounts),
+                  contractCode: result.contractCode,
+                });
+                await db.update(users).set({ monnifyAccountReference: accountRef, updatedAt: new Date() }).where(eq(users.id, userId));
+                console.log(\`[KYC Tier1] Monnify virtual account created: \${primaryAcct.accountNumber} for user \${userId}\`);
+              }
+            }
+          }
+        } catch (err: any) {
+          console.warn(\`[KYC Tier1] Monnify VA auto-create failed for \${userId} (user can trigger manually):\`, err.message);
+        }
+
+        // Step 3b: Pre-register Allawee customer simultaneously (card readiness)
+        if (allawee.allaweeEnabled) {
           try {
             const customer = await allawee.createCustomer({
               firstName: user.firstName || "",
@@ -1753,14 +1790,12 @@ export async function registerRoutes(
               allaweeStatus: "PENDING",
               updatedAt: new Date(),
             }).where(eq(users.id, userId));
-            console.log(`[KYC Tier1] Allawee customer created: ${customer.id} for user ${userId}`);
+            console.log(\`[KYC Tier1] Allawee customer pre-registered: \${customer.id} for user \${userId}\`);
           } catch (err: any) {
-            // Background prep step — do NOT mark as FAILED (that's reserved for admin rejections).
-            // The customer will be created lazily when the user submits Tier 2.
-            console.warn(`[KYC Tier1] Allawee customer prep failed for ${userId} (will retry at Tier 2):`, err.message);
+            console.warn(\`[KYC Tier1] Allawee pre-registration failed for \${userId} (will retry at Tier 2):\`, err.message);
           }
-        });
-      }
+        }
+      });
 
       res.json({ success: true, message: "Identity verified. Tier 1 unlocked.", kycTier: 1 });
     } catch (e: any) {
