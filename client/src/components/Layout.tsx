@@ -497,67 +497,85 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
 
       {/* ── Notifications Sheet ── */}
       <Sheet open={notifOpen} onOpenChange={setNotifOpen}>
-        <SheetContent side="bottom" className="rounded-t-3xl pb-8 px-5 border-t border-border/50 max-h-[85vh] flex flex-col" aria-describedby={undefined}>
+        <SheetContent side="bottom" className="rounded-t-3xl pb-8 px-0 border-t border-border/50 max-h-[88vh] flex flex-col" aria-describedby={undefined}>
           <SheetTitle className="sr-only">Notifications</SheetTitle>
-          <div className="mx-auto w-12 h-1.5 bg-muted rounded-full mb-4 mt-1 shrink-0" />
+          <div className="mx-auto w-12 h-1.5 bg-muted rounded-full mb-3 mt-1 shrink-0" />
 
           {/* Header */}
-          <div className="flex items-center justify-between mb-4 shrink-0">
-            <h2 className="text-base font-bold text-foreground">Notifications</h2>
-            <div className="flex items-center gap-3">
-              <span className="text-xs text-muted-foreground">{notifs.length} total</span>
-              {notifs.length > 0 && (
-                <button
-                  onClick={() => deleteAllNotifMutation.mutate()}
-                  className="text-xs text-destructive font-semibold hover:underline"
-                >
-                  Clear all
-                </button>
+          <div className="flex items-center justify-between px-5 mb-1 shrink-0">
+            <div>
+              <h2 className="text-lg font-bold text-foreground">Notifications</h2>
+              {unreadCount > 0 && (
+                <p className="text-xs text-muted-foreground mt-0.5">{unreadCount} unread</p>
               )}
             </div>
           </div>
 
           {/* List */}
-          <div className="flex-1 overflow-y-auto space-y-1 pr-0.5">
+          <div className="flex-1 overflow-y-auto px-4 pt-2">
             {notifs.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-14 text-center">
-                <div className="w-14 h-14 rounded-2xl bg-muted flex items-center justify-center mb-3">
-                  <Bell className="w-6 h-6 text-muted-foreground" />
+              <div className="flex flex-col items-center justify-center py-16 text-center">
+                <div className="w-16 h-16 rounded-3xl bg-muted flex items-center justify-center mb-4">
+                  <Bell className="w-7 h-7 text-muted-foreground" />
                 </div>
-                <p className="font-semibold text-foreground text-sm">You're all caught up</p>
-                <p className="text-xs text-muted-foreground mt-1">No notifications yet</p>
+                <p className="font-semibold text-foreground">You're all caught up</p>
+                <p className="text-sm text-muted-foreground mt-1">No notifications yet</p>
               </div>
-            ) : (
-              notifs.map((n: any) => {
-                const style = NOTIF_TYPE_STYLES[n.type] ?? NOTIF_TYPE_STYLES.info;
-                const Icon = style.icon;
-                return (
-                  <div
-                    key={n.id}
-                    data-testid={`notif-item-${n.id}`}
-                    className="w-full flex items-start gap-3 px-3 py-3.5 rounded-2xl bg-muted/30 border border-border/30 group"
-                  >
-                    <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${style.bg}`}>
-                      <Icon className={`w-5 h-5 ${style.iconColor}`} />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-semibold text-foreground leading-snug">{n.title}</p>
-                      <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">{n.body}</p>
-                      <p className="text-[10px] text-muted-foreground/60 mt-1.5 font-medium">
-                        {format(new Date(n.createdAt), "MMM d, h:mm a")}
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => deleteNotifMutation.mutate(n.id)}
-                      className="shrink-0 p-1 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive text-muted-foreground transition-all"
-                      title="Delete notification"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+            ) : (() => {
+              // Group notifications by category
+              const groups: Record<string, any[]> = {};
+              notifs.forEach((n: any) => {
+                const type = n.type || "info";
+                const group =
+                  ["credit", "debit", "transfer", "topup", "card_funding"].includes(type) ? "Transactions" :
+                  ["airtime", "data", "electricity", "cable", "bill"].includes(type) ? "Services" :
+                  ["security", "pin", "kyc", "login"].includes(type) ? "Security & Account" :
+                  "General";
+                if (!groups[group]) groups[group] = [];
+                groups[group].push(n);
+              });
+              const groupOrder = ["Transactions", "Services", "Security & Account", "General"];
+              return groupOrder.filter(g => groups[g]?.length > 0).map(groupName => (
+                <div key={groupName} className="mb-5">
+                  <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mb-2 px-1">{groupName}</p>
+                  <div className="space-y-1">
+                    {groups[groupName].map((n: any) => {
+                      const style = NOTIF_TYPE_STYLES[n.type] ?? NOTIF_TYPE_STYLES.info;
+                      const Icon = style.icon;
+                      const isUnread = !n.isRead;
+                      return (
+                        <div
+                          key={n.id}
+                          data-testid={`notif-item-${n.id}`}
+                          className={`flex items-start gap-3 px-3.5 py-3.5 rounded-2xl border group transition-colors ${isUnread ? "bg-primary/5 border-primary/20" : "bg-muted/20 border-border/30"}`}
+                        >
+                          <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${style.bg}`}>
+                            <Icon className={`w-5 h-5 ${style.iconColor}`} />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <p className={`text-sm font-semibold leading-snug ${isUnread ? "text-foreground" : "text-foreground/80"}`}>{n.title}</p>
+                              {isUnread && <span className="w-2 h-2 rounded-full bg-primary shrink-0 mt-1" />}
+                            </div>
+                            <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">{n.body}</p>
+                            <p className="text-[10px] text-muted-foreground/50 mt-1.5">
+                              {format(new Date(n.createdAt), "MMM d, h:mm a")}
+                            </p>
+                          </div>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); deleteNotifMutation.mutate(n.id); }}
+                            className="shrink-0 p-1.5 rounded-xl opacity-0 group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive text-muted-foreground transition-all mt-0.5"
+                            title="Dismiss"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })
-            )}
+                </div>
+              ));
+            })()}
           </div>
         </SheetContent>
       </Sheet>
