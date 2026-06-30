@@ -6,7 +6,7 @@ import { users } from "@shared/models/auth";
 import { passwordResetTokens, activeSessions, otpVerifications } from "@shared/schema";
 import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { storage } from "./storage";
-import { sendEmail, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml } from "./email";
+import { sendEmail, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml } from "./email";
 import { authLimiter, registrationLimiter } from "./security";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import {
@@ -315,6 +315,17 @@ export function registerLocalAuthRoutes(app: Express) {
         });
       } catch (_) {}
 
+      // Fire login security alert (non-blocking) — standard banking notification
+      if (user.email && !user.isAdmin && !user.isSuperAdmin) {
+        const ip = getClientIp(req) || "Unknown";
+        const ua = ((req.headers["user-agent"] as string) || "Unknown device").slice(0, 80);
+        const time = new Date().toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
+        sendEmail({
+          to: user.email,
+          subject: "New Sign-In to Your PulsePay Account",
+          html: loginAlertEmailHtml(user.firstName || "there", ua, ip, time),
+        }).catch(() => {});
+      }
       const { passwordHash: _, ...safeUser } = user;
       res.json(safeUser);
     } catch (err: any) {
