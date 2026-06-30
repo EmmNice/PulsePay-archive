@@ -92,6 +92,12 @@ export const virtualCards = pgTable("virtual_cards", {
   alertsEnabled: boolean("alerts_enabled").default(true).notNull(), // per-card Transaction Alerts toggle
   fullCardNumber: text("full_card_number"), // full PAN — only stored for mock cards; never returned by list/detail endpoints
   cardCvv: text("card_cvv"), // 3-digit CVV — only stored for mock cards; returned only by /reveal endpoint
+  // ── Card security controls ──────────────────────────────────────────────────
+  cardPinHash: text("card_pin_hash"),           // bcrypt hash of 4-digit card PIN for POS/ATM
+  onlinePaymentsEnabled: boolean("online_payments_enabled").default(true).notNull(), // toggle online/e-commerce payments
+  contactlessEnabled: boolean("contactless_enabled").default(true).notNull(),        // tap-to-pay toggle
+  spendingLimitUsd: numeric("spending_limit_usd", { precision: 10, scale: 2 }),     // per-transaction USD limit (null = no limit)
+  cardPinAttempts: integer("card_pin_attempts").default(0).notNull(),               // wrong PIN counter (max 3 → freeze)
   createdAt: timestamp("created_at").defaultNow(),
 });
 
