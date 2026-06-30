@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { AvatarPicker } from "@/components/AvatarPicker";
 import { useLocation } from "wouter";
 import { Layout } from "@/components/Layout";
 import { useAuth } from "@/hooks/use-auth";
@@ -101,6 +102,20 @@ export default function Profile() {
     onError: (e: any) => { setAvatarPreview(null); toast({ title: "Upload failed", description: e.message, variant: "destructive" }); },
   });
 
+  // Save a chosen DiceBear avatar URL directly
+  const selectAvatarMutation = useMutation({
+    mutationFn: async (avatarUrl: string) => {
+      const res = await apiRequest("PATCH", "/api/auth/profile/avatar-url", { avatarUrl });
+      if (!res.ok) { const e = await res.json(); throw new Error(e.message); }
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      toast({ title: "Avatar updated" });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
   const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -125,10 +140,12 @@ export default function Profile() {
                   : <div className="w-full h-full bg-gradient-to-br from-primary to-primary/70 flex items-center justify-center text-primary-foreground font-black text-3xl">{initials}</div>
                 }
               </div>
-              <button onClick={() => fileInputRef.current?.click()} disabled={avatarMutation.isPending}
-                className="absolute -bottom-2 -right-2 w-9 h-9 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-md hover:bg-primary/90 transition-colors border-2 border-background">
-                {avatarMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
-              </button>
+              <AvatarPicker
+                currentUrl={avatarSrc}
+                onSelectAvatar={url => selectAvatarMutation.mutate(url)}
+                onSelectFile={file => avatarMutation.mutate(file)}
+                uploading={avatarMutation.isPending}
+              />
               <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleAvatarChange} />
             </div>
             <p className="font-bold text-lg text-foreground mt-4">{fullName}</p>
@@ -205,10 +222,12 @@ export default function Profile() {
                   : <div className="w-full h-full bg-white/20 backdrop-blur-sm flex items-center justify-center font-black text-2xl text-white">{initials}</div>
                 }
               </div>
-              <button onClick={() => fileInputRef.current?.click()} disabled={avatarMutation.isPending}
-                className="absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-full bg-white text-primary flex items-center justify-center shadow-md hover:scale-105 transition-transform border-2 border-primary/10">
-                {avatarMutation.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
-              </button>
+              <AvatarPicker
+                currentUrl={avatarSrc}
+                onSelectAvatar={url => selectAvatarMutation.mutate(url)}
+                onSelectFile={file => avatarMutation.mutate(file)}
+                uploading={avatarMutation.isPending}
+              />
               <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleAvatarChange} />
             </div>
 
