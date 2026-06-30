@@ -1,4 +1,4 @@
-import { pgTable, text, serial, integer, boolean, timestamp, numeric, varchar, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, pgEnum, text, serial, integer, boolean, timestamp, numeric, varchar, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { users } from "./models/auth";
@@ -413,7 +413,42 @@ export const notifications = pgTable("notifications", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 export type Notification = typeof notifications.$inferSelect;
-export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true, createdAt: true });
+export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true, creat
+// ── Disputes ──────────────────────────────────────────────────────────────────
+export const disputeIssueTypeEnum = pgEnum("dispute_issue_type", [
+  "FAILED_TRANSFER",
+  "DOUBLE_DEBIT",
+  "WRONG_RECIPIENT",
+  "OTHER",
+]);
+
+export const disputeStatusEnum = pgEnum("dispute_status", [
+  "PENDING",
+  "INVESTIGATING",
+  "RESOLUTION_PENDING",
+  "RESOLVED",
+]);
+
+export const disputes = pgTable("disputes", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  transactionRef: text("transaction_ref").notNull(),
+  transactionType: text("transaction_type").notNull().default("transfer"),
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  issueType: disputeIssueTypeEnum("issue_type").notNull(),
+  status: disputeStatusEnum("status").notNull().default("PENDING"),
+  userComment: text("user_comment"),
+  adminNotes: text("admin_notes"),
+  recipientName: text("recipient_name"),
+  recipientBank: text("recipient_bank"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export type Dispute = typeof disputes.$inferSelect;
+export type InsertDispute = typeof disputes.$inferInsert;
+export const insertDisputeSchema = createInsertSchema(disputes).omit({ id: true, createdAt: true, updatedAt: true });
+edAt: true });
 export type InsertNotification = z.infer<typeof insertNotificationSchema>;
 
 // ── Push Subscriptions (Web Push API) ─────────────────────────────────────────
