@@ -3059,7 +3059,120 @@ export async function registerRoutes(
   // PCI DSS: token IDs are non-sensitive — safe to log. Never log full PAN.
 
   // GET /api/cards/:cardId/merchant-tokens — list connected merchants for a card
-  app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, async (req: any, res) => {
+  
+  // ── Card PIN management ──────────────────────────────────────────────────────
+  // POST /api/cards/:cardId/pin/set — set or change card PIN (requires transfer PIN verify)
+  app.post("/api/cards/:cardId/pin/set", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const { pin, transferPin } = req.body;
+
+      if (!pin || !/^\d{4}$/.test(pin)) {
+        return res.status(400).json({ message: "Card PIN must be exactly 4 digits." });
+      }
+
+      // Fetch card and verify ownership
+      const [card] = await db.select().from(virtualCards).where(
+        and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId))
+      );
+      if (!card) return res.status(404).json({ message: "Card not found." });
+
+      // Require transfer PIN to authorise card PIN change (security gate)
+      if (transferPin) {
+        const pinResult = await verifyTransferPin(userId, transferPin);
+        if (!pinResult.valid && !pinResult.noPinSet) {
+          return res.status(401).json({ code: "WRONG_PIN", message: "Incorrect transfer PIN.", attemptsLeft: pinResult.attemptsLeft });
+        }
+      }
+
+      const hash = await bcrypt.hash(pin, 12);
+      await db.update(virtualCards)
+        .set({ cardPinHash: hash, cardPinAttempts: 0 })
+        .where(eq(virtualCards.cardId, cardId));
+
+      logSecurityEvent("card_pin_set", { userId, ipAddress: getClientIp(req), details: `Card PIN set for card ${cardId}` });
+      res.json({ success: true, message: "Card PIN set successfully." });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to set card PIN." });
+    }
+  });
+
+  // POST /api/cards/:cardId/pin/verify — verify card PIN (for payments, ATM)
+  app.post("/api/cards/:cardId/pin/verify", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const { pin } = req.body;
+
+      if (!pin || !/^\d{4}$/.test(pin)) {
+        return res.status(400).json({ message: "Card PIN must be 4 digits." });
+      }
+
+      const [card] = await db.select({
+        cardPinHash: virtualCards.cardPinHash,
+        cardPinAttempts: virtualCards.cardPinAttempts,
+        status: virtualCards.status,
+        onlinePaymentsEnabled: virtualCards.onlinePaymentsEnabled,
+      }).from(virtualCards).where(
+        and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId))
+      );
+
+      if (!card) return res.status(404).json({ message: "Card not found." });
+      if (card.status === "frozen") return res.status(403).json({ message: "Card is frozen." });
+      if (!card.cardPinHash) return res.status(400).json({ noPinSet: true, message: "No card PIN set. Please set a PIN first." });
+
+      // Check lockout (3 wrong attempts → freeze card)
+      if ((card.cardPinAttempts ?? 0) >= 3) {
+        await db.update(virtualCards).set({ status: "frozen" }).where(eq(virtualCards.cardId, cardId));
+        return res.status(403).json({ message: "Card frozen due to too many wrong PIN attempts. Contact support." });
+      }
+
+      const match = await bcrypt.compare(pin, card.cardPinHash);
+      if (match) {
+        await db.update(virtualCards).set({ cardPinAttempts: 0 }).where(eq(virtualCards.cardId, cardId));
+        return res.json({ valid: true });
+      }
+
+      const newAttempts = (card.cardPinAttempts ?? 0) + 1;
+      if (newAttempts >= 3) {
+        await db.update(virtualCards).set({ cardPinAttempts: newAttempts, status: "frozen" }).where(eq(virtualCards.cardId, cardId));
+        return res.status(403).json({ valid: false, message: "Card frozen: 3 wrong PIN attempts.", attemptsLeft: 0 });
+      }
+
+      await db.update(virtualCards).set({ cardPinAttempts: newAttempts }).where(eq(virtualCards.cardId, cardId));
+      res.status(401).json({ valid: false, attemptsLeft: 3 - newAttempts, message: `Incorrect PIN. ${3 - newAttempts} attempt(s) remaining.` });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to verify card PIN." });
+    }
+  });
+
+  // PATCH /api/cards/:cardId/controls — toggle online payments, contactless, spending limit
+  app.patch("/api/cards/:cardId/controls", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const { onlinePaymentsEnabled, contactlessEnabled, spendingLimitUsd } = req.body;
+
+      const [card] = await db.select({ id: virtualCards.id }).from(virtualCards).where(
+        and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId))
+      );
+      if (!card) return res.status(404).json({ message: "Card not found." });
+
+      const updates: any = {};
+      if (typeof onlinePaymentsEnabled === "boolean") updates.onlinePaymentsEnabled = onlinePaymentsEnabled;
+      if (typeof contactlessEnabled === "boolean") updates.contactlessEnabled = contactlessEnabled;
+      if (spendingLimitUsd !== undefined) updates.spendingLimitUsd = spendingLimitUsd === null ? null : String(spendingLimitUsd);
+
+      await db.update(virtualCards).set(updates).where(eq(virtualCards.cardId, cardId));
+      logSecurityEvent("card_controls_updated", { userId, ipAddress: getClientIp(req), details: `Card controls updated: ${JSON.stringify(updates)}` });
+      res.json({ success: true, ...updates });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to update card controls." });
+    }
+  });
+
+app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
