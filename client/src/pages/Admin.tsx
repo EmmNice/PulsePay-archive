@@ -1899,7 +1899,7 @@ export default function Admin() {
               <t.icon className="w-4 h-4 shrink-0" />
               <span className="flex-1 text-left">{t.label}</span>
               {t.count !== undefined && (
-                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold min-w-[1.4rem] text-center ${tab === t.key ? "bg-white/20 text-white" : "bg-slate-700 text-muted-foreground"}`}>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold min-w-[1.4rem] text-center ${tab === t.key ? "bg-white/20 text-white" : "bg-muted text-muted-foreground"}`}>
                   {t.count}
                 </span>
               )}
