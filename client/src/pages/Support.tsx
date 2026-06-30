@@ -296,9 +296,7 @@ function TicketHistoryView({
   return (
     <Layout>
       <div className="max-w-2xl mx-auto space-y-4">
-        <button onClick={onBack} className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors" data-testid="btn-back-hub">
-          <ChevronLeft className="w-4 h-4" /> Back to Support
-        </button>
+        {/* back handled by Layout header */}
         <div>
           <h1 className="text-2xl font-bold">Your Tickets</h1>
           <p className="text-muted-foreground text-sm">All your support conversations</p>
@@ -490,9 +488,7 @@ function ChatView({
       <div className="max-w-2xl mx-auto flex flex-col space-y-4">
         {/* Header */}
         <div className="flex items-center justify-between gap-3">
-          <button onClick={onBack} className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0" data-testid="btn-back-hub">
-            <ChevronLeft className="w-4 h-4" /> Support
-          </button>
+          {/* back handled by Layout header */}
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-muted-foreground">Ticket #{roomId}</span>
             <span className={`text-[10px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wide ${cfg.className}`}>{cfg.label}</span>
