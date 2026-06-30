@@ -4790,14 +4790,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           sendEmail({
             to: userRow.email,
             subject: `PulsePay — ${notif.title}`,
-            html: \`<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px">
+            html: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px">
               <h2 style="color:#4f46e5">PulsePay</h2>
-              <p>Hello \${userRow.firstName || "Customer"},</p>
-              <p>\${notif.body}</p>
-              <p style="font-size:12px;color:#888;margin-top:24px">Transaction Reference: <strong>\${updated.transactionRef}</strong></p>
-              <p style="font-size:12px;color:#888">Dispute ID: \${updated.id}</p>
+              <p>Hello ${userRow.firstName || "Customer"},</p>
+              <p>${notif.body}</p>
+              <p style="font-size:12px;color:#888;margin-top:24px">Transaction Reference: <strong>${updated.transactionRef}</strong></p>
+              <p style="font-size:12px;color:#888">Dispute ID: ${updated.id}</p>
               <p style="font-size:11px;color:#aaa;margin-top:16px">PulsePay · pulsepay.com.ng</p>
-            </div>\`,
+            </div>`,
           }).catch(() => {});
         }
       }
