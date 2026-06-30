@@ -4430,12 +4430,34 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         return res.status(400).json({ message: `Invalid code. ${5 - stored.attempts} attempt${5 - stored.attempts === 1 ? "" : "s"} remaining.` });
       }
 
-      // Verified — mark session
+      // Verified — mark session and SAVE synchronously before responding
+      // This is critical: without save(), the adminOtpVerified flag may not persist
+      // across the redirect to /admin because the cross-origin session cookie
+      // update races with the frontend navigation.
       adminOtpStore.delete(userId);
       (req.session as any).adminOtpVerified = true;
-      res.json({ verified: true });
+      (req.session as any).adminLastActivity = Date.now();
+      await new Promise<void>((resolve, reject) =>
+        req.session.save((err) => (err ? reject(err) : resolve()))
+      );
+      res.json({ verified: true, sessionId: req.session.id });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── Admin session status check (lightweight ping — used by frontend after OTP verify) ──
+  app.get("/api/admin/session", async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      if (!userId) return res.status(401).json({ ok: false, reason: "not_logged_in" });
+      const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
+      if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ ok: false, reason: "not_admin" });
+      const isSuperAdmin = userId === SUPER_ADMIN_ID;
+      const otpVerified = isSuperAdmin || !!(req.session as any).adminOtpVerified;
+      return res.json({ ok: otpVerified, isSuperAdmin, userId });
+    } catch (e: any) {
+      res.status(500).json({ ok: false, reason: e.message });
     }
   });
 
