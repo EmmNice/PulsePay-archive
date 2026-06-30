@@ -24,7 +24,10 @@ import { getControlBool, getControlNumber, seedDefaultControls } from "./control
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { adminClearDeviceBinding } from "./device-auth";
-import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml } from "./email";
+import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHt,
+  loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
+  accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml
+} from "./email";
 import {
   financialLimiter,
   otpLimiter,
@@ -2792,7 +2795,15 @@ export async function registerRoutes(
         if (pinRec2?.transferPinHash) return res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." });
       } else {
         const pinResult2 = await verifyTransferPin(userId, extPin);
-        if (pinResult2.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult2.lockedUntil });
+        if (pinResult2.locked) // Send account locked email alert
+        try {
+          const [lockedUser] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+          if (lockedUser?.email) {
+            const time = new Date(pinResult2.lockedUntil || Date.now() + 86400000).toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
+            sendEmail({ to: lockedUser.email, subject: "Your PulsePay Account Has Been Locked", html: accountLockedEmailHtml(lockedUser.firstName || "there", "Too many incorrect PIN attempts.", time) }).catch(() => {});
+          }
+        } catch {}
+        return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult2.lockedUntil });
         if (!pinResult2.valid && !pinResult2.noPinSet) return res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult2.attemptsLeft ?? 0} attempt${pinResult2.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult2.attemptsLeft });
       }
 
