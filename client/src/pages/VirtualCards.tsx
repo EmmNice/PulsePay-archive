@@ -486,10 +486,7 @@ export default function VirtualCards() {
 
   const hasPin = (user as any)?.hasPin ?? false;
 
-  // Show PIN gate if user has a PIN and hasn't unlocked yet
-  if (hasPin && !pinUnlocked) {
-    return <PinGate onUnlocked={() => setPinUnlocked(true)} userId={user?.id ?? ""} />;
-  }
+  // PIN gate is rendered inside JSX below (after all hooks)
 
   const handleCarouselScroll = () => {
     const el = carouselRef.current;
@@ -1241,6 +1238,12 @@ export default function VirtualCards() {
   }
 
   /* ── CARD LIST (HOME) ── */
+
+  // PIN gate — shown after all hooks are called (Rules of Hooks compliant)
+  if (hasPin && !pinUnlocked) {
+    return <PinGate onUnlocked={() => setPinUnlocked(true)} userId={user?.id ?? ""} />;
+  }
+
   return (
     <Layout>
       <div className="max-w-md mx-auto space-y-5">
