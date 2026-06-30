@@ -6,7 +6,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm config set registry https://registry.npmjs.org/ && npm ci
 
-# Copy full source
+# Copy full source — includes AppLockScreen.tsx and use-app-lock.ts
 COPY . .
 
 # Build frontend (vite) + backend (esbuild) -> produces dist/
