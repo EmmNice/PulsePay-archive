@@ -678,7 +678,7 @@ export default function Transfer() {
                 >
                   {internalTransferMutation.isPending
                     ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Sending…</>
-                    : <><ArrowRight className="w-4 h-4 mr-2" /> {internalAmount && parseFloat(internalAmount) > 0 ? `Send ₦${Number(internalAmount).toLocaleString()}` : "Send Money"}</>}
+                    : <><ArrowRight className="w-4 h-4 mr-2" /> {internalAmount && parseFloat(internalAmount) > 0 ? `Confirm ₦${Number(internalAmount).toLocaleString()}` : "Confirm Transfer"}</>}
                 </Button>
 
                 {/* Instant transfer note */}
