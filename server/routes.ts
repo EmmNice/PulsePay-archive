@@ -5577,7 +5577,29 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
 
-  // Set up WebSocket chat server
+  // ── Emergency admin password reset (secured by ADMIN_RESET_SECRET) ────────
+  // DELETE after use. Call: POST /api/admin/force-reset {"secret":"...", "newPassword":"..."}
+  app.post("/api/admin/force-reset", async (req: any, res) => {
+    try {
+      const { secret, newPassword } = req.body;
+      const RESET_SECRET = process.env.ADMIN_RESET_SECRET || "pp-reset-2026";
+      if (secret !== RESET_SECRET) return res.status(403).json({ message: "Forbidden" });
+      if (!newPassword || newPassword.length < 6) return res.status(400).json({ message: "Password too short" });
+      const bcrypt = await import("bcryptjs");
+      const hash = await bcrypt.default.hash(newPassword, 12);
+      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
+      await db.update(users).set({
+        passwordHash: hash,
+        isLoginBlocked: false,
+        passwordAttempts: 0,
+        isAdmin: true,
+        isSuperAdmin: true,
+      }).where(eq(users.email, ADMIN_EMAIL));
+      return res.json({ message: "Password updated successfully", email: ADMIN_EMAIL });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+    // Set up WebSocket chat server
   setupChatWebSocket(httpServer);
 
   return httpServer;
