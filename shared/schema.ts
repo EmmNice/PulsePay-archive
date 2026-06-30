@@ -436,7 +436,6 @@ export const disputes = pgTable("disputes", {
 export type Dispute = typeof disputes.$inferSelect;
 export type InsertDispute = typeof disputes.$inferInsert;
 export const insertDisputeSchema = createInsertSchema(disputes).omit({ id: true, createdAt: true, updatedAt: true });
-edAt: true });
 
 // ── Push Subscriptions (Web Push API) ─────────────────────────────────────────
 export const pushSubscriptions = pgTable("push_subscriptions", {
