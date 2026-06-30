@@ -101,15 +101,22 @@ function PublicSupportForm() {
         </div>
 
         {/* Contact options */}
-        <div className="grid grid-cols-2 gap-3">
-          <a href="mailto:help@pulsepay.com.ng">
-            <button className="w-full flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-4 py-3 text-left hover:bg-muted/40 transition-colors" data-testid="button-email-support">
-              <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0"><Mail className="w-4 h-4" /></div>
-              <div><p className="font-semibold text-sm">Email</p><p className="text-xs text-muted-foreground">help@pulsepay.com.ng</p></div>
+        <div className="flex flex-col gap-3">
+          <a href="mailto:help@pulsepay.com.ng" className="block">
+            <button className="w-full flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-4 py-4 text-left hover:bg-muted/40 transition-colors active:scale-[0.99]" data-testid="button-email-support">
+              <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                <Mail className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold text-sm text-foreground">Email Support</p>
+                <p className="text-xs text-muted-foreground truncate">help@pulsepay.com.ng</p>
+                <p className="text-[10px] text-muted-foreground/60 mt-0.5">Replies within 24 hours</p>
+              </div>
+              <ArrowRight className="w-4 h-4 text-muted-foreground shrink-0" />
             </button>
           </a>
-          <div className="opacity-50 cursor-not-allowed">
-            <button disabled className="w-full flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-4 py-3 text-left" data-testid="button-whatsapp-support">
+          <div className="opacity-40 cursor-not-allowed">
+            <button disabled className="w-full flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-4 py-4 text-left" data-testid="button-whatsapp-support">
               <div className="w-8 h-8 rounded-lg bg-green-500/10 text-green-600 dark:text-green-400 flex items-center justify-center shrink-0"><MessageSquare className="w-4 h-4" /></div>
               <div><p className="font-semibold text-sm select-none">WhatsApp (Coming Soon)</p><p className="text-xs text-muted-foreground select-none">Available soon</p></div>
             </button>
