@@ -18,7 +18,7 @@ const NETWORKS = [
   { id: "MTN",     label: "MTN",     color: "#FFC003", bg: "#FFF8DC" },
   { id: "Glo",     label: "Glo",     color: "#008751", bg: "#E8F5E9" },
   { id: "Airtel",  label: "Airtel",  color: "#E40000", bg: "#FFEBEE" },
-  { id: "9mobile", label: "T2 (9mobile)", color: "#006E51", bg: "#E0F2EF" },
+  { id: "9mobile", label: "T2", color: "#FF6B00", bg: "#FFF0E6" },
 ];
 
 const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
