@@ -276,21 +276,15 @@ async function ensureNewColumns() {
     // Login brute-force protection columns
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_attempts INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_login_blocked BOOLEAN NOT NULL DEFAULT false`,
-    // ── Dispute Management (Fintech standard) ──────────────────────────────
-    \`DO $$ BEGIN
-      CREATE TYPE dispute_issue_type AS ENUM ('FAILED_TRANSFER','DOUBLE_DEBIT','WRONG_RECIPIENT','OTHER');
-    EXCEPTION WHEN duplicate_object THEN NULL; END $$\`,
-    \`DO $$ BEGIN
-      CREATE TYPE dispute_status AS ENUM ('PENDING','INVESTIGATING','RESOLUTION_PENDING','RESOLVED');
-    EXCEPTION WHEN duplicate_object THEN NULL; END $$\`,
+    // ── Dispute Management ─────────────────────────────────────────────────
     \`CREATE TABLE IF NOT EXISTS disputes (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       transaction_ref TEXT NOT NULL,
       transaction_type TEXT NOT NULL DEFAULT 'transfer',
       amount NUMERIC(10,2) NOT NULL,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      issue_type dispute_issue_type NOT NULL,
-      status dispute_status NOT NULL DEFAULT 'PENDING',
+      issue_type TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING',
       user_comment TEXT,
       admin_notes TEXT,
       recipient_name TEXT,
