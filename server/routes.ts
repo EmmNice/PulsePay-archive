@@ -1174,6 +1174,29 @@ export async function registerRoutes(
     });
   });
 
+  // PATCH /api/auth/profile/avatar-url — save a DiceBear avatar URL directly
+  app.patch("/api/auth/profile/avatar-url", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { avatarUrl } = req.body;
+      if (!avatarUrl || typeof avatarUrl !== "string") {
+        return res.status(400).json({ message: "avatarUrl is required" });
+      }
+      // Only allow DiceBear URLs or data URLs for safety
+      const allowed = avatarUrl.startsWith("https://api.dicebear.com/") || avatarUrl.startsWith("data:");
+      if (!allowed) return res.status(400).json({ message: "Invalid avatar URL" });
+      const [updated] = await db
+        .update(users)
+        .set({ profileImageUrl: avatarUrl, updatedAt: new Date() } as any)
+        .where(eq(users.id, userId))
+        .returning();
+      const { passwordHash: _, ...safe } = updated as any;
+      res.json(safe);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to update avatar" });
+    }
+  });
+
   // --- Admin: Grant or revoke one-time name/email edit permission ---
   app.patch("/api/admin/users/:id/unlock-name-edit", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
