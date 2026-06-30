@@ -5476,7 +5476,104 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }).catch(() => {});
       }
 
-      res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transactionId: result.transaction.id });
+      res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transaction
+  // ── Bank Statement Request ────────────────────────────────────────────────
+  app.post("/api/transactions/statement", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { email, month, year } = req.body;
+      if (!email || !month || !year) return res.status(400).json({ message: "email, month, year required" });
+      // Fetch user transactions for the given month
+      const start = new Date(year, month - 1, 1);
+      const end   = new Date(year, month, 0, 23, 59, 59);
+      const txns = await db.select().from(transactions)
+        .where(and(eq(transactions.userId, userId), gte(transactions.createdAt, start), lte(transactions.createdAt, end)))
+        .orderBy(desc(transactions.createdAt));
+      const user = await storage.getUserById(userId!);
+      const monthName = ["January","February","March","April","May","June","July","August","September","October","November","December"][month-1];
+      // Build plain-text statement (PDF generation would require a service; for now we send HTML email)
+      const rows = txns.map((t, i) => {
+        const incoming = t.type === "topup" || t.type === "credit";
+        const sign = incoming ? "+" : "-";
+        const amt = parseFloat(String(t.amount));
+        return `<tr style="border-bottom:1px solid #eee">
+          <td style="padding:8px 4px;font-size:12px;color:#555">${i+1}</td>
+          <td style="padding:8px 4px;font-size:12px">${t.createdAt ? new Date(t.createdAt).toLocaleDateString("en-NG") : ""}</td>
+          <td style="padding:8px 4px;font-size:12px;text-transform:capitalize">${t.type}</td>
+          <td style="padding:8px 4px;font-size:12px">${t.note || "-"}</td>
+          <td style="padding:8px 4px;font-size:12px;color:${incoming?"#16a34a":"#dc2626"};font-weight:600;text-align:right">${sign}&#8358;${amt.toLocaleString("en-NG",{minimumFractionDigits:2})}</td>
+          <td style="padding:8px 4px;font-size:12px;text-align:right;text-transform:capitalize">${t.status || "completed"}</td>
+        </tr>`;
+      }).join("");
+      const html = `<!DOCTYPE html><html><body style="font-family:sans-serif;max-width:700px;margin:auto;padding:24px">
+        <div style="border-bottom:3px solid #4f46e5;padding-bottom:16px;margin-bottom:24px">
+          <h1 style="margin:0;color:#4f46e5;font-size:22px">PulsePay</h1>
+          <p style="margin:4px 0 0;color:#666;font-size:13px">Account Statement — ${monthName} ${year}</p>
+        </div>
+        <table style="width:100%;border-collapse:collapse;margin-bottom:16px">
+          <tr><td style="font-size:13px;color:#555;padding:4px 0">Account Name:</td><td style="font-size:13px;font-weight:600;padding:4px 0">${user?.firstName || ""} ${user?.lastName || ""}</td></tr>
+          <tr><td style="font-size:13px;color:#555;padding:4px 0">Email:</td><td style="font-size:13px;padding:4px 0">${user?.email || ""}</td></tr>
+          <tr><td style="font-size:13px;color:#555;padding:4px 0">Period:</td><td style="font-size:13px;padding:4px 0">${monthName} ${year}</td></tr>
+          <tr><td style="font-size:13px;color:#555;padding:4px 0">Generated:</td><td style="font-size:13px;padding:4px 0">${new Date().toLocaleString("en-NG")}</td></tr>
+        </table>
+        ${txns.length === 0 ? '<p style="color:#888;text-align:center;padding:32px">No transactions found for this period.</p>' : `
+        <table style="width:100%;border-collapse:collapse">
+          <thead><tr style="background:#f1f5f9">
+            <th style="padding:8px 4px;text-align:left;font-size:11px;color:#888">#</th>
+            <th style="padding:8px 4px;text-align:left;font-size:11px;color:#888">Date</th>
+            <th style="padding:8px 4px;text-align:left;font-size:11px;color:#888">Type</th>
+            <th style="padding:8px 4px;text-align:left;font-size:11px;color:#888">Description</th>
+            <th style="padding:8px 4px;text-align:right;font-size:11px;color:#888">Amount</th>
+            <th style="padding:8px 4px;text-align:right;font-size:11px;color:#888">Status</th>
+          </tr>${rows}</table>`}
+        <div style="margin-top:32px;padding-top:16px;border-top:1px solid #eee;font-size:11px;color:#999;text-align:center">
+          This statement was generated automatically by PulsePay · pulsepay.com.ng<br>
+          For disputes, contact support@pulsepay.com.ng
+        </div>
+      </body></html>`;
+      // Send email
+      const { sendEmail } = await import("./email");
+      await sendEmail({ to: email, subject: `PulsePay Statement — ${monthName} ${year}`, html });
+      return res.json({ ok: true, count: txns.length });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Support Ticket — Transfer to Another Admin ────────────────────────────
+  app.post("/api/support/:messageId/transfer", isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { messageId } = req.params;
+      const { targetAdminId, note } = req.body;
+      if (!targetAdminId) return res.status(400).json({ message: "targetAdminId required" });
+      const fromAdmin = getUserId(req);
+      const [updated] = await db.update(supportMessages)
+        .set({ assignedAdminId: targetAdminId, transferNote: note || null, updatedAt: new Date() } as any)
+        .where(eq(supportMessages.id, parseInt(messageId)))
+        .returning();
+      if (!updated) return res.status(404).json({ message: "Ticket not found" });
+      await logAdminAction(req, {
+        action: "TICKET_TRANSFERRED",
+        category: "CHAT",
+        targetId: messageId,
+        details: { from: fromAdmin, to: targetAdminId, note },
+      });
+      return res.json({ ok: true, ticket: updated });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+  // Get all admins for transfer dropdown
+  app.get("/api/admin/members", isAdminMiddleware, async (req: any, res) => {
+    try {
+      const admins = await db.select({
+        id: users.id, email: users.email,
+        firstName: users.firstName, lastName: users.lastName,
+        role: users.adminRole,
+      }).from(users).where(eq(users.isAdmin, true));
+      const currentId = getUserId(req);
+      return res.json(admins.filter(a => a.id !== currentId));
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+Id: result.transaction.id });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
