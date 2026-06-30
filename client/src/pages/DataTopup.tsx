@@ -1,51 +1,58 @@
 import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
-import { Wifi, Wallet } from "lucide-react";
 import { useState } from "react";
 import { ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
 import { useLocation } from "wouter";
+import { Loader2 } from "lucide-react";
 
-const dataPlans = {
+const NETWORKS = [
+  { id: "MTN",     label: "MTN",     color: "#FFC003", bg: "#FFF8DC" },
+  { id: "Glo",     label: "Glo",     color: "#008751", bg: "#E8F5E9" },
+  { id: "Airtel",  label: "Airtel",  color: "#E40000", bg: "#FFEBEE" },
+  { id: "9mobile", label: "9mobile", color: "#006E51", bg: "#E0F2EF" },
+];
+
+const DATA_PLANS: Record<string, {id:string;label:string;size:string;validity:string;price:number}[]> = {
   MTN: [
-    { id: "mtn-1", label: "1GB / 1 Day", price: 350 },
-    { id: "mtn-2", label: "2GB / 2 Days", price: 600 },
-    { id: "mtn-3", label: "5GB / 30 Days", price: 1500 },
+    { id:"mtn-1", label:"1GB",   size:"1GB",   validity:"1 Day",   price:350 },
+    { id:"mtn-2", label:"2GB",   size:"2GB",   validity:"2 Days",  price:600 },
+    { id:"mtn-3", label:"5GB",   size:"5GB",   validity:"30 Days", price:1500 },
+    { id:"mtn-4", label:"10GB",  size:"10GB",  validity:"30 Days", price:2500 },
+    { id:"mtn-5", label:"20GB",  size:"20GB",  validity:"30 Days", price:4500 },
   ],
   Glo: [
-    { id: "glo-1", label: "1.25GB / 1 Day", price: 300 },
-    { id: "glo-2", label: "2.5GB / 2 Days", price: 500 },
-    { id: "glo-3", label: "7GB / 30 Days", price: 1500 },
+    { id:"glo-1", label:"1.25GB", size:"1.25GB", validity:"30 Days", price:500 },
+    { id:"glo-2", label:"3GB",    size:"3GB",    validity:"30 Days", price:1000 },
+    { id:"glo-3", label:"7.5GB",  size:"7.5GB",  validity:"30 Days", price:2500 },
+    { id:"glo-4", label:"15GB",   size:"15GB",   validity:"30 Days", price:4000 },
   ],
   Airtel: [
-    { id: "airtel-1", label: "1.5GB / 1 Day", price: 300 },
-    { id: "airtel-2", label: "3GB / 2 Days", price: 550 },
-    { id: "airtel-3", label: "10GB / 30 Days", price: 2000 },
+    { id:"at-1", label:"1GB",   size:"1GB",   validity:"2 Days",  price:350 },
+    { id:"at-2", label:"2GB",   size:"2GB",   validity:"30 Days", price:1000 },
+    { id:"at-3", label:"5GB",   size:"5GB",   validity:"30 Days", price:2000 },
+    { id:"at-4", label:"10GB",  size:"10GB",  validity:"30 Days", price:3500 },
   ],
   "9mobile": [
-    { id: "9mo-1", label: "1GB / 1 Day", price: 300 },
-    { id: "9mo-2", label: "2GB / 3 Days", price: 500 },
-    { id: "9mo-3", label: "5GB / 30 Days", price: 1500 },
+    { id:"9m-1", label:"1GB",   size:"1GB",   validity:"30 Days", price:500 },
+    { id:"9m-2", label:"2.5GB", size:"2.5GB", validity:"30 Days", price:1000 },
+    { id:"9m-3", label:"11GB",  size:"11GB",  validity:"30 Days", price:3000 },
   ],
 };
 
 const dataSchema = z.object({
-  network: z.enum(['MTN', 'Glo', 'Airtel', '9mobile']),
-  phoneNumber: z.string().min(10, "Phone number must be at least 10 digits"),
-  planId: z.string().min(1, "Please select a data plan"),
+  network: z.enum(["MTN", "Glo", "Airtel", "9mobile"]),
+  phoneNumber: z.string().min(10, "Enter a valid phone number"),
+  planId: z.string().min(1, "Select a data plan"),
 });
-
 type DataForm = z.infer<typeof dataSchema>;
 
 export default function DataTopup() {
@@ -53,162 +60,122 @@ export default function DataTopup() {
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
-  
+  const [selectedNetwork, setSelectedNetwork] = useState("MTN");
+  const [selectedPlan, setSelectedPlan] = useState("");
+
   const form = useForm<DataForm>({
     resolver: zodResolver(dataSchema),
-    defaultValues: {
-      network: 'MTN',
-      phoneNumber: '',
-      planId: '',
-    }
+    defaultValues: { network: "MTN", phoneNumber: "", planId: "" },
   });
 
-  const selectedNetwork = form.watch("network");
-  const plans = dataPlans[selectedNetwork] || [];
-  const selectedPlanId = form.watch("planId");
-  const selectedPlan = plans.find(p => p.id === selectedPlanId);
   const balance = parseFloat(wallet?.balance ?? "0");
-  const isInsufficientFunds = selectedPlan ? selectedPlan.price > balance : false;
+  const plans = DATA_PLANS[selectedNetwork] || [];
+  const chosenPlan = plans.find(p => p.id === selectedPlan);
+  const insufficient = chosenPlan ? chosenPlan.price > balance : false;
 
   const mutation = useMutation({
-    mutationFn: async (values: DataForm) => {
-      const plan = plans.find(p => p.id === values.planId);
-      const res = await apiRequest("POST", "/api/data/topup", {
-        ...values,
-        amount: plan?.price.toString() || "0",
-      });
+    mutationFn: async (v: DataForm) => {
+      const res = await apiRequest("POST", "/api/data/topup", v);
       return res.json();
     },
     onSuccess: () => {
-      toast({
-        title: "Success",
-        description: `Data bundle sent to ${form.getValues("phoneNumber")} successfully!`,
-      });
+      toast({ title: "Data purchased!", description: `${chosenPlan?.label} sent successfully.` });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
-      form.reset();
+      form.reset(); setSelectedPlan(""); setSelectedNetwork("MTN");
     },
-    onError: (error: Error) => {
-      if (error instanceof ApiError && error.code === "DUPLICATE_TRANSACTION") {
-        setShowDuplicateModal(true);
-        return;
-      }
-      toast({
-        title: "Failed",
-        description: error.message,
-        variant: "destructive",
-      });
+    onError: (e: any) => {
+      if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") { setShowDuplicateModal(true); return; }
+      toast({ title: "Failed", description: e.message, variant: "destructive" });
     },
   });
 
   return (
     <Layout>
-      <div className="max-w-2xl mx-auto space-y-8">
-        <div>
-          <h1 className="text-3xl font-display font-bold tracking-tight">Data Bundles</h1>
-          <p className="text-muted-foreground">Stay connected with our affordable data plans.</p>
+      <div className="max-w-md mx-auto pb-10">
+
+        {/* Balance pill */}
+        <div className="flex items-center justify-between bg-primary/8 border border-primary/20 rounded-2xl px-4 py-3 mb-6">
+          <div>
+            <p className="text-xs text-muted-foreground">Available Balance</p>
+            <p className="text-lg font-bold text-foreground">₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="hsl(var(--primary))" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/>
+            </svg>
+          </div>
         </div>
 
-        {/* Wallet balance */}
-        <div className="flex items-center justify-between px-4 py-3 bg-muted/50 border border-border/50 rounded-xl">
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Wallet className="w-4 h-4" />
-            <span>Wallet Balance</span>
-          </div>
-          <span className="font-bold text-sm">₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
-        </div>
-
-        {isInsufficientFunds && selectedPlan && (
-          <div className="px-4 py-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-700 dark:text-red-400 font-medium">
-            Insufficient balance. You need ₦{selectedPlan.price.toLocaleString()} but have ₦{balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}.
-          </div>
-        )}
-
-        <Card className="border-border/50 shadow-sm rounded-2xl">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Wifi className="w-5 h-5 text-primary" />
-              Bundle Details
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={form.handleSubmit((data) => mutation.mutate(data))} className="space-y-6">
-              <div className="space-y-2">
-                <Label>Network Provider</Label>
-                <Select 
-                  value={form.watch("network")} 
-                  onValueChange={(v) => {
-                    form.setValue("network", v as any);
-                    form.setValue("planId", "");
-                  }}
+        <form onSubmit={form.handleSubmit(d => mutation.mutate({ ...d, network: selectedNetwork as any, planId: selectedPlan }))} className="space-y-5">
+          {/* Network selector */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mb-3">Select Network</p>
+            <div className="grid grid-cols-4 gap-2.5">
+              {NETWORKS.map(n => (
+                <button key={n.id} type="button"
+                  onClick={() => { setSelectedNetwork(n.id); setSelectedPlan(""); form.setValue("network", n.id as any); form.setValue("planId", ""); }}
+                  className={`flex flex-col items-center gap-1.5 py-3 rounded-2xl border-2 transition-all active:scale-95 ${
+                    selectedNetwork === n.id ? "border-primary shadow-md shadow-primary/20 scale-105" : "border-border/50 bg-card"
+                  }`}
+                  style={{ background: selectedNetwork === n.id ? n.bg : undefined }}
                 >
-                  <SelectTrigger className="rounded-xl h-12">
-                    <SelectValue placeholder="Select network" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="MTN">MTN</SelectItem>
-                    <SelectItem value="Glo">Glo</SelectItem>
-                    <SelectItem value="Airtel">Airtel</SelectItem>
-                    <SelectItem value="9mobile">9mobile</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
+                  <span className="text-[10px] font-bold" style={{ color: n.color }}>{n.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
 
-              <div className="space-y-2">
-                <Label>Data Plan</Label>
-                <Select 
-                  value={form.watch("planId")} 
-                  onValueChange={(v) => form.setValue("planId", v)}
+          {/* Phone number */}
+          <div>
+            <label className="text-sm font-semibold text-foreground mb-1.5 block">Phone Number</label>
+            <Input {...form.register("phoneNumber")} type="tel" inputMode="numeric"
+              placeholder="08012345678" className="h-13 text-base rounded-xl border-border/60" />
+            {form.formState.errors.phoneNumber && <p className="text-xs text-destructive mt-1">{form.formState.errors.phoneNumber.message}</p>}
+          </div>
+
+          {/* Data plans grid */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mb-3">Choose Plan</p>
+            <div className="grid grid-cols-2 gap-2.5">
+              {plans.map(plan => (
+                <button key={plan.id} type="button"
+                  onClick={() => { setSelectedPlan(plan.id); form.setValue("planId", plan.id); }}
+                  className={`p-3.5 rounded-2xl border-2 text-left transition-all active:scale-95 ${
+                    selectedPlan === plan.id ? "border-primary bg-primary/5 shadow-md shadow-primary/15" : "border-border/50 bg-card hover:border-primary/30"
+                  }`}
                 >
-                  <SelectTrigger className="rounded-xl h-12">
-                    <SelectValue placeholder="Choose a plan" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {plans.map((plan) => (
-                      <SelectItem key={plan.id} value={plan.id}>
-                        {plan.label} - ₦{plan.price}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label>Phone Number</Label>
-                <Input 
-                  {...form.register("phoneNumber")}
-                  placeholder="e.g. 08012345678"
-                  className="rounded-xl h-12"
-                />
-              </div>
-
-              {selectedPlan && (
-                <div className="p-4 bg-muted/50 rounded-xl border border-border/50">
-                  <p className="text-sm flex justify-between">
-                    <span className="text-muted-foreground">Price:</span>
-                    <span className="font-bold">₦{selectedPlan.price}</span>
+                  <p className="text-base font-black text-foreground">{plan.size}</p>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">{plan.validity}</p>
+                  <p className={`text-sm font-bold mt-2 ${selectedPlan === plan.id ? "text-primary" : "text-foreground"}`}>
+                    ₦{plan.price.toLocaleString()}
                   </p>
-                </div>
-              )}
+                </button>
+              ))}
+            </div>
+            {form.formState.errors.planId && <p className="text-xs text-destructive mt-1">{form.formState.errors.planId.message}</p>}
+          </div>
 
-              <Button 
-                type="submit" 
-                className="w-full h-12 rounded-xl text-lg font-semibold"
-                disabled={mutation.isPending || isInsufficientFunds}
-                data-testid="button-pay-data"
-              >
-                {mutation.isPending ? "Processing..." : "Buy Data"}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+          {/* Summary */}
+          {chosenPlan && (
+            <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-2">
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">{chosenPlan.size} · {chosenPlan.validity}</span>
+                <span className="font-bold text-primary">₦{chosenPlan.price.toLocaleString()}</span>
+              </div>
+              {insufficient && <p className="text-xs text-destructive font-medium">Insufficient balance — top up your wallet first</p>}
+            </div>
+          )}
+
+          <Button type="submit" className="w-full h-14 rounded-2xl text-base font-bold"
+            disabled={mutation.isPending || insufficient || !selectedPlan}>
+            {mutation.isPending ? <><Loader2 className="w-5 h-5 animate-spin mr-2"/>Processing...</> : "Buy Data"}
+          </Button>
+        </form>
       </div>
 
-      <DuplicateTransactionModal
-        open={showDuplicateModal}
-        onClose={() => setShowDuplicateModal(false)}
-        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
-      />
+      <DuplicateTransactionModal open={showDuplicateModal} onClose={() => setShowDuplicateModal(false)}
+        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }} />
     </Layout>
   );
 }
