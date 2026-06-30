@@ -1,5 +1,5 @@
 {
-  "buildCommand": "echo 'Using pre-built static files from dist/public'",
+  "buildCommand": "npm ci && npx vite build",
   "outputDirectory": "dist/public",
   "framework": null,
   "redirects": [
