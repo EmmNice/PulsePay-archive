@@ -1,7 +1,8 @@
 {
-  "buildCommand": "npm ci && npx vite build",
+  "buildCommand": "npm ci && npx vite build --config vite.config.ts",
   "outputDirectory": "dist/public",
   "framework": null,
+  "installCommand": "npm ci",
   "redirects": [
     {
       "source": "/",
@@ -25,5 +26,8 @@
       "destination": "/index.html"
     }
   ],
-  "_bust": "2026-06-30T23:33:31.941085"
+  "env": {
+    "VITE_API_BASE_URL": "https://pulsepay.com.ng"
+  },
+  "_bust": "2026-06-30T23:51:40.681234"
 }
