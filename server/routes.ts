@@ -4562,6 +4562,103 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
+  // ══ Admin Audit Log ══════════════════════════════════════════════════════════
+  app.get("/api/admin/audit-log", isAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Math.min(Number(req.query.limit) || 100, 500);
+      const offset = Number(req.query.offset) || 0;
+      const rows = await db.select().from(adminAuditLogs)
+        .orderBy(adminAuditLogs.createdAt)
+        .limit(limit + offset);
+      const paged = rows.reverse().slice(offset, offset + limit);
+      return res.json({ logs: paged });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+  // ══ Guest Support Chat (pre-login visitors) ════════════════════════════════
+  app.post("/api/support/guest", async (req: any, res) => {
+    try {
+      const { message, guestName, guestEmail, sessionId } = req.body;
+      if (!message?.trim() || !sessionId) return res.status(400).json({ message: "Message and sessionId required" });
+      const [row] = await db.insert(guestSupportMessages).values({
+        sessionId,
+        guestName: guestName?.trim() || "Guest",
+        guestEmail: guestEmail?.trim() || null,
+        message: message.trim(),
+        isAdminReply: false,
+        isRead: false,
+      }).returning();
+      return res.json({ success: true, id: row.id });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+  app.get("/api/support/guest/:sessionId", async (req: any, res) => {
+    try {
+      const rows = await db.select().from(guestSupportMessages)
+        .where(eq(guestSupportMessages.sessionId, req.params.sessionId));
+      return res.json({ messages: rows.sort((a,b) => +new Date(a.createdAt||0) - +new Date(b.createdAt||0)) });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+  app.get("/api/admin/guest-support", isAdminMiddleware, async (_req: any, res) => {
+    try {
+      const rows = await db.select().from(guestSupportMessages)
+        .orderBy(guestSupportMessages.createdAt);
+      const threads: Record<string, any[]> = {};
+      for (const r of rows) {
+        if (!threads[r.sessionId]) threads[r.sessionId] = [];
+        threads[r.sessionId].push(r);
+      }
+      const threadList = Object.entries(threads).map(([sessionId, msgs]) => ({
+        sessionId,
+        guestName: msgs.find(m => !m.isAdminReply)?.guestName || "Guest",
+        guestEmail: msgs.find(m => !m.isAdminReply)?.guestEmail || null,
+        lastMessage: msgs[msgs.length - 1],
+        messages: msgs,
+        unreadCount: msgs.filter(m => !m.isAdminReply && !m.isRead).length,
+        createdAt: msgs[0]?.createdAt,
+      }));
+      return res.json({ threads: threadList.reverse() });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+  app.post("/api/admin/guest-support/:sessionId/reply", isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { message } = req.body;
+      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+      const adminUserId = getUserId(req);
+      const admin = await storage.getUserById(adminUserId!);
+      const [row] = await db.insert(guestSupportMessages).values({
+        sessionId: req.params.sessionId,
+        guestName: admin?.firstName ? \`\${admin.firstName} (Support)\` : "Support Agent",
+        message: message.trim(),
+        isAdminReply: true,
+        adminId: adminUserId,
+        isRead: true,
+      }).returning();
+      await logAdminAction(req, { action: "GUEST_CHAT_REPLY", category: "CHAT", targetId: req.params.sessionId });
+      return res.json({ success: true, id: row.id });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+  app.patch("/api/admin/guest-support/:sessionId/read", isAdminMiddleware, async (req: any, res) => {
+    try {
+      await db.update(guestSupportMessages).set({ isRead: true })
+        .where(eq(guestSupportMessages.sessionId, req.params.sessionId));
+      return res.json({ success: true });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Monnify IP Whitelist enforcement (HIGH security fix) ──────────────────
+  app.post("/api/admin/monnify/enable-ip-whitelist", isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      // Set the env flag — Railway must also have MONNIFY_IP_WHITELIST_ENABLED=true
+      process.env.MONNIFY_IP_WHITELIST_ENABLED = "true";
+      await logAdminAction(req, { action: "ENABLE_MONNIFY_IP_WHITELIST", category: "SECURITY" });
+      return res.json({ success: true, message: "Monnify IP whitelist enabled. Set MONNIFY_IP_WHITELIST_ENABLED=true in Railway." });
+    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
   // 22-point security audit suite (super-admin only)
   app.get("/api/admin/security/audit", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
     try {
