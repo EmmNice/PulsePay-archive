@@ -1354,6 +1354,31 @@ export default function Admin() {
     onError: () => toast({ title: "Error", description: "Could not update role.", variant: "destructive" }),
   });
 
+  // Admin: fetch all sent notifications for management
+  const { data: adminNotifList = [], refetch: refetchAdminNotifs } = useQuery<any[]>({
+    queryKey: ["/api/admin/notifications/list"],
+    queryFn: async () => {
+      const res = await apiRequest("GET", "/api/admin/notifications/list");
+      return res.json();
+    },
+    enabled: tab === "notifications",
+    refetchInterval: 10000,
+  });
+
+  const deleteAdminNotifMutation = useMutation({
+    mutationFn: async ({ notifId, userId }: { notifId: number; userId?: string }) => {
+      const url = userId
+        ? `/api/admin/notifications/${notifId}/user/${userId}`
+        : `/api/admin/notifications/${notifId}`;
+      const res = await apiRequest("DELETE", url);
+      return res.json();
+    },
+    onSuccess: () => {
+      refetchAdminNotifs();
+      toast({ title: "Notification deleted from all user inboxes." });
+    },
+  });
+
   const sendNotifMutation = useMutation({
     mutationFn: async (data: { target: "all" | "user"; userId?: string; title: string; body: string; type: string }) => {
       const res = await apiRequest("POST", "/api/admin/notifications/send", data);
@@ -3994,6 +4019,59 @@ export default function Admin() {
                   <><SendHorizonal className="w-4 h-4 mr-2" /> Send Notification</>
                 )}
               </Button>
+            </div>
+
+            {/* ── Sent Notifications History (Admin Delete) ── */}
+            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-base">Sent Notifications</h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">Delete a notification to remove it from all user inboxes instantly.</p>
+                </div>
+                <span className="text-xs bg-muted text-muted-foreground px-2.5 py-1 rounded-full font-semibold">{adminNotifList.length}</span>
+              </div>
+
+              {adminNotifList.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-10 text-center">
+                  <Bell className="w-8 h-8 text-muted-foreground/40 mb-2" />
+                  <p className="text-sm text-muted-foreground">No notifications sent yet.</p>
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-96 overflow-y-auto pr-0.5">
+                  {adminNotifList.map((n: any) => (
+                    <div key={n.id} className="flex items-start gap-3 p-3.5 rounded-xl bg-muted/30 border border-border/30 group">
+                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${
+                        n.type === "success" ? "bg-green-100 text-green-700" :
+                        n.type === "warning" ? "bg-amber-100 text-amber-700" :
+                        n.type === "alert"   ? "bg-red-100 text-red-700" :
+                                               "bg-blue-100 text-blue-700"
+                      }`}>
+                        {n.type === "success" ? "✓" : n.type === "warning" ? "!" : n.type === "alert" ? "✕" : "i"}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-semibold text-foreground">{n.title}</p>
+                        <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed line-clamp-2">{n.body}</p>
+                        <p className="text-[10px] text-muted-foreground/60 mt-1 font-medium">
+                          {n.target === "all" ? "All users" : `User: ${n.recipientEmail || n.userId || "specific"}`}
+                          {n.createdAt && ` · ${new Date(n.createdAt).toLocaleDateString("en-NG", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => {
+                          if (window.confirm(`Delete "${n.title}" from all user inboxes?`)) {
+                            deleteAdminNotifMutation.mutate({ notifId: n.id, userId: n.target === "user" ? n.userId : undefined });
+                          }
+                        }}
+                        disabled={deleteAdminNotifMutation.isPending}
+                        className="shrink-0 p-1.5 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-red-50 hover:text-red-600 text-muted-foreground transition-all"
+                        title="Delete from all inboxes"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
