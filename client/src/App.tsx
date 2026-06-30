@@ -310,7 +310,7 @@ function PushSubscriber() {
 function App() {
   return (
     <ErrorBoundary>
-      <ThemeProvider defaultTheme="system" storageKey="pulsepay-ui-theme">
+      <ThemeProvider defaultTheme="light" storageKey="pulsepay-ui-theme">
         <QueryClientProvider client={queryClient}>
           <TooltipProvider>
             <Toaster />
@@ -326,3 +326,4 @@ function App() {
 }
 
 export default App;
+
