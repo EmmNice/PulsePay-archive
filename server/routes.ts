@@ -4451,10 +4451,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // across the redirect to /admin because the cross-origin session cookie
       // update races with the frontend navigation.
       adminOtpStore.delete(userId);
-      // Store OTP verification in-memory (by userId) — survives session edge cases.
-      // 8-hour TTL: admin must re-verify OTP after 8 hours (security best practice).
+      // THREE-LAYER verification storage for maximum reliability:
+      // 1. DB column — survives restarts, new containers, session loss (PRIMARY)
+      // 2. In-memory map — fast lookup within same process instance
+      // 3. Session flag — backward compat
+      const otpVerifiedAt = new Date();
+      await db.update(users)
+        .set({ adminOtpVerifiedAt: otpVerifiedAt } as any)
+        .where(eq(users.id, userId));
       adminVerifiedMap.set(userId, Date.now() + 8 * 60 * 60 * 1000);
-      // Also set on session as backup
       (req.session as any).adminOtpVerified = true;
       (req.session as any).adminLastActivity = Date.now();
       req.session.save(() => {});
@@ -4479,16 +4484,22 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const isSuperAdmin = userId === superAdminId;
       // Super-admin: always ok — no OTP required
       // Regular admin: must have adminOtpVerified in session
-      // Check in-memory verification map first (survives session edge cases),
-      // fall back to session flag.
+      // THREE-LAYER check (most reliable first):
+      // 1. DB: adminOtpVerifiedAt within last 8 hours (survives restarts)
+      // 2. In-memory map (fast, same process)
+      // 3. Session flag (backward compat)
+      const [fullUser] = await db.select().from(users).where(eq(users.id, userId));
+      const dbVerifiedAt: Date | null = (fullUser as any)?.adminOtpVerifiedAt ?? null;
+      const dbVerified = dbVerifiedAt
+        ? (Date.now() - new Date(dbVerifiedAt).getTime()) < 8 * 60 * 60 * 1000
+        : false;
       const mapExpiry = adminVerifiedMap.get(userId) ?? 0;
       const mapVerified = Date.now() < mapExpiry;
       const sessionVerified = !!(req.session as any).adminOtpVerified;
-      const otpVerified = isSuperAdmin || mapVerified || sessionVerified;
+      const otpVerified = isSuperAdmin || dbVerified || mapVerified || sessionVerified;
       if (otpVerified) {
         (req.session as any).adminLastActivity = Date.now();
-        // Keep map fresh
-        if (mapVerified) adminVerifiedMap.set(userId, Date.now() + 8 * 60 * 60 * 1000);
+        if (!mapVerified) adminVerifiedMap.set(userId, Date.now() + 8 * 60 * 60 * 1000);
       }
       return res.json({ ok: otpVerified, isSuperAdmin, userId });
     } catch (e: any) {
