@@ -367,9 +367,9 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
   // - The session cookie drops (cross-origin or Railway restart)
   // - useAuth() hasn't loaded yet
   // - The in-memory store was cleared by a container restart
-  const [adminState, setAdminState] = React.useState<"checking" | "ok" | "denied">("checking");
+  const [adminState, setAdminState] = useState<"checking" | "ok" | "denied">("checking");
 
-  React.useEffect(() => {
+  useEffect(() => {
     let cancelled = false;
     const storedUserId = sessionStorage.getItem("adminUserId") || localStorage.getItem("adminUserId") || "";
     const url = `https://pulsepay.com.ng/api/admin/session${storedUserId ? `?userId=${encodeURIComponent(storedUserId)}` : ""}`;
@@ -388,10 +388,14 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
     );
   }
 
-  if (adminState === "denied") {
-    // Clear stale stored userId and redirect
-    try { sessionStorage.removeItem("adminUserId"); localStorage.removeItem("adminUserId"); } catch (_) {}
-    window.location.replace("/admin-login");
+  useEffect(() => {
+    if (adminState === "denied") {
+      try { sessionStorage.removeItem("adminUserId"); localStorage.removeItem("adminUserId"); } catch (_) {}
+      window.location.replace("/admin-login");
+    }
+  }, [adminState]);
+
+  if (adminState === "checking" || adminState === "denied") {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-500"></div>
