@@ -4467,7 +4467,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // ── Admin session status check (lightweight ping — used by frontend after OTP verify) ──
   app.get("/api/admin/session", async (req: any, res) => {
     try {
-      const userId = getUserId(req);
+      // Accept userId from session OR query param (cross-origin fallback).
+      // When the admin portal is on the same origin as the backend, the session
+      // cookie carries the userId. When cross-origin (Vercel→Railway), the frontend
+      // passes userId as a query param and we verify via the in-memory adminVerifiedMap.
+      const userId = getUserId(req) || (req.query?.userId as string | undefined);
       if (!userId) return res.status(401).json({ ok: false, reason: "not_logged_in" });
       const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ ok: false, reason: "not_admin" });
