@@ -1,5 +1,5 @@
 {
-  "buildCommand": "node_modules/.bin/vite build",
+  "buildCommand": "npm run build:client",
   "outputDirectory": "dist/public",
   "installCommand": "npm ci",
   "redirects": [
@@ -15,11 +15,6 @@
     },
     {
       "source": "/signup",
-      "destination": "/admin-login",
-      "permanent": false
-    },
-    {
-      "source": "/dashboard",
       "destination": "/admin-login",
       "permanent": false
     }
