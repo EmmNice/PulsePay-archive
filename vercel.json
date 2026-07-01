@@ -2,6 +2,28 @@
   "buildCommand": "node_modules/.bin/vite build",
   "outputDirectory": "dist/public",
   "installCommand": "npm ci",
+  "redirects": [
+    {
+      "source": "/",
+      "destination": "/admin-login",
+      "permanent": false
+    },
+    {
+      "source": "/login",
+      "destination": "/admin-login",
+      "permanent": false
+    },
+    {
+      "source": "/signup",
+      "destination": "/admin-login",
+      "permanent": false
+    },
+    {
+      "source": "/dashboard",
+      "destination": "/admin-login",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/(.*)",
