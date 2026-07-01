@@ -40,7 +40,19 @@ a{color:var(--primary);text-decoration:none}
 .btn-secondary{background:#ffffff12;color:var(--text);margin-top:.7rem}
 .btn-secondary:hover{background:#ffffff20}
 .btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
-.error-box{background:#ef444415;border:1px solid #ef444440;border-radius:10px;padding:.75rem 1rem;font-size:.875rem;color:var(--danger);margin-bottom:1rem}
+.error-box {
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1.5px solid #fca5a5;
+  border-radius: 8px;
+  padding: 12px 16px;
+  font-size: .9rem;
+  font-weight: 600;
+  margin-bottom: 12px;
+  display: none;
+  text-align: center;
+  animation: shake 0.3s ease;
+}
 .success-box{background:#22c55e15;border:1px solid #22c55e40;border-radius:10px;padding:.75rem 1rem;font-size:.875rem;color:var(--success);margin-bottom:1rem}
 /* OTP inputs */
 .otp-grid{display:flex;gap:.5rem;justify-content:center;margin:1.25rem 0}
@@ -318,23 +330,65 @@ function buildOtpGrid() {
 }
 
 // ── Auth flows ────────────────────────────────────────────
-document.getElementById('login-form').addEventListener('submit', async e => {
-  e.preventDefault(); clearMessages();
+document.getElementById('login-form').addEventListener('submit', async function(e) {
+  e.preventDefault();
+  clearMessages();
+  const btn = document.getElementById('login-btn');
+  const email = document.getElementById('login-email').value.trim();
+  const password = document.getElementById('login-password').value;
+
+  if (!email || !password) {
+    showError('Please enter your email and password.');
+    return;
+  }
+
   setLoading('login-btn', true);
+
   try {
-    const email = document.getElementById('login-email').value.trim();
-    const password = document.getElementById('login-password').value;
-    const data = await apiFetch('POST', '/api/auth/login', {email, password});
-    if (!data.isAdmin && !data.isSuperAdmin) throw new Error('This account does not have admin privileges.');
-    STATE.userId = data.id; STATE.email = data.email;
+    let data;
+    try {
+      data = await apiFetch('POST', '/api/auth/login', { email, password });
+    } catch (loginErr) {
+      const msg = loginErr.message || '';
+      if (msg.toLowerCase().includes('invalid') || msg.toLowerCase().includes('password') || msg.toLowerCase().includes('credentials')) {
+        throw new Error('Invalid email or password. Please try again.');
+      }
+      if (msg.toLowerCase().includes('network') || msg.toLowerCase().includes('fetch')) {
+        throw new Error('Network error. Please check your connection and try again.');
+      }
+      throw new Error(msg || 'Login failed. Please try again.');
+    }
+
+    if (!data || (!data.isAdmin && !data.isSuperAdmin)) {
+      throw new Error('This account does not have admin privileges.');
+    }
+
+    STATE.userId = data.id;
+    STATE.email = data.email;
     STATE.isSuperAdmin = !!data.isSuperAdmin;
     STATE.role = data.isSuperAdmin ? 'SUPER_ADMIN' : 'ADMIN';
-    try { sessionStorage.setItem('adminUserId', data.id); localStorage.setItem('adminUserId', data.id); } catch(_){}
-    // Send OTP
-    await apiFetch('POST', '/api/admin/otp/send', {userId: data.id});
+
+    try {
+      sessionStorage.setItem('adminUserId', data.id);
+      localStorage.setItem('adminUserId', data.id);
+    } catch (_) {}
+
+    // Send OTP — don't let this block the user if it fails silently
+    try {
+      await apiFetch('POST', '/api/admin/otp/send', { userId: data.id });
+    } catch (otpErr) {
+      console.warn('OTP send warning:', otpErr.message);
+      // Still proceed to OTP screen — user can resend
+    }
+
     showOtpScreen();
-  } catch(err) { showError(err.message || 'Login failed'); }
-  finally { setLoading('login-btn', false); }
+
+  } catch (err) {
+    const message = (err && err.message) ? err.message : 'Login failed. Please try again.';
+    showError(message);
+  } finally {
+    setLoading('login-btn', false);
+  }
 });
 
 function showOtpScreen() {
