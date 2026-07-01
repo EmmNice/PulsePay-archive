@@ -4385,6 +4385,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       const code = Math.floor(100000 + Math.random() * 900000).toString();
       adminOtpStore.set(userId, { code, expiresAt: new Date(Date.now() + 5 * 60 * 1000), attempts: 0 });
+      // Also persist to DB so code survives container restarts
+      await db.update(users).set({ adminOtpCode: code, adminOtpExpiresAt: new Date(Date.now() + 5 * 60 * 1000) } as any).where(eq(users.id, userId));
 
       const otpHtml = `
         <div style="font-family:sans-serif;max-width:480px;margin:0 auto;background:#0a0a12;border-radius:16px;padding:32px;color:#fff">
@@ -4427,7 +4429,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const { code } = req.body;
       if (!code) return res.status(400).json({ message: "OTP code required" });
 
-      const stored = adminOtpStore.get(userId);
+      let stored = adminOtpStore.get(userId);
+      // DB fallback — in case in-memory store was wiped by a container restart
+      if (!stored) {
+        const [dbUser] = await db.select().from(users).where(eq(users.id, userId));
+        const dbCode = (dbUser as any)?.adminOtpCode;
+        const dbExpiry = (dbUser as any)?.adminOtpExpiresAt;
+        if (dbCode && dbExpiry && new Date(dbExpiry) > new Date()) {
+          stored = { code: dbCode, expiresAt: new Date(dbExpiry), attempts: 0 };
+          adminOtpStore.set(userId, stored);
+        }
+      }
       if (!stored) return res.status(400).json({ message: "No OTP found. Please request a new one." });
       if (stored.expiresAt < new Date()) {
         adminOtpStore.delete(userId);
@@ -4480,8 +4492,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!userId) return res.status(401).json({ ok: false, reason: "not_logged_in" });
       const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ ok: false, reason: "not_admin" });
-      const superAdminId = process.env.ADMIN_USER_ID || "61070832";
-      const isSuperAdmin = userId === superAdminId;
+      // Use DB field — most reliable
+      const isSuperAdmin = !!(fullUser as any)?.isSuperAdmin;
       // Super-admin: always ok — no OTP required
       // Regular admin: must have adminOtpVerified in session
       // THREE-LAYER check (most reliable first):
