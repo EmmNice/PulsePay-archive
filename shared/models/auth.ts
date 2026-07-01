@@ -27,6 +27,7 @@ export const users = pgTable("users", {
   isSupportAdmin: boolean("is_support_admin").default(false).notNull(),
   isCardAdmin: boolean("is_card_admin").default(false).notNull(),
   isSuspended: boolean("is_suspended").default(false).notNull(),
+  adminOtpVerifiedAt: timestamp("admin_otp_verified_at"),
   suspendedReason: text("suspended_reason"),
   canBuyAirtime: boolean("can_buy_airtime").default(true).notNull(),
   canBuyData: boolean("can_buy_data").default(true).notNull(),
