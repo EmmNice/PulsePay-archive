@@ -15,6 +15,8 @@ COPY . .
 
 # Build: Vite (frontend) + esbuild (backend) => dist/
 RUN npm run build
+# Copy standalone admin portal into dist so server can serve it
+RUN cp server/admin-portal.html dist/admin-portal.html
 
 # Prune dev deps after build to keep image small
 RUN npm prune --omit=dev
