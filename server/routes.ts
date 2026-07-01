@@ -4359,7 +4359,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   // In-memory store: userId -> { code, expiresAt, attempts }
   const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts: number }>();
 
-  app.post("/api/admin/otp/send", async (req: any, res) => {
+  app.post("/api/admin/otp/send", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
     try {
       // Accept userId from session OR request body (cross-origin fallback)
       // This is safe because we verify the user is an admin via DB lookup below.
@@ -4407,7 +4407,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/admin/otp/verify", async (req: any, res) => {
+  app.post("/api/admin/otp/verify", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
     try {
       // Accept userId from session OR request body (cross-origin fallback)
       // Safe because we verify the user is an admin via DB lookup before proceeding.
@@ -4433,6 +4433,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       }
 
       if (stored.code !== code.trim()) {
+        const adminIp = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
+        recordAdminFailedAttempt(adminIp);
         return res.status(400).json({ message: `Invalid code. ${5 - stored.attempts} attempt${5 - stored.attempts === 1 ? "" : "s"} remaining.` });
       }
 
