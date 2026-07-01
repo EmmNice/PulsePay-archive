@@ -473,10 +473,25 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
   return <Component />;
 }
 
+// Detect if this is an admin-only deployment (Vercel / non-Railway)
+// On Railway (pulsepay.com.ng), the full app runs normally.
+// On Vercel admin portal, / should redirect to /admin-login.
+const _hostname = typeof window !== "undefined" ? window.location.hostname : "";
+const _isAdminHost =
+  _hostname.endsWith(".vercel.app") ||
+  _hostname === "admin.pulsepay.com.ng" ||
+  import.meta.env.VITE_API_BASE_URL === "https://pulsepay.com.ng";
+
+function AdminRedirect() {
+  // Redirect root to admin-login on the admin portal deployment
+  window.location.replace("/admin-login");
+  return null;
+}
+
 function Router() {
   return (
     <Switch>
-      <Route path="/" component={Home} />
+      <Route path="/" component={_isAdminHost ? AdminRedirect : Home} />
       <Route path="/login" component={Login} />
       <Route path="/signup" component={Signup} />
       <Route path="/forgot-password" component={ForgotPassword} />
