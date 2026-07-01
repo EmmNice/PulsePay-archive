@@ -3,13 +3,13 @@ builder = "dockerfile"
 dockerfilePath = "Dockerfile"
 
 [build.dockerBuildArgs]
-BUST = "2026-06-30 23:22:38"
+BUST = "2026-07-01 00:11:18"
 
 [deploy]
 startCommand = "node dist/index.cjs"
 restartPolicyType = "on_failure"
-restartPolicyMaxRetries = 3
-# Health check — Railway will NOT cut traffic to a new deploy until this returns 200.
-# If it times out or returns non-200, the old container stays live.
+restartPolicyMaxRetries = 5
+# Railway will NOT cut traffic to a new deploy until /health returns 200.
+# Old container stays live if new build fails health check — zero downtime.
 healthcheckPath = "/health"
 healthcheckTimeout = 120
