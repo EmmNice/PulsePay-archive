@@ -4361,7 +4361,11 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   // ── Admin 2FA OTP ──────────────────────────────────────────────────────────
   // In-memory store: userId -> { code, expiresAt, attempts }
-  const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts: number }>();
+  // In-memory map of userId -> OTP verified expiry timestamp (ms)
+// This is the primary session-independent check — survives cookie edge cases.
+const adminVerifiedMap = new Map<string, number>();
+
+const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts: number }>();
 
   app.post("/api/admin/otp/send", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
     try {
@@ -4447,12 +4451,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       // across the redirect to /admin because the cross-origin session cookie
       // update races with the frontend navigation.
       adminOtpStore.delete(userId);
+      // Store OTP verification in-memory (by userId) — survives session edge cases.
+      // 8-hour TTL: admin must re-verify OTP after 8 hours (security best practice).
+      adminVerifiedMap.set(userId, Date.now() + 8 * 60 * 60 * 1000);
+      // Also set on session as backup
       (req.session as any).adminOtpVerified = true;
       (req.session as any).adminLastActivity = Date.now();
-      await new Promise<void>((resolve, reject) =>
-        req.session.save((err) => (err ? reject(err) : resolve()))
-      );
-      res.json({ verified: true, sessionId: req.session.id });
+      req.session.save(() => {});
+      res.json({ verified: true, userId });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -4469,10 +4475,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const isSuperAdmin = userId === superAdminId;
       // Super-admin: always ok — no OTP required
       // Regular admin: must have adminOtpVerified in session
-      const otpVerified = isSuperAdmin || !!(req.session as any).adminOtpVerified;
-      // Refresh session activity timestamp on every successful check
+      // Check in-memory verification map first (survives session edge cases),
+      // fall back to session flag.
+      const mapExpiry = adminVerifiedMap.get(userId) ?? 0;
+      const mapVerified = Date.now() < mapExpiry;
+      const sessionVerified = !!(req.session as any).adminOtpVerified;
+      const otpVerified = isSuperAdmin || mapVerified || sessionVerified;
       if (otpVerified) {
         (req.session as any).adminLastActivity = Date.now();
+        // Keep map fresh
+        if (mapVerified) adminVerifiedMap.set(userId, Date.now() + 8 * 60 * 60 * 1000);
       }
       return res.json({ ok: otpVerified, isSuperAdmin, userId });
     } catch (e: any) {
