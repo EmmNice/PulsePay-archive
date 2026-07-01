@@ -631,14 +631,36 @@ export async function registerRoutes(
     const userId = getUserId(req);
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
 
-    // Super-admin bypass — always permitted
-    if (userId === SUPER_ADMIN_ID) {
+    // DB lookup — single source of truth for admin/super-admin status
+    let adminUser: any = null;
+    try {
+      const rows = await db.select().from(users).where(eq(users.id, userId));
+      adminUser = rows[0] ?? null;
+    } catch (_) {}
+    if (!adminUser) return res.status(401).json({ message: "Unauthorized" });
+    if (!adminUser.isAdmin && !adminUser.isSuperAdmin) {
+      return res.status(403).json({ message: "Admin access required." });
+    }
+
+    // Super-admins are fully trusted — no OTP required
+    if (adminUser.isSuperAdmin) {
       (req.session as any).adminLastActivity = Date.now();
       return next();
     }
 
-    // Enforce 2FA verification for non-super-admins
-    if (!(req.session as any).adminOtpVerified) {
+    // Regular admins: 3-layer OTP verification
+    // 1. DB adminOtpVerifiedAt (survives restarts)
+    // 2. In-memory map (survives session drops within same process)
+    // 3. Session flag (legacy/backward-compat)
+    const dbVerifiedAt: Date | null = (adminUser as any).adminOtpVerifiedAt ?? null;
+    const dbVerified = dbVerifiedAt
+      ? (Date.now() - new Date(dbVerifiedAt).getTime()) < 8 * 60 * 60 * 1000
+      : false;
+    const mapExpiry = adminVerifiedMap.get(userId) ?? 0;
+    const mapVerified = Date.now() < mapExpiry;
+    const sessionVerified = !!(req.session as any).adminOtpVerified;
+
+    if (!dbVerified && !mapVerified && !sessionVerified) {
       return res.status(401).json({ message: "2FA verification required. Please log in via the admin console.", code: "ADMIN_2FA_REQUIRED" });
     }
 
