@@ -406,7 +406,7 @@ export function recordAdminFailedAttempt(ip: string): void {
   existing.count += 1;
   if (existing.count >= ADMIN_BLOCK_THRESHOLD) {
     existing.blocked = true;
-    console.warn(\`[Admin Security] IP \${ip} BLOCKED after \${existing.count} failed admin attempts\`);
+    console.warn(`[Admin Security] IP ${ip} BLOCKED after ${existing.count} failed admin attempts`);
   }
 }
 
