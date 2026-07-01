@@ -1,34 +1,11 @@
 {
-  "buildCommand": "npm ci && node_modules/.bin/vite build",
+  "buildCommand": "node_modules/.bin/vite build",
   "outputDirectory": "dist/public",
-  "framework": null,
-  "installCommand": "npm ci --prefer-offline",
-  "redirects": [
-    {
-      "source": "/",
-      "destination": "/admin-login",
-      "permanent": false
-    },
-    {
-      "source": "/login",
-      "destination": "/admin-login",
-      "permanent": false
-    },
-    {
-      "source": "/signup",
-      "destination": "/admin-login",
-      "permanent": false
-    }
-  ],
+  "installCommand": "npm ci",
   "rewrites": [
     {
       "source": "/(.*)",
       "destination": "/index.html"
     }
-  ],
-  "env": {
-    "VITE_API_BASE_URL": "https://pulsepay.com.ng",
-    "NODE_ENV": "production"
-  },
-  "_bust": "2026-06-30T23:59:41.444489_FORCE"
+  ]
 }
