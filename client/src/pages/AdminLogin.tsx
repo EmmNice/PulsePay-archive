@@ -1,6 +1,20 @@
 import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { apiRequest } from "@/lib/queryClient";
+
+// Always talk directly to Railway — no cross-origin session ambiguity
+const ADMIN_API = typeof window !== "undefined" && window.location.hostname !== "localhost"
+  ? "https://pulsepay.com.ng"
+  : "";
+
+async function adminFetch(method: string, path: string, body?: object) {
+  return fetch(`${ADMIN_API}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
 import { Loader2, Shield, Eye, EyeOff, ArrowLeft, MailCheck, KeyRound, ShieldCheck, Clock } from "lucide-react";
 
 type Screen = "login" | "otp" | "forgot" | "forgot-sent";
@@ -98,7 +112,7 @@ export default function AdminLogin() {
     setError("");
     setLoading(true);
     try {
-      const res = await apiRequest("POST", "/api/auth/login", { email, password });
+      const res = await adminFetch("POST", "/api/auth/login", { email, password });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Login failed");
       if (!data.isAdmin && !data.isSuperAdmin) {
@@ -117,7 +131,7 @@ export default function AdminLogin() {
 
   async function sendOtp(uid?: string) {
     const userId = uid || adminUserId;
-    const res = await apiRequest("POST", "/api/admin/otp/send", { userId });
+    const res = await adminFetch("POST", "/api/admin/otp/send", { userId });
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || "Failed to send OTP");
     setOtpDevCode(data.dev_code || null);
@@ -159,7 +173,7 @@ export default function AdminLogin() {
     setOtpError("");
     setOtpLoading(true);
     try {
-      const res = await apiRequest("POST", "/api/admin/otp/verify", { code, userId: adminUserId });
+      const res = await adminFetch("POST", "/api/admin/otp/verify", { code, userId: adminUserId });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Verification failed");
       
@@ -206,7 +220,7 @@ export default function AdminLogin() {
     setForgotError("");
     setForgotLoading(true);
     try {
-      const res = await apiRequest("POST", "/api/auth/forgot-password", { email: forgotEmail });
+      const res = await adminFetch("POST", "/api/auth/forgot-password", { email: forgotEmail });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Request failed");
       setDevResetLink(data.dev_link || null);
