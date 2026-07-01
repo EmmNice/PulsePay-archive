@@ -7,10 +7,15 @@ const ADMIN_API = typeof window !== "undefined" && window.location.hostname !== 
   ? "https://pulsepay.com.ng"
   : "";
 
+// Read admin key from env (injected at build time by Vite)
+const ADMIN_KEY = (import.meta as any).env?.VITE_ADMIN_KEY ?? "";
+
 async function adminFetch(method: string, path: string, body?: object) {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (ADMIN_KEY) headers["X-Admin-Key"] = ADMIN_KEY;
   return fetch(`${ADMIN_API}${path}`, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers,
     credentials: "include",
     body: body ? JSON.stringify(body) : undefined,
   });
