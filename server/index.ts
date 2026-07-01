@@ -308,6 +308,8 @@ async function ensureNewColumns() {
       updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
     )`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_otp_verified_at TIMESTAMPTZ`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_otp_code VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_otp_expires_at TIMESTAMPTZ`,
     `CREATE TABLE IF NOT EXISTS admin_audit_logs (
       id SERIAL PRIMARY KEY,
       admin_id TEXT NOT NULL,
