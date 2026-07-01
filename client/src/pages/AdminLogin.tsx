@@ -125,7 +125,13 @@ export default function AdminLogin() {
       }
       // Store userId — needed for cross-origin OTP calls where session cookie
       // may not carry between requests (Vercel → Railway)
-      if (data.id) setAdminUserId(data.id);
+      if (data.id) {
+        setAdminUserId(data.id);
+        try {
+          sessionStorage.setItem("adminUserId", data.id);
+          localStorage.setItem("adminUserId", data.id);
+        } catch (_) {}
+      }
       await sendOtp(data.id);
     } catch (err: any) {
       setError(err.message || "Authentication failed");
