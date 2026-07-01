@@ -182,26 +182,25 @@ export default function AdminLogin() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Verification failed");
       
-      // Poll /api/admin/session until the session is confirmed live (max 5 tries)
-      // This is essential for Vercel→Railway cross-origin: the session cookie needs
-      // one round-trip to be written and confirmed by the pg store before we navigate.
+      // Poll /api/admin/session — pass userId as query param so the backend
+      // can verify via the in-memory adminVerifiedMap (independent of session cookies).
+      // Use ADMIN_API (same origin as all other admin calls) not API_BASE.
       let sessionOk = false;
-      for (let attempt = 0; attempt < 5; attempt++) {
-        await new Promise((r) => setTimeout(r, 400));
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await new Promise((r) => setTimeout(r, 500));
         try {
-          const check = await fetch(`${API_BASE}/api/admin/session`, { credentials: "include" });
+          const checkUrl = `${ADMIN_API}/api/admin/session?userId=${encodeURIComponent(data.userId || adminUserId)}`;
+          const check = await fetch(checkUrl, { credentials: "include" });
           const sd = await check.json();
           if (sd.ok) { sessionOk = true; break; }
         } catch { /* continue retrying */ }
       }
       
       if (!sessionOk) {
-        // Session verification timed out — redirect anyway (may still work on same-origin)
-        console.warn("[AdminLogin] Session poll timed out — attempting navigation anyway");
+        console.warn("[AdminLogin] Session poll timed out — navigating anyway");
       }
       
-      // Use window.location.href instead of navigate() to force a full page reload
-      // This ensures the new React component tree picks up the fresh session state
+      // Full page reload to /admin — forces fresh React tree and session read
       window.location.href = "/admin";
     } catch (err: any) {
       setOtpError(err.message || "Invalid code. Please check and try again.");
