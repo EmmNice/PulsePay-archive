@@ -446,6 +446,12 @@ async function ensureAdminAccount() {
   log(`Monnify: ${monnifyKey ? `✅ enabled — ${monnifySandbox ? "SANDBOX" : "PRODUCTION"}` : "⚠️  not configured (dev mode)"}`, "startup");
   log(`Monnify webhook: POST /api/webhooks/monnify — IP whitelist ${ipWhitelist ? "ENFORCED" : "OPEN (sandbox/dev mode)"}`, "startup");
 
+  // ── Admin Portal Honeypot Guard ───────────────────────────────────────────
+  // Any request to /admin* or /api/admin* must carry the correct X-Admin-Key header.
+  // Without it the server returns 404 (not 401/403) — attacker sees "not found" and stops.
+  // Activate by setting ADMIN_PORTAL_KEY in Railway environment variables.
+  app.use(["/admin-login", "/admin", "/api/admin"], adminPortalKeyGuard);
+
   await registerRoutes(httpServer, app);
 
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
