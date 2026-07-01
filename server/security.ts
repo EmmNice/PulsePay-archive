@@ -319,3 +319,111 @@ export function verifyAllaweeSignature(
     return false;
   }
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ADMIN PORTAL SECURITY — Banking-Grade Protection
+// ══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * LAYER 1 — Strict admin login rate limiter.
+ * Only 3 attempts per 15 minutes per IP. Much stricter than the general authLimiter.
+ * After 3 attempts the IP is blocked for 15 min — bot scanning will stop immediately.
+ */
+export const adminAuthLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  max: 3,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true, // Only count FAILED attempts
+  message: { message: "Admin portal: too many attempts. Access suspended for 15 minutes." },
+});
+
+/**
+ * LAYER 2 — Admin OTP strict limiter.
+ * 3 OTP attempts per 10 minutes per IP. Prevents automated OTP brute-force.
+ */
+export const adminOtpLimiter = rateLimit({
+  windowMs: 10 * 60_000,
+  max: 3,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  message: { message: "Too many OTP attempts. Please wait 10 minutes." },
+});
+
+/**
+ * LAYER 3 — Admin portal secret key middleware.
+ * Every request to /admin or /api/admin/* must carry the correct
+ * X-Admin-Key header. Without it the server returns 404 — NOT 403.
+ * This is the honeypot technique: attackers see "not found" and assume
+ * the admin portal doesn't exist at this path, so they stop probing.
+ *
+ * Set ADMIN_PORTAL_KEY in Railway environment variables to a strong random string.
+ * Example: openssl rand -hex 32
+ * If not set in prod, the middleware is skipped (dev mode stays open).
+ */
+const ADMIN_PORTAL_KEY = process.env.ADMIN_PORTAL_KEY ?? "";
+
+export function adminPortalKeyGuard(req: Request, res: Response, next: NextFunction): void {
+  // Only enforce in production and only if key is configured
+  if (process.env.NODE_ENV !== "production" || !ADMIN_PORTAL_KEY) {
+    return next();
+  }
+  const provided = req.headers["x-admin-key"] as string | undefined;
+  if (provided === ADMIN_PORTAL_KEY) {
+    return next();
+  }
+  // Return 404 — not 401/403. Attacker sees "not found" and gives up.
+  res.status(404).json({ message: "Not found" });
+}
+
+/**
+ * LAYER 4 — Admin IP suspicious activity tracker.
+ * If an IP hits the admin login with wrong credentials more than
+ * ADMIN_BLOCK_THRESHOLD times in ADMIN_BLOCK_WINDOW_MS, it is blocked
+ * from ALL admin routes until the window resets.
+ * This is in-memory (fast) and resets on server restart — sufficient for
+ * blocking bot scans that happen in real-time.
+ */
+const ADMIN_BLOCK_THRESHOLD = 5;
+const ADMIN_BLOCK_WINDOW_MS = 30 * 60_000; // 30 minutes
+
+interface AdminAttempt {
+  count: number;
+  firstAttempt: number;
+  blocked: boolean;
+}
+
+const adminAttemptMap = new Map<string, AdminAttempt>();
+
+export function recordAdminFailedAttempt(ip: string): void {
+  const now = Date.now();
+  const existing = adminAttemptMap.get(ip);
+  if (!existing || now - existing.firstAttempt > ADMIN_BLOCK_WINDOW_MS) {
+    adminAttemptMap.set(ip, { count: 1, firstAttempt: now, blocked: false });
+    return;
+  }
+  existing.count += 1;
+  if (existing.count >= ADMIN_BLOCK_THRESHOLD) {
+    existing.blocked = true;
+    console.warn(\`[Admin Security] IP \${ip} BLOCKED after \${existing.count} failed admin attempts\`);
+  }
+}
+
+export function adminIpBlockCheck(req: Request, res: Response, next: NextFunction): void {
+  const ip = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
+  const record = adminAttemptMap.get(ip);
+  if (!record) return next();
+  const now = Date.now();
+  // Auto-expire after window
+  if (now - record.firstAttempt > ADMIN_BLOCK_WINDOW_MS) {
+    adminAttemptMap.delete(ip);
+    return next();
+  }
+  if (record.blocked) {
+    // Still return 404 — not 403
+    res.status(404).json({ message: "Not found" });
+    return;
+  }
+  next();
+}
