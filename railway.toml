@@ -3,7 +3,7 @@ builder = "dockerfile"
 dockerfilePath = "Dockerfile"
 
 [build.dockerBuildArgs]
-BUST = "2026-07-01 00:57:09"
+BUST = "2026-07-01 01:03:23"
 
 [deploy]
 startCommand = "node dist/index.cjs"
