@@ -1,4 +1,4 @@
-# cache-bust: 2026-07-01 00:11:07
+# cache-bust: 2026-07-01 01:23:18
 FROM node:20-slim
 
 WORKDIR /app
@@ -8,7 +8,7 @@ COPY package*.json ./
 RUN npm config set registry https://registry.npmjs.org/ && npm ci
 
 # Cache bust arg — changing this forces a clean rebuild of all layers
-ARG BUST=2026-07-01_001107
+ARG BUST=2026-07-01_01:23:18
 
 # Copy full source AFTER installing deps — uses Docker layer cache efficiently
 COPY . .
@@ -26,4 +26,5 @@ ENV NODE_ENV=production
 # Railway injects PORT env var — server reads it at runtime (default 5000)
 EXPOSE 5000
 
-CMD ["node", "dist/index.cjs"]
+# Run DB schema push first, then start the server
+CMD sh -c "node_modules/.bin/drizzle-kit push --config=drizzle.config.ts 2>/dev/null || true && node dist/index.cjs"
