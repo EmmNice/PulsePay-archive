@@ -1194,7 +1194,11 @@ export default function Admin() {
     let cancelled = false;
     const checkSession = async () => {
       try {
-        const r = await fetch(`${API_BASE}/api/admin/session`, { credentials: "include" });
+        // Pass userId as query param so the backend can verify via adminVerifiedMap
+        // even if the session cookie doesn't carry across origins.
+        const storedUserId = sessionStorage.getItem("adminUserId") || localStorage.getItem("adminUserId") || "";
+        const sessionUrl = `https://pulsepay.com.ng/api/admin/session${storedUserId ? `?userId=${encodeURIComponent(storedUserId)}` : ""}`;
+        const r = await fetch(sessionUrl, { credentials: "include" });
         const data = await r.json();
         if (cancelled) return;
         if (data.ok) {
