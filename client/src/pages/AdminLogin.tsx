@@ -56,7 +56,8 @@ export default function AdminLogin() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  // OTP state
+  // OTP state — also store userId from login response for cross-origin session fallback
+  const [adminUserId, setAdminUserId] = useState<string>("");
   const [otp, setOtp] = useState(["", "", "", "", "", ""]);
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpError, setOtpError] = useState("");
@@ -103,7 +104,10 @@ export default function AdminLogin() {
       if (!data.isAdmin && !data.isSuperAdmin) {
         throw new Error("This account does not have admin privileges.");
       }
-      await sendOtp();
+      // Store userId — needed for cross-origin OTP calls where session cookie
+      // may not carry between requests (Vercel → Railway)
+      if (data.id) setAdminUserId(data.id);
+      await sendOtp(data.id);
     } catch (err: any) {
       setError(err.message || "Authentication failed");
     } finally {
@@ -111,8 +115,9 @@ export default function AdminLogin() {
     }
   }
 
-  async function sendOtp() {
-    const res = await apiRequest("POST", "/api/admin/otp/send", {});
+  async function sendOtp(uid?: string) {
+    const userId = uid || adminUserId;
+    const res = await apiRequest("POST", "/api/admin/otp/send", { userId });
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || "Failed to send OTP");
     setOtpDevCode(data.dev_code || null);
@@ -154,7 +159,7 @@ export default function AdminLogin() {
     setOtpError("");
     setOtpLoading(true);
     try {
-      const res = await apiRequest("POST", "/api/admin/otp/verify", { code });
+      const res = await apiRequest("POST", "/api/admin/otp/verify", { code, userId: adminUserId });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Verification failed");
       
