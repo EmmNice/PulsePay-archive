@@ -4492,15 +4492,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!userId) return res.status(401).json({ ok: false, reason: "not_logged_in" });
       const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ ok: false, reason: "not_admin" });
-      // Use DB field — most reliable
+      // Fetch full user record first, then derive isSuperAdmin from DB
+      const [fullUser] = await db.select().from(users).where(eq(users.id, userId));
+      // Use DB field — most reliable (not env var comparison)
       const isSuperAdmin = !!(fullUser as any)?.isSuperAdmin;
-      // Super-admin: always ok — no OTP required
-      // Regular admin: must have adminOtpVerified in session
-      // THREE-LAYER check (most reliable first):
+      // THREE-LAYER OTP check (most reliable first):
       // 1. DB: adminOtpVerifiedAt within last 8 hours (survives restarts)
       // 2. In-memory map (fast, same process)
       // 3. Session flag (backward compat)
-      const [fullUser] = await db.select().from(users).where(eq(users.id, userId));
       const dbVerifiedAt: Date | null = (fullUser as any)?.adminOtpVerifiedAt ?? null;
       const dbVerified = dbVerifiedAt
         ? (Date.now() - new Date(dbVerifiedAt).getTime()) < 8 * 60 * 60 * 1000
