@@ -436,9 +436,14 @@ async function logout() {
 async function checkSession() {
   const storedId = sessionStorage.getItem('adminUserId') || localStorage.getItem('adminUserId') || '';
   try {
+    // Timeout after 4s — if session check hangs, just show login form
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
     const url = '/api/admin/session' + (storedId ? '?userId='+encodeURIComponent(storedId) : '');
-    const data = await apiFetch('GET', url);
-    if (data.ok) {
+    const resp = await fetch(url, { credentials: 'include', signal: controller.signal });
+    clearTimeout(timer);
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.ok) {
       STATE.userId = data.userId || storedId;
       STATE.isSuperAdmin = !!data.isSuperAdmin;
       STATE.role = data.isSuperAdmin ? 'SUPER_ADMIN' : 'ADMIN';
