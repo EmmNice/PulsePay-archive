@@ -28,6 +28,8 @@ export const users = pgTable("users", {
   isCardAdmin: boolean("is_card_admin").default(false).notNull(),
   isSuspended: boolean("is_suspended").default(false).notNull(),
   adminOtpVerifiedAt: timestamp("admin_otp_verified_at"),
+  adminOtpCode: varchar("admin_otp_code"),
+  adminOtpExpiresAt: timestamp("admin_otp_expires_at"),
   suspendedReason: text("suspended_reason"),
   canBuyAirtime: boolean("can_buy_airtime").default(true).notNull(),
   canBuyData: boolean("can_buy_data").default(true).notNull(),
