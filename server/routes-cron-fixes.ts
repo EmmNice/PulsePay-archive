@@ -5,7 +5,7 @@
  * Replace the originals in server/routes.ts with these implementations.
  */
 
-import { executeBatchWithTimeouts, scheduleCronJob } from "./cron-utils";
+import { executeWithTimeout, executeBatchWithTimeouts, scheduleCronJob } from "./cron-utils";
 import { sendEmailAsync } from "./email";
 import { db } from "./db";
 import { users, vaultSavings, virtualCards, cardTransactions } from "@shared/schema";
