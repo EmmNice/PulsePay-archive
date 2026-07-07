@@ -135,7 +135,7 @@ export default function Home() {
       light: "bg-orange-50",
       accent: "text-orange-600",
       title: "Airtime & Data",
-      desc: "Buy airtime and data bundles for MTN, Glo, Airtel and 9mobile in seconds.",
+      desc: "Buy airtime and data bundles for MTN, Glo, Airtel and T2 in seconds.",
     },
     {
       icon: Zap,
@@ -177,11 +177,11 @@ export default function Home() {
         <div className="max-w-7xl mx-auto px-5 h-16 flex items-center justify-between">
           <Logo />
           <nav className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-600">
-            <a href="#features" className="hover:text-slate-900 transition-colors">Features</a>
-            <a href="#how" className="hover:text-slate-900 transition-colors">How it works</a>
-            <a href="#security" className="hover:text-slate-900 transition-colors">Security</a>
-            <a href="#faq" className="hover:text-slate-900 transition-colors">FAQ</a>
-            <a href="#contact" className="hover:text-slate-900 transition-colors">Contact</a>
+            <Link href="/features" className="cursor-pointer hover:text-slate-900 transition-colors">Features</Link>
+            <Link href="/how-it-works" className="cursor-pointer hover:text-slate-900 transition-colors">How it works</Link>
+            <Link href="/security" className="cursor-pointer hover:text-slate-900 transition-colors">Security</Link>
+            <Link href="/faq" className="cursor-pointer hover:text-slate-900 transition-colors">FAQ</Link>
+            <Link href="/contact" className="cursor-pointer hover:text-slate-900 transition-colors">Contact</Link>
           </nav>
           <div className="hidden md:flex items-center gap-3">
             <Link href="/login">
@@ -205,8 +205,14 @@ export default function Home() {
               exit={{ opacity: 0, height: 0 }}
               className="md:hidden border-t border-slate-100 bg-white px-5 py-4 space-y-3"
             >
-              {["Features", "How it works", "Security", "FAQ", "Contact"].map((item) => (
-                <a key={item} href={`#${item.toLowerCase().replace(" ", "")}`} className="block text-sm font-medium text-slate-700 py-2" onClick={() => setMobileOpen(false)}>{item}</a>
+              {[
+                { label: "Features", href: "/features" },
+                { label: "How it works", href: "/how-it-works" },
+                { label: "Security", href: "/security" },
+                { label: "FAQ", href: "/faq" },
+                { label: "Contact", href: "/contact" },
+              ].map((item) => (
+                <Link key={item.href} href={item.href} className="block cursor-pointer text-sm font-medium text-slate-700 py-2" onClick={() => setMobileOpen(false)}>{item.label}</Link>
               ))}
               <div className="pt-2 flex flex-col gap-2">
                 <Link href="/login"><Button variant="outline" className="w-full rounded-full font-semibold">Sign in</Button></Link>
@@ -379,7 +385,7 @@ export default function Home() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
               {[
                 { value: 256, suffix: "-bit", label: "AES encryption", icon: ShieldCheck },
-                { value: 4, suffix: " networks", label: "MTN, Glo, Airtel, 9mobile", icon: Smartphone },
+                { value: 4, suffix: " networks", label: "MTN, Glo, Airtel, T2", icon: Smartphone },
                 { value: 24, suffix: "/7", label: "Support & delivery", icon: Clock },
                 { value: 100, suffix: "%", label: "Digital & secure", icon: TrendingUp },
               ].map(({ value, suffix, label, icon: Icon }) => (
@@ -759,10 +765,10 @@ export default function Home() {
             <div>
               <p className="text-xs font-bold text-slate-900 uppercase tracking-widest mb-4">Product</p>
               <div className="space-y-3 text-sm text-slate-400">
-                <a href="#features" className="block hover:text-slate-700 transition-colors">Features</a>
-                <a href="#security" className="block hover:text-slate-700 transition-colors">Security</a>
-                <a href="#faq" className="block hover:text-slate-700 transition-colors">FAQ</a>
-                <a href="#contact" className="block hover:text-slate-700 transition-colors">Contact Us</a>
+                <Link href="/features" className="block cursor-pointer hover:text-slate-700 transition-colors">Features</Link>
+                <Link href="/security" className="block cursor-pointer hover:text-slate-700 transition-colors">Security</Link>
+                <Link href="/faq" className="block cursor-pointer hover:text-slate-700 transition-colors">FAQ</Link>
+                <Link href="/contact" className="block cursor-pointer hover:text-slate-700 transition-colors">Contact Us</Link>
               </div>
             </div>
             <div>

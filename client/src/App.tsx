@@ -31,6 +31,11 @@ import FundWallet from "@/pages/FundWallet";
 import KYC from "@/pages/KYC";
 import Settings from "@/pages/Settings";
 import Demo from "@/pages/Demo";
+import Features from "@/pages/Features";
+import HowItWorks from "@/pages/HowItWorks";
+import SecurityPage from "@/pages/Security";
+import FAQ from "@/pages/FAQ";
+import Contact from "@/pages/Contact";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect, useState, useRef, useCallback, Component } from "react";
 import type { ReactNode } from "react";
@@ -514,6 +519,11 @@ function Router() {
       <Route path="/reset-password" component={ResetPassword} />
       <Route path="/privacy" component={Privacy} />
       <Route path="/terms" component={Terms} />
+      <Route path="/features" component={Features} />
+      <Route path="/how-it-works" component={HowItWorks} />
+      <Route path="/security" component={SecurityPage} />
+      <Route path="/faq" component={FAQ} />
+      <Route path="/contact" component={Contact} />
       <Route path="/demo" component={Demo} />
       <Route path="/dashboard"><ProtectedRoute component={Dashboard} /></Route>
       <Route path="/airtime"><ProtectedRoute component={Airtime} /></Route>

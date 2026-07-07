@@ -33,6 +33,7 @@
 - [Referral + Dynamic Pricing System](referral-pricing-system.md) — tier-based transfer fees, token rewards, milestone atomicity via FOR UPDATE; applyTransferFee MUST run inside caller's db.transaction().
 - [Admin profile panel](admin-profile-panel.md) — AdminProfilePanel component in admin-members tab; all admins (not just super-admin) can edit own name/phone via PATCH /api/auth/profile; non-super-admins see profile form + info notice instead of "Access Denied".
 - [Support ticket history tabs](support-ticket-tabs.md) — TicketHistoryView has Active/Past segmented tabs; active = open/pending/reopened, past = resolved; count badges on tabs.
+- [wouter Link renders its own anchor](wouter-link-anchor.md) — never wrap an <a> or a self-linking component (Logo) inside <Link>; pass className/onClick directly to <Link> to avoid nested-anchor warnings
 - [React hooks guard pattern](hooks-guard-pattern.md) — ALL hooks must fire before any conditional return; session/auth guards go AFTER the last hook; violations cause ErrorBoundary crashes on state transitions.
 - [Schema type gaps](schema-type-gaps.md) — transactions table has no userId/providerRef (use wallet join); users table has no adminRole/isActive (use isAdmin/isFinanceAdmin booleans); cardTransactions.cardId is text (Allawee ID), not the virtualCards serial integer.
 - [Railway Docker build](railway-docker-build.md) — run prod build via `node script/build.mjs` (not tsx binary); Railway node:20-slim doesn't expose devDep binaries on PATH; drizzle-kit+tsx must be in dependencies to survive prune
