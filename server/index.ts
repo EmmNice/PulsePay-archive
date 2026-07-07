@@ -237,6 +237,18 @@ async function ensureNewColumns() {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_otp TEXT`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_otp_expires_at TIMESTAMPTZ`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_otp_attempts INTEGER NOT NULL DEFAULT 0`,
+    // Transactions ledger: audit references, running-balance snapshots, direction.
+    // (assigned_admin_id / transfer_note included to heal pre-existing schema drift.)
+    `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS assigned_admin_id TEXT`,
+    `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS transfer_note TEXT`,
+    `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS wallet_transaction_reference UUID DEFAULT gen_random_uuid()`,
+    `UPDATE transactions SET wallet_transaction_reference = gen_random_uuid() WHERE wallet_transaction_reference IS NULL`,
+    `ALTER TABLE transactions ALTER COLUMN wallet_transaction_reference SET NOT NULL`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS transactions_wallet_transaction_reference_key ON transactions(wallet_transaction_reference)`,
+    `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS monnify_transaction_reference TEXT`,
+    `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS available_balance_before NUMERIC(12,2)`,
+    `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS available_balance_after NUMERIC(12,2)`,
+    `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS direction TEXT`,
     // Security telemetry table
     `CREATE TABLE IF NOT EXISTS security_events (
       id SERIAL PRIMARY KEY,

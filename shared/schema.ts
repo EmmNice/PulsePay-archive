@@ -18,10 +18,20 @@ export const wallets = pgTable("wallets", {
 // ── Transactions ─────────────────────────────────────────────────────────────
 export const transactions = pgTable("transactions", {
   id: serial("id").primaryKey(),
+  // Immutable public reference for every ledger row (audit + reconciliation).
+  walletTransactionReference: uuid("wallet_transaction_reference").defaultRandom().notNull().unique(),
+  // Provider-side reference (Monnify transactionReference / disbursement ref) when applicable.
+  monnifyTransactionReference: text("monnify_transaction_reference"),
   fromWalletId: integer("from_wallet_id").references(() => wallets.id),
   toWalletId: integer("to_wallet_id").references(() => wallets.id),
   amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  // Running-balance snapshots captured atomically inside the wallet mutation.
+  availableBalanceBefore: numeric("available_balance_before", { precision: 12, scale: 2 }),
+  availableBalanceAfter: numeric("available_balance_after", { precision: 12, scale: 2 }),
+  // Business category (funding, transfer, airtime, ...) — kept for backward compat.
   type: text("type").notNull(),
+  // Normalized money direction: 'CREDIT' | 'DEBIT'.
+  direction: text("direction"),
   status: text("status").default("completed").notNull(),
   note: text("note"),
   createdAt: timestamp("created_at").defaultNow(),

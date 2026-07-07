@@ -2577,6 +2577,7 @@ export async function registerRoutes(
           // endpoint to independently confirm the transaction is PAID.
           // This is the final defence against compromised signing keys or
           // internal Monnify errors sending incorrect payloads.
+          let verifiedStatus: monnify.MonnifyTransactionStatus | null = null;
           if (monnify.monnifyEnabled && monnifyTxRef) {
             let verified = false;
             try {
@@ -2590,6 +2591,7 @@ export async function registerRoutes(
                 await markLog("skipped");
                 return;
               }
+              verifiedStatus = txStatus;
               console.log(`[Monnify Webhook] Server-verified PAID for ref ${monnifyTxRef}`);
             } catch (verifyErr: any) {
               // Monnify verification API is down or unreachable — log but do NOT
@@ -2608,12 +2610,33 @@ export async function registerRoutes(
           // ── Step 4b: Credit wallet with KYC cap enforcement ────────────────
           const accountReference: string =
             eventData?.product?.reference ?? eventData?.accountReference ?? "";
-          const amountPaid: number =
+          // Zero-trust amount: prefer the server-verified amount from Monnify's
+          // transaction-query endpoint over the (spoofable) webhook payload.
+          const webhookAmount: number =
             parseFloat(eventData?.amountPaid ?? eventData?.settledAmount ?? "0");
+          const verifiedAmount: number | null =
+            verifiedStatus != null ? Number(verifiedStatus.amountPaid) : null;
+          const amountPaid: number = verifiedAmount != null ? verifiedAmount : webhookAmount;
+          if (verifiedAmount != null && Math.abs(verifiedAmount - webhookAmount) > 0.01) {
+            console.warn(
+              `[Monnify Webhook] ⚠ AMOUNT MISMATCH ref=${monnifyTxRef} ` +
+              `webhook=₦${webhookAmount} verified=₦${verifiedAmount} — crediting VERIFIED amount.`,
+            );
+          }
           const customerName: string =
             eventData?.customer?.name ??
             eventData?.paymentSourceInformation?.[0]?.accountName ??
             "transfer";
+
+          // ── Audit trail: log payment source + settlement for AI/audit tracking ──
+          const src: any = eventData?.paymentSourceInformation?.[0] ?? {};
+          console.log(
+            `[Monnify Audit] ref=${monnifyTxRef} acctRef=${accountReference} ` +
+            `senderName=${src.accountName ?? "?"} senderAcct=${src.accountNumber ?? "?"} ` +
+            `senderBank=${src.bankCode ?? src.bankName ?? "?"} ` +
+            `settlement=₦${verifiedStatus?.settledAmount ?? eventData?.settledAmount ?? "?"} ` +
+            `amountCredited=₦${amountPaid}`,
+          );
 
           console.log(`[Monnify Webhook] Processing | ref=${accountReference} | amount=₦${amountPaid}`);
 
@@ -2644,7 +2667,7 @@ export async function registerRoutes(
           // If we reach here, the full amount is safe to credit.
           // creditWallet is already atomic (db.transaction + SELECT FOR UPDATE).
           const note = `Bank transfer received from ${customerName}`;
-          const updatedWallet = await storage.creditWallet(wallet.id, amountPaid, note, "funding");
+          const updatedWallet = await storage.creditWallet(wallet.id, amountPaid, note, "funding", { monnifyReference: monnifyTxRef });
 
           console.log(`[Monnify Webhook] ✅ Credited ₦${amountPaid} to user ${va.userId}`);
           await markLog("processed");
@@ -6109,6 +6132,58 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await sendEmail({ to: email, subject: `PulsePay Statement — ${monthName} ${year}`, html });
       return res.json({ ok: true, count: txns.length });
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Statement API (JSON, paginated) — mirrors Monnify statement structure ────
+  // GET /api/transactions/statement?startDate=&endDate=&limit=&page=
+  app.get("/api/transactions/statement", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const wallet = await getOrCreateWallet(userId);
+
+      // Parse + clamp pagination (limit 1..100, page >= 1).
+      const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "20"), 10) || 20, 1), 100);
+      const page = Math.max(parseInt(String(req.query.page ?? "1"), 10) || 1, 1);
+
+      const parseDate = (v: unknown): Date | undefined => {
+        if (!v) return undefined;
+        const d = new Date(String(v));
+        return isNaN(d.getTime()) ? undefined : d;
+      };
+      const startDate = parseDate(req.query.startDate);
+      const endDate = parseDate(req.query.endDate);
+      if (startDate && endDate && startDate > endDate) {
+        return res.status(400).json({ message: "startDate must be before endDate" });
+      }
+
+      const { data, total } = await storage.getTransactionsPaginated(wallet.id, { startDate, endDate, limit, page });
+
+      const records = data.map((t) => ({
+        walletTransactionReference: t.walletTransactionReference,
+        monnifyTransactionReference: t.monnifyTransactionReference,
+        amount: parseFloat(String(t.amount)),
+        transactionType: t.direction ?? (t.toWalletId === wallet.id ? "CREDIT" : "DEBIT"),
+        category: t.type,
+        availableBalanceBefore: t.availableBalanceBefore != null ? parseFloat(String(t.availableBalanceBefore)) : null,
+        availableBalanceAfter: t.availableBalanceAfter != null ? parseFloat(String(t.availableBalanceAfter)) : null,
+        status: (t.status ?? "completed").toLowerCase() === "completed" ? "SUCCESSFUL" : String(t.status).toUpperCase(),
+        note: t.note,
+        createdAt: t.createdAt,
+      }));
+
+      return res.json({
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+        startDate: startDate?.toISOString() ?? null,
+        endDate: endDate?.toISOString() ?? null,
+        records,
+      });
+    } catch (e: any) {
+      console.error("[GET /api/transactions/statement] Error:", e.message);
+      return res.status(500).json({ message: "Failed to load statement. Please try again." });
+    }
   });
 
   // ── Support Ticket — Transfer to Another Admin ────────────────────────────

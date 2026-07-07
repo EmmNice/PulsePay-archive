@@ -29,7 +29,7 @@ import {
   type InsertSubscription,
   type InsertSupportMessage,
 } from "@shared/schema";
-import { eq, desc, sql, or, and, lte } from "drizzle-orm";
+import { eq, desc, sql, or, and, lte, gte } from "drizzle-orm";
 import { users } from "@shared/models/auth";
 
 export interface IStorage {
@@ -45,6 +45,7 @@ export interface IStorage {
   // Transactions
   createTransaction(transaction: InsertTransaction): Promise<Transaction>;
   getTransactions(walletId: number): Promise<Transaction[]>;
+  getTransactionsPaginated(walletId: number, opts: { startDate?: Date; endDate?: Date; limit: number; page: number }): Promise<{ data: Transaction[]; total: number }>;
 
   // Subscriptions
   createSubscription(subscription: InsertSubscription): Promise<Subscription>;
@@ -186,7 +187,7 @@ export class DatabaseStorage implements IStorage {
     return wallet;
   }
 
-  async debitWallet(walletId: number, amount: number, note: string, type = "debit"): Promise<{ wallet: Wallet; transaction: Transaction }> {
+  async debitWallet(walletId: number, amount: number, note: string, type = "debit", opts?: { monnifyReference?: string }): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Debit amount must be greater than zero");
     return await db.transaction(async (tx) => {
       // Lock the row to prevent race conditions / double-spend
@@ -202,19 +203,26 @@ export class DatabaseStorage implements IStorage {
         const available = parseFloat(existing.balance).toLocaleString("en-NG");
         throw new Error(`Insufficient balance. Available: ₦${available}`);
       }
+      // updated.balance is the post-debit (AFTER) balance; derive the BEFORE snapshot.
+      const balanceAfter = parseFloat(updated.balance);
+      const balanceBefore = balanceAfter + amount;
       const [record] = await tx.insert(transactions).values({
         fromWalletId: walletId,
         toWalletId: null,
         amount: amount.toFixed(2),
         type,
+        direction: "DEBIT",
         status: "completed",
         note,
+        monnifyTransactionReference: opts?.monnifyReference ?? null,
+        availableBalanceBefore: balanceBefore.toFixed(2),
+        availableBalanceAfter: balanceAfter.toFixed(2),
       }).returning();
       return { wallet: updated, transaction: record };
     });
   }
 
-  async creditWallet(walletId: number, amount: number, note: string, type = "credit"): Promise<{ wallet: Wallet; transaction: Transaction }> {
+  async creditWallet(walletId: number, amount: number, note: string, type = "credit", opts?: { monnifyReference?: string }): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Credit amount must be greater than zero");
     return await db.transaction(async (tx) => {
       // Lock the row to prevent concurrent credit races
@@ -225,13 +233,20 @@ export class DatabaseStorage implements IStorage {
         .where(eq(wallets.id, walletId))
         .returning();
       if (!updated) throw new Error("Wallet not found");
+      // updated.balance is the post-credit (AFTER) balance; derive the BEFORE snapshot.
+      const balanceAfter = parseFloat(updated.balance);
+      const balanceBefore = balanceAfter - amount;
       const [record] = await tx.insert(transactions).values({
         fromWalletId: null,
         toWalletId: walletId,
         amount: amount.toFixed(2),
         type,
+        direction: "CREDIT",
         status: "completed",
         note,
+        monnifyTransactionReference: opts?.monnifyReference ?? null,
+        availableBalanceBefore: balanceBefore.toFixed(2),
+        availableBalanceAfter: balanceAfter.toFixed(2),
       }).returning();
       return { wallet: updated, transaction: record };
     });
@@ -270,6 +285,32 @@ export class DatabaseStorage implements IStorage {
       .where(or(eq(transactions.fromWalletId, walletId), eq(transactions.toWalletId, walletId)))
       .orderBy(desc(transactions.createdAt));
     return results.map((r) => r.transaction);
+  }
+
+  async getTransactionsPaginated(
+    walletId: number,
+    opts: { startDate?: Date; endDate?: Date; limit: number; page: number },
+  ): Promise<{ data: Transaction[]; total: number }> {
+    const conds = [or(eq(transactions.fromWalletId, walletId), eq(transactions.toWalletId, walletId))];
+    if (opts.startDate) conds.push(gte(transactions.createdAt, opts.startDate));
+    if (opts.endDate) conds.push(lte(transactions.createdAt, opts.endDate));
+    const whereClause = and(...conds);
+
+    const [{ count }] = await db
+      .select({ count: sql<number>`cast(count(*) as int)` })
+      .from(transactions)
+      .where(whereClause);
+
+    const offset = (opts.page - 1) * opts.limit;
+    const data = await db
+      .select()
+      .from(transactions)
+      .where(whereClause)
+      .orderBy(desc(transactions.createdAt))
+      .limit(opts.limit)
+      .offset(offset);
+
+    return { data, total: count ?? 0 };
   }
 
   async createSubscription(subscription: InsertSubscription): Promise<Subscription> {
