@@ -2,28 +2,30 @@ FROM node:20-slim
 
 WORKDIR /app
 
-# Cache-bust: changing this value forces Railway to re-run npm install fresh.
-# Last busted: 2026-07-07T10:30:00Z
-ARG CACHEBUST=2026-07-07T10:30:00Z
+# Railway injects NPM_CONFIG_PRODUCTION=true into the build environment, which
+# causes npm to omit devDependencies regardless of flags passed on the command line.
+# Setting it here with ENV creates an image layer that takes precedence over any
+# external build-environment variable for all subsequent RUN steps.
+ENV NPM_CONFIG_PRODUCTION=false
 
-# Copy manifests
+# Copy manifests and install ALL dependencies (dev + prod).
+# tsx, vite, and esbuild are required to compile the app in the next step.
 COPY package.json package-lock.json ./
+RUN npm ci
 
-# 1. Install ALL dependencies including devDeps (tsx, vite, esbuild needed for build)
-RUN npm ci --include=dev
-
-# Copy source files (.dockerignore excludes node_modules so the installed modules are preserved)
+# Copy source (node_modules is excluded by .dockerignore)
 COPY . .
 
-# 2. Run the build step while tools are present
+# Build frontend (Vite) + backend (esbuild) via tsx
 RUN npm run build
 
-# Copy standalone admin portal
+# Copy standalone admin portal into dist
 RUN cp server/admin-portal.html dist/admin-portal.html
 
-# 3. Clean up devDependencies now that the build is finished
+# Remove devDependencies now that the build is complete
 RUN npm prune --production
 
+# Switch to production at runtime (not at build time)
 ENV NODE_ENV=production
 EXPOSE 5000
 
