@@ -242,7 +242,7 @@ export function registerLocalAuthRoutes(app: Express) {
         return res.status(403).json({ code: "LOGIN_BLOCKED", message: "Your login has been blocked due to too many failed attempts. Please contact support to restore access." });
       }
 
-      const valid = await bcrypt.compare(password, user.passwordHash);
+      const valid = user.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
       if (!valid) {
         // Admins: never lock out — just return wrong password
         if (user.isAdmin || user.isSuperAdmin) {

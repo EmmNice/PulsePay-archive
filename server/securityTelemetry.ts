@@ -14,6 +14,9 @@ import { securityEvents } from "@shared/schema";
 export type SecurityEventType =
   | "failed_login"
   | "login_blocked"
+  | "login_unverified"
+  | "signup_otp_sent"
+  | "signup_verified"
   | "unauthorized_access"
   | "forbidden_access"
   | "webhook_signature_fail"
@@ -21,18 +24,30 @@ export type SecurityEventType =
   | "api_abuse"
   | "admin_suspicious"
   | "admin_forbidden"
+  | "admin_lock_unlocked"
   | "privilege_escalation"
   | "session_expired"
   | "idor_attempt"
   | "password_policy_violation"
   | "terminal_state_violation"
-  | "session_revoked";
+  | "session_revoked"
+  | "kyc_bypass_attempt"
+  | "card_pin_set"
+  | "card_controls_updated"
+  | "card_token_revoked"
+  | "admin_card_view"
+  | "pin_set"
+  | "pin_reset_otp_sent"
+  | "pin_reset";
 
 export type Severity = "low" | "medium" | "high" | "critical";
 
 export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   failed_login: "low",
   login_blocked: "high",
+  login_unverified: "low",
+  signup_otp_sent: "low",
+  signup_verified: "low",
   unauthorized_access: "medium",
   forbidden_access: "medium",
   webhook_signature_fail: "high",
@@ -40,12 +55,21 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   api_abuse: "high",
   admin_suspicious: "critical",
   admin_forbidden: "critical",
+  admin_lock_unlocked: "medium",
   privilege_escalation: "critical",
   session_expired: "low",
   idor_attempt: "critical",
   password_policy_violation: "low",
   terminal_state_violation: "high",
   session_revoked: "low",
+  kyc_bypass_attempt: "high",
+  card_pin_set: "low",
+  card_controls_updated: "low",
+  card_token_revoked: "medium",
+  admin_card_view: "low",
+  pin_set: "low",
+  pin_reset_otp_sent: "low",
+  pin_reset: "low",
 };
 
 async function sendCriticalAlert(type: SecurityEventType, severity: Severity, options: {

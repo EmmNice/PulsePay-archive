@@ -3626,9 +3626,9 @@ export default function Admin() {
                         </div>
                         {d.notes && <p className="text-[10px] bg-muted/60 rounded-lg px-3 py-2 text-muted-foreground">{d.notes}</p>}
                         <div className="flex gap-1.5 flex-wrap">
-                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "INVESTIGATING" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-blue-100 text-blue-700 hover:bg-blue-200 transition-colors" data-testid={`dispute-investigate-${d.id}`}>Mark Investigating</button>}
-                          {d.status !== "RESOLVED" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "RESOLVED" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-green-100 text-green-700 hover:bg-green-200 transition-colors" data-testid={`dispute-resolve-${d.id}`}>Mark Resolved</button>}
-                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "REJECTED" })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-red-100 text-red-700 hover:bg-red-200 transition-colors" data-testid={`dispute-reject-${d.id}`}>Reject</button>}
+                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "INVESTIGATING", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-blue-100 text-blue-700 hover:bg-blue-200 transition-colors" data-testid={`dispute-investigate-${d.id}`}>Mark Investigating</button>}
+                          {d.status !== "RESOLVED" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "RESOLVED", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-green-100 text-green-700 hover:bg-green-200 transition-colors" data-testid={`dispute-resolve-${d.id}`}>Mark Resolved</button>}
+                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "REJECTED", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-red-100 text-red-700 hover:bg-red-200 transition-colors" data-testid={`dispute-reject-${d.id}`}>Reject</button>}
                         </div>
                       </div>
                     ))}

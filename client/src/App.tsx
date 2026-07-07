@@ -37,6 +37,7 @@ import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
 import { useInactivityLogout } from "@/hooks/use-inactivity-logout";
+import { ShieldCheck, Loader2, Fingerprint } from "lucide-react";
 
 import { useToast } from "@/hooks/use-toast";
 
@@ -124,6 +125,9 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 // ── App Lock (inlined — no separate file) ────────────────────────────────────
 // Lock timeout driven by user preference stored in localStorage
 // Modes: "immediately" | "1min" | "5min" | "10min" | "never"
+
+type Props = { onUnlocked: () => void };
+
 function getLockAfterMs(): number | null {
   const mode = localStorage.getItem("pulsepay_lock_mode") ?? "5min";
   if (mode === "immediately") return 0;
@@ -145,21 +149,23 @@ function useAppLock() {
     const ms = getLockAfterMs();
     // "never" mode — no lock at all
     if (ms === null) return;
+    // Capture the non-null value so TypeScript knows it's a number in the closure
+    const msValue: number = ms;
 
     function onVisibility() {
       if (document.visibilityState === "hidden") {
         hiddenAt.current = Date.now();
-        if (ms === 0) {
+        if (msValue === 0) {
           // "immediately" — lock the instant the app is hidden
           lock();
         } else {
-          bgTimer.current = setTimeout(lock, ms);
+          bgTimer.current = setTimeout(lock, msValue);
         }
       } else {
         if (bgTimer.current) clearTimeout(bgTimer.current);
         // If hidden long enough, lock on return
-        if (hiddenAt.current !== null && ms > 0) {
-          if (Date.now() - hiddenAt.current >= ms) lock();
+        if (hiddenAt.current !== null && msValue > 0) {
+          if (Date.now() - hiddenAt.current >= msValue) lock();
         }
       }
     }

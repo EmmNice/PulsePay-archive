@@ -5,8 +5,8 @@ import path from "path";
 import fs from "fs";
 import { storage } from "./storage";
 import { db } from "./db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, adminAuditLogs, guestSupportMessages, type Dispute, type InsertDispute, insertDisputeSchema } from "@shared/schema";
-import { eq, desc, and, sql, gte, isNull, gt, inArray } from "drizzle-orm";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema } from "@shared/schema";
+import { eq, desc, and, sql, gte, lte, isNull, gt, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth } from "./integrations/auth";
@@ -24,10 +24,11 @@ import { getControlBool, getControlNumber, seedDefaultControls } from "./control
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { adminClearDeviceBinding } from "./device-auth";
-import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHt,
+import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml,
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml
 } from "./email";
+import { sendSms, smsCreditAlert, smsKycApproved } from "./sms";
 import {
   financialLimiter,
   otpLimiter,
@@ -2614,7 +2615,8 @@ export async function registerRoutes(
           const [userRec2] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, va.userId)).catch(() => []);
           if (userRec2?.email) {
             const fmtAmt = `₦${amountPaid.toLocaleString("en-NG")}`;
-            const fmtBal = `₦${parseFloat(updatedWallet?.balance ?? "0").toLocaleString("en-NG")}`;
+            const walletBal = (updatedWallet as any)?.balance ?? "0";
+            const fmtBal = `₦${parseFloat(walletBal).toLocaleString("en-NG")}`;
             sendEmail({
               to: userRec2.email,
               subject: `${fmtAmt} received in your PulsePay wallet`,
@@ -2624,7 +2626,7 @@ export async function registerRoutes(
                 bankName: customerName,
                 accountNumber: va.accountNumber,
                 reference: monnifyTxRef,
-                newBalance: parseFloat(updatedWallet?.balance ?? "0"),
+                newBalance: parseFloat(walletBal),
               }),
             }).catch(() => {});
             // Also send SMS credit alert to user's phone
@@ -3122,8 +3124,7 @@ export async function registerRoutes(
         balance: card.balance,
         nameOnCard,
         status: card.status,
-        lastMaintenanceDate: new Date(),
-      });
+      } as any);
       res.json(dbCard);
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to create card" });
@@ -4296,7 +4297,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             // ── Calendar billing: anchor to card creation date ───────────────
             // First 30 days are free. After that, charge once per 30-day cycle.
             // This is idempotent — safe to run multiple times per day.
-            const cardCreatedAt = new Date(card.createdAt);
+            const cardCreatedAt = new Date(card.createdAt!);
             const msSinceCreation = now.getTime() - cardCreatedAt.getTime();
             const daysSinceCreation = Math.floor(msSinceCreation / (24 * 60 * 60 * 1000));
             const currentCycle = Math.floor(daysSinceCreation / 30); // 0 = free first 30 days
@@ -4580,7 +4581,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         kycTier: users.kycTier,
         bvnVerified: users.bvnVerified,
         ninVerified: users.ninVerified,
-        isActive: users.isActive,
       }).from(users).where(eq(users.id, userId));
 
       if (!u) return res.status(404).json({ reply: "Account not found." });
@@ -5343,9 +5343,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const userId = getUserId(req);
       const cardId = parseInt(req.params.cardId);
       if (isNaN(cardId)) return res.status(400).json({ message: "Invalid cardId" });
-      const [card] = await db.select({ id: virtualCards.id, userId: virtualCards.userId }).from(virtualCards).where(eq(virtualCards.id, cardId));
+      const [card] = await db.select({ id: virtualCards.id, userId: virtualCards.userId, allaweeCardId: virtualCards.cardId }).from(virtualCards).where(eq(virtualCards.id, cardId));
       if (!card || card.userId !== userId) return res.status(403).json({ message: "Card not found" });
-      const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, cardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
+      const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.allaweeCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
       res.json(txs);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
@@ -5359,12 +5359,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // Inflows are funding transactions with monnify/virtual-account as provider
       const inflows = await db.select({
         id: transactions.id,
-        userId: transactions.userId,
         amount: transactions.amount,
         type: transactions.type,
         status: transactions.status,
         note: transactions.note,
-        providerRef: transactions.providerRef,
         createdAt: transactions.createdAt,
       })
         .from(transactions)
@@ -5377,7 +5375,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .limit(200);
 
       const totalInflow = inflows.reduce((s, t) => s + parseFloat(t.amount), 0);
-      const uniqueUsers = new Set(inflows.map(t => t.userId)).size;
+      const uniqueUsers = 0; // transactions table uses wallet IDs, not userId directly
 
       res.json({ inflows, summary: { total: totalInflow, count: inflows.length, uniqueUsers, days } });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5855,9 +5853,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // Fetch user transactions for the given month
       const start = new Date(year, month - 1, 1);
       const end   = new Date(year, month, 0, 23, 59, 59);
-      const txns = await db.select().from(transactions)
-        .where(and(eq(transactions.userId, userId), gte(transactions.createdAt, start), lte(transactions.createdAt, end)))
-        .orderBy(desc(transactions.createdAt));
+      const userWallet = await storage.getWallet(userId!);
+      const txns = userWallet
+        ? await db.select().from(transactions)
+          .where(and(
+            sql`(${transactions.fromWalletId} = ${userWallet.id} OR ${transactions.toWalletId} = ${userWallet.id})`,
+            gte(transactions.createdAt, start),
+            lte(transactions.createdAt, end)
+          ))
+          .orderBy(desc(transactions.createdAt))
+        : [];
       const user = await storage.getUserById(userId!);
       const monthName = ["January","February","March","April","May","June","July","August","September","October","November","December"][month-1];
       // Build plain-text statement (PDF generation would require a service; for now we send HTML email)
@@ -5935,7 +5940,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const admins = await db.select({
         id: users.id, email: users.email,
         firstName: users.firstName, lastName: users.lastName,
-        role: users.adminRole,
+        isSuperAdmin: users.isSuperAdmin,
+        isFinanceAdmin: users.isFinanceAdmin,
+        isSupportAdmin: users.isSupportAdmin,
+        isCardAdmin: users.isCardAdmin,
       }).from(users).where(eq(users.isAdmin, true));
       const currentId = getUserId(req);
       return res.json(admins.filter(a => a.id !== currentId));

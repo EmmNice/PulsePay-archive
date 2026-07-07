@@ -147,7 +147,7 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
               {formatCurrency(receipt.amount)}
             </p>
             <p className="text-sm text-muted-foreground">
-              sent to <span className="font-semibold text-foreground">{receipt.recipient.split(" ")[0]}</span>
+              sent to <span className="font-semibold text-foreground">{receipt.recipient?.split(" ")[0] ?? "recipient"}</span>
             </p>
           </div>
         </div>
@@ -1022,9 +1022,7 @@ export default function Transfer() {
                       </button>
                     ))}
                   </div>
-                  {transferFee !== null && transferFee > 0 && (
-                  {/* Transfer fee: hidden */}
-                )}
+                  {/* Transfer fee: hidden (transferFee > 0 reserved for future use) */}
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Narration <span className="font-normal normal-case">(optional)</span></Label>
