@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=1280">
+<title>PulsePay Virtual Cards</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    width: 1280px; height: 720px; overflow: hidden;
+    background: #0f0e17;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    color: #fff;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .page {
+    width: 100%; height: 100%;
+    background: radial-gradient(ellipse at 60% 40%, rgba(59,130,246,0.12) 0%, transparent 55%),
+                radial-gradient(ellipse at 10% 80%, rgba(108,71,255,0.1) 0%, transparent 50%),
+                #0f0e17;
+    display: flex; align-items: center; justify-content: center; gap: 60px;
+    padding: 40px;
+  }
+
+  /* Card stack */
+  .card-stack { position: relative; width: 360px; height: 220px; flex-shrink: 0; margin-top: 30px; }
+  .virtual-card {
+    width: 340px; height: 200px; border-radius: 20px;
+    padding: 24px 28px;
+    display: flex; flex-direction: column; justify-content: space-between;
+    position: absolute;
+  }
+  .card-2 {
+    background: linear-gradient(135deg, #1e3a5f 0%, #1e4080 100%);
+    top: -18px; left: 20px;
+    transform: rotate(-4deg);
+    opacity: 0.6;
+    box-shadow: 0 20px 40px rgba(0,0,0,0.4);
+  }
+  .card-1 {
+    background: linear-gradient(135deg, #6c47ff 0%, #3b82f6 50%, #06b6d4 100%);
+    top: 0; left: 0;
+    box-shadow: 0 30px 60px rgba(108,71,255,0.45);
+    z-index: 2;
+  }
+  .card-logo {
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .card-logo .brand { font-size: 18px; font-weight: 800; letter-spacing: -0.5px; }
+  .card-logo .scheme { font-size: 28px; opacity: 0.9; }
+  .card-chip { font-size: 28px; margin-bottom: 8px; }
+  .card-number { font-size: 16px; font-weight: 600; letter-spacing: 3px; color: rgba(255,255,255,0.9); }
+  .card-footer { display: flex; justify-content: space-between; align-items: flex-end; }
+  .card-holder .lbl { font-size: 9px; color: rgba(255,255,255,0.6); text-transform: uppercase; letter-spacing: 0.1em; }
+  .card-holder .val { font-size: 14px; font-weight: 600; }
+  .card-expiry .lbl { font-size: 9px; color: rgba(255,255,255,0.6); text-transform: uppercase; letter-spacing: 0.1em; }
+  .card-expiry .val { font-size: 14px; font-weight: 600; }
+
+  /* Info panel */
+  .info-panel { flex: 1; display: flex; flex-direction: column; gap: 20px; max-width: 480px; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: rgba(59,130,246,0.15); border: 1px solid rgba(59,130,246,0.3);
+    border-radius: 20px; padding: 6px 14px;
+    font-size: 12px; color: #60a5fa; font-weight: 600; width: fit-content;
+  }
+  .info-panel h1 {
+    font-size: 36px; font-weight: 800; line-height: 1.15;
+    background: linear-gradient(135deg, #fff 40%, #60a5fa 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .info-panel p { font-size: 15px; color: #8b8fa8; line-height: 1.6; }
+
+  .perks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+  .perk {
+    background: #1a1930; border-radius: 16px; padding: 16px;
+    border: 1px solid rgba(255,255,255,0.06);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .perk-icon { font-size: 22px; }
+  .perk-title { font-size: 13px; font-weight: 700; color: #fff; }
+  .perk-sub { font-size: 11px; color: #8b8fa8; line-height: 1.4; }
+
+  .stats-row { display: flex; gap: 20px; margin-top: 4px; }
+  .stat-box {
+    flex: 1; background: rgba(108,71,255,0.1);
+    border: 1px solid rgba(108,71,255,0.2);
+    border-radius: 14px; padding: 14px 16px;
+    text-align: center;
+  }
+  .stat-box .num { font-size: 22px; font-weight: 800; color: #fff; }
+  .stat-box .desc { font-size: 11px; color: #8b8fa8; margin-top: 4px; }
+
+  .create-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    background: linear-gradient(135deg, #3b82f6, #6c47ff);
+    border-radius: 14px; padding: 14px 28px;
+    font-size: 15px; font-weight: 700; color: #fff;
+    box-shadow: 0 8px 24px rgba(59,130,246,0.35);
+    width: fit-content;
+  }
+</style>
+</head>
+<body>
+  <div class="page">
+    <div class="card-stack">
+      <div class="virtual-card card-2">
+        <div class="card-logo"><div class="brand">PulsePay</div></div>
+      </div>
+      <div class="virtual-card card-1">
+        <div class="card-logo">
+          <div class="brand">PulsePay</div>
+          <div class="card-scheme">VISA</div>
+        </div>
+        <div>
+          <div class="card-chip">▣</div>
+          <div class="card-number">4532  ••••  ••••  7819</div>
+        </div>
+        <div class="card-footer">
+          <div class="card-holder">
+            <div class="lbl">Card Holder</div>
+            <div class="val">ADEBAYO OKAFOR</div>
+          </div>
+          <div class="card-expiry">
+            <div class="lbl">Expires</div>
+            <div class="val">09/28</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="info-panel">
+      <div class="tag">💳 Virtual Cards</div>
+      <h1>Shop Online<br>Anywhere, Safely</h1>
+      <p>Get your PulsePay Virtual Visa Card — accepted at millions of merchants worldwide. Control your spending, freeze when needed.</p>
+
+      <div class="perks">
+        <div class="perk">
+          <div class="perk-icon">🌍</div>
+          <div class="perk-title">Global Acceptance</div>
+          <div class="perk-sub">Pay at any online merchant that accepts Visa</div>
+        </div>
+        <div class="perk">
+          <div class="perk-icon">🔒</div>
+          <div class="perk-title">Instant Freeze</div>
+          <div class="perk-sub">Lock your card instantly from the app</div>
+        </div>
+        <div class="perk">
+          <div class="perk-icon">💱</div>
+          <div class="perk-title">FX Ready</div>
+          <div class="perk-sub">Shop in USD, GBP, EUR — auto-converted</div>
+        </div>
+        <div class="perk">
+          <div class="perk-icon">🔔</div>
+          <div class="perk-title">Real-time Alerts</div>
+          <div class="perk-sub">Instant notifications on every transaction</div>
+        </div>
+      </div>
+
+      <div class="stats-row">
+        <div class="stat-box">
+          <div class="num">50M+</div>
+          <div class="desc">Merchants worldwide</div>
+        </div>
+        <div class="stat-box">
+          <div class="num">&lt;30s</div>
+          <div class="desc">Card generation time</div>
+        </div>
+        <div class="stat-box">
+          <div class="num">24/7</div>
+          <div class="desc">Fraud monitoring</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

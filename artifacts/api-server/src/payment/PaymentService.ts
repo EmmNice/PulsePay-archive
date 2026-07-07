@@ -1,0 +1,413 @@
+/**
+ * PaymentService — The single source of truth for all payment routing.
+ *
+ * Responsibilities:
+ *   - Route each operation to the correct provider via PaymentProviderFactory
+ *   - Centralized structured logging for every request/response
+ *   - Exponential backoff retry for retryable errors (uses p-retry)
+ *   - Request timeouts enforced per-call
+ *   - Health check aggregation across all providers
+ *
+ * Routing map (mirrors the real-world provider capabilities):
+ *   Virtual Accounts / Transfers / BVN / Banks  →  Monnify
+ *   Card Payments (ATM/Debit) / NIN             →  Paystack
+ *   Virtual Cards / Customers / Tokens          →  Allawee
+ *
+ * Adding a new operation:
+ *   1. Add the method signature to IPaymentProvider.
+ *   2. Implement it in the relevant adapter (throw UnsupportedOperationError in others).
+ *   3. Add the routing entry here. Done — no endpoint changes needed.
+ */
+
+import pRetry, { AbortError } from "p-retry";
+import { PaymentProviderFactory } from "./PaymentProviderFactory.js";
+import { paymentConfig } from "./config/PaymentConfig.js";
+import {
+  PaymentError,
+  AuthenticationError,
+  ValidationError,
+  DuplicateTransactionError,
+  UnsupportedOperationError,
+  InsufficientFundsError,
+} from "./types/errors.js";
+import type { ProviderName } from "./types/IPaymentProvider.js";
+import type {
+  VirtualAccountDTO,
+  BvnVerificationDTO,
+  NinVerificationDTO,
+  BankDTO,
+  BankAccountDTO,
+  DisbursementDTO,
+  TransactionStatusDTO,
+  CardPaymentInitDTO,
+  CardPaymentVerifyDTO,
+  VirtualCardDTO,
+  CardStatusDTO,
+  CardTransactionDTO,
+  CustomerDTO,
+  MerchantTokenDTO,
+  WebhookEventDTO,
+  HealthCheckDTO,
+} from "./types/dtos.js";
+
+// ── Logging ───────────────────────────────────────────────────────────────────
+
+interface LogEntry {
+  provider: string;
+  operation: string;
+  durationMs: number;
+  success: boolean;
+  errorCode?: string;
+  attempt?: number;
+}
+
+function logOperation(entry: LogEntry): void {
+  const icon = entry.success ? "✅" : "❌";
+  const attemptInfo = (entry.attempt ?? 1) > 1 ? ` (attempt ${entry.attempt})` : "";
+  const msg = `[PaymentService] ${icon} ${entry.provider}.${entry.operation}${attemptInfo} — ${entry.durationMs}ms`;
+  if (entry.success) {
+    console.log(msg);
+  } else {
+    console.error(`${msg} error=${entry.errorCode ?? "UNKNOWN"}`);
+  }
+}
+
+// ── Non-retryable error predicate ─────────────────────────────────────────────
+
+function isNonRetryable(err: unknown): boolean {
+  if (!(err instanceof PaymentError)) return false;
+  return !err.retryable;
+}
+
+// ── Core call wrapper with retry + logging ────────────────────────────────────
+
+async function callWithRetry<T>(
+  provider: ProviderName,
+  operation: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const start = Date.now();
+  let lastAttempt = 0;
+
+  try {
+    const result = await pRetry(
+      async (attempt) => {
+        lastAttempt = attempt;
+        try {
+          return await fn();
+        } catch (err) {
+          if (isNonRetryable(err)) {
+            // Signal pRetry to stop — non-retryable errors bail immediately
+            throw new AbortError(err instanceof Error ? err : new Error(String(err)));
+          }
+          throw err;
+        }
+      },
+      {
+        retries: paymentConfig.shared.maxRetries - 1, // pRetry counts retries after first attempt
+        minTimeout: 1_000,
+        factor: 2, // exponential: 1s → 2s → 4s
+        onFailedAttempt: (err: any) => {
+          console.warn(
+            `[PaymentService] ${provider}.${operation} attempt ${err.attemptNumber} failed: ` +
+              `${err.message ?? String(err)} — retrying (${err.retriesLeft} left)`,
+          );
+        },
+      },
+    );
+
+    logOperation({ provider, operation, durationMs: Date.now() - start, success: true, attempt: lastAttempt });
+    return result;
+  } catch (err) {
+    // pRetry wraps non-retryable AbortError — unwrap the original cause
+    const finalErr = (err instanceof AbortError ? err.originalError : err) ?? err;
+    logOperation({
+      provider,
+      operation,
+      durationMs: Date.now() - start,
+      success: false,
+      errorCode: finalErr instanceof PaymentError ? finalErr.code : "UNKNOWN",
+      attempt: lastAttempt,
+    });
+    throw finalErr;
+  }
+}
+
+// ── PaymentService ────────────────────────────────────────────────────────────
+
+export const PaymentService = Object.freeze({
+
+  // ── Virtual Accounts (→ Monnify) ───────────────────────────────────────────
+
+  createVirtualAccount(params: {
+    accountReference: string;
+    accountName: string;
+    customerEmail: string;
+    customerName: string;
+    bvn?: string;
+  }): Promise<VirtualAccountDTO> {
+    return callWithRetry("monnify", "createVirtualAccount", () =>
+      PaymentProviderFactory.getProvider("monnify").createVirtualAccount(params),
+    );
+  },
+
+  getVirtualAccount(accountReference: string): Promise<VirtualAccountDTO> {
+    return callWithRetry("monnify", "getVirtualAccount", () =>
+      PaymentProviderFactory.getProvider("monnify").getVirtualAccount(accountReference),
+    );
+  },
+
+  // ── Identity Verification ─────────────────────────────────────────────────
+
+  /** BVN verification — Monnify */
+  verifyBvn(params: {
+    bvn: string;
+    name: string;
+    dateOfBirth: string;
+    mobileNo: string;
+  }): Promise<BvnVerificationDTO> {
+    return callWithRetry("monnify", "verifyBvn", () =>
+      PaymentProviderFactory.getProvider("monnify").verifyBvn(params),
+    );
+  },
+
+  /** NIN verification — Paystack Identity API */
+  verifyNin(nin: string): Promise<NinVerificationDTO> {
+    return callWithRetry("paystack", "verifyNin", () =>
+      PaymentProviderFactory.getProvider("paystack").verifyNin(nin),
+    );
+  },
+
+  // ── Banks (→ Monnify) ──────────────────────────────────────────────────────
+
+  getBanks(forceRefresh?: boolean): Promise<BankDTO[]> {
+    return callWithRetry("monnify", "getBanks", () =>
+      PaymentProviderFactory.getProvider("monnify").getBanks(forceRefresh),
+    );
+  },
+
+  verifyBankAccount(accountNumber: string, bankCode: string): Promise<BankAccountDTO> {
+    return callWithRetry("monnify", "verifyBankAccount", () =>
+      PaymentProviderFactory.getProvider("monnify").verifyBankAccount(accountNumber, bankCode),
+    );
+  },
+
+  // ── Disbursements (→ Monnify) ──────────────────────────────────────────────
+
+  disburseFunds(params: {
+    amount: number;
+    reference: string;
+    narration: string;
+    destinationBankCode: string;
+    destinationAccountNumber: string;
+    currency?: string;
+    sourceAccountNumber: string;
+    idempotencyKey?: string;
+  }): Promise<DisbursementDTO> {
+    return callWithRetry("monnify", "disburseFunds", () =>
+      PaymentProviderFactory.getProvider("monnify").disburseFunds(params),
+    );
+  },
+
+  getDisbursementStatus(reference: string): Promise<DisbursementDTO> {
+    return callWithRetry("monnify", "getDisbursementStatus", () =>
+      PaymentProviderFactory.getProvider("monnify").getDisbursementStatus(reference),
+    );
+  },
+
+  // ── Transaction Verification (→ Monnify) ──────────────────────────────────
+
+  verifyTransaction(transactionReference: string): Promise<TransactionStatusDTO> {
+    return callWithRetry("monnify", "verifyTransaction", () =>
+      PaymentProviderFactory.getProvider("monnify").verifyTransaction(transactionReference),
+    );
+  },
+
+  // ── Card Payments / ATM Funding (→ Paystack) ──────────────────────────────
+
+  initializeCardPayment(params: {
+    email: string;
+    amountNgn: number;
+    reference: string;
+    callbackUrl: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<CardPaymentInitDTO> {
+    return callWithRetry("paystack", "initializeCardPayment", () =>
+      PaymentProviderFactory.getProvider("paystack").initializeCardPayment(params),
+    );
+  },
+
+  verifyCardPayment(reference: string): Promise<CardPaymentVerifyDTO> {
+    return callWithRetry("paystack", "verifyCardPayment", () =>
+      PaymentProviderFactory.getProvider("paystack").verifyCardPayment(reference),
+    );
+  },
+
+  // ── Virtual Cards (→ Allawee) ──────────────────────────────────────────────
+
+  createVirtualCard(params: {
+    userId: string;
+    currency: string;
+    nameOnCard: string;
+    fundingAmountUsd?: number;
+  }): Promise<VirtualCardDTO> {
+    return callWithRetry("allawee", "createVirtualCard", () =>
+      PaymentProviderFactory.getProvider("allawee").createVirtualCard(params),
+    );
+  },
+
+  getVirtualCard(cardId: string): Promise<VirtualCardDTO> {
+    return callWithRetry("allawee", "getVirtualCard", () =>
+      PaymentProviderFactory.getProvider("allawee").getVirtualCard(cardId),
+    );
+  },
+
+  listVirtualCards(userId: string): Promise<VirtualCardDTO[]> {
+    return callWithRetry("allawee", "listVirtualCards", () =>
+      PaymentProviderFactory.getProvider("allawee").listVirtualCards(userId),
+    );
+  },
+
+  freezeVirtualCard(cardId: string): Promise<CardStatusDTO> {
+    return callWithRetry("allawee", "freezeVirtualCard", () =>
+      PaymentProviderFactory.getProvider("allawee").freezeVirtualCard(cardId),
+    );
+  },
+
+  unfreezeVirtualCard(cardId: string): Promise<CardStatusDTO> {
+    return callWithRetry("allawee", "unfreezeVirtualCard", () =>
+      PaymentProviderFactory.getProvider("allawee").unfreezeVirtualCard(cardId),
+    );
+  },
+
+  terminateVirtualCard(cardId: string): Promise<void> {
+    return callWithRetry("allawee", "terminateVirtualCard", () =>
+      PaymentProviderFactory.getProvider("allawee").terminateVirtualCard(cardId),
+    );
+  },
+
+  fundVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO> {
+    return callWithRetry("allawee", "fundVirtualCard", () =>
+      PaymentProviderFactory.getProvider("allawee").fundVirtualCard(cardId, amountUsd),
+    );
+  },
+
+  withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO> {
+    return callWithRetry("allawee", "withdrawFromVirtualCard", () =>
+      PaymentProviderFactory.getProvider("allawee").withdrawFromVirtualCard(cardId, amountUsd),
+    );
+  },
+
+  getCardTransactions(cardId: string): Promise<CardTransactionDTO[]> {
+    return callWithRetry("allawee", "getCardTransactions", () =>
+      PaymentProviderFactory.getProvider("allawee").getCardTransactions(cardId),
+    );
+  },
+
+  // ── Customer Management (→ Allawee) ───────────────────────────────────────
+
+  createCustomer(params: {
+    firstName: string;
+    lastName: string;
+    email: string;
+    bvn: string;
+    dateOfBirth: string;
+    phone: string;
+  }): Promise<CustomerDTO> {
+    return callWithRetry("allawee", "createCustomer", () =>
+      PaymentProviderFactory.getProvider("allawee").createCustomer(params),
+    );
+  },
+
+  verifyCustomerAddress(params: {
+    customerId: string;
+    address: string;
+    city: string;
+    state: string;
+    country?: string;
+    documentType?: string;
+    documentUrl?: string;
+  }): Promise<CustomerDTO> {
+    return callWithRetry("allawee", "verifyCustomerAddress", () =>
+      PaymentProviderFactory.getProvider("allawee").verifyCustomerAddress(params),
+    );
+  },
+
+  getCustomer(customerId: string): Promise<CustomerDTO> {
+    return callWithRetry("allawee", "getCustomer", () =>
+      PaymentProviderFactory.getProvider("allawee").getCustomer(customerId),
+    );
+  },
+
+  terminateCustomerCards(customerId: string): Promise<void> {
+    return callWithRetry("allawee", "terminateCustomerCards", () =>
+      PaymentProviderFactory.getProvider("allawee").terminateCustomerCards(customerId),
+    );
+  },
+
+  // ── Merchant Tokens (→ Allawee) ────────────────────────────────────────────
+
+  listMerchantTokens(cardId: string): Promise<MerchantTokenDTO[]> {
+    return callWithRetry("allawee", "listMerchantTokens", () =>
+      PaymentProviderFactory.getProvider("allawee").listMerchantTokens(cardId),
+    );
+  },
+
+  revokeMerchantToken(
+    cardId: string,
+    tokenId: string,
+  ): Promise<{ success: boolean; merchantName: string }> {
+    return callWithRetry("allawee", "revokeMerchantToken", () =>
+      PaymentProviderFactory.getProvider("allawee").revokeMerchantToken(cardId, tokenId),
+    );
+  },
+
+  // ── Webhook Processing ─────────────────────────────────────────────────────
+
+  processMonnifyWebhook(
+    rawPayload: Record<string, unknown>,
+    signature: string,
+  ): Promise<WebhookEventDTO> {
+    return callWithRetry("monnify", "processWebhook", () =>
+      PaymentProviderFactory.getProvider("monnify").processWebhook(rawPayload, signature),
+    );
+  },
+
+  // ── Health Checks ──────────────────────────────────────────────────────────
+
+  /** Run health checks for all registered providers in parallel. */
+  async checkAllProviders(): Promise<HealthCheckDTO[]> {
+    const providers = PaymentProviderFactory.listProviders();
+    const results = await Promise.allSettled(
+      providers.map((name) =>
+        PaymentProviderFactory.getProvider(name).checkProviderHealth(),
+      ),
+    );
+
+    return results.map((result, i) => {
+      if (result.status === "fulfilled") return result.value;
+      return {
+        provider: providers[i],
+        healthy: false,
+        latencyMs: 0,
+        message: result.reason instanceof Error ? result.reason.message : "Health check failed",
+      };
+    });
+  },
+
+  async checkProvider(name: ProviderName): Promise<HealthCheckDTO> {
+    return PaymentProviderFactory.getProvider(name).checkProviderHealth();
+  },
+});
+
+// Re-export error types so consumers have a single import point
+export {
+  PaymentError,
+  AuthenticationError,
+  ValidationError,
+  DuplicateTransactionError,
+  UnsupportedOperationError,
+  InsufficientFundsError,
+} from "./types/errors.js";
+
+export type { ProviderName } from "./types/IPaymentProvider.js";

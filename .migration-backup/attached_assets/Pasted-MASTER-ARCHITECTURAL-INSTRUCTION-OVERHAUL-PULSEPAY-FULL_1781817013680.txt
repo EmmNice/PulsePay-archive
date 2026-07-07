@@ -1,0 +1,164 @@
+MASTER ARCHITECTURAL INSTRUCTION: OVERHAUL PULSEPAY FULL-STACK ENVIRONMENT
+
+You have previously focused only on the Virtual Card components. You are now required to build and integrate the ENTIRE full-stack banking infrastructure for PulsePay using the active Flutterwave and Allawee test APIs, Supabase, and our premium UI specs. Flutterwave is now the primary banking infrastructure provider and replaces all previous Paystack dependencies. Do not leave out any features. Build this sequentially across the following layers:
+
+1. DATABASE & ENVIRONMENT CONFIGURATION (SUPABASE + ENV)
+
+- Read 'ALLAWEE_SECRET_KEY', 'FLUTTERWAVE_SECRET_KEY', 'RESEND_API_KEY', and 'OFFICIAL_FROM_EMAIL' directly from Replit Secrets. All outgoing headers must use authentic Bearer tokens.
+- Initialize the Resend email engine. If RESEND_API_KEY is missing/empty during testing, intercept the catch block and use DEVELOPER MODE SIMULATION: print '=== [DEVELOPER MODE: SIMULATING EMAIL SENT] ===', the recipient, subject, and the exact raw 6-digit OTP/transaction data cleanly to the Replit console terminal so the server never crashes.
+- Ensure the Supabase 'profiles' schema includes: 'is_admin' (boolean, default false), 'tier' (int, default 0), 'status' ('UNVERIFIED', 'VERIFIED'), and virtual account fields.
+- Create a 'user_vaults' table, a 'platform_revenue' table, and an 'admin_audit_logs' table.
+
+2. GLOBAL APP LAYOUT & SIDEBAR RE-STRUCTURE (FRONTEND UI)
+
+- TOP NAVIGATION BAR: Far Left = Circular user profile picture avatar (clicks to profile). Center = Official "PulsePay" brand typography logo. Far Right = Notification Bell icon and 3-line Hamburger Menu icon side-by-side cleanly. Remove light/dark mode toggles from the header.
+- CLEAN SIDEBAR DRAWER: Remove all utility services ("Flights", "Airtime", "Data", "Electricity", "Cable TV", "Subscriptions") from this side navigation drawer. At the top, show User Full Name and a badge displaying "Account Tier 1/2/3". Render exactly 4 navigation links:
+  1. Transaction History
+  2. Account Limits
+  3. Settings & Security
+  4. Help & Support
+- Fix a low-contrast "Sign Out" button at the absolute bottom.
+- SETTINGS SUB-MENU: Clicking "Settings & Security" must transition to a clean screen with 3 distinct card sections:
+  - SECTION A (Account): Personal Info, Next of Kin.
+  - SECTION B (Security): Change PIN, Change Password, Toggle Biometrics.
+  - SECTION C (Preferences): App Theme (Light/Dark mode toggle switches live here), Notification Toggles.
+
+3. HOME SCREEN WALLET & CAROUSEL INFRASTRUCTURE
+
+- On the primary home dashboard page (/dashboard), display a static, horizontal swipeable card carousel.
+- CARD 1 (MAIN NAIRA WALLET): Deep Blue gradient. Header text: "WALLET BALANCE". Displays current local Naira balance, an "Add Funds" button linked to Flutterwave deposits, and a copyable virtual account row displaying "[Bank Name] • [Virtual Account Number]" with a clipboard copy SVG icon that triggers a toast notification.
+- CARD 2 (USD VIRTUAL CARD): Sleek Charcoal/Black gradient. Displays masked card details, USD balance ($0.00), a colored status indicator dot (Green=ACTIVE, Yellow=PAST_DUE, Red=FROZEN), and a "Manage Card" click action.
+- CARD 3 (NAIRA VIRTUAL CARD): Deep Royal Purple gradient. Displays virtual Naira debit card details and local card balance.
+- QUICK SERVICES GRID: Remove the redundant 'Add Funds' icon from the bottom right of the 6-item home grid. Replace it with a pink/purple credit card icon titled "My Cards" that anchors/scrolls the user straight up to the swipeable carousel interface or routes them to a dedicated "/dashboard/cards" sub-page.
+
+4. USER ONBOARDING, LIVE FLUTTERWAVE KYC & VIRTUAL ACCOUNT PROVISIONING
+
+- Set new registrations to 'UNVERIFIED' (Tier 0).
+- Block all transfers, card issuance, and funding with the error: "KYC Verification required under CBN guidelines."
+- Create POST "/api/kyc/verify-bvn".
+- Use Flutterwave's BVN/KYC verification and customer management services to verify the user and create the necessary customer profile records.
+- If verification passes, elevate user to Tier 1, change status to 'VERIFIED', trigger Flutterwave Virtual Account creation using Flutterwave's virtual account infrastructure, and save the generated account number and bank name to the user's Supabase profile.
+- Send transactional Layout B Email via Resend/Fallback on success.
+
+5. TRANSFERS ENGINE (INTERNAL P2P VS OUTBOUND BANK)
+
+- Build a single transfer gateway.
+- First, search if the recipient's identifier (Email, Phone, or PulsePay Account Number) exists internally in the Supabase profiles table.
+
+INTERNAL P2P PIPELINE:
+
+- If found, skip external banking providers completely.
+- Enforce TRANSACTION_FEE = 0.00.
+- Open a secure Supabase transaction block: verify sender funds, debit sender, credit recipient, log 'P2P_TRANSFER_SENT' and 'P2P_TRANSFER_RECEIVED' rows, and trigger notifications.
+
+OUTBOUND BANK TRANSFER PIPELINE:
+
+- If recipient is external, populate the bank dropdown using Flutterwave's bank list services and resolve accounts using Flutterwave's account verification services.
+- Apply Tier spending checks:
+  - Tier 1 = ₦100,000 daily
+  - Tier 2 = ₦500,000 daily
+  - Tier 3 = ₦2,000,000 daily
+- Block instantly if breached.
+- Calculate platform transfer fees:
+  - Amount < ₦10,000 → Fee = ₦35
+  - Amount ≥ ₦10,000 → Fee = ₦85
+- Open an atomic database transaction using an explicit FOR UPDATE row lock on user's balance row.
+- Verify balance >= transfer amount + fee.
+- Deduct total immediately.
+- Initiate transfer through Flutterwave transfer APIs.
+- If transfer fails/times out, trigger automated rollback to credit funds back.
+- Route residual fee profit to 'platform_revenue' under 'TRANSFER_MARGIN_PROFIT'.
+
+6. VIRTUAL CARD OPERATIONS & REVENUE MARKUP INFRASTRUCTURE
+
+- Restrict Virtual Card Creation: Ensure backend validates user tier is strictly >= 2 (Government ID verified) before allowing a USD card purchase.
+- Block Tier 1 with an upgrade restriction message.
+- Card pricing markup parameters:
+  - CARD_CREATION_PRICE_USD = 3.00
+  - MONTHLY_CARD_MAINTENANCE_FEE_USD = 0.50
+- Calculate Naira costs dynamically using our database fxHash or platform sell rate.
+- Lock user's row, deduct USD equivalent from their Naira wallet, and forward the raw base cost to Allawee's card creation API.
+- Create endpoints for funding/defunding cards.
+- For USD funding:
+  - Fetch FX_MARKUP_NAIRA (default 100 or 150) from Supabase.
+  - Formula:
+    PULSEPAY_SELL_RATE = BASE_ALLAWEE_RATE + FX_MARKUP_NAIRA
+- Update UI inputs with an instant keystroke calculator showing the live conversion and transparency sub-text.
+- Deduct total marked-up cost from the user.
+- Forward only raw base cost to Allawee's funding API.
+- Commit the remaining markup profit into 'platform_revenue' under 'FX_SPREAD_PROFIT'.
+
+Automated Cron Jobs:
+
+- Monthly maintenance fee deductions.
+- Insufficient funds → status becomes PAST_DUE.
+- UI card indicator changes to Yellow.
+
+Card Unfreeze Pipeline:
+
+- Show "Pay $1.00 equivalent in Naira to Unfreeze Card".
+- Calculate equivalent amount.
+- Verify wallet funds.
+- Debit user.
+- Log 'USD_CARD_UNFREEZE_PENALTY_NGN'.
+- Trigger Allawee unblock API.
+- Track frozen_at timestamps.
+- Auto-terminate cards frozen for more than 30 days using Allawee termination APIs.
+
+7. INTEGRATED SERVICES (VTU RECHARGE & DISCIPLINE VAULTS)
+
+VTU RECHARGE:
+
+- Create POST "/api/utility/recharge-vtu".
+- Deduct exact face-value from user wallet.
+- Execute request to VTU provider.
+- Calculate:
+  REALIZED_PROFIT = USER_DEBIT_AMOUNT – PROVIDER_ACTUAL_COST
+- Save to 'platform_revenue' as 'VTU_DYNAMIC_MARGIN'.
+
+PULSE SAFE VAULT:
+
+- Create 'user_vaults' infrastructure.
+- Display:
+  "Pulse Vaults offer 0% interest. This is a strict discipline tool to protect your money from impulsive spending."
+- Build emergency unlock endpoint.
+- After unlock date → return 100% principal.
+- Before unlock date → apply 2.5% penalty.
+- Route penalty to 'platform_revenue' as 'VAULT_BREAK_PENALTY'.
+
+8. SECURE ENTERPRISE ADMIN CONTROL DASHBOARD
+
+- Protect all "/admin/*" routes using middleware checking:
+  is_admin = true
+- Redirect unauthorized users to login.
+
+Build:
+
+- Global user index.
+- Card markup revenue monitoring.
+- Float pool balance monitoring.
+- User management table.
+- "Modify User KYC Tier" dropdown.
+- Instant tier updates across transactional gatekeepers.
+- Audit logging to 'admin_audit_logs'.
+
+Admin Server Overrides:
+
+- "/api/admin/cards/:id/force-block"
+- "/api/admin/cards/:id/force-unblock"
+- "/api/admin/cards/:id/force-terminate"
+
+These actions must:
+
+- Bypass user charging routines.
+- Dispatch direct commands to Allawee.
+- Force-update local card status.
+- Record admin actions in audit logs.
+
+Build a global Pulse Vault monitoring feed showing:
+
+- Active vaults.
+- Early break events.
+- Vault penalty revenue tracking.
+
+Execute all instructions completely. Do not create placeholders. Connect backend logic directly to frontend user interface views.

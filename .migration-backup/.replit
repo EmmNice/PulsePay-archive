@@ -1,0 +1,57 @@
+modules = ["nodejs-20", "web", "postgresql-16"]
+run = "npm run dev"
+hidden = [".config", ".git", "generated-icon.png", "node_modules", "dist"]
+
+[nix]
+channel = "stable-25_05"
+
+[[ports]]
+localPort = 5000
+externalPort = 80
+
+[[ports]]
+localPort = 23636
+externalPort = 3001
+
+[env]
+PORT = "5000"
+
+[deployment]
+deploymentTarget = "autoscale"
+run = ["node", "./dist/index.cjs"]
+build = ["npm", "run", "build"]
+
+[workflows]
+runButton = "Project"
+
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Start application"
+
+[[workflows.workflow]]
+name = "Start application"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "npm run dev"
+waitForPort = 5000
+
+[agent]
+integrations = ["javascript_log_in_with_replit:2.0.0", "javascript_gemini_ai_integrations:2.0.0"]
+stack = "FULLSTACK_JS"
+expertMode = true
+
+[userenv]
+
+[userenv.shared]
+ADMIN_USER_ID = "61037570"
+EMAIL_FROM = "PulsePay <info@pulsepay.com.ng>"
+KYC_ENCRYPTION_KEY = "fb8217a9db3da3da79e191f51537578e162e4dcca1793b7e58eff5af327c3768"
+MONNIFY_CONTRACT_CODE = "8145447912"
+PRIMARY_DATABASE_URL = "postgresql://neondb_owner:npg_zUkj1c6ameno@ep-long-surf-aif6n688-pooler.c-4.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require"

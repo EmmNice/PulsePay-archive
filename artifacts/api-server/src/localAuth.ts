@@ -1,0 +1,641 @@
+import type { Express } from "express";
+import bcrypt from "bcryptjs";
+import crypto from "crypto";
+import { db } from "./db";
+import { users } from "@workspace/db";
+import { passwordResetTokens, activeSessions, otpVerifications } from "@workspace/db";
+import { eq, and, gt, lt, sql } from "drizzle-orm";
+import { storage } from "./storage";
+import { sendEmail, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml } from "./email";
+import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
+import { authLimiter, registrationLimiter } from "./security";
+import { logSecurityEvent, getClientIp } from "./securityTelemetry";
+import {
+  initiateReactivation,
+  completeReactivation,
+  bindDeviceAndKillOtherSessions,
+  maskEmail,
+} from "./device-auth";
+import { generateUniqueReferralCode, registerReferral } from "./referral";
+
+function generateId() {
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
+/**
+ * Save the session with a hard 5-second timeout.
+ * Returns "ok" | "error" | "timeout".
+ *
+ * Without a timeout, req.session.save() never rejects when the Postgres session
+ * store loses its connection (stale Neon socket) — the request handler hangs
+ * forever, exhausts the connection pool, and Railway kills the process.
+ *
+ * Callers MUST check the return value and treat anything other than "ok" as a
+ * failed login — returning success when the session was never persisted causes
+ * a successful login response immediately followed by 401 on every subsequent call.
+ */
+function saveSession(req: any): Promise<"ok" | "error" | "timeout"> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      console.error("[session] save timed out after 5 s — session not persisted");
+      resolve("timeout");
+    }, 5_000);
+    req.session.save((err: any) => {
+      clearTimeout(timer);
+      if (err) {
+        console.error("[session] save error:", err.message);
+        resolve("error");
+      } else {
+        resolve("ok");
+      }
+    });
+  });
+}
+
+function generateOtp(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+export function registerLocalAuthRoutes(app: Express) {
+  // Sign up — Step 1: create unverified account + send OTP
+  app.post("/api/auth/signup", authLimiter, registrationLimiter, async (req: any, res) => {
+    try {
+      const { email, password, firstName, lastName, middleName, phone, referralCode: incomingReferralCode } = req.body;
+      const normalEmail = (email || "").toLowerCase().trim();
+
+      if (!normalEmail || !password || !firstName || !lastName) {
+        return res.status(400).json({ message: "Email, password, surname and first name are required" });
+      }
+
+      // Strong password policy
+      if (password.length < 8) return res.status(400).json({ message: "Password must be at least 8 characters" });
+      if (!/[a-zA-Z]/.test(password)) return res.status(400).json({ message: "Password must contain at least one letter" });
+      if (!/[0-9]/.test(password)) return res.status(400).json({ message: "Password must contain at least one number" });
+
+      // Admin email is pre-seeded — never allow it through signup
+      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
+      if (normalEmail === ADMIN_EMAIL) {
+        return res.status(409).json({ message: "An account with this email already exists" });
+      }
+
+      const [existing] = await db.select().from(users).where(eq(users.email, normalEmail));
+      if (existing) {
+        if (existing.isVerified) {
+          return res.status(409).json({ message: "An account with this email already exists" });
+        }
+        // Unverified stale account — delete it so we can re-register cleanly
+        await db.execute(sql`DELETE FROM wallets WHERE user_id = ${existing.id}`);
+        await db.delete(users).where(eq(users.id, existing.id));
+      }
+
+      const passwordHash = await bcrypt.hash(password, 12);
+      const id = generateId();
+      const referralCode = await generateUniqueReferralCode();
+      const referredBy = incomingReferralCode?.trim().toUpperCase() || null;
+
+      await db.insert(users).values({
+        id,
+        email: normalEmail,
+        firstName: firstName.trim(),
+        lastName: lastName.trim(),
+        middleName: middleName?.trim() || null,
+        phone: phone?.trim() || null,
+        passwordHash,
+        authProvider: "local",
+        isVerified: false,
+        referralCode,
+        referredBy,
+      });
+
+      // Generate OTP and persist it
+      const code = generateOtp();
+      const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+      await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+      await db.insert(otpVerifications).values({ email: normalEmail, code, expiresAt });
+
+      // Send verification email — if it fails, roll back so the user can try again
+      try {
+        await sendEmail({
+          to: normalEmail,
+          subject: "Your PulsePay Registration Code",
+          html: otpEmailHtml(firstName.trim(), code),
+        });
+        // Also send OTP via SMS if phone provided
+        if (phone) {
+          sendSms(phone, smsOtp(code)).catch(() => {});
+        }
+      } catch (emailErr) {
+        console.error("OTP email failed:", emailErr);
+        return res.status(500).json({ message: "Could not send verification email. Please try again." });
+      }
+
+      logSecurityEvent("signup_otp_sent", { userId: id, ipAddress: getClientIp(req), endpoint: "/api/auth/signup", details: "OTP sent for email verification" });
+      return res.status(201).json({ pendingVerification: true, email: normalEmail, firstName: firstName.trim() });
+    } catch (err: any) {
+      console.error("Signup error:", err);
+      res.status(500).json({ message: "Signup failed. Please try again." });
+    }
+  });
+
+  // Sign up — Step 2: verify OTP and activate account
+  app.post("/api/auth/verify-otp", authLimiter, async (req: any, res) => {
+    try {
+      const { email, code } = req.body;
+      const normalEmail = (email || "").toLowerCase().trim();
+      if (!normalEmail || !code) return res.status(400).json({ message: "Email and code are required" });
+
+      const [record] = await db.select().from(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+      if (!record) {
+        return res.status(400).json({ message: "No pending verification found. Please sign up again." });
+      }
+      if (new Date() > record.expiresAt!) {
+        await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+        return res.status(400).json({ code: "OTP_EXPIRED", message: "Verification code has expired. Please sign up again." });
+      }
+      if (record.code !== String(code).trim()) {
+        return res.status(400).json({ message: "Invalid verification code. Please try again." });
+      }
+
+      // Mark user as verified
+      const [user] = await db.update(users)
+        .set({ isVerified: true })
+        .where(eq(users.email, normalEmail))
+        .returning();
+      if (!user) return res.status(400).json({ message: "Account not found. Please sign up again." });
+
+      // Create wallet now that the account is confirmed
+      await storage.createWallet(user.id);
+
+      // Register referral relationship if the user signed up via a referral code
+      if (user.referredBy) {
+        registerReferral(user.id, user.referredBy).catch(() => {});
+      }
+
+      // Clean up OTP record
+      await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+
+      // Send welcome email (non-blocking)
+      sendEmail({
+        to: user.email!,
+        subject: "Welcome to PulsePay! 🎉",
+        html: welcomeEmailHtml(user.firstName || "there"),
+      }).catch(() => {});
+
+      // Create authenticated session
+      req.session.userId = user.id;
+      req.session.authProvider = "local";
+
+      logSecurityEvent("signup_verified", { userId: user.id, ipAddress: getClientIp(req), endpoint: "/api/auth/verify-otp", details: "Email verified, account activated" });
+      const { passwordHash: _, ...safeUser } = user;
+      return res.status(200).json(safeUser);
+    } catch (err: any) {
+      console.error("verify-otp error:", err);
+      res.status(500).json({ message: "Verification failed. Please try again." });
+    }
+  });
+
+  // Sign up — resend OTP (after expiry)
+  app.post("/api/auth/resend-otp", authLimiter, async (req: any, res) => {
+    try {
+      const { email } = req.body;
+      const normalEmail = (email || "").toLowerCase().trim();
+      if (!normalEmail) return res.status(400).json({ message: "Email is required" });
+
+      const [user] = await db.select().from(users).where(eq(users.email, normalEmail));
+      if (!user) return res.status(404).json({ message: "No account found for this email." });
+      if (user.isVerified) return res.status(400).json({ message: "This account is already verified." });
+
+      const code = generateOtp();
+      const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+      await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+      await db.insert(otpVerifications).values({ email: normalEmail, code, expiresAt });
+
+      try {
+        await sendEmail({
+          to: normalEmail,
+          subject: "Your PulsePay Registration Code",
+          html: otpEmailHtml(user.firstName || "there", code),
+        });
+      } catch {
+        return res.status(500).json({ message: "Could not send verification email. Please try again." });
+      }
+
+      return res.json({ success: true });
+    } catch (err: any) {
+      console.error("resend-otp error:", err);
+      res.status(500).json({ message: "Could not resend code. Please try again." });
+    }
+  });
+
+  // Login — rate-limited: 10 attempts per 15 minutes per IP
+  app.post("/api/auth/login", authLimiter, async (req: any, res) => {
+    try {
+      const { email, password } = req.body;
+      if (!email || !password) {
+        return res.status(400).json({ message: "Email and password are required" });
+      }
+
+      let [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
+      if (!user || !user.passwordHash) {
+        return res.status(401).json({ message: "Invalid email or password" });
+      }
+
+      // Admin accounts: clear any lockout before checking — admins must never
+      // be permanently locked out (ensureAdminAccount also does this on startup).
+      if ((user.isAdmin || user.isSuperAdmin) && (user.isLoginBlocked || (user.passwordAttempts ?? 0) > 0)) {
+        await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0 }).where(eq(users.id, user.id));
+        user = { ...user, isLoginBlocked: false, passwordAttempts: 0 };
+      }
+
+      // Brute-force login protection (regular users only)
+      if (user.isLoginBlocked) {
+        return res.status(403).json({ code: "LOGIN_BLOCKED", message: "Your login has been blocked due to too many failed attempts. Please contact support to restore access." });
+      }
+
+      const valid = user.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
+      if (!valid) {
+        // Admins: never lock out — just return wrong password
+        if (user.isAdmin || user.isSuperAdmin) {
+          logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: "Admin failed login attempt", endpoint: "/api/auth/login" });
+          return res.status(401).json({ message: "Invalid email or password" });
+        }
+        const newAttempts = (user.passwordAttempts ?? 0) + 1;
+        if (newAttempts >= 4) {
+          await db.update(users).set({ isLoginBlocked: true, passwordAttempts: 0 }).where(eq(users.id, user.id));
+          logSecurityEvent("login_blocked", { userId: user.id, ipAddress: getClientIp(req), details: `Account blocked after ${newAttempts} failed attempts`, endpoint: "/api/auth/login" });
+          return res.status(403).json({ code: "LOGIN_BLOCKED", message: "Too many failed login attempts. Your login has been blocked. Please contact support." });
+        }
+        await db.update(users).set({ passwordAttempts: newAttempts }).where(eq(users.id, user.id));
+        logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: `Failed login attempt ${newAttempts}/4`, endpoint: "/api/auth/login" });
+        return res.status(401).json({ message: "Invalid email or password", attemptsLeft: 4 - newAttempts });
+      }
+
+      // Successful — reset failed attempt counter
+      if ((user.passwordAttempts ?? 0) > 0) {
+        await db.update(users).set({ passwordAttempts: 0 }).where(eq(users.id, user.id));
+      }
+
+      // Block unverified accounts from logging in
+      if (!user.isVerified && !user.isAdmin && !user.isSuperAdmin) {
+        logSecurityEvent("login_unverified", { userId: user.id, ipAddress: getClientIp(req), endpoint: "/api/auth/login", details: "Login attempt by unverified user" });
+        return res.status(403).json({
+          code: "EMAIL_NOT_VERIFIED",
+          message: "Please verify your email address before logging in.",
+          email: user.email,
+        });
+      }
+
+      if (user.isSuspended) {
+        return res.status(403).json({
+          message: "Your account has been suspended. Please contact support.",
+        });
+      }
+
+      // ── CBN: One-Account-One-Device (takeover-after-verification) ─────────────
+      // A login from a NEW device (different from the bound one) — or an account
+      // flagged PENDING_REACTIVATION — must verify identity with an email code
+      // before the new device is bound. On success the OLD device's session is
+      // destroyed (kicked out) and a 24-hour ₦20,000 CBN limit is applied.
+      const deviceId = (req.body.deviceId as string | undefined) || null;
+      const existingDevice = (user as any).boundDeviceId as string | null;
+      const accountState = (user as any).accountState as string;
+      const isNewDevice = !!(existingDevice && deviceId && existingDevice !== deviceId);
+
+      if (accountState === "PENDING_REACTIVATION" || isNewDevice) {
+        await initiateReactivation(user.id, user.email!, user.firstName || "there");
+        logSecurityEvent("unauthorized_access", {
+          userId: user.id,
+          ipAddress: getClientIp(req),
+          details: isNewDevice
+            ? `New-device takeover requested: bound ${existingDevice!.slice(0, 12)}… vs ${deviceId!.slice(0, 12)}… — email code sent`
+            : "PENDING_REACTIVATION login — email code sent",
+          endpoint: "/api/auth/login",
+        }).catch(() => {});
+        return res.status(202).json({
+          code: "REQUIRES_REACTIVATION",
+          userId: user.id,
+          maskedEmail: maskEmail(user.email!),
+          message: isNewDevice
+            ? "New device detected. We've sent a 6-digit code to your email to confirm it's you."
+            : "Your account requires identity verification. A code has been sent to your email.",
+        });
+      }
+      // ────────────────────────────────────────────────────────────────────────
+
+      // Auto-grant admin privileges to the configured admin email
+      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
+      if (user.email?.toLowerCase() === ADMIN_EMAIL && (!user.isAdmin || !user.isSuperAdmin)) {
+        await db.update(users).set({ isAdmin: true, isSuperAdmin: true }).where(eq(users.id, user.id));
+        user.isAdmin = true;
+        user.isSuperAdmin = true;
+      }
+
+      req.session.userId = user.id;
+      req.session.authProvider = "local";
+
+      // Persist session synchronously so we have a stable session ID before
+      // device binding. This MUST happen before res.json() to prevent a race
+      // where a second device logs in before the first device is bound in the DB.
+      const saveResult = await saveSession(req);
+      if (saveResult !== "ok") {
+        // Session was not persisted — returning success here would cause every
+        // subsequent API call to get a 401. Fail clearly so the client retries.
+        return res.status(503).json({ message: "Login service temporarily unavailable. Please try again in a moment." });
+      }
+
+      // CBN: bind device + kill all other sessions BEFORE responding.
+      // Doing this after res.json() (old approach) created a race window where
+      // a concurrent login from a second device could succeed before the first
+      // device's binding was committed to the database.
+      if (deviceId) {
+        try {
+          await bindDeviceAndKillOtherSessions(user.id, deviceId, req.session.id);
+        } catch (_) {}
+      }
+
+      // Track active session (best-effort, non-blocking)
+      try {
+        const ua = (req.headers["user-agent"] as string | undefined) ?? "Unknown";
+        const ip = getClientIp(req);
+        await db.insert(activeSessions).values({
+          userId: user.id,
+          sessionToken: req.session.id,
+          deviceInfo: ua.slice(0, 255),
+          ipAddress: ip,
+        });
+      } catch (_) {}
+
+      // Fire login security alert (non-blocking) — standard banking notification
+      if (!user.isAdmin && !user.isSuperAdmin) {
+        const ip = getClientIp(req) || "Unknown";
+        const ua = ((req.headers["user-agent"] as string) || "Unknown device").slice(0, 80);
+        const time = new Date().toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
+        if (user.email) {
+          sendEmail({
+            to: user.email,
+            subject: "New Sign-In to Your PulsePay Account",
+            html: loginAlertEmailHtml(user.firstName || "there", ua, ip, time),
+          }).catch(() => {});
+        }
+        // SMS login alert
+        if (user.phone) {
+          sendSms(user.phone, smsLoginAlert(time)).catch(() => {});
+        }
+      }
+      const { passwordHash: _, ...safeUser } = user;
+      res.json(safeUser);
+    } catch (err: any) {
+      console.error("Login error:", err);
+      res.status(500).json({ message: "Login failed. Please try again." });
+    }
+  });
+
+  // Forgot password — generates token and sends email (or returns dev link)
+  app.post("/api/auth/forgot-password", async (req: any, res) => {
+    try {
+      const { email } = req.body;
+      if (!email) return res.status(400).json({ message: "Email is required" });
+
+      const [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
+
+      // Always respond the same way — don't reveal if email exists
+      if (!user || !user.passwordHash) {
+        return res.json({ message: "If that email exists, a reset link has been sent." });
+      }
+
+      // Invalidate old tokens for this user
+      await db.update(passwordResetTokens)
+        .set({ used: true })
+        .where(and(eq(passwordResetTokens.userId, user.id), eq(passwordResetTokens.used, false)));
+
+      // Generate a secure token. We email the RAW token but store only its SHA-256 hash,
+      // so a database leak cannot be turned into a password-reset for any account.
+      const rawToken = crypto.randomBytes(40).toString("hex");
+      const token = crypto.createHash("sha256").update(rawToken).digest("hex");
+      const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+
+      await db.insert(passwordResetTokens).values({ userId: user.id, token, expiresAt, used: false });
+
+      // APP_URL must be set in production (e.g. https://pulsepay.com.ng).
+      // Falls back to the Replit dev domain when running inside Replit, then localhost.
+      const baseUrl = process.env.APP_URL
+        ?? (process.env.REPLIT_DEV_DOMAIN ? `https://${process.env.REPLIT_DEV_DOMAIN}` : null)
+        ?? `http://localhost:5000`;
+      const resetLink = `${baseUrl}/reset-password?token=${rawToken}`;
+
+      if (process.env.RESEND_API_KEY) {
+        await sendEmail({
+          to: user.email!,
+          subject: "Reset your PulsePay password",
+          html: passwordResetEmailHtml(user.firstName || "there", resetLink),
+        });
+        return res.json({ message: "If that email exists, a reset link has been sent." });
+      }
+
+      // Dev mode — no email service configured, return the link directly
+      console.log(`[DEV] Password reset link: ${resetLink}`);
+      return res.json({
+        message: "If that email exists, a reset link has been sent.",
+        dev_link: resetLink,
+      });
+    } catch (err: any) {
+      console.error("Forgot password error:", err);
+      res.status(500).json({ message: "Something went wrong. Please try again." });
+    }
+  });
+
+  // Reset password — validates token and sets new password
+  app.post("/api/auth/reset-password", async (req: any, res) => {
+    try {
+      const { token, newPassword } = req.body;
+      if (!token || !newPassword) return res.status(400).json({ message: "Token and new password are required" });
+      if (newPassword.length < 8) return res.status(400).json({ message: "Password must be at least 8 characters" });
+
+      // Look up by the HASH of the supplied token — raw tokens are never stored
+      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      const [record] = await db.select().from(passwordResetTokens)
+        .where(and(
+          eq(passwordResetTokens.token, tokenHash),
+          eq(passwordResetTokens.used, false),
+          gt(passwordResetTokens.expiresAt, new Date()),
+        ));
+
+      if (!record) {
+        return res.status(400).json({ message: "This reset link is invalid or has expired. Please request a new one." });
+      }
+
+      const hashed = await bcrypt.hash(newPassword, 12);
+      await db.update(users).set({ passwordHash: hashed, updatedAt: new Date() }).where(eq(users.id, record.userId));
+      await db.update(passwordResetTokens).set({ used: true }).where(eq(passwordResetTokens.id, record.id));
+
+      // Force-logout ALL sessions for this user — password was reset, so every active device must re-authenticate
+      try {
+        await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${record.userId}`);
+        await db.delete(activeSessions).where(eq(activeSessions.userId, record.userId));
+      } catch (_) {}
+
+      // Fire password changed security alert
+      try {
+        const [resetUser] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, record.userId));
+        if (resetUser?.email) {
+          const time = new Date().toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
+          sendEmail({ to: resetUser.email, subject: "Your PulsePay Password Was Changed", html: passwordChangedEmailHtml(resetUser.firstName || "there", time, "Password Reset Link") }).catch(() => {});
+        }
+      } catch {}
+      res.json({ message: "Password reset successfully. Please log in with your new password." });
+    } catch (err: any) {
+      console.error("Reset password error:", err);
+      res.status(500).json({ message: "Something went wrong. Please try again." });
+    }
+  });
+
+  // ── CBN: Device Reactivation (enhanced MFA) ──────────────────────────────────
+  // Called after REQUIRES_REACTIVATION — verifies OTP, binds new device, sets 24h limit
+  app.post("/api/auth/reactivate", authLimiter, async (req: any, res) => {
+    try {
+      const { userId, otp, deviceId } = req.body;
+      if (!userId || !otp || !deviceId) {
+        return res.status(400).json({ message: "userId, otp, and deviceId are required" });
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user || !user.email) {
+        return res.status(400).json({ message: "Invalid request" });
+      }
+
+      const success = await completeReactivation(userId, otp.trim(), deviceId);
+      if (!success) {
+        logSecurityEvent("failed_login", {
+          userId,
+          ipAddress: getClientIp(req),
+          details: "Device reactivation OTP invalid or expired",
+          endpoint: "/api/auth/reactivate",
+        }).catch(() => {});
+        return res.status(400).json({ code: "INVALID_OTP", message: "Verification code is invalid or has expired. Please try logging in again to receive a new code." });
+      }
+
+      // Create session for the reactivated user
+      req.session.userId = user.id;
+      req.session.authProvider = "local";
+
+      // Session MUST be saved before responding — same pattern as normal login.
+      // Sending res.json() outside the callback creates a race window where the
+      // dashboard loads and makes API calls before the session exists → 401 crash.
+      const saveResult = await saveSession(req);
+      if (saveResult !== "ok") {
+        return res.status(503).json({ message: "Verification service temporarily unavailable. Please try again in a moment." });
+      }
+
+      // Record active session after save (fire-and-forget, non-blocking)
+      try {
+        const ua = (req.headers["user-agent"] as string | undefined) ?? "Unknown";
+        const ip = getClientIp(req);
+        await db.insert(activeSessions).values({
+          userId: user.id,
+          sessionToken: req.session.id,
+          deviceInfo: ua.slice(0, 255),
+          ipAddress: ip,
+        });
+      } catch (_) {}
+
+      logSecurityEvent("session_revoked", {
+        userId: user.id,
+        ipAddress: getClientIp(req),
+        details: "Device reactivation completed — new device bound, CBN 24h ₦20k limit applied",
+        endpoint: "/api/auth/reactivate",
+      }).catch(() => {});
+
+      const { passwordHash: _, reactivationOtp: __, ...safeUser } = user as any;
+      res.json({ ...safeUser, reactivationLimitActive: true });
+    } catch (err: any) {
+      console.error("Reactivation error:", err);
+      res.status(500).json({ message: "Verification failed. Please try again." });
+    }
+  });
+
+  // ── Account deletion ──────────────────────────────────────────────────────────
+  // Requires password confirmation. Deletes ALL user data and logs out.
+  app.delete("/api/auth/account", authLimiter, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId || req.localUser?.id;
+      if (!userId) return res.status(401).json({ message: "Not authenticated" });
+
+      const { password } = req.body;
+      if (!password) return res.status(400).json({ message: "Password is required to close your account" });
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user || !user.passwordHash) {
+        return res.status(400).json({ message: "Account deletion is only available for email/password accounts" });
+      }
+
+      const valid = await bcrypt.compare(password, user.passwordHash);
+      if (!valid) return res.status(401).json({ message: "Incorrect password. Please try again." });
+
+      // Hard-delete all user data in dependency order
+      await db.execute(sql`DELETE FROM card_transactions WHERE card_id IN (SELECT card_id FROM virtual_cards WHERE user_id = ${userId})`);
+      await db.execute(sql`DELETE FROM virtual_cards WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM transactions WHERE wallet_id IN (SELECT id FROM wallets WHERE user_id = ${userId})`);
+      await db.execute(sql`DELETE FROM wallets WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM virtual_accounts WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM subscriptions WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM saved_beneficiaries WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM chat_messages WHERE room_id IN (SELECT id FROM chat_rooms WHERE user_id = ${userId})`);
+      await db.execute(sql`DELETE FROM chat_rooms WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM support_messages WHERE email = ${user.email}`);
+      await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId}`);
+      await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
+      await db.execute(sql`DELETE FROM password_reset_tokens WHERE user_id = ${userId}`);
+      await db.delete(users).where(eq(users.id, userId));
+
+      // Destroy current session
+      req.session.destroy(() => {
+        res.clearCookie("connect.sid");
+        res.json({ success: true, message: "Your account has been permanently closed." });
+      });
+    } catch (err: any) {
+      console.error("Account deletion error:", err);
+      res.status(500).json({ message: "Could not delete account. Please contact support." });
+    }
+  });
+
+  // Local logout
+  app.post("/api/auth/logout", async (req: any, res) => {
+    const sessionToken = req.session?.id;
+    // Remove active session record — best-effort
+    if (sessionToken) {
+      try { await db.delete(activeSessions).where(eq(activeSessions.sessionToken, sessionToken)); } catch (_) {}
+    }
+    req.session.destroy(() => {
+      res.clearCookie("connect.sid");
+      res.json({ success: true });
+    });
+  });
+
+  // Get current local user
+  app.get("/api/auth/me", async (req: any, res) => {
+    try {
+      if (!req.session?.userId) {
+        return res.status(401).json({ message: "Not authenticated" });
+      }
+      const [user] = await db.select().from(users).where(eq(users.id, req.session.userId));
+      if (!user) return res.status(401).json({ message: "User not found" });
+      const { passwordHash: _, ...safeUser } = user;
+      res.json(safeUser);
+    } catch (err) {
+      res.status(500).json({ message: "Internal server error" });
+    }
+  });
+}
+
+// Middleware: works for BOTH Replit OAuth and local session
+export const isLocalAuthenticated = async (req: any, res: any, next: any) => {
+  // Local session auth
+  if (req.session?.userId) {
+    const [user] = await db.select().from(users).where(eq(users.id, req.session.userId));
+    if (user) {
+      req.localUser = user;
+      return next();
+    }
+  }
+  return res.status(401).json({ message: "Unauthorized" });
+};

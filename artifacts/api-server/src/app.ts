@@ -1,0 +1,99 @@
+import express, { type Express } from "express";
+import { createServer } from "http";
+import { logger } from "./lib/logger";
+import { registerRoutes } from "./routes/routes";
+import {
+  generalApiLimiter,
+  securityHeaders,
+  inactivityCheck,
+  adminPortalKeyGuard,
+} from "./security";
+import { runMigrations } from "./migrate_security";
+
+// ── Global crash guards ───────────────────────────────────────────────────────
+process.on("unhandledRejection", (reason: any) => {
+  logger.error({ err: reason }, "[FATAL GUARD] Unhandled promise rejection — process kept alive");
+});
+
+process.on("uncaughtException", (err: Error) => {
+  logger.error({ err }, "[FATAL GUARD] Uncaught exception — process kept alive");
+});
+
+const app: Express = express();
+const httpServer = createServer(app);
+
+// Trust the first proxy layer (required for correct IP in rate limiters on Replit)
+app.set("trust proxy", 1);
+
+// ── Cross-Origin Resource Sharing ─────────────────────────────────────────────
+const _hardcodedOrigins = new Set([
+  "https://pulsepay.com.ng",
+  "https://www.pulsepay.com.ng",
+  "https://admin.pulsepay.com.ng",
+]);
+
+const _envOrigins = (process.env.CORS_ORIGINS ?? "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+_envOrigins.forEach((o) => _hardcodedOrigins.add(o));
+
+function isAllowedOrigin(origin: string | undefined): boolean {
+  if (!origin) return false;
+  if (_hardcodedOrigins.has(origin)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin)) return true;
+  if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return true;
+  // Allow all Replit dev domains
+  if (origin.includes(".replit.dev") || origin.includes(".picard.replit.dev")) return true;
+  return false;
+}
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (isAllowedOrigin(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin!);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Access-Control-Allow-Methods", "GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,X-User-ID,X-Admin-Token");
+    res.setHeader("Vary", "Origin");
+  }
+  if (req.method === "OPTIONS") return res.status(204).end();
+  next();
+});
+
+// rawBody capture for webhook signature verification
+declare module "http" {
+  interface IncomingMessage {
+    rawBody: unknown;
+  }
+}
+
+app.use(
+  express.json({
+    limit: "12mb",
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }),
+);
+
+app.use(express.urlencoded({ extended: false }));
+
+// Defensive HTTP headers
+app.use(securityHeaders);
+
+// General API rate limit
+app.use("/api/", generalApiLimiter);
+
+// Boot: run migrations + register all routes
+(async () => {
+  try {
+    await runMigrations();
+  } catch (e) {
+    logger.warn({ err: e }, "Startup migrations failed (non-fatal)");
+  }
+  await registerRoutes(httpServer, app);
+})();
+
+export { app, httpServer };
+export default app;

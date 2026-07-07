@@ -1,0 +1,164 @@
+/**
+ * IPaymentProvider — The universal contract for all payment provider adapters.
+ *
+ * Adapters MUST:
+ *   1. Implement every method declared here.
+ *   2. Throw `UnsupportedOperationError` for features their provider doesn't support.
+ *   3. Map all provider-specific errors to types from `errors.ts`.
+ *   4. Return the DTOs defined in `dtos.ts` — never raw provider response shapes.
+ *
+ * The PaymentService resolves and calls the correct adapter via the Factory;
+ * business logic must never instantiate adapters directly.
+ */
+
+import type {
+  VirtualAccountDTO,
+  BvnVerificationDTO,
+  NinVerificationDTO,
+  BankDTO,
+  BankAccountDTO,
+  DisbursementDTO,
+  TransactionStatusDTO,
+  CardPaymentInitDTO,
+  CardPaymentVerifyDTO,
+  VirtualCardDTO,
+  CardStatusDTO,
+  CardTransactionDTO,
+  CustomerDTO,
+  MerchantTokenDTO,
+  WebhookEventDTO,
+  HealthCheckDTO,
+} from "./dtos.js";
+
+export type { HealthCheckDTO };
+
+/** Identifier for each concrete adapter — used as factory key. */
+export type ProviderName = "monnify" | "paystack" | "allawee" | "mock";
+
+export interface IPaymentProvider {
+  /** Identifies this adapter — must match a ProviderName key. */
+  readonly providerName: ProviderName;
+
+  // ── Virtual Accounts ───────────────────────────────────────────────────────
+  createVirtualAccount(params: {
+    accountReference: string;
+    accountName: string;
+    customerEmail: string;
+    customerName: string;
+    bvn?: string;
+  }): Promise<VirtualAccountDTO>;
+
+  getVirtualAccount(accountReference: string): Promise<VirtualAccountDTO>;
+
+  // ── Identity Verification ──────────────────────────────────────────────────
+  verifyBvn(params: {
+    bvn: string;
+    name: string;
+    dateOfBirth: string; // YYYY-MM-DD
+    mobileNo: string;
+  }): Promise<BvnVerificationDTO>;
+
+  verifyNin(nin: string): Promise<NinVerificationDTO>;
+
+  // ── Banks ──────────────────────────────────────────────────────────────────
+  getBanks(forceRefresh?: boolean): Promise<BankDTO[]>;
+
+  verifyBankAccount(
+    accountNumber: string,
+    bankCode: string,
+  ): Promise<BankAccountDTO>;
+
+  // ── Disbursements ──────────────────────────────────────────────────────────
+  disburseFunds(params: {
+    amount: number;
+    reference: string;
+    narration: string;
+    destinationBankCode: string;
+    destinationAccountNumber: string;
+    currency?: string;
+    sourceAccountNumber: string;
+    idempotencyKey?: string;
+  }): Promise<DisbursementDTO>;
+
+  getDisbursementStatus(reference: string): Promise<DisbursementDTO>;
+
+  // ── Transaction Verification ───────────────────────────────────────────────
+  verifyTransaction(transactionReference: string): Promise<TransactionStatusDTO>;
+
+  // ── Card Payments (ATM / Debit Card funding) ───────────────────────────────
+  initializeCardPayment(params: {
+    email: string;
+    amountNgn: number;
+    reference: string;
+    callbackUrl: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<CardPaymentInitDTO>;
+
+  verifyCardPayment(reference: string): Promise<CardPaymentVerifyDTO>;
+
+  // ── Virtual Cards ──────────────────────────────────────────────────────────
+  createVirtualCard(params: {
+    userId: string;
+    currency: string;
+    nameOnCard: string;
+    fundingAmountUsd?: number;
+  }): Promise<VirtualCardDTO>;
+
+  getVirtualCard(cardId: string): Promise<VirtualCardDTO>;
+
+  listVirtualCards(userId: string): Promise<VirtualCardDTO[]>;
+
+  freezeVirtualCard(cardId: string): Promise<CardStatusDTO>;
+
+  unfreezeVirtualCard(cardId: string): Promise<CardStatusDTO>;
+
+  terminateVirtualCard(cardId: string): Promise<void>;
+
+  fundVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO>;
+
+  withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO>;
+
+  getCardTransactions(cardId: string): Promise<CardTransactionDTO[]>;
+
+  // ── Customer Management ────────────────────────────────────────────────────
+  createCustomer(params: {
+    firstName: string;
+    lastName: string;
+    email: string;
+    bvn: string;
+    dateOfBirth: string;
+    phone: string;
+  }): Promise<CustomerDTO>;
+
+  verifyCustomerAddress(params: {
+    customerId: string;
+    address: string;
+    city: string;
+    state: string;
+    country?: string;
+    documentType?: string;
+    documentUrl?: string;
+  }): Promise<CustomerDTO>;
+
+  getCustomer(customerId: string): Promise<CustomerDTO>;
+
+  terminateCustomerCards(customerId: string): Promise<void>;
+
+  // ── Merchant Tokens ────────────────────────────────────────────────────────
+  listMerchantTokens(cardId: string): Promise<MerchantTokenDTO[]>;
+
+  revokeMerchantToken(
+    cardId: string,
+    tokenId: string,
+  ): Promise<{ success: boolean; merchantName: string }>;
+
+  // ── Webhooks ───────────────────────────────────────────────────────────────
+  /** Verify signature and parse a raw webhook payload into a standardized event. */
+  processWebhook(
+    rawPayload: Record<string, unknown>,
+    signature: string,
+  ): Promise<WebhookEventDTO>;
+
+  // ── Health ─────────────────────────────────────────────────────────────────
+  checkProviderHealth(): Promise<HealthCheckDTO>;
+}

@@ -1,0 +1,44 @@
+You are an expert full-stack Cybersecurity Engineer. We are building PulsePay, a fintech mobile application that supports a multi-gateway architecture using Monnify, Paystack, and Allawee for wallet funding and financial operations. I need you to perform a rigorous security audit on our backend codebase in this Repl and fix any vulnerabilities to secure the platform against hackers.
+
+Please systematically review the workspace and apply the following hardening measures:
+
+1. SECRETS AUDIT & ENVIRONMENT VARIABLE ENFORCEMENT (No Hardcoding):
+   Scan all files for hardcoded API keys, Secret Keys, Contract Codes, signing tokens, or Supabase credentials. If you find any, do NOT leave them in the code. Replace them with references to `process.env` variables (e.g., `process.env.MONNIFY_SECRET_KEY`, `process.env.PAYSTACK_SECRET_KEY`, `process.env.ALLAWEE_SIGNING_SECRET`). Output a clear list of the exact keys I need to add to Replit's Tools > Secrets panel.
+
+2. SEGREGATED WEBHOOK ARCHITECTURE:
+   Ensure we have distinct, secure endpoints for each payment provider to handle incoming notifications cleanly (e.g., `/api/v1/webhooks/monnify`, `/api/v1/webhooks/paystack`, and `/api/v1/webhooks/allawee`).
+
+3. CRITICAL WEBHOOK SIGNATURE VERIFICATION:
+   For every incoming webhook, implement mandatory, strict cryptographic verification using the raw, unparsed request body. Compare signatures using a secure, constant-time comparison helper (like `crypto.timingSafeEqual`) where applicable to prevent timing attacks. Reject any invalid or unsigned requests immediately with a 401 Unauthorized status:
+   - For Monnify: Compute an HMAC-SHA512 hash of the raw request body using your secret key and compare it to the 'monnify-signature' header. Also, implement IP whitelisting middleware to restrict these incoming requests strictly to Monnify's official IP: 35.242.133.146.
+   - For Paystack: Compute an HMAC-SHA512 hash of the raw request body using your secret key and compare it to the 'x-paystack-signature' header.
+   - For Allawee: Compute the required HMAC hash of the raw body using the Allawee Webhook Signing Secret and verify against the provided signature header.
+
+4. IDEMPOTENCY & TRANSACTION DEDUPLICATION:
+   Implement a strict transaction ledger validation check. Before processing a payment event or crediting any wallet balance from a successful webhook, the code must check our database (Supabase/PostgreSQL) to verify if that specific gateway's unique transaction reference/ID has already been handled. If it exists, drop the duplicate request instantly to prevent replay attacks and double-funding.
+
+5. SERVER-SIDE ONLY BALANCE MUTATION:
+   Ensure that wallet balance calculations and modifications happen purely on the server side or via secure database triggers. No endpoint must ever accept a wallet balance value directly from a client-side request payload. 
+
+Go through the files in this workspace now, identify any security risks or structural vulnerabilities across these three integrations, and generate the secure middleware and endpoint patches to fix them.
+
+You are an expert Mobile Security Engineer and Database Architect. We are finishing the security hardening for PulsePay. Now, we need to protect our React Native frontend layer against reverse-engineering and lock down our Supabase database tables using strict Row Level Security (RLS) so hackers cannot bypass our backend server.
+
+Please review our workspace and implement/generate the following configurations and secure code patches:
+
+1. MOBILE SECURE STORAGE IMPLEMENTATION:
+   Check how we are storing user authentication tokens, session data, or sensitive local states in our React Native code. If we are using standard plain-text AsyncStorage, refactor it to use a secure storage library (like 'react-native-encrypted-storage' or 'expo-secure-store') that utilizes the native iOS Keychain and Android Keystore.
+
+2. FRONTEND API KEY PURGE:
+   Audit the mobile application frontend code. Ensure that NO secret keys or private merchant tokens (like Monnify/Paystack/Allawee secret keys, or the Supabase Service Role Key) are imported or accessible in the client-side bundle. Only public keys are allowed.
+
+3. SUPABASE ROW LEVEL SECURITY (RLS) SQL SCRIPTS:
+   Generate the precise PostgreSQL/SQL migration scripts that I can execute in the Supabase SQL Editor to completely lock down our database. The script must cover:
+   - Enabling RLS on the 'wallets', 'transactions', and 'users' tables.
+   - Creating a strict SELECT policy for 'wallets' and 'transactions' so authenticated users can ONLY read rows where `auth.uid() == user_id`.
+   - Creating a restrictive policy for UPDATE/INSERT on the 'wallets' table that completely BLOCKS the client-side/anon public role from modifying wallet balances directly, ensuring balance mutations are strictly reserved for server-side operations or authenticated database triggers.
+
+4. BUILD DEFENSE CONFIGURATION:
+   Provide or configure the necessary configuration setup files (such as ProGuard rules for Android or code obfuscation plug-in configurations) to ensure our JavaScript bundle is heavily scrambled and obfuscated during the final production build phase to prevent reverse-engineering.
+
+Review the client-side files, update the local storage code, and output the exact SQL scripts for my Supabase RLS security now.

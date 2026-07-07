@@ -1,0 +1,54 @@
+Act as a Principal Fintech Engineer. Build PulsePay: a secure, bank-grade, audit-safe fintech platform using Node.js (Express), Supabase (Core Ledger), React, Monnify, and Allawee.
+
+### 1. SYSTEM & PROVIDER ARCHITECTURE
+- FRONTEND SPLIT (TOTAL ISOLATION): Build and deploy two entirely separate web app runtime targets (e.g., separate repo folders/build environments). 1) User App (Wallet, transfers, cards, bill payments, support chat, Pulse Vault). 2) Admin Dashboard. 
+- SYSTEM CONFLATION FIREWALL: The User App must contain absolutely zero admin routes, code components, or administrative state variables hidden or commented out in its workspace. No shared view files or shared UI modules.
+- BACKEND SPLIT: Single source of truth backend with strictly separated routes: `/api/user/*` and `/api/admin/*` (requires `is_admin` + role-based middleware).
+- PROVIDER ROUTING (STRICT):
+  * Monnify: Primary & ONLY provider for virtual accounts, bank transfers, airtime, data, electricity, and cable TV. Abstract via a service layer, but route all VTU/bills through Monnify. No separate VTU APIs.
+  * Allawee: Isolated strictly to Virtual Visa cards (issuance, funding, management) only.
+
+### 2. BANK-GRADE WALLET ENGINE & MONNIFY VIRTUAL ACCOUNTS
+- ACCOUNT GENERATION FIX: Resolve the failing account number generation loop. Upon user registration/profile completion, the backend must immediately trigger Monnify’s Reserved Account API to generate a dedicated virtual account number linked to the user's wallet.
+- SANDBOX & PRODUCTION READINESS: Monnify sandbox access is fully granted and test funds are provisioned. Write all integration code to production-grade standards (proper headers, request/response validation, webhook signatures) using sandbox credentials, ensuring a seamless toggle to production URLs later.
+- LEDGER SAFETY: Every financial debit/credit must lock the wallet row (`SELECT FOR UPDATE`), validate balance/tier limits, write a `PENDING` transaction, commit to Supabase, invoke Monnify/Allawee API, then commit `SUCCESS` or execute complete rollback and reversal on failure. Use Idempotency keys. Prevent double-spending and race conditions.
+- TRANSFERS: Execute via bank account number ONLY (no name/email transfers). Require multi-layer verification: PIN + Password + Biometrics (where supported) validated strictly on the backend. Generate downloadable receipt assets (PDF/Image).
+- TERMINOLOGY: Use clean banking terms in ledger logs. Replace "Admin Credit/Debit" with "Refund", "Adjustment", or "Reversal".
+
+### 3. PULSE VAULT ENGINE & STATE MACHINE
+- CORE MECHANIC: A behavioral locking vault to protect users from spending their own money. Zero interest/returns. Users specify: [Vault Name/Purpose, Target Amount, Lock Duration/Maturity Date].
+- STATUS ARCHITECTURE: Enforce strict database status transitions: `ACTIVE` (currently locked) ➔ `BROKEN` (early liquidation with 2.5% penalty applied) OR `COMPLETED` (matured sweep at 12:00 AM).
+- MATURITY AUTO-SWEEP: Implement a background worker (Cron / Supabase Edge Function) that runs daily. At exactly 12:00 AM on the maturity date, the system must automatically unlock the vault, mark it completed, and sweep 100% of the funds back into the user’s primary wallet balance instantly.
+- EARLY BREAK PENALTY (2.5%): If a user breaks the vault before maturity, calculate a strict 2.5% liquidation fee on the locked principal. Deduct the fee to the system's revenue ledger, and instantly return the remaining 97.5% balance to the user's main wallet. Prevent duplicate vault creation or double-withdrawals via row locks.
+
+### 4. VIRTUAL CARD SUBSYSTEM (ALLAWEE ISOLATED)
+- INFRASTRUCTURE ISOLATION: Allawee is the EXCLUSIVE adapter provider for all card operations. Abstract all card actions via a service/adapter layer (`card_provider_adapter.ts`) ready for production credential injection. 
+- CURRENCY ARCHITECTURE: Support both Naira (NGN) Cards (funded via primary wallet debits) and Dollar (USD) Cards (funded via an explicit backend FX Abstraction Layer).
+- FX ABSTRACTION ENGINE: USD conversions must happen strictly on the backend using the formula: `final_rate = base_rate + markup_rate` (PulsePay spread configurable via Admin settings). No client-side rate logic.
+- SPENDING TRANSACTION ENGINE: Every incoming card txn must enforce that card is ACTIVE (FROZEN/BLOCKED states drop txns immediately), lock the card row, validate balance, debit/credit the card ledger, and log to `card_transactions` before committing. Fall back to a SAFE MOCK RESPONSE MODE during testing if endpoints are unlinked, keeping status as PENDING.
+
+### 5. TIER, KYC, & RISK ENGINE
+- ENFORCED LIMITS (Daily/Single txn): Tier 0 (₦50k limit / Unverified profile blocked from outward transfers/bills), Tier 1 (₦150k/₦100k), Tier 2 (₦800k/₦500k), Tier 3 (₦2m/₦2m). Block over-limit attempts at backend level. Card generation requires KYC ≥ Tier 2.
+- FRAUD ENGINE: Detect, flag, and queue in Admin UI: multiple failed PINs, anomalous velocity/spikes, device/IP changes, duplicate BVN/phone hashes, or duplicate device fingerprints.
+
+### 6. SYSTEM KILL-SWITCHES & DYNAMIC ENGINES
+- CONTROLS SCHEMA: Implement reactive tables in Supabase:
+  * `bank_controls`: [transfer_fee, is_enabled (Global Kill Switch), maintenance_message]
+  * `app_banners`: [id, title, message, colors, image_url, is_active]
+- CONFIGURATION ENFORCEMENT: System state updates must apply instantly. If `is_enabled` is false, the backend must intercept and drop all incoming financial transactions via `/api/user/*` with the `maintenance_message`.
+
+### 7. CORE MODULES & REVISED USER UI LAYOUT
+- USER UI HEADER REFACTOR (STRICT): 
+  * Left Side of Header: Completely remove the "PulsePay" branding text/logo. Position the User Profile Avatar here.
+  * Right Side of Header: Position the Quick Access AI Chat Icon next to a standard, fully functioning Notification Bell.
+  * Balance Display: Auto-scale large monetary amounts to cleanly fit the layout without clipping.
+- BANK-GRADE SAVINGS UI: Frontend must strictly display backend state (no local penalty calculations). Render Vault Home Screen (Bold locked balance, active status, countdown), Vault Card Component (clean spacing, soft shadows, no loud gradients), and Withdrawal Modal UI (transparent penalty/payout breakdown).
+- BILLS & SUPPORT: Monnify customer verification + provider confirmation step before billing execution. AI helpdesk chat (Gemini API integrated) with natural conversation titles and seamless handover to human agents displaying the agent's name.
+- SECURITY: Structurally separate backend endpoints and UI routes for "Change Password" vs. "Change Transfer PIN".
+
+### 8. ADMIN CONTROL, AUDIT & REMEDIATION
+- PULSE VAULT ADMIN MANAGEMENT: Provide a dedicated, premium analytics dashboard layout tracking platform-wide locked liquidity, including metrics (Total Active Vault Users, Cumulative Funds Locked, Total Breaking Fees Generated) and a real-time data table showing active individual vaults with time-remaining countdowns.
+- ADMINISTRATIVE SYNC & REMEDIATION: Provide functional re-sync utility hooks inside `/api/admin/*` capable of polling Monnify/Allawee provider endpoints directly to rebuild virtual account maps and repair broken or crashed transaction ledger rows instantly.
+- RBAC & ACCESS: Enforce roles (Support, Ops, Finance, Compliance, Super Admin). Require 2FA, implement automated session timeouts, and track device/IP histories for all admin logins.
+- AUDIT & DISPUTES: Log every admin action: [Who, What, Before-State, After-State, Timestamp, IP, Device]. Dedicated Dispute Queue tracking failed txns, chargebacks, and evidence-backed resolutions.
+-

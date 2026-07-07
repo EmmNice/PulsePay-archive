@@ -1,0 +1,47 @@
+11. AUTOMATED FLOAT BALANCE MONITORS & LOW-FUNDS NOTIFICATIONS
+- Integrate a cron job that checks our master corporate float wallet balance with our card provider API at regular intervals (e.g., every 4 hours).
+- In the 'Card Settings' or 'Revenue' dashboard UI, display a prominent data component showing the live corporate funding pool amount next to a customizable threshold input field (e.g., "Alert me when balance falls below $1,000").
+- Automated Reminders: If the live provider float drops below the specified minimum threshold, the system must trigger a high-visibility warning badge on the admin dashboard and send an immediate automated system notification/email to the active administrators so they know it is time to top up the pool before user transactions fail.
+### 12. AUTOMATED FINANCIAL RECONCILIATION ENGINE
+- Build a daily 'Ledger Reconciliation' engine that automatically matches every single Monnify webhook event payload against our Neon database records and the internal user wallet balances at 11:59 PM every night.
+- The system must instantly generate a 'Discrepancy Report' on the admin dashboard if there is even a ₦1 mismatch between what Monnify settled, what our database recorded, and what the user's wallet reflects. This ensures complete protection against ledger errors or race conditions.
+
+### 13. HIGH-AVAILABILITY FAILS_SAFE (WEBHOOK QUEUING)
+- Implement an asynchronous processing queue (using a library like BullMQ or a persistent database-backed retry queue) for incoming Monnify webhooks.
+- If our backend experiences a sudden high-traffic spike or database lock during peak hours, incoming payment webhooks must not be dropped. The system must immediately store the webhook payload safely in a queue, send a quick 200 OK back to Monnify, and process the actual wallet crediting background jobs reliably one by one.
+
+### 14. ADMIN METRICS OVERVIEW & CSV DATA EXPORTS
+- Add comprehensive data export capabilities to the Users, Transactions, and Revenue screens. Admins must be able to export filtered records into standard CSV/Excel formats for tax tracking, accounting, and Central Bank of Nigeria (CBN) compliance reporting.
+### 15. PERSISTENT THEME STATE (DARK MODE BUG FIX)
+- Bug Fix: The application currently reverts from Dark Mode back to Light Mode automatically upon application reload or state changes.
+- Implement React Native 'AsyncStorage' (or local storage equivalent for the web dashboard) to strictly cache the user's theme selection (`light` or `dark`).
+- On app boot-up or mounting, the theme provider must perform a blocking check for the stored key. If a preference exists, force the application to render that exact theme state immediately instead of reverting to the phone's default system appearance or resetting.
+- Ensure that switching the toggle successfully saves the updated string to storage synchronously to prevent state loss.
+### 16. AIRTIGHT KYC BYPASS PROTECTION & MULTI-PROVIDER VALIDATION
+- Implement strict, backend-level verification checks on all core transaction routes to completely prevent API manipulation or tier-bypassing.
+- Multi-Provider Validation Rules:
+  - Type 1 Check: A user's account cannot trigger a Monnify virtual account generation request unless the backend has received a successful verification payload from the Monnify BVN API.
+  - Type 2 Check: Premium features or full card creation routes must strictly require a verified status payload returned from the Paystack NIN validation endpoint.
+  - Type 3 Review Workflow: When a user uploads their international passport or utility bill, the database must flag their account status as 'Type 3 Pending Review'. All manual documents must be served directly to the Admin Portal. The user cannot achieve 'Type 3 Active' status until an authorized administrator logs into the Vercel admin panel, reviews the address metadata, and hits 'Approve'.
+- Hard Fail Toggles: If a user sends a raw API request attempting to bypass these gates without the matching database flags (`is_bvn_verified`, `is_nin_verified`, `is_admin_approved`), the server must instantly reject the request, drop a 403 Forbidden error, log it as a suspicious event in the Audit Log, and flag the account for review.
+### 17. PREMIUM TOAST NOTIFICATIONS & ALERT SYSTEM
+- Completely remove all raw, red system error popups and unformatted alert dialogs from the mobile app interface.
+- Implement a custom, modern Toast Notification component (using a library like react-native-toast-message or an animated smooth overlay).
+- Design distinct, premium layouts for alerts:
+  - Success States (e.g., "Transfer Successful"): Clean emerald green/mint visual with smooth spring entry animations.
+  - Informational States: High-end professional brand colors.
+  - Error States (e.g., "Insufficient Funds"): A refined, user-friendly alert layout that uses clear, non-technical human language instead of raw code logs.
+
+### 18. BANK-GRADED TRANSACTION RECEIPTS
+- Redesign the payment and transaction confirmation receipts inside the application. They must look highly professional, clean, and modern (comparable to top-tier digital banks).
+- Every receipt must clearly format: Transaction Type, Status (Successful/Failed), Amount, Date & Timestamp, Reference ID, Sender/Recipient Metadata, and a clean "Share Receipt" button that opens the native OS share sheet to send a neat image or PDF.
+
+### 19. FULL RESEND EMAIL NOTIFICATION MATRIX (HTML DESIGN)
+- Integrate our Resend email configuration to trigger beautiful, custom-styled HTML email templates for every critical account and transaction lifecycle milestone. 
+- The emails must be fully responsive, perfectly formatted with the PulsePay corporate branding, colors, and structured layouts.
+- Build and trigger templates for the following matrix events:
+  - Welcome Email: Dispatched immediately upon user registration.
+  - Type 1 (BVN Verification): Dedicated emails for 'BVN Verification Successful' (notifying them that account numbers are ready) or 'BVN Verification Failed'.
+  - Type 2 (NIN Verification): Dedicated emails for 'NIN Verification Successful' or 'NIN Verification Failed'.
+  - Type 3 (Manual Document Review): Email confirming 'Documents Received & Under Review', followed by automated responses for 'Account Upgraded to Premium (Type 3)' or 'Documents Rejected' (with the admin's custom rejection reason appended).
+  - Financial Activity Alerts: Real-time transactional emails triggered instantly for Inbound Bank Transfers (Deposits), Outbound Bank Transfers, Virtual Card Funding, Card Spending Events, and Airtime/Data/Bill Purchase confirmations.

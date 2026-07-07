@@ -1,0 +1,42 @@
+# TARGET: REPLIT AGENT (BACKEND REFACTOR TASK)
+# ARCHITECTURE PATTERN: PROVIDER-AGNOSTIC PAYMENT ABSTRACTION (ADAPTER PATTERN)
+
+## 🎯 OBJECTIVE
+Refactor our internal payment infrastructure into a provider-agnostic Payment Abstraction Layer using the Adapter Pattern. This is a purely backend structural refactor—all existing API endpoints, request/response formats, middleware, and backward compatibilities must remain completely unchanged. Decouple business logic entirely from third-party SDKs/APIs.
+
+## 🏛️ ARCHITECTURAL STRUCTURE & DIRECTORY MAP
+
+1. IPaymentProvider (Common Interface):
+Define a strongly-typed abstract contract supporting: `createVirtualAccount()`, `verifyTransaction()`, `initializeCardPayment()`, `createVirtualCard()`, `manageCardStatus()`, `checkProviderHealth()`, and `processWebhook()`. Unsupported features must throw an explicit `UnsupportedOperationError`.
+
+2. Provider Adapters (Concrete Implementations):
+- MonnifyAdapter: Handles Virtual Accounts, Bank Transfers, and Wallet Funding.
+- PaystackAdapter: Handles Card Payments and ATM Deposits.
+- AllaweeAdapter: Handles Virtual Cards, Controls, and Card Balances.
+*Rule:* Adapters must translate standard payloads to provider APIs, unify all responses into shared DTOs, and map custom gateway failures to standardized system errors.
+
+3. PaymentProviderFactory:
+Acts as the registry and instantiator. The service layer must resolve adapters here via configuration lookup—never instantiate them directly.
+
+4. Central PaymentService (The Router):
+The single source of truth for business logic routing. It reads a dynamic configuration map to send requests to the correct adapter:
+- Card Funding / ATM → Paystack
+- Virtual Accounts / Transfers → Monnify
+- Virtual Cards → Allawee
+*Responsibility:* Must handle centralized logging, timeouts, exponential backoff retries, error handling, health checks, and webhook signature verification delegation.
+
+5. Centralized Configuration (.env):
+Isolate all API keys, secrets, contract codes, merchant IDs, and webhook keys into environment variables managed by a secure config module. No hardcoded credentials.
+
+6. Unified Error & Response Layer:
+Standardize errors: `AuthenticationError`, `ValidationError`, `ProviderUnavailableError`, `TimeoutError`, `DuplicateTransactionError`, `InsufficientFundsError`, `UnsupportedOperationError`.
+
+## 🧪 TESTING & VERIFICATION
+Generate mock providers, comprehensive unit/integration tests for failure scenarios, system timeouts, retry loops, and successful transaction pathways.
+
+## 📦 DELIVERABLES REQUIRED
+1. Modular folder structure with clean Separation of Concerns (SoC).
+2. The core Interface, Factory, and 3 Provider Adapters (Monnify, Paystack, Allawee).
+3. The central routing PaymentService and Dependency Injection configuration.
+4. Shared DTO definitions, environment config, and the Test Suite.
+5. A concise README.md demonstrating how to scale up and integrate a new gateway (e.g., Flutterwave) in under an hour without editing core business endpoints.

@@ -1,0 +1,28 @@
+Act as our Chief DevOps Architect. We are halting all frontend hosting on Railway immediately. You are being instructed to migrate our React/Vite Admin Panel web interface back to Vercel permanently, while keeping only our backend core APIs/transaction processing logic on Railway. 
+
+The previous issues you encountered (stale code updates not showing up, connection dropouts, and failing requests) were entirely caused by misconfigured CORS (Cross-Origin Resource Sharing) headers on the backend and missing cache-control headers on Vercel—not a limitation of the hosting platforms. Stacking both the frontend and backend into a single Railway container has compromised our system stability, resulting in 502 Bad Gateway failures.
+
+You must execute this migration following these strict engineering guidelines to ensure a proper, standard setup:
+
+### 1. Enforce Strict Cache-Busting on Vercel
+- Create a `vercel.json` file in the root of the Admin Panel frontend repository.
+- Force the edge servers and local browsers to NEVER cache the core layout by injecting these headers:
+  {
+    "source": "/(.*)",
+    "headers": [
+      { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+    ]
+  }
+- Ensure the bundler (Vite or Webpack) is actively compiling with content-hashed filenames so code modifications are immediately recognized by client browsers on deployment.
+
+### 2. Fix the Backend CORS Whitelist (On Railway/Supabase)
+- Go into our backend application layer on Railway and our Supabase security configuration. 
+- Explicitly add our new production Vercel URL (e.g., admin.pulsepay.com.ng or the Vercel app domain alias) to the allowed CORS origins array. Do not wild-card (*) this in production; bind it explicitly to our secure Vercel domain.
+
+### 3. Decouple Environment Variables
+- Ensure that the frontend code does not contain hardcoded API paths. The frontend must point to an environment variable (like VITE_API_BASE_URL) which you will set inside the Vercel dashboard to target our live Railway server API url.
+
+### 4. Clean Up Railway
+- Once the Vercel deployment builds successfully, connects to the database, and loads perfectly on the web, remove the static web server routing blocks from our Railway container configuration to save resources.
+
+Do not move files back to Railway. Do not attempt a unified container approach. Fix the connection security and caching properties directly, and confirm when the continuous deployment pipeline is fully operational on Vercel.
