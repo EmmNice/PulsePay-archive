@@ -10,24 +10,19 @@ export function serveStatic(app: Express) {
     );
   }
 
-  // Serve hashed static assets (JS, CSS, images) with no-cache
-  app.use(express.static(distPath, { index: false }));
+  // Hashed assets (JS/CSS bundles) — cached forever; content hash changes on each deploy
+  app.use("/assets", express.static(path.join(distPath, "assets"), {
+    index: false,
+    maxAge: "1y",
+    immutable: true,
+  }));
 
-  // ── Admin portal — completely separate standalone page ──────────────────────
-  // Any /admin* request gets the admin portal HTML (NOT the user app bundle)
-  app.get(["/admin-login", "/admin", "/admin/*"], (_req, res) => {
-    const adminHtml = path.resolve(__dirname, "admin-portal.html");
-    if (fs.existsSync(adminHtml)) {
-      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-      res.sendFile(adminHtml);
-    } else {
-      // Fallback: inline minimal admin portal
-      res.setHeader("Cache-Control", "no-store");
-      res.send(getInlineAdminPortal());
-    }
-  });
+  // All other static files (favicon, manifest, etc.) — no cache
+  app.use(express.static(distPath, { index: false, maxAge: 0 }));
 
-  // ── Main user app — serve index.html for all other SPA routes ──────────────
+  // ── SPA catch-all — always serve index.html; never cache the HTML shell ────
+  // Admin panel routes are now hosted on Vercel (admin.pulsepay.com.ng).
+  // Railway serves the user-facing app at pulsepay.com.ng.
   app.use("*", (_req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     res.setHeader("Pragma", "no-cache");

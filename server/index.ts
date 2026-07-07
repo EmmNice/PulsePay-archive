@@ -40,6 +40,8 @@ app.set("trust proxy", 1);
 const _hardcodedOrigins = new Set([
   "https://pulsepay.com.ng",
   "https://www.pulsepay.com.ng",
+  // Admin portal — Vercel production custom domain
+  "https://admin.pulsepay.com.ng",
 ]);
 
 // Extra origins from env var (comma-separated) — set on Railway dashboard

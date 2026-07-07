@@ -37,22 +37,26 @@ async function throwIfResNotOk(res: Response) {
   }
 }
 
-// When the frontend is hosted on Vercel and the backend is on Railway,
-// automatically route API calls to pulsepay.com.ng.
-// On the same host (Railway / Replit dev), use relative URLs.
+// API routing:
+// - When VITE_API_BASE_URL is set (Vercel env var) → use it directly
+// - When running on Railway (pulsepay.com.ng) or localhost → relative URLs (same origin)
+// - When running on Vercel (admin.pulsepay.com.ng / *.vercel.app) → call Railway backend
 const _envBase = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 const _hostname = typeof window !== "undefined" ? window.location.hostname : "";
-// Route API calls to Railway backend whenever we are NOT on Railway itself.
-// Covers Vercel (.vercel.app), custom Vercel domain (pulsepay.com.ng on Vercel), etc.
-// Same-origin hosts — no prefix needed (Railway serves all of these)
-const _isRailwayBackend =
+
+// Hosts where the API and frontend share the same origin — use relative URLs
+const _isSameOriginBackend =
   _hostname === "localhost" ||
   _hostname === "127.0.0.1" ||
   _hostname === "pulsepay.com.ng" ||
   _hostname === "www.pulsepay.com.ng" ||
   _hostname.endsWith(".railway.app") ||
-  _hostname.endsWith(".up.railway.app");
-export const API_BASE = _envBase || (_isRailwayBackend ? "" : "https://pulsepay.com.ng");
+  _hostname.endsWith(".up.railway.app") ||
+  _hostname.endsWith(".replit.dev") ||
+  _hostname.endsWith(".picard.replit.dev");
+
+// Vercel-hosted admin portal → always call Railway backend explicitly
+export const API_BASE = _envBase || (_isSameOriginBackend ? "" : "https://pulsepay.com.ng");
 
 export async function apiRequest(
   method: string,
