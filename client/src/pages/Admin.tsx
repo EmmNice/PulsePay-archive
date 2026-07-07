@@ -1214,24 +1214,10 @@ export default function Admin() {
     return () => { cancelled = true; };
   }, []);
 
-  if (adminSessionState === "checking" || authLoading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
-        <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
-  }
+  // NOTE: All session guard checks have been moved BELOW all hook declarations.
+  // Placing early returns here (before useState/useQuery below) would violate
+  // React's Rules of Hooks — hooks must be called unconditionally on every render.
 
-  if (adminSessionState === "redirect") {
-    // Redirect to admin login — use location.replace so back button doesn't loop
-    window.location.replace("/admin-login");
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
-        <p className="text-white/50 text-sm">Redirecting to login…</p>
-      </div>
-    );
-  }
-  
   const [tab, setTab] = useState<AdminTab>("overview");
   const [search, setSearch] = useState("");
   const [adminMembersSearch, setAdminMembersSearch] = useState("");
@@ -2077,6 +2063,23 @@ export default function Admin() {
   });
   const openCount = (supportMsgs ?? []).filter(m => m.status === "open").length;
   const resolvedCount = (supportMsgs ?? []).filter(m => m.status === "resolved").length;
+
+  // ── Session guard — placed here so ALL hooks above are always called first ──
+  if (adminSessionState === "checking" || authLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
+        <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+  if (adminSessionState === "redirect") {
+    window.location.replace("/admin-login");
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
+        <p className="text-white/50 text-sm">Redirecting to login…</p>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background">
