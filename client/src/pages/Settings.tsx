@@ -399,7 +399,7 @@ const LOCK_OPTIONS: { value: LockMode; label: string; desc: string }[] = [
 
 function AppLockSettingsScreen({ onBack }: { onBack: () => void }) {
   const [mode, setMode] = React.useState<LockMode>(
-    () => (localStorage.getItem("pulsepay_lock_mode") as LockMode) ?? "5min"
+    () => (localStorage.getItem("pulsepay_lock_mode") as LockMode) ?? "immediately"
   );
 
   function select(v: LockMode) {

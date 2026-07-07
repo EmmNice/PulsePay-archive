@@ -22,6 +22,7 @@ import {
   Copy,
   Check,
   Bell,
+  ShieldCheck,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { format } from "date-fns";
@@ -264,6 +265,25 @@ export default function Dashboard() {
   return (
     <Layout>
       <div className="max-w-md mx-auto space-y-5">
+
+        {/* ── Mandatory KYC banner (blocks all spending until BVN verified) ── */}
+        {!((user as any)?.bvnVerified || ((user as any)?.kycTier ?? 0) >= 1) && (
+          <Link href="/kyc">
+            <div
+              className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-800/40 p-4 cursor-pointer hover:bg-amber-100/70 dark:hover:bg-amber-900/30 transition-colors"
+              data-testid="banner-kyc-verify"
+            >
+              <div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-800/40 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-bold text-amber-800 dark:text-amber-300">Verify your identity to start transacting</p>
+                <p className="text-xs text-amber-700/80 dark:text-amber-400/80 mt-0.5">Add your BVN to send money, buy airtime and pay bills. Takes about a minute.</p>
+              </div>
+              <ChevronRight className="w-5 h-5 text-amber-500 shrink-0" />
+            </div>
+          </Link>
+        )}
 
         {/* ── 1. Wallet Balance Card ── */}
         <motion.div

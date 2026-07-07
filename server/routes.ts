@@ -81,6 +81,7 @@ async function sendWebPush(sub: { endpoint: string; p256dh: string; auth: string
 }
 import {
   enforceKycLimits,
+  requireKycVerified,
   encryptPii,
   decryptPii,
   generateDocToken,
@@ -570,7 +571,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, checkPermission("canUseWallet"), async (req: any, res) => {
+  app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, requireKycVerified, checkPermission("canUseWallet"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
@@ -3132,10 +3133,11 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
 
-      // Require Tier 1 KYC for external transfers
+      // Require Tier 1 KYC for external transfers (accept BVN flag even if the
+      // tier backfill is momentarily stale, to avoid blocking verified users).
       const kycTier = user?.kycTier ?? 0;
-      if (kycTier < 1) {
-        return res.status(403).json({ message: "Please complete BVN verification (KYC Tier 1) before making bank transfers." });
+      if (kycTier < 1 && !user?.bvnVerified) {
+        return res.status(403).json({ code: "KYC_REQUIRED", message: "Please complete BVN verification (KYC Tier 1) before making bank transfers." });
       }
 
       const { bankCode, accountNumber, accountName, amount, narration } = req.body;
@@ -4111,7 +4113,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/vault/:id/deposit", isAuthenticated, checkSuspension, requireService("vault_enabled"), async (req: any, res) => {
+  app.post("/api/vault/:id/deposit", isAuthenticated, checkSuspension, requireService("vault_enabled"), requireKycVerified, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -4621,6 +4623,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             if (needsFeeCharge) {
               const feeNGN = FX_RATE_NGN_PER_USD; // $1 monthly fee
               const wallet = await storage.getWallet(card.userId);
+
+              // Never auto-debit an unverified wallet (defence-in-depth: cards
+              // require Tier 2 to create, but an admin downgrade could regress).
+              const [owner] = await db
+                .select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified })
+                .from(users)
+                .where(eq(users.id, card.userId));
+              const ownerVerified = (owner?.kycTier ?? 0) >= 1 || owner?.bvnVerified === true;
+              if (!ownerVerified) continue; // defer the fee until re-verified
 
               if (wallet && parseFloat(wallet.balance) >= feeNGN) {
                 // Sufficient funds — charge fee

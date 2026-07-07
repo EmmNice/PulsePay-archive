@@ -86,13 +86,27 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
     const userId: string = req.localUser?.id ?? req.user?.claims?.sub ?? req.user?.id ?? "";
     if (!userId) return next();
 
-    const amount = parseFloat(req.body?.amount ?? req.body?.amountNgn);
-    if (!isFinite(amount) || amount <= 0) return next();
-
     const [userRow] = await db
-      .select({ kycTier: users.kycTier, reactivationLimitUntil: users.reactivationLimitUntil })
+      .select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified, reactivationLimitUntil: users.reactivationLimitUntil })
       .from(users)
       .where(eq(users.id, userId));
+
+    // ── MANDATORY KYC GATE (non-bypassable) ──────────────────────────────────
+    // No money may leave a wallet until the user has completed Tier 1 (BVN)
+    // identity verification. Runs on EVERY outbound money route, before the
+    // amount is even parsed, so it cannot be sidestepped.
+    const isVerified = (userRow?.kycTier ?? 0) >= 1 || userRow?.bvnVerified === true;
+    if (!isVerified) {
+      res.status(403).json({
+        code: "KYC_REQUIRED",
+        requiredTier: 1,
+        message: "Verify your identity with your BVN to start transacting. It only takes a minute.",
+      });
+      return;
+    }
+
+    const amount = parseFloat(req.body?.amount ?? req.body?.amountNgn);
+    if (!isFinite(amount) || amount <= 0) return next();
 
     // ── CBN: 24-hour reactivation limit (takes precedence over KYC tier limits) ──
     if (userRow?.reactivationLimitUntil && userRow.reactivationLimitUntil > new Date()) {
@@ -153,6 +167,38 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
     res.status(503).json({
       code: "LIMIT_CHECK_UNAVAILABLE",
       message: "We couldn't verify your transaction limit right now. Please try again in a moment.",
+    });
+  }
+};
+
+// ── Standalone mandatory-KYC gate ────────────────────────────────────────────
+// Same verified predicate as enforceKycLimits, but WITHOUT the daily-limit
+// counting. Use on wallet-outflow routes that shouldn't count toward the
+// transfer daily limit (e.g. locking your own funds in the Vault, creating a
+// subscription). Blocks any money movement until Tier 1 (BVN) verification.
+export const requireKycVerified = async (req: any, res: any, next: any): Promise<void> => {
+  try {
+    const userId: string = req.localUser?.id ?? req.user?.claims?.sub ?? req.user?.id ?? "";
+    if (!userId) return next();
+    const [userRow] = await db
+      .select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified })
+      .from(users)
+      .where(eq(users.id, userId));
+    const isVerified = (userRow?.kycTier ?? 0) >= 1 || userRow?.bvnVerified === true;
+    if (!isVerified) {
+      res.status(403).json({
+        code: "KYC_REQUIRED",
+        requiredTier: 1,
+        message: "Verify your identity with your BVN to start transacting. It only takes a minute.",
+      });
+      return;
+    }
+    next();
+  } catch (err: any) {
+    console.error("[requireKycVerified] Error (fail-closed):", err?.message);
+    res.status(503).json({
+      code: "KYC_CHECK_UNAVAILABLE",
+      message: "We couldn't verify your account status right now. Please try again in a moment.",
     });
   }
 };

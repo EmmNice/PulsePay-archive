@@ -134,13 +134,14 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 type Props = { onUnlocked: () => void };
 
 function getLockAfterMs(): number | null {
-  const mode = localStorage.getItem("pulsepay_lock_mode") ?? "5min";
+  // Default to the most secure option (lock immediately on leaving the app).
+  const mode = localStorage.getItem("pulsepay_lock_mode") ?? "immediately";
   if (mode === "immediately") return 0;
   if (mode === "1min")  return 1 * 60 * 1000;
   if (mode === "5min")  return 5 * 60 * 1000;
   if (mode === "10min") return 10 * 60 * 1000;
   if (mode === "never") return null;
-  return 5 * 60 * 1000;
+  return 0;
 }
 
 function useAppLock() {
