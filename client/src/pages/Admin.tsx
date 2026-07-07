@@ -1299,9 +1299,28 @@ export default function Admin() {
       const data = await res.json().catch(() => ({}));
       toast({ title: "Transfer checked", description: data?.message || "Done." });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/transfers/pending"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/refunds/pending"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
     },
     onError: (e: any) => toast({ title: "Could not resolve", description: e.message, variant: "destructive" }),
+  });
+
+  const { data: pendingRefunds } = useQuery<any[]>({
+    queryKey: ["/api/admin/refunds/pending"],
+    enabled: tab === "transactions",
+    refetchInterval: tab === "transactions" ? 30000 : false,
+  });
+
+  const refundDecisionMut = useMutation({
+    mutationFn: ({ id, decision }: { id: number; decision: "approve" | "reject" }) =>
+      apiRequest("POST", `/api/admin/transfers/${id}/${decision}-refund`, {}),
+    onSuccess: async (res: any) => {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: "Refund updated", description: data?.message || "Done." });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/refunds/pending"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
+    },
+    onError: (e: any) => toast({ title: "Could not update refund", description: e.message, variant: "destructive" }),
   });
 
   const { data: supportMsgs, isLoading: supportLoading } = useQuery<any[]>({
@@ -2758,14 +2777,47 @@ export default function Admin() {
                         onClick={() => requeryTransferMut.mutate({ id: t.id })} data-testid={`btn-requery-transfer-${t.id}`}>
                         Check with provider
                       </Button>
-                      <Button size="sm" variant="destructive" className="text-xs" disabled={requeryTransferMut.isPending}
-                        onClick={() => { if (confirm("Reverse this transfer and refund the wallet? Only do this if you are sure the money did NOT leave.")) requeryTransferMut.mutate({ id: t.id, forceReverse: true }); }}
-                        data-testid={`btn-reverse-transfer-${t.id}`}>
-                        Reverse & refund
+                      <Button size="sm" variant="outline" className="text-xs border-amber-400 text-amber-700" disabled={requeryTransferMut.isPending}
+                        onClick={() => { if (confirm("Flag this transfer for a refund? This does NOT credit the customer — a finance admin must still approve the refund. Only do this if you are sure the money did NOT leave.")) requeryTransferMut.mutate({ id: t.id, forceReverse: true }); }}
+                        data-testid={`btn-flag-refund-${t.id}`}>
+                        Flag for refund
                       </Button>
                     </div>
                   ))}
                 </div>
+                <p className="text-[11px] text-amber-700/80">Flagging never moves money — it only sends the transfer to “Refund approvals” below for a finance admin to approve.</p>
+              </div>
+            )}
+
+            {(pendingRefunds ?? []).length > 0 && (
+              <div className="rounded-xl border border-emerald-300/60 bg-emerald-50 dark:bg-emerald-950/20 p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-emerald-600" />
+                  <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-300">
+                    {(pendingRefunds ?? []).length} refund{(pendingRefunds ?? []).length > 1 ? "s" : ""} awaiting approval
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  {(pendingRefunds ?? []).map((t: any) => (
+                    <div key={t.id} className="flex flex-wrap items-center gap-3 p-3 bg-card border border-border/60 rounded-lg" data-testid={`admin-pending-refund-${t.id}`}>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-semibold truncate">{t.recipientAccountName} · {t.recipientAccountNumber}</p>
+                        <p className="text-xs text-muted-foreground">Refund ₦{(Number(t.amount) + Number(t.fee ?? 0)).toLocaleString()} · {t.recipientBankName} · {t.refundReason || "Transfer failed"}</p>
+                      </div>
+                      <Button size="sm" className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white" disabled={refundDecisionMut.isPending}
+                        onClick={() => { if (confirm(`Approve this refund? ₦${(Number(t.amount) + Number(t.fee ?? 0)).toLocaleString()} will be credited to the customer's wallet. Confirm the payout did NOT reach the recipient.`)) refundDecisionMut.mutate({ id: t.id, decision: "approve" }); }}
+                        data-testid={`btn-approve-refund-${t.id}`}>
+                        Approve refund
+                      </Button>
+                      <Button size="sm" variant="outline" className="text-xs" disabled={refundDecisionMut.isPending}
+                        onClick={() => { if (confirm("Reject this refund request? No money will be moved.")) refundDecisionMut.mutate({ id: t.id, decision: "reject" }); }}
+                        data-testid={`btn-reject-refund-${t.id}`}>
+                        Reject
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[11px] text-emerald-700/80">Approving is the only action that credits a wallet, and each refund can be approved once.</p>
               </div>
             )}
             <div className="flex items-center gap-2">

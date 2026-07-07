@@ -1094,8 +1094,9 @@ export async function registerRoutes(
     }
   });
 
-  // Admin: refund a transaction (atomic credit back to wallet)
-  app.post("/api/admin/transactions/:txId/refund", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  // Admin: refund a transaction (atomic credit back to wallet). Finance-admin only —
+  // any wallet credit is a money movement and must be finance-approved.
+  app.post("/api/admin/transactions/:txId/refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req, res) => {
     try {
       const txId = Number(req.params.txId);
       // Atomic: claim + wallet credit + mark-refunded all happen in one DB transaction.
@@ -1107,6 +1108,9 @@ export async function registerRoutes(
       res.json({ refundTransaction: result.refundTransaction });
     } catch (e: any) {
       const msg = e.message || "Failed to process refund";
+      if (msg === "BANK_TRANSFER_REFUND_BLOCKED") {
+        return res.status(409).json({ message: "This is a bank transfer. Resolve it under Transactions → Refund approvals so it is verified and refunded exactly once." });
+      }
       const status = msg === "Transaction not found" ? 404 : msg === "No wallet to refund to" ? 400 : 500;
       res.status(status).json({ message: msg });
     }
@@ -1228,8 +1232,9 @@ export async function registerRoutes(
     }
   });
 
-  // Admin: requery a pending bank transfer with the provider and resolve it.
-  // SUCCESS → completed; FAILED → failed + wallet refunded; still pending → left as-is.
+  // Admin: requery a pending bank transfer with the provider and resolve its STATUS.
+  // This NEVER moves money. SUCCESS → completed; FAILED → flagged for refund approval;
+  // still pending → left as-is. The wallet is only credited later via approve-refund.
   app.post("/api/admin/transfers/:id/requery", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
@@ -1257,31 +1262,69 @@ export async function registerRoutes(
           return res.json({ outcome: "completed", message: "Provider confirmed success — marked completed." });
         }
         if (providerReachable && (providerStatus === "FAILED" || providerStatus === "REVERSED")) {
-          const r = await storage.failAndRefundTransfer(id, "Resolved by admin after provider reported failure.");
-          await auditLog(req, "TRANSFER_REQUERY_REFUND", "transfer", String(id), { refunded: r?.refunded });
-          return res.json({ outcome: "failed", refunded: r?.refunded, message: "Provider reported failure — reversed and refunded." });
+          const r = await storage.flagTransferForRefund(id, "Provider reported failure (confirmed by admin requery).");
+          await auditLog(req, "TRANSFER_REQUERY_FLAG_REFUND", "transfer", String(id), {});
+          return res.json({ outcome: "refund_requested", message: r ? "Provider reported failure — flagged for refund approval." : "Already resolved." });
         }
         if (providerReachable) {
           return res.json({ outcome: "pending", message: "Provider still reports this transfer as pending. Do not refund yet — funds may be in flight." });
         }
-        // Not reachable / no provider record. Only an explicit admin override may refund.
+        // Not reachable / no provider record. Only an explicit admin override may flag a refund.
         if (req.body?.forceReverse === true) {
-          const r = await storage.failAndRefundTransfer(id, "Manually reversed by admin — provider had no record of the payout.");
-          await auditLog(req, "TRANSFER_MANUAL_REFUND", "transfer", String(id), { refunded: r?.refunded });
-          return res.json({ outcome: "failed", refunded: r?.refunded, message: "Transfer reversed and refunded." });
+          const r = await storage.flagTransferForRefund(id, "Flagged by admin — provider had no record of the payout.");
+          await auditLog(req, "TRANSFER_MANUAL_FLAG_REFUND", "transfer", String(id), {});
+          return res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." });
         }
-        return res.json({ outcome: "pending", message: "Provider could not confirm this transfer's status. Verify the payout did NOT leave, then send { forceReverse: true } to reverse and refund manually." });
+        return res.json({ outcome: "pending", message: "Provider could not confirm this transfer's status. Verify the payout did NOT leave, then send { forceReverse: true } to flag it for refund approval." });
       }
 
-      // Provider disabled (dev/manual mode): no real disbursement — safe to reverse on request.
+      // Provider disabled (dev/manual mode): flag for approval on request. Still no auto-credit.
       if (req.body?.forceReverse === true) {
-        const r = await storage.failAndRefundTransfer(id, "Manually reversed by admin.");
-        await auditLog(req, "TRANSFER_MANUAL_REFUND", "transfer", String(id), { refunded: r?.refunded });
-        return res.json({ outcome: "failed", refunded: r?.refunded, message: "Transfer reversed and refunded." });
+        const r = await storage.flagTransferForRefund(id, "Flagged by admin (provider disabled).");
+        await auditLog(req, "TRANSFER_MANUAL_FLAG_REFUND", "transfer", String(id), {});
+        return res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." });
       }
-      return res.json({ outcome: "pending", message: "Provider is disabled. Send { forceReverse: true } to reverse and refund manually." });
+      return res.json({ outcome: "pending", message: "Provider is disabled. Send { forceReverse: true } to flag this transfer for refund approval." });
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to requery transfer" });
+    }
+  });
+
+  // Admin: list transfers awaiting a refund decision.
+  app.get("/api/admin/refunds/pending", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+    try {
+      res.json(await storage.getPendingRefunds());
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to load pending refunds" });
+    }
+  });
+
+  // Admin APPROVES a refund → the ONLY path that credits a wallet for a failed transfer.
+  // Requires finance-admin authority and is idempotent (cannot double-credit).
+  app.post("/api/admin/transfers/:id/approve-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      const adminId = getUserId(req);
+      const r = await storage.approveTransferRefund(id, adminId);
+      if (!r) return res.status(409).json({ message: "This refund is not awaiting approval (already actioned or not flagged)." });
+      await auditLog(req, "TRANSFER_REFUND_APPROVED", "transfer", String(id), { refunded: r.refunded });
+      res.json({ success: true, refunded: r.refunded, message: `Refund of ₦${r.refunded.toLocaleString("en-NG")} credited to the customer.` });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to approve refund" });
+    }
+  });
+
+  // Admin REJECTS a refund request → no money moves.
+  app.post("/api/admin/transfers/:id/reject-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      const adminId = getUserId(req);
+      const r = await storage.rejectTransferRefund(id, adminId);
+      if (!r) return res.status(409).json({ message: "This refund is not awaiting approval." });
+      await auditLog(req, "TRANSFER_REFUND_REJECTED", "transfer", String(id), {});
+      res.json({ success: true, message: "Refund request rejected. No money was moved." });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to reject refund" });
     }
   });
 
@@ -6058,19 +6101,26 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
                 await storage.updateBankTransferStatus(t.id, "completed", providerRef);
                 console.log(`[TransferRecon] Transfer ${t.id} confirmed SUCCESS → completed`);
               } else if (providerStatus === "FAILED" || providerStatus === "REVERSED") {
-                const r = await storage.failAndRefundTransfer(t.id, "Provider reported the transfer failed.");
-                if (r) console.log(`[TransferRecon] Transfer ${t.id} FAILED → refunded ₦${r.refunded}`);
+                // Mark failed and FLAG for admin refund approval — never auto-credit.
+                const r = await storage.flagTransferForRefund(t.id, "Provider reported the transfer failed.");
+                if (r) {
+                  console.log(`[TransferRecon] Transfer ${t.id} FAILED → flagged for admin refund approval`);
+                  notifyAdminsOfStuckTransfer(t, Math.round(ageMin), true).catch(() => {});
+                }
               } else if (ageMin >= ESCALATE_MINUTES) {
                 // Still pending after a long time — do NOT refund, escalate to a human.
                 console.warn(`[TransferRecon] Transfer ${t.id} still PENDING after ${Math.round(ageMin)}min — escalating to admins`);
                 notifyAdminsOfStuckTransfer(t, Math.round(ageMin)).catch(() => {});
               }
             } else {
-              // Provider disabled (dev/manual mode): no real disbursement ever left the
-              // system, so reversing a stuck transfer cannot double-pay. Safe to auto-reverse.
+              // Provider disabled (dev/manual mode): flag stuck transfers for admin
+              // refund approval after the hard window — still never auto-credit.
               if (ageMin >= HARD_FAIL_MINUTES) {
-                const r = await storage.failAndRefundTransfer(t.id, "Transfer timed out and was reversed.");
-                if (r) console.log(`[TransferRecon] Manual-mode transfer ${t.id} timed out → refunded ₦${r.refunded}`);
+                const r = await storage.flagTransferForRefund(t.id, "Transfer timed out with no provider confirmation.");
+                if (r) {
+                  console.log(`[TransferRecon] Manual-mode transfer ${t.id} timed out → flagged for admin refund approval`);
+                  notifyAdminsOfStuckTransfer(t, Math.round(ageMin), true).catch(() => {});
+                }
               }
             }
           } catch (innerErr: any) {
@@ -6082,14 +6132,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
     }
 
-    async function notifyAdminsOfStuckTransfer(t: any, ageMin: number) {
+    async function notifyAdminsOfStuckTransfer(t: any, ageMin: number, needsRefund = false) {
       const admins = await db.select({ email: users.email }).from(users).where(eq(users.isAdmin, true));
+      const subject = needsRefund
+        ? `💸 Refund approval needed — transfer #${t.id} failed`
+        : `⏳ Transfer stuck pending for ${ageMin} min (#${t.id})`;
+      const body = needsRefund
+        ? `<p>Transfer <strong>#${t.id}</strong> to ${t.recipientAccountName} (${t.recipientAccountNumber}) for ₦${t.amount} was reported failed and is awaiting a refund decision.</p><p>Open the admin panel → Transactions → Refund approvals to <strong>approve</strong> (credit the customer) or <strong>reject</strong>. No money moves until you approve.</p>`
+        : `<p>Transfer <strong>#${t.id}</strong> to ${t.recipientAccountName} (${t.recipientAccountNumber}) for ₦${t.amount} has been pending for ${ageMin} minutes and the provider has not confirmed an outcome.</p><p>Please review it in the admin panel — do not refund unless the provider confirms it failed, as the funds may still be in flight.</p>`;
       for (const a of admins.filter((x) => x.email)) {
-        sendEmail({
-          to: a.email!,
-          subject: `⏳ Transfer stuck pending for ${ageMin} min (#${t.id})`,
-          html: `<p>Transfer <strong>#${t.id}</strong> to ${t.recipientAccountName} (${t.recipientAccountNumber}) for ₦${t.amount} has been pending for ${ageMin} minutes and the provider has not confirmed an outcome.</p><p>Please review it in the admin panel — do not refund unless the provider confirms it failed, as the funds may still be in flight.</p>`,
-        }).catch(() => {});
+        sendEmail({ to: a.email!, subject, html: body }).catch(() => {});
       }
     }
 

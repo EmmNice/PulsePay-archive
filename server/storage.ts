@@ -493,22 +493,42 @@ export class DatabaseStorage implements IStorage {
       .orderBy(bankTransfers.createdAt);
   }
 
-  // Mark a stuck transfer as failed and atomically return the debited money
-  // (amount + fee) to the user's wallet. Idempotent: a transfer that is no longer
-  // "pending" is left untouched. Returns the refunded total, or null if nothing done.
-  async failAndRefundTransfer(transferId: number, reason: string): Promise<{ refunded: number } | null> {
+  // Mark a stuck transfer as FAILED and flag it for admin refund approval.
+  // IMPORTANT: this NEVER credits the wallet. Money is only returned after an
+  // admin explicitly approves via approveTransferRefund. Idempotent: a transfer
+  // that is no longer "pending" is left untouched.
+  async flagTransferForRefund(transferId: number, reason: string): Promise<{ flagged: boolean } | null> {
     return await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM bank_transfers WHERE id = ${transferId} FOR UPDATE`);
       const [transfer] = await tx.select().from(bankTransfers).where(eq(bankTransfers.id, transferId));
       if (!transfer || transfer.status !== "pending") return null;
+      await tx
+        .update(bankTransfers)
+        .set({ status: "failed", refundStatus: "REQUESTED", refundReason: reason })
+        .where(eq(bankTransfers.id, transferId));
+      return { flagged: true };
+    });
+  }
+
+  // Admin-approved refund. ONLY this path credits the wallet, and only once.
+  // Guarded so a transfer whose refund is not REQUESTED (e.g. already REFUNDED or
+  // REJECTED) is left untouched — this prevents any double credit.
+  async approveTransferRefund(transferId: number, adminId: string): Promise<{ refunded: number } | null> {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM bank_transfers WHERE id = ${transferId} FOR UPDATE`);
+      const [transfer] = await tx.select().from(bankTransfers).where(eq(bankTransfers.id, transferId));
+      if (!transfer || transfer.refundStatus !== "REQUESTED") return null;
 
       const amount = parseFloat(transfer.amount);
       const fee = parseFloat(transfer.fee ?? "0");
       const total = parseFloat((amount + fee).toFixed(2));
 
-      await tx.update(bankTransfers).set({ status: "failed" }).where(eq(bankTransfers.id, transferId));
+      await tx
+        .update(bankTransfers)
+        .set({ status: "failed", refundStatus: "REFUNDED", refundActionedBy: adminId, refundActionedAt: new Date() })
+        .where(eq(bankTransfers.id, transferId));
 
-      // Credit the money back to the wallet (locked).
+      // Credit the money back to the wallet (locked in the SAME transaction).
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${transfer.walletId} FOR UPDATE`);
       const [w] = await tx
         .update(wallets)
@@ -525,13 +545,36 @@ export class DatabaseStorage implements IStorage {
         type: "reversal",
         direction: "CREDIT",
         status: "completed",
-        note: `Reversal — transfer to ${transfer.recipientAccountName} (${transfer.recipientAccountNumber}) failed. ${reason}`,
+        note: `Refund (admin-approved) — transfer to ${transfer.recipientAccountName} (${transfer.recipientAccountNumber}) failed.`,
         availableBalanceBefore: (balanceAfter - total).toFixed(2),
         availableBalanceAfter: balanceAfter.toFixed(2),
       });
 
       return { refunded: total };
     });
+  }
+
+  // Admin rejects the refund request — no money moves.
+  async rejectTransferRefund(transferId: number, adminId: string): Promise<{ rejected: boolean } | null> {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM bank_transfers WHERE id = ${transferId} FOR UPDATE`);
+      const [transfer] = await tx.select().from(bankTransfers).where(eq(bankTransfers.id, transferId));
+      if (!transfer || transfer.refundStatus !== "REQUESTED") return null;
+      await tx
+        .update(bankTransfers)
+        .set({ refundStatus: "REJECTED", refundActionedBy: adminId, refundActionedAt: new Date() })
+        .where(eq(bankTransfers.id, transferId));
+      return { rejected: true };
+    });
+  }
+
+  // Transfers awaiting an admin refund decision.
+  async getPendingRefunds(): Promise<BankTransfer[]> {
+    return await db
+      .select()
+      .from(bankTransfers)
+      .where(eq(bankTransfers.refundStatus, "REQUESTED"))
+      .orderBy(bankTransfers.createdAt);
   }
 
   // ── Virtual Cards ──────────────────────────────────────────────────────────
@@ -680,6 +723,10 @@ export class DatabaseStorage implements IStorage {
       const [orig] = await tx.select().from(transactions).where(eq(transactions.id, txId));
       if (!orig) throw new Error("Transaction not found");
       if (!orig.fromWalletId) throw new Error("No wallet to refund to");
+      // Single source of truth: a bank transfer's money can ONLY be returned through the
+      // transfer refund-approval flow (flagTransferForRefund → approveTransferRefund).
+      // Refunding its wallet-history row here would double-credit. Block it.
+      if (orig.type === "bank_transfer") throw new Error("BANK_TRANSFER_REFUND_BLOCKED");
       // Idempotency: a failed/already-refunded transaction cannot be refunded again
       if (orig.status === "failed" || (orig.note ?? "").includes("[Refunded]")) return null;
 

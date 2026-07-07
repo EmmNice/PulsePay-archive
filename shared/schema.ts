@@ -83,6 +83,12 @@ export const bankTransfers = pgTable("bank_transfers", {
   narration: text("narration"),
   status: text("status").default("pending").notNull(), // pending | completed | failed
   monnifyReference: text("monnify_reference"),
+  // Refund approval workflow: money is NEVER auto-credited. A failed transfer is
+  // flagged REQUESTED and an admin must approve before the wallet is credited.
+  refundStatus: text("refund_status"), // null | REQUESTED | REFUNDED | REJECTED
+  refundReason: text("refund_reason"),
+  refundActionedBy: varchar("refund_actioned_by"),
+  refundActionedAt: timestamp("refund_actioned_at"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

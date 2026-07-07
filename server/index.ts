@@ -217,6 +217,11 @@ async function ensureNewColumns() {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_doc_path TEXT`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_reviewed_by TEXT`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_reviewed_at TIMESTAMPTZ`,
+    // Bank transfer refund-approval workflow (no auto-credit)
+    `ALTER TABLE bank_transfers ADD COLUMN IF NOT EXISTS refund_status TEXT`,
+    `ALTER TABLE bank_transfers ADD COLUMN IF NOT EXISTS refund_reason TEXT`,
+    `ALTER TABLE bank_transfers ADD COLUMN IF NOT EXISTS refund_actioned_by VARCHAR`,
+    `ALTER TABLE bank_transfers ADD COLUMN IF NOT EXISTS refund_actioned_at TIMESTAMPTZ`,
     // Chat room title and mode
     `ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS title TEXT`,
     `ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'ai'`,
