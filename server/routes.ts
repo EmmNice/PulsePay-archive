@@ -18,6 +18,7 @@ import { users } from "@shared/models/auth";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "./chat";
 import * as monnify from "./monnify";
+import * as monnifyBills from "./monnify-bills";
 import * as allawee from "./allawee";
 import { registerChatRoutes } from "./integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
@@ -417,50 +418,30 @@ export async function registerRoutes(
         `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
         "airtime",
       );
-      // Module 1: log airtime commission (the discount margin the platform earns).
+      // ── Deliver via provider (Monnify Bills) with auto-refund on failure ──
+      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      const delivery = await monnifyBills.deliverBill({
+        kind: "airtime",
+        transactionId: transaction.id,
+        productKey: input.network,
+        customerId: input.phoneNumber,
+        amount, // deliver full face value; the 5% discount is our margin
+        walletId: wallet.id,
+        refundAmount: discountedAmount,
+        refundNote: `Refund: airtime (${input.network}) for ${input.phoneNumber} failed`,
+        needsValidation: false,
+        emailAddress: u?.email || undefined,
+        phoneNumber: input.phoneNumber,
+      });
+      if (delivery.status === "refunded") {
+        return res.status(502).json({ message: delivery.message || "Airtime could not be delivered. You have been refunded.", refunded: true });
+      }
+      // Not refunded → money committed. Record commission (the discount margin) + notify.
       const airtimeCommission = parseFloat((amount - discountedAmount).toFixed(2));
       if (airtimeCommission > 0) {
         storage.recordRevenue("airtime_commission", airtimeCommission, String(transaction.id), `Airtime commission (${input.network}) for user ${userId}`).catch(() => {});
       }
-
-      // ── Provider API Integration Hook ────────────────────────────────────
-      // When VTPASS_API_KEY (or NELLOBYTE_API_KEY, SHAGO_API_KEY) is set in
-      // Railway environment variables, actual airtime will be delivered.
-      // Without the key, the transaction is recorded and processed manually.
-      let providerStatus = "pending";
-      const vtpassKey = process.env.VTPASS_API_KEY;
-      const vtpassSecret = process.env.VTPASS_SECRET_KEY;
-      const vtpassEnv = process.env.VTPASS_ENV || "sandbox"; // "live" for production
-      if (vtpassKey && vtpassSecret) {
-        try {
-          const providerNetwork: Record<string, string> = {
-            MTN: "mtn", Glo: "glo", Airtel: "airtel", "9mobile": "etisalat",
-          };
-          const vtResp = await fetch(
-            `https://${vtpassEnv === "live" ? "vtpass.com" : "sandbox.vtpass.com"}/api/pay`,
-            {
-              method: "POST",
-              headers: {
-                "api-key": vtpassKey,
-                "secret-key": vtpassSecret,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                request_id: `PP-AIR-${transaction.id}-${Date.now()}`,
-                serviceID: `${providerNetwork[input.network] || "mtn"}-airtime`,
-                amount: amount,
-                phone: input.phoneNumber,
-              }),
-            }
-          );
-          const vtData: any = await vtResp.json();
-          providerStatus = vtData?.code === "000" ? "delivered" : "pending";
-        } catch (_e) {
-          providerStatus = "pending"; // Non-fatal — wallet already debited, log for retry
-        }
-      }
-      // Email notification
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
       if (u?.email) {
         sendEmail({
           to: u.email,
@@ -493,6 +474,23 @@ export async function registerRoutes(
         "data",
       );
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      const delivery = await monnifyBills.deliverBill({
+        kind: "data",
+        transactionId: transaction.id,
+        productKey: `${input.network}:${input.planId}`,
+        customerId: input.phoneNumber,
+        amount,
+        walletId: wallet.id,
+        refundAmount: amount,
+        refundNote: `Refund: data (${input.network} - ${input.planId}) for ${input.phoneNumber} failed`,
+        needsValidation: false,
+        emailAddress: u?.email || undefined,
+        phoneNumber: input.phoneNumber,
+      });
+      if (delivery.status === "refunded") {
+        return res.status(502).json({ message: delivery.message || "Data bundle could not be delivered. You have been refunded.", refunded: true });
+      }
+      const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
       if (u?.email) {
         sendEmail({
           to: u.email,
@@ -500,7 +498,7 @@ export async function registerRoutes(
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📶", type: "Data", amount, description: `${input.network} data for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json(transaction);
+      res.status(201).json({ ...transaction, providerStatus });
     } catch (err: any) {
       const status = err.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: err.message || "Failed to process data purchase" });
@@ -529,10 +527,26 @@ export async function registerRoutes(
       const elecConvFee = await computeUtilityConvenienceFee();
       const elecTotal = parseFloat((amount + elecConvFee).toFixed(2));
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, elecTotal, desc, "electricity");
+      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      const delivery = await monnifyBills.deliverBill({
+        kind: "electricity",
+        transactionId: transaction.id,
+        productKey: `${input.disco}:${input.type}`,
+        customerId: input.meterNumber,
+        amount,
+        walletId: wallet.id,
+        refundAmount: elecTotal,
+        refundNote: `Refund: electricity (${input.disco}) for meter ${input.meterNumber} failed`,
+        needsValidation: true,
+        emailAddress: u?.email || undefined,
+      });
+      if (delivery.status === "refunded") {
+        return res.status(502).json({ message: delivery.message || "Electricity payment could not be completed. You have been refunded.", refunded: true });
+      }
       if (elecConvFee > 0) {
         await storage.recordRevenue("vas_convenience_fee", elecConvFee, String(transaction.id), `Electricity convenience fee (₦${elecConvFee}) included; base ₦${amount} for user ${userId}`);
       }
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
       if (u?.email) {
         sendEmail({
           to: u.email,
@@ -540,7 +554,7 @@ export async function registerRoutes(
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💡", type: "Electricity", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json(transaction);
+      res.status(201).json({ ...transaction, providerStatus, token: delivery.token || token });
     } catch (err: any) {
       const status = err.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: err.message || "Failed to process electricity payment" });
@@ -982,10 +996,26 @@ export async function registerRoutes(
       const cableConvFee = await computeUtilityConvenienceFee();
       const cableTotal = parseFloat((amount + cableConvFee).toFixed(2));
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, cableTotal, desc, "cable");
+      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      const delivery = await monnifyBills.deliverBill({
+        kind: "cable",
+        transactionId: transaction.id,
+        productKey: `${input.provider}:${input.planName}`,
+        customerId: input.smartcardNumber,
+        amount,
+        walletId: wallet.id,
+        refundAmount: cableTotal,
+        refundNote: `Refund: ${input.provider} for IUC ${input.smartcardNumber} failed`,
+        needsValidation: true,
+        emailAddress: u?.email || undefined,
+      });
+      if (delivery.status === "refunded") {
+        return res.status(502).json({ message: delivery.message || "Cable TV payment could not be completed. You have been refunded.", refunded: true });
+      }
       if (cableConvFee > 0) {
         await storage.recordRevenue("vas_convenience_fee", cableConvFee, String(transaction.id), `Cable convenience fee (₦${cableConvFee}) included; base ₦${amount} for user ${userId}`);
       }
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
       if (u?.email) {
         sendEmail({
           to: u.email,
@@ -993,7 +1023,7 @@ export async function registerRoutes(
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📺", type: "Cable TV", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json(transaction);
+      res.status(201).json({ ...transaction, providerStatus });
     } catch (err: any) {
       const status = err.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: err.message || "Failed to process cable TV payment" });
@@ -5838,6 +5868,34 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   // ── Admin: Velocity Limits (read + update) ────────────────────────────────────
   // Piggybacks on the bank_controls table — keys: max_daily_transfer_ngn, max_single_transfer_ngn
+  // ── Bills Payment (Monnify VAS) admin config ──────────────────────────────
+  // Discover Monnify's biller/product codes, then map them to our networks/discos/packages.
+  app.get("/api/admin/bills/catalog", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { categoryCode, billerCode } = req.query;
+      if (billerCode) return res.json(await monnifyBills.getBillerProducts(String(billerCode)));
+      if (categoryCode) return res.json(await monnifyBills.listBillers(String(categoryCode)));
+      return res.json(await monnifyBills.getBillerCategories());
+    } catch (err: any) {
+      res.status(502).json({ message: err.message || "Failed to load Monnify bills catalog. Ensure Bills Payment is activated on your Monnify account (email integration-support@monnify.com)." });
+    }
+  });
+
+  app.get("/api/admin/bills/mapping", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try { res.json(await monnifyBills.getProductMap()); }
+    catch (err: any) { res.status(500).json({ message: err.message || "Failed to load bills mapping" }); }
+  });
+
+  app.put("/api/admin/bills/mapping", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const map = req.body && typeof req.body === "object" ? req.body : {};
+      await monnifyBills.setProductMap(map);
+      res.json({ success: true, map: await monnifyBills.getProductMap() });
+    } catch (err: any) {
+      res.status(500).json({ message: err.message || "Failed to save bills mapping" });
+    }
+  });
+
   app.get("/api/admin/velocity", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try {
       const velKeys = ["max_daily_transfer_ngn", "max_single_transfer_ngn", "min_transfer_ngn", "max_add_funds_daily_ngn"];
@@ -6077,6 +6135,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   //     transfer is well past the settlement window, auto-reverse it and refund.
   //   • If the provider still says "pending" past a long window, leave it and
   //     alert admins — we never refund money that might still be in flight.
+  // Bills reconciliation — finalize `processing` bill transactions (delivered → complete,
+  // failed → auto-refund exactly-once). Handles the uncertain-outcome case durably.
+  (function startBillReconciliation() {
+    monnifyBills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Boot run failed:", e?.message));
+    setInterval(() => {
+      monnifyBills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Interval run failed:", e?.message));
+    }, 1000 * 60 * 10); // every 10 minutes
+  })();
+
   (function startTransferReconciliation() {
     const SETTLE_MINUTES = 10;   // how old before we start requerying
     const HARD_FAIL_MINUTES = 30; // no provider dispatch confirmed → auto-reverse

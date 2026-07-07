@@ -251,6 +251,8 @@ async function ensureNewColumns() {
     `ALTER TABLE transactions ALTER COLUMN wallet_transaction_reference SET NOT NULL`,
     `CREATE UNIQUE INDEX IF NOT EXISTS transactions_wallet_transaction_reference_key ON transactions(wallet_transaction_reference)`,
     `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS monnify_transaction_reference TEXT`,
+    // Exactly-once bill-refund gate: at most one bill_refund credit per REFUND-<txId> reference.
+    `CREATE UNIQUE INDEX IF NOT EXISTS uniq_bill_refund_ref ON transactions(monnify_transaction_reference) WHERE type = 'bill_refund'`,
     `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS available_balance_before NUMERIC(12,2)`,
     `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS available_balance_after NUMERIC(12,2)`,
     `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS direction TEXT`,

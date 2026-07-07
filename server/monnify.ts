@@ -44,7 +44,7 @@ async function getToken(): Promise<string> {
   return token;
 }
 
-async function monnifyRequest<T = any>(
+export async function monnifyRequest<T = any>(
   method: string,
   path: string,
   body?: object,
