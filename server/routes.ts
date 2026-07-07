@@ -340,25 +340,40 @@ export async function registerRoutes(
   // --- Wallet Routes ---
 
   app.get(api.wallet.get.path, isAuthenticated, checkSuspension, async (req: any, res) => {
-    const userId = getUserId(req);
-    const wallet = await getOrCreateWallet(userId);
-    res.json({ ...wallet, user: req.user });
+    try {
+      const userId = getUserId(req);
+      const wallet = await getOrCreateWallet(userId);
+      res.json({ ...wallet, user: req.user });
+    } catch (err: any) {
+      console.error("[GET /api/wallet] Error:", err.message);
+      res.status(500).json({ message: "Failed to load wallet. Please try again." });
+    }
   });
 
   app.get(api.wallet.searchUsers.path, isAuthenticated, checkSuspension, async (req, res) => {
-    const { q } = req.query;
-    if (typeof q !== 'string' || !q) return res.json([]);
-    const usersResult = await storage.searchUsers(q);
-    res.json(usersResult);
+    try {
+      const { q } = req.query;
+      if (typeof q !== 'string' || !q) return res.json([]);
+      const usersResult = await storage.searchUsers(q);
+      res.json(usersResult);
+    } catch (err: any) {
+      console.error("[GET /api/wallet/search] Error:", err.message);
+      res.status(500).json({ message: "Search failed. Please try again." });
+    }
   });
 
   // --- Transaction Routes ---
 
   app.get(api.transactions.list.path, isAuthenticated, checkSuspension, async (req: any, res) => {
-    const userId = getUserId(req);
-    const wallet = await getOrCreateWallet(userId);
-    const txs = await storage.getTransactions(wallet.id);
-    res.json(txs);
+    try {
+      const userId = getUserId(req);
+      const wallet = await getOrCreateWallet(userId);
+      const txs = await storage.getTransactions(wallet.id);
+      res.json(txs);
+    } catch (err: any) {
+      console.error("[GET /api/transactions] Error:", err.message);
+      res.status(500).json({ message: "Failed to load transactions. Please try again." });
+    }
   });
 
   app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
@@ -499,14 +514,26 @@ export async function registerRoutes(
 
   // --- Subscription Routes ---
 
-  storage.processRecurringPayments();
-  setInterval(() => storage.processRecurringPayments(), 1000 * 60 * 60);
+  // Fire-and-forget on boot — must be wrapped or a rejection here crashes the process
+  storage.processRecurringPayments().catch((err: any) =>
+    console.error("[RecurringPayments] Boot-time run failed:", err.message)
+  );
+  setInterval(() => {
+    storage.processRecurringPayments().catch((err: any) =>
+      console.error("[RecurringPayments] Interval run failed:", err.message)
+    );
+  }, 1000 * 60 * 60);
 
   app.get(api.subscriptions.list.path, isAuthenticated, checkSuspension, async (req: any, res) => {
-    const userId = getUserId(req);
-    const wallet = await getOrCreateWallet(userId);
-    const subs = await storage.getSubscriptions(wallet.id);
-    res.json(subs);
+    try {
+      const userId = getUserId(req);
+      const wallet = await getOrCreateWallet(userId);
+      const subs = await storage.getSubscriptions(wallet.id);
+      res.json(subs);
+    } catch (err: any) {
+      console.error("[GET /api/subscriptions] Error:", err.message);
+      res.status(500).json({ message: "Failed to load subscriptions. Please try again." });
+    }
   });
 
   app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, checkPermission("canUseWallet"), async (req: any, res) => {

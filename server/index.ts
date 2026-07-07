@@ -8,6 +8,21 @@ import { users } from "@shared/models/auth";
 import { generalApiLimiter, securityHeaders, inactivityCheck, adminPortalKeyGuard,
 } from "./security";
 
+// ── Global crash guards ───────────────────────────────────────────────────────
+// Without these, any unhandled promise rejection or unexpected throw in a
+// setInterval/background task will terminate the Node.js process immediately
+// (Node 15+ default behaviour), taking down the entire Railway deployment.
+// These handlers log the error and keep the process alive.
+process.on("unhandledRejection", (reason: any, promise) => {
+  console.error("[FATAL GUARD] Unhandled promise rejection — process kept alive:", reason?.message ?? reason);
+});
+
+process.on("uncaughtException", (err: Error) => {
+  console.error("[FATAL GUARD] Uncaught exception — process kept alive:", err.message);
+  console.error(err.stack);
+});
+// ─────────────────────────────────────────────────────────────────────────────
+
 const app = express();
 const httpServer = createServer(app);
 
