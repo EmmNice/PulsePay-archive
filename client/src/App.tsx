@@ -369,6 +369,7 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
   // - The in-memory store was cleared by a container restart
   const [adminState, setAdminState] = useState<"checking" | "ok" | "denied">("checking");
 
+  // Hook 1 — session check on mount (always runs, unconditional)
   useEffect(() => {
     let cancelled = false;
     const storedUserId = sessionStorage.getItem("adminUserId") || localStorage.getItem("adminUserId") || "";
@@ -380,14 +381,7 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
     return () => { cancelled = true; };
   }, []);
 
-  if (adminState === "checking") {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-500"></div>
-      </div>
-    );
-  }
-
+  // Hook 2 — redirect on denial (MUST be before any conditional return to satisfy Rules of Hooks)
   useEffect(() => {
     if (adminState === "denied") {
       try { sessionStorage.removeItem("adminUserId"); localStorage.removeItem("adminUserId"); } catch (_) {}
@@ -395,6 +389,7 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
     }
   }, [adminState]);
 
+  // Conditional UI — only after all hooks are declared
   if (adminState === "checking" || adminState === "denied") {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
