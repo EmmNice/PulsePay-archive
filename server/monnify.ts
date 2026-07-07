@@ -26,6 +26,7 @@ async function getToken(): Promise<string> {
   const res = await fetch(`${MONNIFY_BASE_URL}/api/v1/auth/login`, {
     method: "POST",
     headers: { Authorization: `Basic ${credentials}`, "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(30_000), // 30 s — prevents indefinite hang
   });
 
   if (!res.ok) {
@@ -62,6 +63,7 @@ async function monnifyRequest<T = any>(
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(30_000), // 30 s — prevents indefinite hang
   });
 
   const text = await res.text();

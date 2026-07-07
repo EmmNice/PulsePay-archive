@@ -22,6 +22,7 @@ async function allaweeRequest<T = any>(method: string, path: string, body?: obje
       "Content-Type": "application/json",
     },
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(30_000), // 30 s — prevents indefinite hang
   });
 
   const text = await res.text();

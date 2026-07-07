@@ -235,6 +235,7 @@ export async function verifyNinWithPaystack(
       "Content-Type": "application/json",
     },
     body: JSON.stringify({ document_type: "nin_slip", document_number: nin }),
+    signal: AbortSignal.timeout(30_000), // 30 s — prevents indefinite hang
   });
   const body = (await resp.json()) as any;
   if (!resp.ok) throw new Error(body?.message ?? `Paystack NIN error: ${resp.status}`);

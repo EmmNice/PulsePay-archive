@@ -3296,6 +3296,7 @@ export async function registerRoutes(
           callback_url: callbackUrl,
           metadata: { userId, source: "pulsepay_wallet_funding" },
         }),
+        signal: AbortSignal.timeout(30_000),
       });
 
       const data = (await paystackRes.json()) as any;
@@ -3317,6 +3318,7 @@ export async function registerRoutes(
 
       const verifyRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(ref)}`, {
         headers: { Authorization: `Bearer ${paystackKey}` },
+        signal: AbortSignal.timeout(30_000),
       });
       const data = (await verifyRes.json()) as any;
 
@@ -5115,13 +5117,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         if (!data.userId) return res.status(400).json({ message: "userId required for target=user" });
         await storage.createNotification({ userId: data.userId, title: data.title, body: data.body, type: data.type });
         const subs = await storage.getPushSubscriptions(data.userId);
-        await Promise.all(subs.map((s) => sendWebPush(s, pushPayload)));
+        // allSettled: one bad push subscription must not reject the whole batch
+        await Promise.allSettled(subs.map((s) => sendWebPush(s, pushPayload)));
         res.json({ ok: true, sent: 1 });
       } else {
         const allUsers = await storage.getAllUsers();
-        await Promise.all(allUsers.map(u => storage.createNotification({ userId: u.id, title: data.title, body: data.body, type: data.type })));
+        await Promise.allSettled(allUsers.map(u => storage.createNotification({ userId: u.id, title: data.title, body: data.body, type: data.type })));
         const allSubs = await storage.getAllPushSubscriptions();
-        await Promise.all(allSubs.map((s) => sendWebPush(s, pushPayload)));
+        await Promise.allSettled(allSubs.map((s) => sendWebPush(s, pushPayload)));
         res.json({ ok: true, sent: allUsers.length });
       }
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5756,6 +5759,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         method: "POST",
         headers: { Authorization: `Bearer ${paystackSecret}`, "Content-Type": "application/json" },
         body: JSON.stringify({ email: u.email, amount: Math.round(numAmount * 100), reference, currency: "NGN", metadata: { userId, fundingType: "card" } }),
+        signal: AbortSignal.timeout(30_000),
       });
       const psData = await psRes.json() as any;
       if (!psData.status) return res.status(400).json({ message: psData.message || "Paystack initialization failed" });
@@ -5787,6 +5791,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // Real mode — verify amount and status with Paystack (never trust client amount)
         const verRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
           headers: { Authorization: `Bearer ${paystackSecret}` },
+          signal: AbortSignal.timeout(30_000),
         });
         const verData = await verRes.json() as any;
         if (!verData.status || verData.data?.status !== "success") {
