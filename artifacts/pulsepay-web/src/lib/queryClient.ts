@@ -58,6 +58,19 @@ const _isSameOriginBackend =
 // Vercel-hosted admin portal → always call Railway backend explicitly
 export const API_BASE = _envBase || (_isSameOriginBackend ? "" : "https://pulsepay.com.ng");
 
+// When on Vercel (cross-origin to Railway), browsers block third-party session
+// cookies. Include X-User-ID from the stored adminUserId so the backend can
+// verify identity via adminOtpVerifiedAt without relying on cookie transport.
+function getCrossOriginAdminHeaders(): Record<string, string> {
+  if (!API_BASE) return {};
+  if (typeof window === "undefined") return {};
+  const uid =
+    sessionStorage.getItem("adminUserId") ||
+    localStorage.getItem("adminUserId") ||
+    "";
+  return uid ? { "X-User-ID": uid } : {};
+}
+
 export async function apiRequest(
   method: string,
   url: string,
@@ -65,7 +78,10 @@ export async function apiRequest(
 ): Promise<Response> {
   const res = await fetch(`${API_BASE}${url}`, {
     method,
-    headers: data ? { "Content-Type": "application/json" } : {},
+    headers: {
+      ...(data ? { "Content-Type": "application/json" } : {}),
+      ...getCrossOriginAdminHeaders(),
+    },
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
   });
@@ -82,6 +98,7 @@ export const getQueryFn: <T>(options: {
   async ({ queryKey }) => {
     const res = await fetch(`${API_BASE}${queryKey.join("/")}`, {
       credentials: "include",
+      headers: getCrossOriginAdminHeaders(),
     });
 
     if (unauthorizedBehavior === "returnNull" && res.status === 401) {

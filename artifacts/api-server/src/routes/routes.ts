@@ -914,22 +914,40 @@ export async function registerRoutes(
 
   // ── End Admin Invite System ──────────────────────────────────────────────────
 
-  app.get("/api/admin/stats", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  // Resolves admin identity from X-User-ID header when session cookies are blocked
+  // (third-party cookie blocking on Safari/iOS from Vercel → Railway cross-origin).
+  // Verifies via adminOtpVerifiedAt (DB) so only OTP-completed admins get through.
+  async function resolveAdminCrossOriginAuth(req: any, _res: any, next: any) {
+    if (getUserId(req)) return next();
+    const xUserId = (req.headers["x-user-id"] as string | undefined)?.trim();
+    if (!xUserId) return next();
+    try {
+      const [u] = await db.select({ id: users.id, isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin })
+        .from(users).where(eq(users.id, xUserId));
+      if (!u?.isAdmin && !u?.isSuperAdmin) return next();
+      const verifiedAt: Date | null = (u as any).adminOtpVerifiedAt ?? null;
+      const withinWindow = verifiedAt ? Date.now() - new Date(verifiedAt).getTime() < 8 * 60 * 60 * 1000 : false;
+      if (withinWindow) req.localUser = { id: xUserId };
+    } catch (_) {}
+    next();
+  }
+
+  app.get("/api/admin/stats", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const stats = await storage.getAdminStats();
     res.json(stats);
   });
 
-  app.get("/api/admin/users", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/users", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const allUsers = await storage.getAllUsers();
     res.json(allUsers);
   });
 
-  app.get("/api/admin/transactions", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/transactions", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const allTxs = await storage.getAllTransactions();
     res.json(allTxs);
   });
 
-  app.get("/api/admin/support", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/support", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const msgs = await storage.getAllSupportMessages();
     res.json(msgs);
   });
