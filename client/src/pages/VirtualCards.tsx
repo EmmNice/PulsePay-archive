@@ -43,7 +43,7 @@ interface VirtualCard {
 function CurrencyBadge({ currency }: { currency: string }) {
   const isUsd = currency === "USD";
   return (
-    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isUsd ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"}`}>
+    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isUsd ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" : "bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200"}`}>
       {currency}
     </span>
   );
@@ -141,10 +141,10 @@ function CardVisual({ card, showDetails, revealedCard }: {
     ? `${card.expiryMonth}/${card.expiryYear}` : "MM/YY";
   const cvvDisplay = showDetails && revealedCard?.cvv ? revealedCard.cvv : "•••";
 
-  // NGN = deep indigo/purple premium, USD = dark emerald/navy premium
+  // USD = royal-blue premium (PulsePay signature), NGN = premium obsidian black
   const activeBg = isUsd
-    ? "linear-gradient(145deg, #0a1628 0%, #0d2137 25%, #071824 50%, #0f2a3a 75%, #051018 100%)"
-    : "linear-gradient(145deg, #1e1b4b 0%, #2d2a6e 25%, #1a1740 50%, #24206a 75%, #111028 100%)";
+    ? "linear-gradient(145deg, #0a1c47 0%, #133a86 22%, #0b1f4d 48%, #1c47a0 74%, #060f2e 100%)"
+    : "linear-gradient(145deg, #1c1c1e 0%, #2b2b2f 22%, #101012 48%, #29292d 74%, #050506 100%)";
 
   const cardBg = terminated
     ? "linear-gradient(145deg, #4a4a4a 0%, #2d2d2d 40%, #3a3a3a 70%, #1a1a1a 100%)"
@@ -173,6 +173,31 @@ function CardVisual({ card, showDetails, revealedCard }: {
         className="absolute inset-0 pointer-events-none"
         style={{
           background: "radial-gradient(ellipse at 20% 20%, rgba(255,255,255,0.06) 0%, transparent 60%)",
+        }}
+      />
+
+      {/* Large embossed brand watermark (premium depth) */}
+      <div
+        className="absolute pointer-events-none select-none"
+        style={{
+          right: "-6%",
+          bottom: "-14%",
+          fontSize: 200,
+          fontWeight: 900,
+          lineHeight: 1,
+          fontStyle: "italic",
+          color: isUsd ? "rgba(255,255,255,0.05)" : "rgba(255,255,255,0.035)",
+          textShadow: "0 1px 1px rgba(0,0,0,0.25)",
+          transform: "rotate(-4deg)",
+        }}
+      >
+        P
+      </div>
+      {/* Diagonal light streak */}
+      <div
+        className="absolute inset-0 pointer-events-none"
+        style={{
+          background: "linear-gradient(115deg, transparent 40%, rgba(255,255,255,0.05) 50%, transparent 60%)",
         }}
       />
 
