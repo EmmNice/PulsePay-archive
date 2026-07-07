@@ -1,21 +1,24 @@
-# cache-bust: 2026-07-07 09:45:00
+# cache-bust: 2026-07-07 10:00:00
 FROM node:20-slim
 
 WORKDIR /app
 
-# Install ALL dependencies (including devDeps needed for build)
+# Install ALL dependencies including devDeps needed for build.
+# NODE_ENV=development overrides any build-system-injected NODE_ENV=production
+# that would otherwise cause npm to skip devDependencies.
 COPY package*.json ./
-# --include=dev is explicit: installs devDependencies regardless of NODE_ENV
-RUN npm config set registry https://registry.npmjs.org/ && npm ci --include=dev
+RUN NODE_ENV=development npm config set registry https://registry.npmjs.org/ \
+  && NODE_ENV=development npm ci
 
-# Cache bust arg — changing this forces a clean rebuild of all layers
-ARG BUST=2026-07-01_01:23:18
+# Force Docker layer cache invalidation on every deploy
+ARG BUST=2026-07-07_10:00:00
 
-# Copy full source AFTER installing deps — uses Docker layer cache efficiently
+# Copy full source AFTER installing deps
 COPY . .
 
 # Build: Vite (frontend) + esbuild (backend) => dist/
-RUN npm run build
+RUN NODE_ENV=development npm run build
+
 # Copy standalone admin portal into dist so server can serve it
 RUN cp server/admin-portal.html dist/admin-portal.html
 
