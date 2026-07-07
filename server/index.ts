@@ -384,14 +384,22 @@ async function ensureNewColumns() {
       ('referral_reward_budget_cap', '10000', 'Max total free-transfer tokens that can ever be awarded via referrals'),
       ('referral_tokens_awarded', '0', 'Running total of referral tokens awarded to date')
      ON CONFLICT (key) DO NOTHING`,
-    // Seed default pricing tiers (Nigerian bank fee structure)
+    // Remove duplicate pricing tiers (keep lowest id per label) — idempotent cleanup
+    `DELETE FROM admin_pricing_tiers
+     WHERE id NOT IN (
+       SELECT MIN(id) FROM admin_pricing_tiers GROUP BY label
+     )`,
+    // Unique constraint on label prevents future duplicates
+    `CREATE UNIQUE INDEX IF NOT EXISTS admin_pricing_tiers_label_unique
+     ON admin_pricing_tiers(label)`,
+    // Seed default pricing tiers — ON CONFLICT (label) is now safe
     `INSERT INTO admin_pricing_tiers (label, min_amount, max_amount, standard_fee, token_fee, sort_order)
      VALUES
        ('Nano Transfer',   0,       5000,   25,  10, 1),
        ('Standard',        5001,    50000,  50,  25, 2),
        ('High Value',      50001,   200000, 100, 50, 3),
        ('Premium',         200001,  NULL,   200, 100, 4)
-     ON CONFLICT DO NOTHING`,
+     ON CONFLICT (label) DO NOTHING`,
     // ── Compliance risk columns (must run before ensureSuperAdmin uses the users table) ──
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS risk_rating TEXT NOT NULL DEFAULT 'LOW'`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_verification_count INTEGER NOT NULL DEFAULT 0`,

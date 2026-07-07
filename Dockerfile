@@ -1,11 +1,12 @@
-# cache-bust: 2026-07-01 01:23:18
+# cache-bust: 2026-07-07 09:45:00
 FROM node:20-slim
 
 WORKDIR /app
 
 # Install ALL dependencies (including devDeps needed for build)
 COPY package*.json ./
-RUN npm config set registry https://registry.npmjs.org/ && npm config set production false && npm ci
+# --include=dev is explicit: installs devDependencies regardless of NODE_ENV
+RUN npm config set registry https://registry.npmjs.org/ && npm ci --include=dev
 
 # Cache bust arg — changing this forces a clean rebuild of all layers
 ARG BUST=2026-07-01_01:23:18

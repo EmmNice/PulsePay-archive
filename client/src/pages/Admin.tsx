@@ -4773,18 +4773,18 @@ export default function Admin() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-semibold text-sm">{tier.label}</span>
-                          {!tier.is_active && <span className="text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full font-bold">Inactive</span>}
+                          {!tier.isActive && <span className="text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full font-bold">Inactive</span>}
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          ₦{parseFloat(tier.min_amount).toLocaleString()} – {tier.max_amount ? `₦${parseFloat(tier.max_amount).toLocaleString()}` : "unlimited"}
+                          ₦{parseFloat(tier.minAmount).toLocaleString()} – {tier.maxAmount ? `₦${parseFloat(tier.maxAmount).toLocaleString()}` : "unlimited"}
                         </p>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className="text-xs font-semibold">Standard: <span className="text-foreground">₦{parseFloat(tier.standard_fee).toLocaleString()}</span></p>
-                        <p className="text-xs text-emerald-600 font-medium">Token: ₦{parseFloat(tier.token_fee).toLocaleString()}</p>
+                        <p className="text-xs font-semibold">Standard: <span className="text-foreground">₦{parseFloat(tier.standardFee).toLocaleString()}</span></p>
+                        <p className="text-xs text-emerald-600 font-medium">Token: ₦{parseFloat(tier.tokenFee).toLocaleString()}</p>
                       </div>
                       <div className="flex gap-1 shrink-0">
-                        <button onClick={() => { setEditingTier(tier); setShowTierForm(false); setTierForm({ label: tier.label, minAmount: String(tier.min_amount), maxAmount: tier.max_amount ? String(tier.max_amount) : "", standardFee: String(tier.standard_fee), tokenFee: String(tier.token_fee), sortOrder: String(tier.sort_order ?? 0), isActive: tier.is_active }); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"><Eye className="w-3.5 h-3.5" /></button>
+                        <button onClick={() => { setEditingTier(tier); setShowTierForm(false); setTierForm({ label: tier.label, minAmount: String(tier.minAmount), maxAmount: tier.maxAmount ? String(tier.maxAmount) : "", standardFee: String(tier.standardFee), tokenFee: String(tier.tokenFee), sortOrder: String(tier.sortOrder ?? 0), isActive: tier.isActive }); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"><Eye className="w-3.5 h-3.5" /></button>
                         <button onClick={() => { if (confirm(`Delete tier "${tier.label}"?`)) deleteTierMutation.mutate(tier.id); }} className="p-1.5 rounded-lg hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors"><Trash2 className="w-3.5 h-3.5" /></button>
                       </div>
                     </div>
