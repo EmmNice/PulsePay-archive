@@ -204,6 +204,13 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
 
   const isHome = location === "/dashboard" || location === "/";
   const kycTier = (user as any)?.kycTier ?? 0;
+  const TIER_META: Record<number, { label: string; hint: string; dot: string }> = {
+    0: { label: "Unverified", hint: "Verify your BVN to unlock transfers", dot: "text-amber-300" },
+    1: { label: "Tier 1 — BVN Verified", hint: "Verify your NIN to raise your limits", dot: "text-emerald-300" },
+    2: { label: "Tier 2 — Full KYC", hint: "Add your address to reach Premium", dot: "text-sky-300" },
+    3: { label: "Tier 3 — Premium", hint: "Maximum limits unlocked", dot: "text-violet-300" },
+  };
+  const tierMeta = TIER_META[kycTier] ?? TIER_META[0];
   const pageTitle = title || PAGE_TITLES[location] || "PulsePay";
   const moreActive = MORE_ITEMS.some((item) => location === item.href);
 
@@ -400,37 +407,42 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
           <SheetTitle className="sr-only">Profile Menu</SheetTitle>
           <div className="mx-auto w-12 h-1.5 bg-muted rounded-full mb-6 mt-1" />
 
-          {/* Avatar + info */}
-          <div className="flex items-center gap-4 mb-6">
-            <div className="w-16 h-16 rounded-2xl overflow-hidden ring-2 ring-primary/20 shrink-0">
-              {user?.profileImageUrl ? (
-                <img src={user.profileImageUrl} alt="Profile" className="w-full h-full object-cover" />
-              ) : (
-                <div className="w-full h-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-2xl">
-                  {((user as any)?.firstName?.[0] || "U").toUpperCase()}
+          {/* Premium identity header */}
+          <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-slate-800 to-primary/80 p-5 mb-5 shadow-lg">
+            <div className="absolute -right-8 -top-8 w-32 h-32 rounded-full bg-white/5" />
+            <div className="absolute -right-2 top-10 w-20 h-20 rounded-full bg-white/5" />
+            <div className="relative flex items-center gap-4">
+              <div className="w-16 h-16 rounded-2xl overflow-hidden ring-2 ring-white/25 shrink-0 shadow-md">
+                {user?.profileImageUrl ? (
+                  <img src={user.profileImageUrl} alt="Profile" className="w-full h-full object-cover" />
+                ) : (
+                  <div className="w-full h-full bg-gradient-to-br from-white/25 to-white/5 flex items-center justify-center text-white font-bold text-2xl">
+                    {((user as any)?.firstName?.[0] || "U").toUpperCase()}
+                  </div>
+                )}
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3 className="font-bold text-lg text-white truncate">
+                  {(user as any)?.firstName
+                    ? `${(user as any).firstName} ${(user as any).lastName || ""}`.trim()
+                    : "User"}
+                </h3>
+                <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-sm border border-white/20">
+                  <ShieldCheck className={`w-3.5 h-3.5 ${tierMeta.dot}`} />
+                  <span className="text-[11px] font-semibold text-white">{tierMeta.label}</span>
                 </div>
-              )}
-            </div>
-            <div className="flex-1 min-w-0">
-              <h3 className="font-bold text-lg text-foreground truncate">
-                {(user as any)?.firstName
-                  ? `${(user as any).firstName} ${(user as any).lastName || ""}`.trim()
-                  : "User"}
-              </h3>
-              <p className="text-sm text-muted-foreground truncate">{user?.email || "—"}</p>
-              <div className="mt-1.5">
-                <span
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                    kycTier >= 1
-                      ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
-                      : "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
-                  }`}
-                >
-                  <ShieldCheck className="w-3 h-3" />
-                  {kycTier >= 1 ? "Tier 1 — Verified" : "Unverified — Tap to verify"}
-                </span>
               </div>
             </div>
+            {/* Tier progress */}
+            <div className="relative mt-4 flex items-center gap-1.5">
+              {[1, 2, 3].map((t) => (
+                <div
+                  key={t}
+                  className={`h-1.5 flex-1 rounded-full transition-colors ${kycTier >= t ? "bg-white" : "bg-white/20"}`}
+                />
+              ))}
+            </div>
+            <p className="relative mt-2 text-[11px] text-white/70">{tierMeta.hint}</p>
           </div>
 
           {/* Menu items */}
@@ -443,7 +455,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
             <ProfileMenuItem
               icon={ShieldCheck}
               label="KYC Verification"
-              subtitle={kycTier >= 1 ? "BVN verified — upgrade to NIN" : "Verify BVN to unlock transfers"}
+              subtitle={tierMeta.hint}
               onClick={() => { setProfileOpen(false); navigate("/kyc"); }}
             />
           </div>

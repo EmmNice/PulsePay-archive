@@ -314,7 +314,20 @@ export async function registerRoutes(
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) return res.status(404).json({ message: "User not found" });
-      
+
+      // ── Auto-correct KYC tier mismatch ──────────────────────────────────────
+      // Keeps the tier shown everywhere (profile sheet, limits) in sync with the
+      // verifications the user has actually completed, in case a tier write was missed.
+      {
+        let correctedTier = user.kycTier;
+        if (user.bvnVerified && correctedTier < 1) correctedTier = 1;
+        if (user.ninVerified && correctedTier < 2) correctedTier = 2;
+        if (correctedTier !== user.kycTier) {
+          await db.update(users).set({ kycTier: correctedTier, updatedAt: new Date() }).where(eq(users.id, userId));
+          user.kycTier = correctedTier;
+        }
+      }
+
       // Force logout if user is suspended
       if (user.isSuspended) {
         if (req.session?.userId) {
@@ -1202,6 +1215,73 @@ export async function registerRoutes(
         return res.status(409).json({ message: e.message, code: "TERMINAL_STATE" });
       }
       res.status(500).json({ message: e.message || "Failed to update transaction" });
+    }
+  });
+
+  // Admin: list bank transfers currently stuck in "pending".
+  app.get("/api/admin/transfers/pending", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+    try {
+      const rows = await db.select().from(bankTransfers).where(eq(bankTransfers.status, "pending")).orderBy(bankTransfers.createdAt);
+      res.json(rows);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to load pending transfers" });
+    }
+  });
+
+  // Admin: requery a pending bank transfer with the provider and resolve it.
+  // SUCCESS → completed; FAILED → failed + wallet refunded; still pending → left as-is.
+  app.post("/api/admin/transfers/:id/requery", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      const [t] = await db.select().from(bankTransfers).where(eq(bankTransfers.id, id));
+      if (!t) return res.status(404).json({ message: "Transfer not found" });
+      if (t.status !== "pending") {
+        return res.json({ outcome: t.status, message: `Transfer is already ${t.status}.` });
+      }
+
+      if (monnify.monnifyEnabled) {
+        // Deterministic reference lets us requery even if the response was lost on dispatch.
+        const providerRef = t.monnifyReference || `PP-XFER-${t.id}`;
+        let providerStatus: string | null = "PENDING";
+        let providerReachable = true;
+        try {
+          const result = await monnify.getDisbursementStatus(providerRef);
+          providerStatus = (result?.status || "PENDING").toUpperCase();
+        } catch (e: any) {
+          // Provider has no record of it, or is unreachable — we cannot confirm status.
+          providerReachable = false;
+        }
+        if (providerReachable && providerStatus === "SUCCESS") {
+          await storage.updateBankTransferStatus(id, "completed", providerRef);
+          await auditLog(req, "TRANSFER_REQUERY_COMPLETE", "transfer", String(id), {});
+          return res.json({ outcome: "completed", message: "Provider confirmed success — marked completed." });
+        }
+        if (providerReachable && (providerStatus === "FAILED" || providerStatus === "REVERSED")) {
+          const r = await storage.failAndRefundTransfer(id, "Resolved by admin after provider reported failure.");
+          await auditLog(req, "TRANSFER_REQUERY_REFUND", "transfer", String(id), { refunded: r?.refunded });
+          return res.json({ outcome: "failed", refunded: r?.refunded, message: "Provider reported failure — reversed and refunded." });
+        }
+        if (providerReachable) {
+          return res.json({ outcome: "pending", message: "Provider still reports this transfer as pending. Do not refund yet — funds may be in flight." });
+        }
+        // Not reachable / no provider record. Only an explicit admin override may refund.
+        if (req.body?.forceReverse === true) {
+          const r = await storage.failAndRefundTransfer(id, "Manually reversed by admin — provider had no record of the payout.");
+          await auditLog(req, "TRANSFER_MANUAL_REFUND", "transfer", String(id), { refunded: r?.refunded });
+          return res.json({ outcome: "failed", refunded: r?.refunded, message: "Transfer reversed and refunded." });
+        }
+        return res.json({ outcome: "pending", message: "Provider could not confirm this transfer's status. Verify the payout did NOT leave, then send { forceReverse: true } to reverse and refund manually." });
+      }
+
+      // Provider disabled (dev/manual mode): no real disbursement — safe to reverse on request.
+      if (req.body?.forceReverse === true) {
+        const r = await storage.failAndRefundTransfer(id, "Manually reversed by admin.");
+        await auditLog(req, "TRANSFER_MANUAL_REFUND", "transfer", String(id), { refunded: r?.refunded });
+        return res.json({ outcome: "failed", refunded: r?.refunded, message: "Transfer reversed and refunded." });
+      }
+      return res.json({ outcome: "pending", message: "Provider is disabled. Send { forceReverse: true } to reverse and refund manually." });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to requery transfer" });
     }
   });
 
@@ -3115,7 +3195,9 @@ export async function registerRoutes(
           if (sourceAccount) {
             const result = await monnify.sendMoney({
               amount: parsed,
-              reference: `PP-XFER-${transfer.id}-${Date.now()}`,
+              // Deterministic reference (matches idempotencyKey) so a lost response
+              // can always be reconciled by requerying the provider — never guessed.
+              reference: `PP-XFER-${transfer.id}`,
               narration: narration || "PulsePay Transfer",
               destinationBankCode: bankCode,
               destinationAccountNumber: accountNumber,
@@ -5929,6 +6011,90 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
     setInterval(processFailedQueueItems, 5 * 60 * 1000); // every 5 minutes
     console.log("[WebhookQueue] Background queue processor started (5-min interval).");
+  })();
+
+  // ── Pending Transfer Reconciliation ─────────────────────────────────────────
+  // A bank transfer must never sit "pending" forever. Every few minutes we look at
+  // transfers stuck pending and settle them the safe, bank-standard way:
+  //   • Ask the provider (Monnify) for the real outcome via the stored reference.
+  //     - SUCCESS  → mark completed.
+  //     - FAILED   → mark failed AND return the money (amount + fee) to the wallet.
+  //   • If the provider never received a dispatch (no reference captured) and the
+  //     transfer is well past the settlement window, auto-reverse it and refund.
+  //   • If the provider still says "pending" past a long window, leave it and
+  //     alert admins — we never refund money that might still be in flight.
+  (function startTransferReconciliation() {
+    const SETTLE_MINUTES = 10;   // how old before we start requerying
+    const HARD_FAIL_MINUTES = 30; // no provider dispatch confirmed → auto-reverse
+    const ESCALATE_MINUTES = 60;  // provider still pending → alert admins
+
+    async function reconcilePendingTransfers() {
+      try {
+        const stale = await storage.getStalePendingTransfers(SETTLE_MINUTES);
+        if (stale.length === 0) return;
+        console.log(`[TransferRecon] Checking ${stale.length} stale pending transfer(s)`);
+
+        for (const t of stale) {
+          const ageMin = (Date.now() - new Date(t.createdAt ?? Date.now()).getTime()) / 60000;
+          try {
+            if (monnify.monnifyEnabled) {
+              // Always ask the provider for the real outcome. The dispatch reference is
+              // deterministic (`PP-XFER-<id>`), so even if the response was lost when the
+              // transfer was created, we can still requery it. We ONLY refund when the
+              // provider explicitly says FAILED/REVERSED — never on a guess — because the
+              // money may still be settling.
+              const providerRef = t.monnifyReference || `PP-XFER-${t.id}`;
+              let providerStatus = "PENDING";
+              try {
+                const result = await monnify.getDisbursementStatus(providerRef);
+                providerStatus = (result?.status || "PENDING").toUpperCase();
+              } catch (qErr: any) {
+                // Not found / transient error — cannot confirm. Do NOT refund; escalate if old.
+                if (ageMin >= ESCALATE_MINUTES) notifyAdminsOfStuckTransfer(t, Math.round(ageMin)).catch(() => {});
+                continue;
+              }
+
+              if (providerStatus === "SUCCESS") {
+                await storage.updateBankTransferStatus(t.id, "completed", providerRef);
+                console.log(`[TransferRecon] Transfer ${t.id} confirmed SUCCESS → completed`);
+              } else if (providerStatus === "FAILED" || providerStatus === "REVERSED") {
+                const r = await storage.failAndRefundTransfer(t.id, "Provider reported the transfer failed.");
+                if (r) console.log(`[TransferRecon] Transfer ${t.id} FAILED → refunded ₦${r.refunded}`);
+              } else if (ageMin >= ESCALATE_MINUTES) {
+                // Still pending after a long time — do NOT refund, escalate to a human.
+                console.warn(`[TransferRecon] Transfer ${t.id} still PENDING after ${Math.round(ageMin)}min — escalating to admins`);
+                notifyAdminsOfStuckTransfer(t, Math.round(ageMin)).catch(() => {});
+              }
+            } else {
+              // Provider disabled (dev/manual mode): no real disbursement ever left the
+              // system, so reversing a stuck transfer cannot double-pay. Safe to auto-reverse.
+              if (ageMin >= HARD_FAIL_MINUTES) {
+                const r = await storage.failAndRefundTransfer(t.id, "Transfer timed out and was reversed.");
+                if (r) console.log(`[TransferRecon] Manual-mode transfer ${t.id} timed out → refunded ₦${r.refunded}`);
+              }
+            }
+          } catch (innerErr: any) {
+            console.error(`[TransferRecon] Error on transfer ${t.id}:`, innerErr.message);
+          }
+        }
+      } catch (err: any) {
+        console.error("[TransferRecon] Cron error:", err.message);
+      }
+    }
+
+    async function notifyAdminsOfStuckTransfer(t: any, ageMin: number) {
+      const admins = await db.select({ email: users.email }).from(users).where(eq(users.isAdmin, true));
+      for (const a of admins.filter((x) => x.email)) {
+        sendEmail({
+          to: a.email!,
+          subject: `⏳ Transfer stuck pending for ${ageMin} min (#${t.id})`,
+          html: `<p>Transfer <strong>#${t.id}</strong> to ${t.recipientAccountName} (${t.recipientAccountNumber}) for ₦${t.amount} has been pending for ${ageMin} minutes and the provider has not confirmed an outcome.</p><p>Please review it in the admin panel — do not refund unless the provider confirms it failed, as the funds may still be in flight.</p>`,
+        }).catch(() => {});
+      }
+    }
+
+    setInterval(reconcilePendingTransfers, 5 * 60 * 1000); // every 5 minutes
+    console.log("[TransferRecon] Pending-transfer reconciliation started (5-min interval).");
   })();
 
   // ── GET /api/admin/reconciliation — List reconciliation reports ──────────────

@@ -1286,6 +1286,24 @@ export default function Admin() {
     enabled: tab === "transactions" || tab === "overview",
   });
 
+  const { data: pendingTransfers } = useQuery<any[]>({
+    queryKey: ["/api/admin/transfers/pending"],
+    enabled: tab === "transactions",
+    refetchInterval: tab === "transactions" ? 30000 : false,
+  });
+
+  const requeryTransferMut = useMutation({
+    mutationFn: ({ id, forceReverse }: { id: number; forceReverse?: boolean }) =>
+      apiRequest("POST", `/api/admin/transfers/${id}/requery`, { forceReverse }),
+    onSuccess: async (res: any) => {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: "Transfer checked", description: data?.message || "Done." });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/transfers/pending"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
+    },
+    onError: (e: any) => toast({ title: "Could not resolve", description: e.message, variant: "destructive" }),
+  });
+
   const { data: supportMsgs, isLoading: supportLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/support"],
     enabled: tab === "support",
@@ -2721,6 +2739,35 @@ export default function Admin() {
 
         {tab === "transactions" && (
           <div className="space-y-4">
+            {(pendingTransfers ?? []).length > 0 && (
+              <div className="rounded-xl border border-amber-300/60 bg-amber-50 dark:bg-amber-950/20 p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-amber-600" />
+                  <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">
+                    {(pendingTransfers ?? []).length} pending transfer{(pendingTransfers ?? []).length > 1 ? "s" : ""} need review
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  {(pendingTransfers ?? []).map((t: any) => (
+                    <div key={t.id} className="flex flex-wrap items-center gap-3 p-3 bg-card border border-border/60 rounded-lg" data-testid={`admin-pending-transfer-${t.id}`}>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-semibold truncate">{t.recipientAccountName} · {t.recipientAccountNumber}</p>
+                        <p className="text-xs text-muted-foreground">₦{Number(t.amount).toLocaleString()} · {t.recipientBankName} · {t.createdAt ? format(new Date(t.createdAt), "MMM d, h:mm a") : "—"}</p>
+                      </div>
+                      <Button size="sm" variant="outline" className="text-xs" disabled={requeryTransferMut.isPending}
+                        onClick={() => requeryTransferMut.mutate({ id: t.id })} data-testid={`btn-requery-transfer-${t.id}`}>
+                        Check with provider
+                      </Button>
+                      <Button size="sm" variant="destructive" className="text-xs" disabled={requeryTransferMut.isPending}
+                        onClick={() => { if (confirm("Reverse this transfer and refund the wallet? Only do this if you are sure the money did NOT leave.")) requeryTransferMut.mutate({ id: t.id, forceReverse: true }); }}
+                        data-testid={`btn-reverse-transfer-${t.id}`}>
+                        Reverse & refund
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />

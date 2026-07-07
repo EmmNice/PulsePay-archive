@@ -29,7 +29,7 @@ import {
   type InsertSubscription,
   type InsertSupportMessage,
 } from "@shared/schema";
-import { eq, desc, sql, or, and, lte, gte } from "drizzle-orm";
+import { eq, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
 import { users } from "@shared/models/auth";
 
 export interface IStorage {
@@ -480,6 +480,58 @@ export class DatabaseStorage implements IStorage {
 
   async getBankTransfers(userId: string): Promise<BankTransfer[]> {
     return await db.select().from(bankTransfers).where(eq(bankTransfers.userId, userId)).orderBy(desc(bankTransfers.createdAt));
+  }
+
+  // ── Pending-transfer reconciliation ──────────────────────────────────────────
+  // Returns transfers still "pending" older than `minutes`, oldest first.
+  async getStalePendingTransfers(minutes: number): Promise<BankTransfer[]> {
+    const cutoff = new Date(Date.now() - minutes * 60 * 1000);
+    return await db
+      .select()
+      .from(bankTransfers)
+      .where(and(eq(bankTransfers.status, "pending"), lt(bankTransfers.createdAt, cutoff)))
+      .orderBy(bankTransfers.createdAt);
+  }
+
+  // Mark a stuck transfer as failed and atomically return the debited money
+  // (amount + fee) to the user's wallet. Idempotent: a transfer that is no longer
+  // "pending" is left untouched. Returns the refunded total, or null if nothing done.
+  async failAndRefundTransfer(transferId: number, reason: string): Promise<{ refunded: number } | null> {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM bank_transfers WHERE id = ${transferId} FOR UPDATE`);
+      const [transfer] = await tx.select().from(bankTransfers).where(eq(bankTransfers.id, transferId));
+      if (!transfer || transfer.status !== "pending") return null;
+
+      const amount = parseFloat(transfer.amount);
+      const fee = parseFloat(transfer.fee ?? "0");
+      const total = parseFloat((amount + fee).toFixed(2));
+
+      await tx.update(bankTransfers).set({ status: "failed" }).where(eq(bankTransfers.id, transferId));
+
+      // Credit the money back to the wallet (locked).
+      await tx.execute(sql`SELECT id FROM wallets WHERE id = ${transfer.walletId} FOR UPDATE`);
+      const [w] = await tx
+        .update(wallets)
+        .set({ balance: sql`${wallets.balance} + ${total.toFixed(2)}::numeric` })
+        .where(eq(wallets.id, transfer.walletId))
+        .returning();
+      if (!w) throw new Error("Wallet not found for refund");
+
+      const balanceAfter = parseFloat(w.balance);
+      await tx.insert(transactions).values({
+        fromWalletId: null,
+        toWalletId: transfer.walletId,
+        amount: total.toFixed(2),
+        type: "reversal",
+        direction: "CREDIT",
+        status: "completed",
+        note: `Reversal — transfer to ${transfer.recipientAccountName} (${transfer.recipientAccountNumber}) failed. ${reason}`,
+        availableBalanceBefore: (balanceAfter - total).toFixed(2),
+        availableBalanceAfter: balanceAfter.toFixed(2),
+      });
+
+      return { refunded: total };
+    });
   }
 
   // ── Virtual Cards ──────────────────────────────────────────────────────────

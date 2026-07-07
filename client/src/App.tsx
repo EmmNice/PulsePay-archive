@@ -503,7 +503,9 @@ function AdminRedirect() {
 }
 
 function Router() {
+  const [location] = useLocation();
   return (
+    <div key={location} className="animate-in fade-in slide-in-from-bottom-1 duration-300 ease-out">
     <Switch>
       <Route path="/" component={_isAdminHost ? AdminRedirect : Home} />
       <Route path="/login" component={Login} />
@@ -533,6 +535,7 @@ function Router() {
       <Route path="/settings"><ProtectedRoute component={Settings} /></Route>
       <Route component={NotFound} />
     </Switch>
+    </div>
   );
 }
 
