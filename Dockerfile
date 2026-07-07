@@ -2,6 +2,10 @@ FROM node:20-slim
 
 WORKDIR /app
 
+# Cache-bust: changing this value forces Railway to re-run npm install fresh.
+# Last busted: 2026-07-07T10:30:00Z
+ARG CACHEBUST=2026-07-07T10:30:00Z
+
 # Copy manifests
 COPY package.json package-lock.json ./
 
