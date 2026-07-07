@@ -522,6 +522,47 @@ export const adminAuditLogs = pgTable("admin_audit_logs", {
 export type AdminAuditLog = typeof adminAuditLogs.$inferSelect;
 export type InsertAdminAuditLog = typeof adminAuditLogs.$inferInsert;
 
+// ── Admin Pricing Tiers ──────────────────────────────────────────────────────
+// Admin controls two fee rates per transfer amount range:
+//   standard_fee : full price (gateway cost + PulsePay margin)
+//   token_fee    : break-even price (gateway + stamp duty; zero margin)
+// Users with free_transfer_tokens > 0 get the token_fee automatically.
+export const adminPricingTiers = pgTable("admin_pricing_tiers", {
+  id: serial("id").primaryKey(),
+  label: text("label").notNull(),                                             // e.g. "Nano Transfer"
+  minAmount: numeric("min_amount", { precision: 10, scale: 2 }).notNull(),   // NGN lower bound
+  maxAmount: numeric("max_amount", { precision: 10, scale: 2 }),             // null = unlimited
+  standardFee: numeric("standard_fee", { precision: 10, scale: 2 }).notNull(), // full fee (NGN)
+  tokenFee: numeric("token_fee", { precision: 10, scale: 2 }).notNull(),     // break-even fee (NGN)
+  isActive: boolean("is_active").default(true).notNull(),
+  sortOrder: integer("sort_order").default(0).notNull(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  updatedBy: text("updated_by"),
+});
+
+export type AdminPricingTier = typeof adminPricingTiers.$inferSelect;
+export type InsertAdminPricingTier = typeof adminPricingTiers.$inferInsert;
+
+// ── Referrals ─────────────────────────────────────────────────────────────────
+// Tracks referrer → referee relationships.
+// status: pending → completed once referee meets both milestone conditions.
+// Unique constraint on referee_id ensures one referral per user (cannot be referred twice).
+export const referrals = pgTable(
+  "referrals",
+  {
+    id: serial("id").primaryKey(),
+    referrerId: text("referrer_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    refereeId: text("referee_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    status: text("status").default("pending").notNull(),  // pending | completed
+    completedAt: timestamp("completed_at"),
+    tokensAwarded: integer("tokens_awarded").default(0).notNull(),
+    createdAt: timestamp("created_at").defaultNow(),
+  },
+  (t) => [uniqueIndex("referrals_referee_unique").on(t.refereeId)]
+);
+
+export type Referral = typeof referrals.$inferSelect;
+
 // ── Guest/Pre-login Chat Messages ────────────────────────────────────────────
 // Messages from users who are NOT logged in (support page visible to all)
 export const guestSupportMessages = pgTable("guest_support_messages", {

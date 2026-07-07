@@ -352,11 +352,81 @@ async function ensureNewColumns() {
       is_read BOOLEAN NOT NULL DEFAULT FALSE,
       created_at TIMESTAMPTZ DEFAULT NOW()
     )`,
+    // ── Referral & Dynamic Pricing System ────────────────────────────────────
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_code VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS referred_by VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS free_transfer_tokens INTEGER NOT NULL DEFAULT 0`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS users_referral_code_unique ON users(referral_code) WHERE referral_code IS NOT NULL`,
+    `CREATE TABLE IF NOT EXISTS admin_pricing_tiers (
+      id SERIAL PRIMARY KEY,
+      label TEXT NOT NULL,
+      min_amount NUMERIC(10,2) NOT NULL,
+      max_amount NUMERIC(10,2),
+      standard_fee NUMERIC(10,2) NOT NULL,
+      token_fee NUMERIC(10,2) NOT NULL,
+      is_active BOOLEAN NOT NULL DEFAULT true,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_by TEXT
+    )`,
+    `CREATE TABLE IF NOT EXISTS referrals (
+      id SERIAL PRIMARY KEY,
+      referrer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      referee_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending',
+      completed_at TIMESTAMPTZ,
+      tokens_awarded INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS referrals_referee_unique ON referrals(referee_id)`,
+    // Seed global referral budget cap (default: 10,000 tokens total promotional budget)
+    `INSERT INTO bank_controls (key, value, description) VALUES
+      ('referral_reward_budget_cap', '10000', 'Max total free-transfer tokens that can ever be awarded via referrals'),
+      ('referral_tokens_awarded', '0', 'Running total of referral tokens awarded to date')
+     ON CONFLICT (key) DO NOTHING`,
+    // Seed default pricing tiers (Nigerian bank fee structure)
+    `INSERT INTO admin_pricing_tiers (label, min_amount, max_amount, standard_fee, token_fee, sort_order)
+     VALUES
+       ('Nano Transfer',   0,       5000,   25,  10, 1),
+       ('Standard',        5001,    50000,  50,  25, 2),
+       ('High Value',      50001,   200000, 100, 50, 3),
+       ('Premium',         200001,  NULL,   200, 100, 4)
+     ON CONFLICT DO NOTHING`,
   ];
   for (const stmt of migrations) {
     try { await db.execute(sql.raw(stmt)); } catch (err) { log(`Migration skipped: ${err}`, "startup"); }
   }
   log("Column migrations complete", "startup");
+
+  // Backfill referral codes for existing users who don't have one yet
+  await backfillReferralCodes();
+}
+
+async function backfillReferralCodes() {
+  try {
+    const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    // Find users without a referral code
+    const rows = await db.execute(sql`SELECT id FROM users WHERE referral_code IS NULL`);
+    const usersWithoutCode = rows as unknown as any[];
+    if (!usersWithoutCode.length) return;
+
+    log(`Backfilling referral codes for ${usersWithoutCode.length} users`, "startup");
+    for (const row of usersWithoutCode) {
+      let code = "";
+      for (let attempt = 0; attempt < 20; attempt++) {
+        let candidate = "PP";
+        for (let i = 0; i < 6; i++) candidate += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+        const [exists] = (await db.execute(sql`SELECT id FROM users WHERE referral_code = ${candidate}`)) as unknown as any[];
+        if (!exists) { code = candidate; break; }
+      }
+      if (code) {
+        await db.execute(sql`UPDATE users SET referral_code = ${code} WHERE id = ${row.id}`);
+      }
+    }
+    log(`Referral code backfill complete`, "startup");
+  } catch (err) {
+    log(`Referral code backfill (non-fatal): ${err}`, "startup");
+  }
 }
 
 async function ensureSuperAdmin() {

@@ -68,6 +68,10 @@ export const users = pgTable("users", {
   // Login brute-force protection
   passwordAttempts: integer("password_attempts").default(0).notNull(),
   isLoginBlocked: boolean("is_login_blocked").default(false).notNull(),
+  // Referral & token system
+  referralCode: varchar("referral_code"),          // unique 8-char code e.g. "PP7X9K2M"
+  referredBy: varchar("referred_by"),              // referral code used at signup
+  freeTransferTokens: integer("free_transfer_tokens").default(0).notNull(), // waives transfer markup
   // CBN One-Account-One-Device enforcement
   boundDeviceId: text("bound_device_id"),                        // fingerprint of the one allowed device
   accountState: varchar("account_state").default("ACTIVE").notNull(), // ACTIVE | PENDING_REACTIVATION

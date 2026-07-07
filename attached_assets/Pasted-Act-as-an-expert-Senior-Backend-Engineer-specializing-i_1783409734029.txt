@@ -1,0 +1,29 @@
+Act as an expert Senior Backend Engineer specializing in Supabase (Postgres) and fintech application architecture. 
+
+I need you to implement a robust, secure, and cost-effective Referral and Dynamic Pricing/Fee System for a fintech mobile application called PulsePay. 
+
+### Context & Pricing Business Rules:
+1. Internal wallet-to-wallet transfers are always 100% free (₦0 cost).
+2. Outbound bank transfer fees vary by transaction tiers set dynamically by an Admin Panel. 
+3. An Admin Panel controls a database table that sets two rates for each transaction tier: a "Standard Fee" (which includes our profit markup) and a "Token User Fee" (which waives our markup but still fully covers the raw gateway cost and statutory stamp duties, so the business never loses money).
+4. Users can earn "Free Transfer Tokens" via referrals. When a user has a token, the backend waives our markup by applying the "Token User Fee" instead of the "Standard Fee," and decrements the user's token count by 1.
+
+### System Flow to Implement:
+1. ON SIGNUP: Every user must automatically get a unique, short, uppercase alphanumeric referral code (e.g., PULSE99X). If a new user (referee) signs up with an invite code, log the relationship in a `referrals` table with a status of 'pending'.
+2. THE GATEKEEPER (MILESTONE): Create a system that listens for successful wallet funding or transactions. The referral status should ONLY change from 'pending' to 'completed' when the referee meets TWO conditions:
+   - Their profile shows `is_bvn_verified = true`
+   - They complete a first-time wallet funding transaction of ₦1,000 or more.
+3. THE REWARD: Once the milestone is successfully completed, automatically increment the referrer's `free_transfer_tokens` balance by 3.
+4. TRANSACTION EXECUTION ENGINE: Create the logic for processing outbound bank transfers. Before calculating the final debit amount:
+   - Check the transaction tier from the admin pricing settings.
+   - Look up the user's profile to check if `free_transfer_tokens > 0`.
+   - If greater than 0, apply the 'Token User Fee' and decrement the user's token balance by 1. Otherwise, apply the 'Standard Fee'.
+
+### Deliverables Required:
+1. SQL Database Schema: Provide the SQL code to create or alter the necessary tables (`referrals`, updates to `profiles`, and an `admin_pricing_tiers` table). Include necessary constraints (e.g., a referee can only be referred once).
+2. Database Automation: Write a Postgres function or trigger to handle the automatic generation of unique referral codes on user creation.
+3. Milestone Verification Logic: Provide a clean Postgres function/RPC or clear logic flow to check and process completed milestones securely.
+4. Transaction Fee Calculation Logic: Write clean, defensive backend logic (Postgres function or Javascript/TypeScript helper) that securely applies the correct fee tier based on token availability, preventing race conditions or manipulation.
+5. Security Guards: Include backend constraints to ensure users cannot refer themselves and ensure a global budget cap can block rewards if promotional budgets are exceeded.
+
+Write clean, modular, and heavily commented code adhering to secure fintech development standards. Do not include unnecessary code block wrappers.

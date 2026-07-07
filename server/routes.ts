@@ -5,7 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage } from "./storage";
 import { db } from "./db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema } from "@shared/schema";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@shared/schema";
 import { eq, desc, and, sql, gte, lte, isNull, gt, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
@@ -21,6 +21,8 @@ import * as monnify from "./monnify";
 import * as allawee from "./allawee";
 import { registerChatRoutes } from "./integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
+import { applyTransferFee, previewTransferFee, getPricingTiers } from "./pricing";
+import { checkAndProcessMilestone } from "./referral";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { adminClearDeviceBinding } from "./device-auth";
@@ -1727,6 +1729,9 @@ export async function registerRoutes(
       if (user.email) {
         sendEmail({ to: user.email, subject: "BVN Verified — Tier 1 Unlocked 🎉", html: bvnVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
       }
+      // Trigger referral milestone check (non-blocking — BVN verify = condition 1)
+      checkAndProcessMilestone(userId).catch(() => {});
+
       res.json({ success: true, message: verificationMessage, kycTier: 1 });
     } catch (e: any) {
       console.error("[KYC] Error:", e);
@@ -2611,6 +2616,9 @@ export async function registerRoutes(
           await markLog("processed");
           await markQueueDone("done");
 
+          // Trigger referral milestone check (non-blocking — wallet funding = condition 2)
+          checkAndProcessMilestone(va.userId).catch(() => {});
+
           // Send deposit received email (Item 19, non-blocking)
           const [userRec2] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, va.userId)).catch(() => []);
           if (userRec2?.email) {
@@ -2872,12 +2880,6 @@ export async function registerRoutes(
         if (!pinResult2.valid && !pinResult2.noPinSet) return res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult2.attemptsLeft ?? 0} attempt${pinResult2.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult2.attemptsLeft });
       }
 
-      // Read transfer fee live from admin controls (flat fee in NGN)
-      const transferFeePercent = await getControlNumber("transfer_fee_percent");
-      const TRANSFER_FEE = transferFeePercent > 0
-        ? Math.round((parsed * transferFeePercent) / 100)
-        : 0;
-      const total = parsed + TRANSFER_FEE;
       const wallet = await getOrCreateWallet(userId);
 
       // Duplicate guard: same account number + amount within 120 s
@@ -2890,8 +2892,17 @@ export async function registerRoutes(
       // Get bank name from bank code
       const bankName = req.body.bankName || accountNumber;
 
-      // Create transfer record + debit wallet atomically
+      // Create transfer record + debit wallet atomically (includes token-based fee logic)
+      let TRANSFER_FEE = 0;
+      let feeType = "standard";
+      let total = parsed;
       const transfer = await db.transaction(async (tx) => {
+        // Calculate tier-based fee, atomically consuming a token if available
+        const feeResult = await applyTransferFee(userId, parsed, tx);
+        TRANSFER_FEE = feeResult.fee;
+        feeType = feeResult.feeType;
+        total = parsed + TRANSFER_FEE;
+
         // Debit wallet (amount + fee)
         const [updated] = await tx
           .update(wallets)
@@ -2914,8 +2925,15 @@ export async function registerRoutes(
           status: "pending",
         }).returning();
 
-        // Record fee as platform revenue
-        await tx.insert(platformRevenue).values({ type: "transfer_margin", amount: TRANSFER_FEE.toFixed(2), referenceId: String(t.id), description: `Transfer fee from user ${userId}` });
+        // Record fee as platform revenue (0 when token_fee = 0, that's fine)
+        if (TRANSFER_FEE > 0) {
+          await tx.insert(platformRevenue).values({
+            type: "transfer_margin",
+            amount: TRANSFER_FEE.toFixed(2),
+            referenceId: String(t.id),
+            description: `Transfer fee (${feeType}) from user ${userId}`,
+          });
+        }
         return t;
       });
 
@@ -5043,12 +5061,162 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   // ── Notifications ──────────────────────────────────────────────────────────
 
-  // Public: transfer fee % for frontend display (read from admin controls)
+  // Public: transfer fee % for frontend display (read from admin controls — legacy compat)
   app.get("/api/controls/transfer-fee", async (_req, res) => {
     try {
       const fee = await getControlNumber("transfer_fee_percent");
       res.json({ fee });
     } catch { res.json({ fee: 0 }); }
+  });
+
+  // ── Pricing Tiers (public read, admin write) ────────────────────────────────
+
+  /** GET /api/pricing/tiers — public endpoint for the transfer fee calculator */
+  app.get("/api/pricing/tiers", async (_req, res) => {
+    try {
+      const tiers = await getPricingTiers();
+      res.json(tiers);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  /** GET /api/admin/pricing-tiers — admin: all tiers including inactive */
+  app.get("/api/admin/pricing-tiers", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const tiers = await db.select().from(adminPricingTiers).orderBy(adminPricingTiers.sortOrder, adminPricingTiers.minAmount);
+      res.json(tiers);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  /** POST /api/admin/pricing-tiers — super-admin only: create a new tier */
+  app.post("/api/admin/pricing-tiers", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const adminId = getUserId(req);
+      const { label, minAmount, maxAmount, standardFee, tokenFee, sortOrder, isActive } = req.body;
+      if (!label || minAmount == null || standardFee == null || tokenFee == null) {
+        return res.status(400).json({ message: "label, minAmount, standardFee and tokenFee are required" });
+      }
+      const [tier] = await db.insert(adminPricingTiers).values({
+        label,
+        minAmount: String(minAmount),
+        maxAmount: maxAmount != null ? String(maxAmount) : null,
+        standardFee: String(standardFee),
+        tokenFee: String(tokenFee),
+        sortOrder: sortOrder ?? 0,
+        isActive: isActive !== false,
+        updatedBy: adminId,
+      }).returning();
+      await auditLog(req, "PRICING_TIER_CREATE", "control", String(tier.id), { label, minAmount, maxAmount, standardFee, tokenFee });
+      res.status(201).json(tier);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  /** PATCH /api/admin/pricing-tiers/:id — super-admin only: update a tier */
+  app.patch("/api/admin/pricing-tiers/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const adminId = getUserId(req);
+      const tierId = parseInt(req.params.id, 10);
+      const { label, minAmount, maxAmount, standardFee, tokenFee, sortOrder, isActive } = req.body;
+      const updates: Record<string, any> = { updatedAt: new Date(), updatedBy: adminId };
+      if (label != null) updates.label = label;
+      if (minAmount != null) updates.minAmount = String(minAmount);
+      if (maxAmount !== undefined) updates.maxAmount = maxAmount != null ? String(maxAmount) : null;
+      if (standardFee != null) updates.standardFee = String(standardFee);
+      if (tokenFee != null) updates.tokenFee = String(tokenFee);
+      if (sortOrder != null) updates.sortOrder = sortOrder;
+      if (isActive != null) updates.isActive = isActive;
+      const [updated] = await db.update(adminPricingTiers).set(updates).where(eq(adminPricingTiers.id, tierId)).returning();
+      if (!updated) return res.status(404).json({ message: "Tier not found" });
+      await auditLog(req, "PRICING_TIER_UPDATE", "control", String(tierId), updates);
+      res.json(updated);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  /** DELETE /api/admin/pricing-tiers/:id — super-admin only: remove a tier */
+  app.delete("/api/admin/pricing-tiers/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const tierId = parseInt(req.params.id, 10);
+      await db.delete(adminPricingTiers).where(eq(adminPricingTiers.id, tierId));
+      await auditLog(req, "PRICING_TIER_DELETE", "control", String(tierId), {});
+      res.json({ success: true });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Referral System ─────────────────────────────────────────────────────────
+
+  /** GET /api/user/referral — user's referral code, token balance, and stats */
+  app.get("/api/user/referral", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [userRow] = await db
+        .select({ referralCode: users.referralCode, freeTransferTokens: users.freeTransferTokens })
+        .from(users).where(eq(users.id, userId));
+      if (!userRow) return res.status(404).json({ message: "User not found" });
+
+      const userReferrals = await db.select().from(referrals).where(eq(referrals.referrerId, userId));
+      const pending = userReferrals.filter(r => r.status === "pending").length;
+      const completed = userReferrals.filter(r => r.status === "completed").length;
+      const totalTokensEarned = userReferrals.reduce((sum, r) => sum + (r.tokensAwarded ?? 0), 0);
+
+      res.json({
+        referralCode: userRow.referralCode,
+        freeTransferTokens: userRow.freeTransferTokens,
+        stats: { pending, completed, totalTokensEarned },
+        shareLink: `https://pulsepay.com.ng/register?ref=${userRow.referralCode}`,
+      });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  /** GET /api/pricing/fee-preview?amount=&userId= — preview fee without consuming token */
+  app.get("/api/pricing/fee-preview", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const amount = parseFloat(String(req.query.amount || "0"));
+      if (isNaN(amount) || amount <= 0) return res.status(400).json({ message: "Valid amount required" });
+      const result = await previewTransferFee(userId, amount);
+      res.json(result);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  /** GET /api/admin/referrals — admin: all referrals with user details */
+  app.get("/api/admin/referrals", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const rows = await db.execute(sql`
+        SELECT
+          r.id, r.status, r.completed_at, r.tokens_awarded, r.created_at,
+          ru.email AS referrer_email, ru.first_name AS referrer_first, ru.last_name AS referrer_last,
+          ru.referral_code,
+          re.email AS referee_email, re.first_name AS referee_first, re.last_name AS referee_last
+        FROM referrals r
+        JOIN users ru ON r.referrer_id = ru.id
+        JOIN users re ON r.referee_id = re.id
+        ORDER BY r.created_at DESC
+        LIMIT 200
+      `);
+      const [budgetCap] = await db.execute(sql`SELECT value FROM bank_controls WHERE key = 'referral_reward_budget_cap'`) as unknown as any[];
+      const [tokensAwarded] = await db.execute(sql`SELECT value FROM bank_controls WHERE key = 'referral_tokens_awarded'`) as unknown as any[];
+      res.json({
+        referrals: rows,
+        budgetCap: parseInt(String(budgetCap?.value ?? "10000"), 10),
+        tokensAwarded: parseInt(String(tokensAwarded?.value ?? "0"), 10),
+      });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  /** PATCH /api/admin/users/:id/adjust-tokens — super-admin only: manually add/remove tokens */
+  app.patch("/api/admin/users/:id/adjust-tokens", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const adminId = getUserId(req);
+      const { id: targetUserId } = req.params;
+      const { delta, reason } = req.body;
+      if (typeof delta !== "number") return res.status(400).json({ message: "delta (number) is required" });
+      const [updated] = await db.update(users)
+        .set({ freeTransferTokens: sql`GREATEST(0, ${users.freeTransferTokens} + ${delta})` })
+        .where(eq(users.id, targetUserId))
+        .returning({ freeTransferTokens: users.freeTransferTokens });
+      if (!updated) return res.status(404).json({ message: "User not found" });
+      await auditLog(req, "TOKEN_ADJUST", "user", targetUserId, { adminId, delta, reason: reason || "Manual adjustment", newBalance: updated.freeTransferTokens });
+      res.json({ success: true, freeTransferTokens: updated.freeTransferTokens });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
   app.get("/api/notifications", isAuthenticated, async (req, res) => {

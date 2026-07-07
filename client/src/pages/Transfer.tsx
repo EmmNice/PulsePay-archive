@@ -264,6 +264,7 @@ export default function Transfer() {
   const { user } = useAuth();
   const [showPinSetup, setShowPinSetup] = useState(false);
   const [transferFee, setTransferFee] = useState<number | null>(null);
+  const [feePreview, setFeePreview] = useState<{ fee: number; feeType: string; tierLabel: string; tokensRemaining: number } | null>(null);
   const [bankSearch, setBankSearch] = useState("");
   const [showBankDropdown, setShowBankDropdown] = useState(false);
   const [showPinVerify, setShowPinVerify] = useState(false);
@@ -312,12 +313,17 @@ export default function Transfer() {
     },
   });
 
-  // Auto-lookup when 10 digits entered
+  // Fetch fee preview whenever the external amount changes
   useEffect(() => {
-    // Fetch transfer fee from admin controls
-    fetch(`${API_BASE}/api/controls/transfer-fee`, { credentials: "include" })
-      .then(r => r.json()).then(d => setTransferFee(d.fee ?? 0)).catch(() => setTransferFee(0));
-  }, []);
+    const amt = parseFloat(externalAmount);
+    if (!amt || amt <= 0) { setFeePreview(null); return; }
+    const controller = new AbortController();
+    fetch(`${API_BASE}/api/pricing/fee-preview?amount=${amt}`, { credentials: "include", signal: controller.signal })
+      .then(r => r.json())
+      .then(d => setFeePreview(d))
+      .catch(() => {});
+    return () => controller.abort();
+  }, [externalAmount]);
 
   useEffect(() => {
     if (internalAccountNumber.length === 10) {
@@ -1022,7 +1028,16 @@ export default function Transfer() {
                       </button>
                     ))}
                   </div>
-                  {/* Transfer fee: hidden (transferFee > 0 reserved for future use) */}
+                  {/* Transfer fee preview */}
+                  {feePreview && externalAmount && parseFloat(externalAmount) > 0 && (
+                    <div className={`flex items-center justify-between rounded-xl px-3 py-2 mt-1 text-xs ${feePreview.feeType === "token" ? "bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800/30 text-emerald-700 dark:text-emerald-400" : "bg-muted border border-border/60 text-muted-foreground"}`}>
+                      <span>{feePreview.tierLabel} — {feePreview.feeType === "token" ? "🎟 Token applied" : "Transfer fee"}</span>
+                      <span className="font-semibold">
+                        {feePreview.fee === 0 ? "Free" : `₦${feePreview.fee.toLocaleString()}`}
+                        {feePreview.feeType === "token" && feePreview.tokensRemaining > 0 && <span className="ml-1 opacity-70">({feePreview.tokensRemaining} left)</span>}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Narration <span className="font-normal normal-case">(optional)</span></Label>

@@ -4,7 +4,7 @@ import { Layout } from "@/components/Layout";
 import { useAuth } from "@/hooks/use-auth";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -17,7 +17,7 @@ import {
   Shield, ChevronRight, ChevronDown, Lock, KeyRound, Moon, Sun, Globe,
   Bell, HelpCircle, FileText, ScrollText, LogOut, ShieldCheck, Fingerprint,
   X, Trash2, AlertTriangle, Eye, EyeOff, Loader2, ArrowLeft, Delete,
-  Smartphone, RefreshCw,
+  Smartphone, RefreshCw, Gift, Copy, Check, Users,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -607,6 +607,104 @@ function SectionHeader({ label }: { label: string }) {
   );
 }
 
+function ReferralCard() {
+  const { toast } = useToast();
+  const [copied, setCopied] = useState(false);
+
+  const { data: referral, isLoading } = useQuery<any>({
+    queryKey: ["/api/user/referral"],
+    queryFn: async () => {
+      const r = await apiRequest("GET", "/api/user/referral");
+      return r.json();
+    },
+    staleTime: 30000,
+  });
+
+  const handleCopy = () => {
+    if (!referral?.referralCode) return;
+    navigator.clipboard.writeText(referral.referralCode).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+      toast({ title: "Referral code copied!" });
+    });
+  };
+
+  const handleShare = () => {
+    const link = referral?.shareLink || `https://pulsepay.com.ng/register?ref=${referral?.referralCode}`;
+    if (navigator.share) {
+      navigator.share({ title: "Join me on PulsePay", text: `Use my referral code ${referral?.referralCode} to sign up — we both win!`, url: link }).catch(() => {});
+    } else {
+      navigator.clipboard.writeText(link);
+      toast({ title: "Share link copied!" });
+    }
+  };
+
+  if (isLoading) {
+    return <div className="mx-4 mb-2 h-28 rounded-2xl bg-muted animate-pulse" />;
+  }
+
+  const code = referral?.referralCode ?? "—";
+  const tokens = referral?.freeTransferTokens ?? 0;
+  const completed = referral?.stats?.completed ?? 0;
+  const pending = referral?.stats?.pending ?? 0;
+
+  return (
+    <div className="mx-4 mb-2 rounded-2xl bg-gradient-to-br from-primary/10 via-primary/5 to-background border border-primary/20 overflow-hidden">
+      <div className="px-5 pt-4 pb-3">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-primary/15 flex items-center justify-center">
+              <Gift className="w-4 h-4 text-primary" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-foreground">Refer &amp; Earn</p>
+              <p className="text-[10px] text-muted-foreground">Share your code, earn free transfers</p>
+            </div>
+          </div>
+          {tokens > 0 && (
+            <div className="flex items-center gap-1 bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800/40 rounded-full px-2.5 py-1">
+              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">{tokens} token{tokens !== 1 ? "s" : ""}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Referral code display */}
+        <div className="flex items-center gap-2 bg-background/70 border border-border/60 rounded-xl px-4 py-2.5 mb-3">
+          <span className="flex-1 font-mono text-lg font-bold tracking-[0.2em] text-foreground">{code}</span>
+          <button onClick={handleCopy} className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground">
+            {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+          </button>
+        </div>
+
+        {/* Stats row */}
+        <div className="flex items-center gap-4 mb-3">
+          <div className="flex items-center gap-1.5">
+            <Users className="w-3 h-3 text-muted-foreground" />
+            <span className="text-xs text-muted-foreground">{completed} reward{completed !== 1 ? "s" : ""} earned</span>
+          </div>
+          {pending > 0 && (
+            <div className="flex items-center gap-1.5">
+              <div className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+              <span className="text-xs text-muted-foreground">{pending} pending</span>
+            </div>
+          )}
+        </div>
+
+        <button
+          onClick={handleShare}
+          className="w-full h-9 rounded-xl bg-primary text-primary-foreground text-xs font-bold hover:opacity-90 transition-opacity"
+        >
+          Share My Code
+        </button>
+
+        <p className="text-[10px] text-muted-foreground text-center mt-2 leading-relaxed">
+          Invite friends · They verify BVN + fund ₦1,000 · You earn 3 free transfers
+        </p>
+      </div>
+    </div>
+  );
+}
+
 // ── Main Settings Page ──────────────────────────────────────────────────────
 
 type AppScreen = "main" | "pin" | "biometric" | "app-lock-settings";
@@ -678,6 +776,10 @@ export default function Settings() {
   return (
     <Layout>
       <div className="max-w-md mx-auto">
+
+        {/* ── Referrals & Rewards ── */}
+        <SectionHeader label="Referrals & Rewards" />
+        <ReferralCard />
 
         {/* ── Security ── */}
         <SectionHeader label="Security" />

@@ -16,6 +16,7 @@ import {
   bindDeviceAndKillOtherSessions,
   maskEmail,
 } from "./device-auth";
+import { generateUniqueReferralCode, registerReferral } from "./referral";
 
 function generateId() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -59,7 +60,7 @@ export function registerLocalAuthRoutes(app: Express) {
   // Sign up — Step 1: create unverified account + send OTP
   app.post("/api/auth/signup", authLimiter, registrationLimiter, async (req: any, res) => {
     try {
-      const { email, password, firstName, lastName, middleName, phone } = req.body;
+      const { email, password, firstName, lastName, middleName, phone, referralCode: incomingReferralCode } = req.body;
       const normalEmail = (email || "").toLowerCase().trim();
 
       if (!normalEmail || !password || !firstName || !lastName) {
@@ -89,6 +90,8 @@ export function registerLocalAuthRoutes(app: Express) {
 
       const passwordHash = await bcrypt.hash(password, 12);
       const id = generateId();
+      const referralCode = await generateUniqueReferralCode();
+      const referredBy = incomingReferralCode?.trim().toUpperCase() || null;
 
       await db.insert(users).values({
         id,
@@ -100,6 +103,8 @@ export function registerLocalAuthRoutes(app: Express) {
         passwordHash,
         authProvider: "local",
         isVerified: false,
+        referralCode,
+        referredBy,
       });
 
       // Generate OTP and persist it
@@ -160,6 +165,11 @@ export function registerLocalAuthRoutes(app: Express) {
 
       // Create wallet now that the account is confirmed
       await storage.createWallet(user.id);
+
+      // Register referral relationship if the user signed up via a referral code
+      if (user.referredBy) {
+        registerReferral(user.id, user.referredBy).catch(() => {});
+      }
 
       // Clean up OTP record
       await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));

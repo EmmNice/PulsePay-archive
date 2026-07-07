@@ -42,7 +42,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "disputes" | "guest-chat" | "audit-log";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "disputes" | "guest-chat" | "audit-log" | "pricing";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -1615,6 +1615,50 @@ export default function Admin() {
     enabled: isSuperAdmin && tab === "admin-members",
   });
 
+  // ── Pricing Tiers & Referrals ───────────────────────────────────────────────
+  const [editingTier, setEditingTier] = useState<any>(null);
+  const [showTierForm, setShowTierForm] = useState(false);
+  const [tierForm, setTierForm] = useState({ label: "", minAmount: "", maxAmount: "", standardFee: "", tokenFee: "", sortOrder: "0", isActive: true });
+  const [tokenAdjustUserId, setTokenAdjustUserId] = useState("");
+  const [tokenAdjustDelta, setTokenAdjustDelta] = useState("");
+  const [tokenAdjustReason, setTokenAdjustReason] = useState("");
+
+  const { data: pricingTiers = [], refetch: refetchPricingTiers } = useQuery<any[]>({
+    queryKey: ["/api/admin/pricing-tiers"],
+    queryFn: async () => { const r = await apiRequest("GET", "/api/admin/pricing-tiers"); return r.json(); },
+    enabled: tab === "pricing",
+  });
+  const { data: referralData, refetch: refetchReferrals } = useQuery<any>({
+    queryKey: ["/api/admin/referrals"],
+    queryFn: async () => { const r = await apiRequest("GET", "/api/admin/referrals"); return r.json(); },
+    enabled: tab === "pricing",
+    refetchInterval: tab === "pricing" ? 30000 : false,
+  });
+
+  const createTierMutation = useMutation({
+    mutationFn: async (data: any) => { const r = await apiRequest("POST", "/api/admin/pricing-tiers", data); return r.json(); },
+    onSuccess: () => { refetchPricingTiers(); setShowTierForm(false); setTierForm({ label: "", minAmount: "", maxAmount: "", standardFee: "", tokenFee: "", sortOrder: "0", isActive: true }); toast({ title: "Pricing tier created" }); },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+  const updateTierMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: number; data: any }) => { const r = await apiRequest("PATCH", `/api/admin/pricing-tiers/${id}`, data); return r.json(); },
+    onSuccess: () => { refetchPricingTiers(); setEditingTier(null); toast({ title: "Tier updated" }); },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+  const deleteTierMutation = useMutation({
+    mutationFn: async (id: number) => { const r = await apiRequest("DELETE", `/api/admin/pricing-tiers/${id}`, {}); return r.json(); },
+    onSuccess: () => { refetchPricingTiers(); toast({ title: "Tier deleted" }); },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+  const adjustTokensMutation = useMutation({
+    mutationFn: async ({ userId, delta, reason }: { userId: string; delta: number; reason: string }) => {
+      const r = await apiRequest("PATCH", `/api/admin/users/${userId}/adjust-tokens`, { delta, reason });
+      return r.json();
+    },
+    onSuccess: (data) => { toast({ title: `Tokens updated — new balance: ${data.freeTransferTokens}` }); setTokenAdjustUserId(""); setTokenAdjustDelta(""); setTokenAdjustReason(""); },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
   const revokeInviteMutation = useMutation({
     mutationFn: (id: number) => apiRequest("DELETE", `/api/admin/invites/${id}`, {}),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/admin/invites"] }); toast({ title: "Invitation revoked" }); },
@@ -2048,6 +2092,7 @@ export default function Admin() {
     ...(isSuperAdmin ? [{ key: "security" as const, label: "Security", icon: ShieldCheck }] : []),
     { key: "guest-chat", label: "Guest Chat", icon: MessageCircle },
     ...(isSuperAdmin ? [{ key: "audit-log" as const, label: "Audit Trail", icon: Clock }] : []),
+    ...(isSuperAdmin ? [{ key: "pricing" as const, label: "Pricing & Referrals", icon: DollarSign }] : []),
   ];
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -4608,6 +4653,192 @@ export default function Admin() {
                   {updateTxDisputeMutation.isPending ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</> : "Save & Notify User"}
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* ── Pricing Tiers & Referrals Tab ── */}
+        {tab === "pricing" && isSuperAdmin && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-bold">Pricing & Referrals</h2>
+              <p className="text-sm text-muted-foreground">Manage dynamic transfer fee tiers and the referral reward program.</p>
+            </div>
+
+            {/* Referral stats summary */}
+            {referralData && (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="bg-card border border-border/60 rounded-2xl p-4">
+                  <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide mb-1">Total Referrals</p>
+                  <p className="text-2xl font-bold">{(referralData.referrals ?? []).length}</p>
+                </div>
+                <div className="bg-card border border-border/60 rounded-2xl p-4">
+                  <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide mb-1">Completed</p>
+                  <p className="text-2xl font-bold text-emerald-600">{(referralData.referrals ?? []).filter((r: any) => r.status === "completed").length}</p>
+                </div>
+                <div className="bg-card border border-border/60 rounded-2xl p-4">
+                  <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide mb-1">Tokens Awarded</p>
+                  <p className="text-2xl font-bold">{referralData.tokensAwarded ?? 0}</p>
+                </div>
+                <div className="bg-card border border-border/60 rounded-2xl p-4">
+                  <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide mb-1">Budget Cap</p>
+                  <p className="text-2xl font-bold">{referralData.budgetCap ?? 10000}</p>
+                  <div className="w-full bg-muted rounded-full h-1.5 mt-2">
+                    <div className="bg-primary h-1.5 rounded-full transition-all" style={{ width: `${Math.min(100, ((referralData.tokensAwarded ?? 0) / (referralData.budgetCap || 1)) * 100)}%` }} />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Pricing Tiers */}
+            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+              <div className="p-5 border-b border-border/60 flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold">Transfer Fee Tiers</h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">Amount ranges → flat fees. Token fee waives the markup (break-even for PulsePay).</p>
+                </div>
+                <button
+                  onClick={() => { setShowTierForm(true); setEditingTier(null); setTierForm({ label: "", minAmount: "", maxAmount: "", standardFee: "", tokenFee: "", sortOrder: "0", isActive: true }); }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90"
+                >
+                  <PlusCircle className="w-3.5 h-3.5" /> Add Tier
+                </button>
+              </div>
+
+              {/* Add/Edit form */}
+              {(showTierForm || editingTier) && (
+                <div className="p-5 border-b border-border/60 bg-muted/30">
+                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-3">{editingTier ? "Edit Tier" : "New Tier"}</p>
+                  <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Label</label>
+                      <input value={tierForm.label} onChange={e => setTierForm(f => ({ ...f, label: e.target.value }))} placeholder="e.g. Standard" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Min Amount (₦)</label>
+                      <input type="number" value={tierForm.minAmount} onChange={e => setTierForm(f => ({ ...f, minAmount: e.target.value }))} placeholder="0" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Max Amount (₦, blank = unlimited)</label>
+                      <input type="number" value={tierForm.maxAmount} onChange={e => setTierForm(f => ({ ...f, maxAmount: e.target.value }))} placeholder="Unlimited" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Standard Fee (₦)</label>
+                      <input type="number" value={tierForm.standardFee} onChange={e => setTierForm(f => ({ ...f, standardFee: e.target.value }))} placeholder="50" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Token Fee (₦)</label>
+                      <input type="number" value={tierForm.tokenFee} onChange={e => setTierForm(f => ({ ...f, tokenFee: e.target.value }))} placeholder="25" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Sort Order</label>
+                      <input type="number" value={tierForm.sortOrder} onChange={e => setTierForm(f => ({ ...f, sortOrder: e.target.value }))} className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 mt-3">
+                    <label className="flex items-center gap-2 text-xs cursor-pointer">
+                      <input type="checkbox" checked={tierForm.isActive} onChange={e => setTierForm(f => ({ ...f, isActive: e.target.checked }))} className="rounded" />
+                      Active
+                    </label>
+                  </div>
+                  <div className="flex gap-2 mt-3">
+                    <button onClick={() => { setShowTierForm(false); setEditingTier(null); }} className="px-4 py-2 rounded-xl border border-border text-xs font-semibold hover:bg-muted">Cancel</button>
+                    <button
+                      disabled={createTierMutation.isPending || updateTierMutation.isPending}
+                      onClick={() => {
+                        const payload = { label: tierForm.label, minAmount: parseFloat(tierForm.minAmount), maxAmount: tierForm.maxAmount ? parseFloat(tierForm.maxAmount) : null, standardFee: parseFloat(tierForm.standardFee), tokenFee: parseFloat(tierForm.tokenFee), sortOrder: parseInt(tierForm.sortOrder), isActive: tierForm.isActive };
+                        if (editingTier) updateTierMutation.mutate({ id: editingTier.id, data: payload });
+                        else createTierMutation.mutate(payload);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+                    >
+                      {editingTier ? "Save Changes" : "Create Tier"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Tiers table */}
+              {pricingTiers.length === 0 ? (
+                <div className="p-8 text-center text-muted-foreground"><DollarSign className="w-8 h-8 mx-auto mb-2 opacity-30" /><p className="text-sm">No pricing tiers configured.</p></div>
+              ) : (
+                <div className="divide-y divide-border/40">
+                  {pricingTiers.map((tier: any) => (
+                    <div key={tier.id} className="flex items-center gap-3 p-4 hover:bg-muted/20 transition-colors">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-sm">{tier.label}</span>
+                          {!tier.is_active && <span className="text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full font-bold">Inactive</span>}
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          ₦{parseFloat(tier.min_amount).toLocaleString()} – {tier.max_amount ? `₦${parseFloat(tier.max_amount).toLocaleString()}` : "unlimited"}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="text-xs font-semibold">Standard: <span className="text-foreground">₦{parseFloat(tier.standard_fee).toLocaleString()}</span></p>
+                        <p className="text-xs text-emerald-600 font-medium">Token: ₦{parseFloat(tier.token_fee).toLocaleString()}</p>
+                      </div>
+                      <div className="flex gap-1 shrink-0">
+                        <button onClick={() => { setEditingTier(tier); setShowTierForm(false); setTierForm({ label: tier.label, minAmount: String(tier.min_amount), maxAmount: tier.max_amount ? String(tier.max_amount) : "", standardFee: String(tier.standard_fee), tokenFee: String(tier.token_fee), sortOrder: String(tier.sort_order ?? 0), isActive: tier.is_active }); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"><Eye className="w-3.5 h-3.5" /></button>
+                        <button onClick={() => { if (confirm(`Delete tier "${tier.label}"?`)) deleteTierMutation.mutate(tier.id); }} className="p-1.5 rounded-lg hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors"><Trash2 className="w-3.5 h-3.5" /></button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Token Adjustment */}
+            <div className="bg-card border border-border/60 rounded-2xl p-5">
+              <h3 className="font-bold mb-1">Manual Token Adjustment</h3>
+              <p className="text-xs text-muted-foreground mb-4">Add or remove free-transfer tokens from a user. Use positive delta to add, negative to remove.</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-[10px] font-bold text-muted-foreground uppercase">User ID</label>
+                  <input value={tokenAdjustUserId} onChange={e => setTokenAdjustUserId(e.target.value)} placeholder="User ID" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-muted-foreground uppercase">Delta (e.g. +3 or -1)</label>
+                  <input type="number" value={tokenAdjustDelta} onChange={e => setTokenAdjustDelta(e.target.value)} placeholder="3" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-muted-foreground uppercase">Reason</label>
+                  <input value={tokenAdjustReason} onChange={e => setTokenAdjustReason(e.target.value)} placeholder="e.g. Compensation" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
+                </div>
+              </div>
+              <button
+                className="mt-3 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+                disabled={!tokenAdjustUserId || !tokenAdjustDelta || adjustTokensMutation.isPending}
+                onClick={() => adjustTokensMutation.mutate({ userId: tokenAdjustUserId, delta: parseInt(tokenAdjustDelta), reason: tokenAdjustReason })}
+              >
+                {adjustTokensMutation.isPending ? "Applying…" : "Apply Adjustment"}
+              </button>
+            </div>
+
+            {/* Recent Referrals Table */}
+            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+              <div className="p-5 border-b border-border/60">
+                <h3 className="font-bold">Recent Referrals</h3>
+                <p className="text-xs text-muted-foreground">Latest referral relationships and their milestone status.</p>
+              </div>
+              {!(referralData?.referrals?.length) ? (
+                <div className="p-8 text-center text-muted-foreground"><Users2 className="w-8 h-8 mx-auto mb-2 opacity-30" /><p className="text-sm">No referrals yet.</p></div>
+              ) : (
+                <div className="divide-y divide-border/40 max-h-96 overflow-y-auto">
+                  {(referralData?.referrals ?? []).map((r: any) => (
+                    <div key={r.id} className="flex items-center gap-3 px-5 py-3 hover:bg-muted/20 transition-colors">
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-semibold truncate">{r.referrer_first} {r.referrer_last} <span className="text-muted-foreground font-normal">→</span> {r.referee_first} {r.referee_last}</p>
+                        <p className="text-[10px] text-muted-foreground">{r.referrer_email} · Code: {r.referral_code}</p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${r.status === "completed" ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" : "bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"}`}>{r.status}</span>
+                        {r.tokens_awarded > 0 && <p className="text-[10px] text-muted-foreground mt-0.5">+{r.tokens_awarded} tokens</p>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
