@@ -303,14 +303,6 @@ type ViewState =
   | { screen: "merchants"; card: VirtualCard }
   | { screen: "create" };
 
-// ── API Base (always use production Railway backend) ─────────────────────────
-const API_BASE = (() => {
-  if (typeof window === "undefined") return "";
-  const h = window.location.hostname;
-  if (h === "localhost" || h === "127.0.0.1") return "";
-  return "https://pulsepay.com.ng";
-})();
-
 // ── PIN Gate ────────────────────────────────────────────────────────────────
 function PinGate({ onUnlocked, userId }: { onUnlocked: () => void; userId: string }) {
   const [digits, setDigits] = useState<string[]>([]);
