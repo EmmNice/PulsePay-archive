@@ -35,4 +35,5 @@
 - [Support ticket history tabs](support-ticket-tabs.md) — TicketHistoryView has Active/Past segmented tabs; active = open/pending/reopened, past = resolved; count badges on tabs.
 - [React hooks guard pattern](hooks-guard-pattern.md) — ALL hooks must fire before any conditional return; session/auth guards go AFTER the last hook; violations cause ErrorBoundary crashes on state transitions.
 - [Schema type gaps](schema-type-gaps.md) — transactions table has no userId/providerRef (use wallet join); users table has no adminRole/isActive (use isAdmin/isFinanceAdmin booleans); cardTransactions.cardId is text (Allawee ID), not the virtualCards serial integer.
+- [Railway Docker build](railway-docker-build.md) — run prod build via `node script/build.mjs` (not tsx binary); Railway node:20-slim doesn't expose devDep binaries on PATH; drizzle-kit+tsx must be in dependencies to survive prune
 - [Compliance Infrastructure](compliance-infrastructure.md) — risk_rating/failedVerificationCount on users; compliance_audit_logs (immutable rules); 6 admin routes; 4 Admin UI tabs; DO $ blocks break pg driver, use CREATE OR REPLACE RULE instead.
