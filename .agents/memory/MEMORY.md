@@ -1,3 +1,4 @@
+- [Payment Abstraction Layer](payment-abstraction-layer.md) — PaymentConfig must use lazy getters; AbortError import from p-retry v7; idempotency required on all Paystack credit paths
 - [Admin gate fix](admin-gate.md) — frontend must check `isSuperAdmin` OR `isAdmin`; backend middleware already handles by userId
 - [Admin auth race fix](admin-auth-race.md) — OIDC user created AFTER boot; /api/auth/user endpoint re-sets admin flags on every call for ADMIN_USER_ID match; env var set to 61070832.
 - [Bank controls system](bank-controls.md) — server/controls.ts seeds 14 defaults on boot (incl. 4 velocity-limit keys); requireService() middleware gates all financial routes; Admin "Kill Switches" tab toggles live. Velocity limits panel (super-admin) at controls tab uses GET/PATCH /api/admin/velocity.

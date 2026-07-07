@@ -26,6 +26,7 @@ import { checkAndProcessMilestone } from "./referral";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { adminClearDeviceBinding } from "./device-auth";
+import { PaymentService } from "./payment";
 import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml,
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml
@@ -3282,6 +3283,8 @@ export async function registerRoutes(
   });
 
   // ── Paystack card funding ──────────────────────────────────────────────────
+  // Routes below are routed through PaymentService (→ PaystackAdapter) so the
+  // business logic here never imports Paystack SDK or hardcodes fetch calls.
 
   app.post("/api/paystack/initialize", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
     try {
@@ -3289,41 +3292,25 @@ export async function registerRoutes(
       const { amount } = req.body;
       if (!amount || parseFloat(amount) < 100) return res.status(400).json({ message: "Minimum amount is ₦100" });
 
-      const paystackKey = process.env.PAYSTACK_SECRET_KEY;
-      if (!paystackKey) return res.status(503).json({ message: "Card payment is not configured" });
-
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user?.email) return res.status(400).json({ message: "Email required for card payment" });
 
-      const amountKobo = Math.round(parseFloat(amount) * 100);
       const reference = `ppay_${userId.slice(0, 8)}_${Date.now()}`;
-
       const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
       const host = (req.headers["x-forwarded-host"] as string) || req.get("host") || "";
       const callbackUrl = `${proto}://${host}/api/paystack/callback`;
 
-      const paystackRes = await fetch("https://api.paystack.co/transaction/initialize", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${paystackKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          email: user.email,
-          amount: amountKobo,
-          reference,
-          callback_url: callbackUrl,
-          metadata: { userId, source: "pulsepay_wallet_funding" },
-        }),
-        signal: AbortSignal.timeout(30_000),
+      const init = await PaymentService.initializeCardPayment({
+        email: user.email,
+        amountNgn: parseFloat(amount),
+        reference,
+        callbackUrl,
+        metadata: { userId, source: "pulsepay_wallet_funding" },
       });
 
-      const data = (await paystackRes.json()) as any;
-      if (!data.status) return res.status(400).json({ message: data.message || "Failed to initialize payment" });
-
-      res.json({ authorization_url: data.data.authorization_url, reference });
+      res.json({ authorization_url: init.authorizationUrl, reference: init.reference });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      res.status(503).json({ message: e.message });
     }
   });
 
@@ -3332,27 +3319,42 @@ export async function registerRoutes(
       const ref = (req.query.reference || req.query.trxref) as string;
       if (!ref) return res.redirect("/add-funds?error=missing_reference");
 
-      const paystackKey = process.env.PAYSTACK_SECRET_KEY;
-      if (!paystackKey) return res.redirect("/add-funds?error=not_configured");
+      const verified = await PaymentService.verifyCardPayment(ref);
+      if (verified.status !== "success") return res.redirect("/add-funds?error=payment_failed");
 
-      const verifyRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(ref)}`, {
-        headers: { Authorization: `Bearer ${paystackKey}` },
-        signal: AbortSignal.timeout(30_000),
-      });
-      const data = (await verifyRes.json()) as any;
-
-      if (!data.status || data.data?.status !== "success") {
-        return res.redirect("/add-funds?error=payment_failed");
-      }
-
-      const userId = data.data?.metadata?.userId as string;
+      const userId = (verified.metadata?.userId ?? (verified.metadata as any)?.userId) as string | undefined;
       if (!userId) return res.redirect("/add-funds?error=invalid_reference");
 
-      const amountNgn = Math.round(data.data.amount) / 100;
-      const wallet = await getOrCreateWallet(userId);
-      await storage.creditWallet(wallet.id, amountNgn, `Card payment — Paystack ref ${ref.slice(0, 16)}`, "topup");
-      storage.createNotification({ userId, title: "Wallet Funded ✓", body: `₦${amountNgn.toLocaleString("en-NG")} added to your wallet via card payment.`, type: "success" }).catch(() => {});
+      const amountNgn = verified.amount;
+      const noteTag = `card_ref:${ref}`;
 
+      // Idempotency: atomically check + credit to prevent double-credit on replayed callbacks
+      const wallet = await getOrCreateWallet(userId);
+      const result = await db.transaction(async (tx) => {
+        const existing = await tx.select({ id: transactions.id }).from(transactions)
+          .where(eq(transactions.note, noteTag)).limit(1);
+        if (existing.length) return { duplicate: true } as const;
+
+        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
+        const [updated] = await tx
+          .update(wallets)
+          .set({ balance: sql`${wallets.balance} + ${amountNgn.toFixed(2)}::numeric` })
+          .where(eq(wallets.id, wallet.id))
+          .returning();
+        if (!updated) throw new Error("Wallet not found");
+        await tx.insert(transactions).values({
+          fromWalletId: null, toWalletId: wallet.id,
+          amount: amountNgn.toFixed(2), type: "card_funding", status: "completed", note: noteTag,
+        });
+        return { duplicate: false } as const;
+      });
+
+      if (result.duplicate) {
+        // Already credited — redirect to success so the user isn't confused
+        return res.redirect("/add-funds?success=card&amount=" + amountNgn);
+      }
+
+      storage.createNotification({ userId, title: "Wallet Funded ✓", body: `₦${amountNgn.toLocaleString("en-NG")} added to your wallet via card payment.`, type: "success" }).catch(() => {});
       res.redirect("/add-funds?success=card&amount=" + amountNgn);
     } catch (e: any) {
       console.error("[Paystack callback]", e);
@@ -5898,6 +5900,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   // ── Card Funding via Paystack ─────────────────────────────────────────────
   // Step 1: Initialize — returns testMode ref or real Paystack authorization_url
+  // Routed through PaymentService → PaystackAdapter (no raw fetch calls here).
   app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, enforceKycLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -5905,33 +5908,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!numAmount || isNaN(numAmount) || numAmount < 100) return res.status(400).json({ message: "Minimum card funding is ₦100" });
       if (numAmount > 1_000_000) return res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" });
 
-      const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
-      const paystackPublic = process.env.PAYSTACK_PUBLIC_KEY;
       const reference = `PP-CARD-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
 
-      if (!paystackSecret || !paystackPublic) {
-        if (process.env.ALLOW_TEST_MODE !== "true") {
-          return res.status(503).json({ message: "Card funding is not available. Payment provider not configured." });
-        }
-        // Test / pre-integration mode — credit will happen in /verify
-        return res.json({ testMode: true, reference, amount: numAmount });
-      }
-
-      // Real mode — initialize Paystack transaction
       const [u] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
       if (!u?.email) return res.status(400).json({ message: "User email not found" });
 
-      const psRes = await fetch("https://api.paystack.co/transaction/initialize", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${paystackSecret}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ email: u.email, amount: Math.round(numAmount * 100), reference, currency: "NGN", metadata: { userId, fundingType: "card" } }),
-        signal: AbortSignal.timeout(30_000),
+      const init = await PaymentService.initializeCardPayment({
+        email: u.email,
+        amountNgn: numAmount,
+        reference,
+        callbackUrl: `${(req.headers["x-forwarded-proto"] as string) || req.protocol || "https"}://${(req.headers["x-forwarded-host"] as string) || req.get("host") || ""}/api/paystack/callback`,
+        metadata: { userId, fundingType: "card" },
       });
-      const psData = await psRes.json() as any;
-      if (!psData.status) return res.status(400).json({ message: psData.message || "Paystack initialization failed" });
 
-      return res.json({ testMode: false, reference, authorizationUrl: psData.data.authorization_url, publicKey: paystackPublic, amount: numAmount });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+      return res.json({
+        testMode: init.testMode,
+        reference: init.reference,
+        authorizationUrl: init.authorizationUrl,
+        publicKey: init.publicKey,
+        amount: numAmount,
+      });
+    } catch (e: any) { res.status(503).json({ message: e.message }); }
   });
 
   // Step 2: Verify — validates payment and credits wallet
@@ -5954,16 +5951,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) return res.status(400).json({ message: "Invalid amount" });
         if (creditAmount > 1_000_000) return res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" });
       } else {
-        // Real mode — verify amount and status with Paystack (never trust client amount)
-        const verRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
-          headers: { Authorization: `Bearer ${paystackSecret}` },
-          signal: AbortSignal.timeout(30_000),
-        });
-        const verData = await verRes.json() as any;
-        if (!verData.status || verData.data?.status !== "success") {
+        // Real mode — verify via PaymentService → PaystackAdapter (authoritative amount, never trust client)
+        const verified = await PaymentService.verifyCardPayment(reference);
+        if (verified.status !== "success") {
           return res.status(400).json({ message: "Payment not confirmed. Please complete payment first." });
         }
-        creditAmount = verData.data.amount / 100; // kobo → naira, from Paystack (authoritative)
+        // Ownership check: the reference must have been initialized by this user
+        const ownerUserId = verified.metadata?.userId as string | undefined;
+        if (ownerUserId && ownerUserId !== userId) {
+          return res.status(403).json({ message: "Reference does not belong to this account." });
+        }
+        creditAmount = verified.amount; // already converted from kobo → NGN inside adapter
       }
 
       if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) return res.status(400).json({ message: "Invalid amount" });

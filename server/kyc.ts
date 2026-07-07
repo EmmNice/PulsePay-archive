@@ -218,30 +218,12 @@ export const kycUpload = multer({
 });
 
 // ── NIN Verification via Paystack ─────────────────────────────────────────────
-// Requires PAYSTACK_SECRET_KEY in environment secrets.
-// In dev mode (no key set), auto-approves with a console warning.
+// Routed through PaymentService → PaystackAdapter.
+// In dev mode (no PAYSTACK_SECRET_KEY), the adapter auto-approves with a warning.
 export async function verifyNinWithPaystack(
   nin: string,
 ): Promise<{ verified: boolean; message: string }> {
-  const key = process.env.PAYSTACK_SECRET_KEY;
-  if (!key) {
-    console.warn("[KYC NIN] PAYSTACK_SECRET_KEY not configured — dev mode auto-approve");
-    return { verified: true, message: "NIN verified (dev mode — Paystack not configured)" };
-  }
-  const resp = await fetch("https://api.paystack.co/identity/verify", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ document_type: "nin_slip", document_number: nin }),
-    signal: AbortSignal.timeout(30_000), // 30 s — prevents indefinite hang
-  });
-  const body = (await resp.json()) as any;
-  if (!resp.ok) throw new Error(body?.message ?? `Paystack NIN error: ${resp.status}`);
-  const verified = body.status === true || body.data?.status === "success";
-  return {
-    verified,
-    message: body.message ?? (verified ? "NIN verified successfully" : "NIN verification failed"),
-  };
+  // Lazy import avoids circular dependency (kyc.ts ← routes.ts ← payment/)
+  const { PaymentService } = await import("./payment/index.js");
+  return PaymentService.verifyNin(nin);
 }
