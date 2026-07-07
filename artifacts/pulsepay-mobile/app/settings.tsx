@@ -1,0 +1,174 @@
+import React, { useState } from 'react';
+import {
+  Alert,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Feather } from '@expo/vector-icons';
+import { useColors } from '@/hooks/useColors';
+import { useAuth } from '@/context/AuthContext';
+
+export default function SettingsScreen() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const { user, logout, biometricEnabled, enableBiometric, disableBiometric } = useAuth();
+  const [biometricToggling, setBiometricToggling] = useState(false);
+
+  const handleBiometricToggle = async (value: boolean) => {
+    if (Platform.OS === 'web') return;
+    setBiometricToggling(true);
+    try {
+      if (value) await enableBiometric();
+      else await disableBiometric();
+    } finally {
+      setBiometricToggling(false);
+    }
+  };
+
+  const handleLogout = () => {
+    Alert.alert('Sign out', 'Are you sure you want to sign out?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Sign out',
+        style: 'destructive',
+        onPress: async () => {
+          await logout();
+          router.replace('/(auth)/login');
+        },
+      },
+    ]);
+  };
+
+  const handleSetPin = () => {
+    router.push('/(auth)/pin-setup');
+  };
+
+  return (
+    <View style={[styles.flex, { backgroundColor: colors.background }]}>
+      <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.back}>
+          <Feather name="x" size={22} color={colors.foreground} />
+        </TouchableOpacity>
+        <Text style={[styles.headerTitle, { color: colors.foreground }]}>Settings</Text>
+        <View style={{ width: 32 }} />
+      </View>
+
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {/* Profile */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>PROFILE</Text>
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+            <View style={styles.profileRow}>
+              <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
+                <Text style={[styles.avatarText, { color: colors.primary }]}>
+                  {(user?.firstName?.[0] ?? '') + (user?.lastName?.[0] ?? '')}
+                </Text>
+              </View>
+              <View>
+                <Text style={[styles.name, { color: colors.foreground }]}>{user?.firstName} {user?.lastName}</Text>
+                <Text style={[styles.email, { color: colors.mutedForeground }]}>{user?.email}</Text>
+                <Text style={[styles.acct, { color: colors.mutedForeground }]}>Acc: {user?.accountNumber}</Text>
+              </View>
+            </View>
+          </View>
+        </View>
+
+        {/* Security */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>SECURITY</Text>
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+            {/* Biometrics - only on native */}
+            {Platform.OS !== 'web' && (
+              <View style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }]}>
+                <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
+                  <Feather name="lock" size={18} color={colors.primary} />
+                </View>
+                <Text style={[styles.rowLabel, { color: colors.foreground }]}>Biometric unlock</Text>
+                <Switch
+                  value={biometricEnabled}
+                  onValueChange={handleBiometricToggle}
+                  trackColor={{ false: colors.border, true: `${colors.primary}80` }}
+                  thumbColor={biometricEnabled ? colors.primary : colors.mutedForeground}
+                  disabled={biometricToggling}
+                />
+              </View>
+            )}
+            <TouchableOpacity style={styles.row} onPress={handleSetPin}>
+              <View style={[styles.rowIcon, { backgroundColor: `${colors.warning}18` }]}>
+                <Feather name="hash" size={18} color={colors.warning} />
+              </View>
+              <Text style={[styles.rowLabel, { color: colors.foreground }]}>
+                {user?.pinSet ? 'Change transaction PIN' : 'Set transaction PIN'}
+              </Text>
+              <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* Account info */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>ACCOUNT</Text>
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+            <InfoRow label="KYC Tier" value={`Tier ${user?.kycTier ?? 0}`} />
+            {user?.tag && <InfoRow label="Tag" value={`@${user.tag}`} />}
+            {user?.referralCode && <InfoRow label="Referral code" value={user.referralCode} />}
+          </View>
+        </View>
+
+        <TouchableOpacity
+          style={[styles.logoutBtn, { backgroundColor: `${colors.destructive}12`, borderRadius: colors.radius }]}
+          onPress={handleLogout}
+        >
+          <Feather name="log-out" size={18} color={colors.destructive} />
+          <Text style={[styles.logoutText, { color: colors.destructive }]}>Sign out</Text>
+        </TouchableOpacity>
+
+        <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 40 }} />
+      </ScrollView>
+    </View>
+  );
+}
+
+function InfoRow({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={infoStyles.row}>
+      <Text style={infoStyles.label}>{label}</Text>
+      <Text style={infoStyles.value}>{value}</Text>
+    </View>
+  );
+}
+
+const infoStyles = StyleSheet.create({
+  row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 12, paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E2E8F0' },
+  label: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, color: '#64748B' },
+  value: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, color: '#0F172A' },
+});
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  back: { padding: 4 },
+  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  content: { padding: 20, gap: 20 },
+  section: { gap: 8 },
+  sectionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11, letterSpacing: 0.8 },
+  card: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  profileRow: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16 },
+  avatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { fontFamily: 'Outfit_700Bold', fontSize: 18 },
+  name: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  email: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginTop: 2 },
+  acct: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },
+  row: { flexDirection: 'row', alignItems: 'center', padding: 14, gap: 12 },
+  rowIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  rowLabel: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
+  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 14 },
+  logoutText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
+});

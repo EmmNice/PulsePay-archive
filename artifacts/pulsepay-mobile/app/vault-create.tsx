@@ -1,0 +1,99 @@
+import React, { useState } from 'react';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { router } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
+import { Feather } from '@expo/vector-icons';
+import { useColors } from '@/hooks/useColors';
+import { api } from '@/lib/api';
+import { FormInput } from '@/components/FormInput';
+import { Button } from '@/components/Button';
+
+export default function VaultCreateScreen() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const [name, setName] = useState('');
+  const [target, setTarget] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState(false);
+
+  const handleCreate = async () => {
+    if (!name.trim()) { setError('Enter a vault name'); return; }
+    const t = parseFloat(target);
+    if (!t || t < 100) { setError('Target must be at least ₦100'); return; }
+    setError('');
+    setLoading(true);
+    try {
+      // Backend requires: { name, targetAmount, lockDays? }
+      await api.post('/api/vault/create', { name: name.trim(), targetAmount: t });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setSuccess(true);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to create vault');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (success) {
+    return (
+      <View style={[styles.success, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
+        <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
+          <Feather name="target" size={48} color={colors.success} />
+        </View>
+        <Text style={[styles.successTitle, { color: colors.foreground }]}>Vault Created!</Text>
+        <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
+          Start saving towards "{name}"
+        </Text>
+        <Button title="Go to Vault" onPress={() => router.replace('/(tabs)/more')} style={{ marginTop: 16, width: '80%' }} />
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.flex, { backgroundColor: colors.background }]}>
+      <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.back}>
+          <Feather name="x" size={22} color={colors.foreground} />
+        </TouchableOpacity>
+        <Text style={[styles.headerTitle, { color: colors.foreground }]}>Create Vault</Text>
+        <View style={{ width: 32 }} />
+      </View>
+
+      <View style={styles.content}>
+        <FormInput
+          label="What are you saving for?"
+          placeholder="e.g. New phone, Travel, Emergency"
+          value={name}
+          onChangeText={(t) => { setName(t); setError(''); }}
+          autoFocus
+          leftIcon={<Feather name="target" size={16} color={colors.mutedForeground} />}
+        />
+        <FormInput
+          label="Savings target (₦)"
+          placeholder="50,000"
+          value={target}
+          onChangeText={(t) => { setTarget(t.replace(/[^0-9.]/g, '')); setError(''); }}
+          keyboardType="decimal-pad"
+          leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
+        />
+        {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
+        <Button title="Create Vault" onPress={handleCreate} loading={loading} size="lg" />
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  back: { padding: 4 },
+  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  content: { padding: 20, gap: 16 },
+  errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  success: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
+  successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
+  successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
+  successSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },
+});

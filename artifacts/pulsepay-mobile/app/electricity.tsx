@@ -1,0 +1,166 @@
+import React, { useState } from 'react';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
+import { Feather } from '@expo/vector-icons';
+import { useColors } from '@/hooks/useColors';
+import { api } from '@/lib/api';
+import { FormInput } from '@/components/FormInput';
+import { Button } from '@/components/Button';
+
+const DISCOS = [
+  { id: 'IKEJA', label: 'Ikeja Electric' },
+  { id: 'EKO', label: 'Eko Electric' },
+  { id: 'AEDC', label: 'Abuja Electric (AEDC)' },
+  { id: 'PHED', label: 'Port Harcourt Electric' },
+  { id: 'KANO', label: 'Kano Electric' },
+  { id: 'ENUGU', label: 'Enugu Electric' },
+  { id: 'IBEDC', label: 'Ibadan Electric (IBEDC)' },
+  { id: 'BEDC', label: 'Benin Electric (BEDC)' },
+];
+
+export default function ElectricityScreen() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const [disco, setDisco] = useState('');
+  // Backend expects field 'type' with values 'prepaid' | 'postpaid'
+  const [meterType, setMeterType] = useState<'prepaid' | 'postpaid'>('prepaid');
+  const [meterNumber, setMeterNumber] = useState('');
+  const [amount, setAmount] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState(false);
+  const [token, setToken] = useState('');
+
+  const handlePay = async () => {
+    if (!disco) { setError('Select a DisCo'); return; }
+    if (!meterNumber.trim()) { setError('Enter meter number'); return; }
+    const amt = parseFloat(amount);
+    if (!amt || amt < 500) { setError('Minimum amount is ₦500'); return; }
+    setError('');
+    setLoading(true);
+    try {
+      // Backend: { disco, meterNumber (min 10), type ('prepaid'|'postpaid'), amount (string) }
+      const res = await api.post<{ token?: string }>('/api/electricity/pay', {
+        disco,
+        meterNumber: meterNumber.trim(),
+        type: meterType,
+        amount: String(amt),
+      });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setToken(res?.token ?? '');
+      setSuccess(true);
+    } catch (err: any) {
+      setError(err?.message || 'Payment failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (success) {
+    return (
+      <View style={[styles.successContainer, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
+        <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
+          <Feather name="zap" size={48} color={colors.success} />
+        </View>
+        <Text style={[styles.successTitle, { color: colors.foreground }]}>Payment Successful!</Text>
+        {token ? (
+          <View style={[styles.tokenBox, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+            <Text style={[styles.tokenLabel, { color: colors.mutedForeground }]}>Your token</Text>
+            <Text style={[styles.token, { color: colors.primary }]}>{token}</Text>
+          </View>
+        ) : null}
+        <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
+      </View>
+    );
+  }
+
+  return (
+    <KeyboardAvoidingView style={[styles.flex, { backgroundColor: colors.background }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.back}><Feather name="x" size={22} color={colors.foreground} /></TouchableOpacity>
+        <Text style={[styles.headerTitle, { color: colors.foreground }]}>Electricity</Text>
+        <View style={{ width: 32 }} />
+      </View>
+
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        {/* Meter type */}
+        <View style={{ gap: 8 }}>
+          <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Meter Type</Text>
+          <View style={styles.typeRow}>
+            {(['prepaid', 'postpaid'] as const).map((t) => (
+              <TouchableOpacity key={t} style={[styles.typeBtn, { borderColor: meterType === t ? colors.primary : colors.border, backgroundColor: meterType === t ? `${colors.primary}12` : colors.card, borderRadius: 10 }]} onPress={() => setMeterType(t)}>
+                <Text style={[styles.typeText, { color: meterType === t ? colors.primary : colors.foreground }]}>{t === 'prepaid' ? 'Prepaid' : 'Postpaid'}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+
+        {/* DisCo selector */}
+        <View style={{ gap: 8 }}>
+          <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Distribution Company</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <View style={styles.discoRow}>
+              {DISCOS.map((d) => (
+                <TouchableOpacity key={d.id} style={[styles.discoBtn, { borderColor: disco === d.id ? colors.primary : colors.border, backgroundColor: disco === d.id ? `${colors.primary}12` : colors.card, borderRadius: 8 }]} onPress={() => setDisco(d.id)}>
+                  <Text style={[styles.discoText, { color: disco === d.id ? colors.primary : colors.foreground }]}>{d.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </ScrollView>
+        </View>
+
+        <FormInput
+          label="Meter number"
+          placeholder="0123456789"
+          value={meterNumber}
+          onChangeText={(t) => setMeterNumber(t.replace(/\D/g, ''))}
+          keyboardType="number-pad"
+          leftIcon={<Feather name="hash" size={16} color={colors.mutedForeground} />}
+        />
+        <FormInput
+          label="Amount (₦)"
+          placeholder="1000"
+          value={amount}
+          onChangeText={(t) => setAmount(t.replace(/[^0-9.]/g, ''))}
+          keyboardType="decimal-pad"
+          leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
+        />
+
+        {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
+        <Button title="Pay Electricity Bill" onPress={handlePay} loading={loading} size="lg" />
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  back: { padding: 4 },
+  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  content: { padding: 20, gap: 20 },
+  sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  typeRow: { flexDirection: 'row', gap: 10 },
+  typeBtn: { flex: 1, paddingVertical: 12, borderWidth: 1.5, alignItems: 'center' },
+  typeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  discoRow: { flexDirection: 'row', gap: 8 },
+  discoBtn: { paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1 },
+  discoText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
+  errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
+  successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
+  successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
+  tokenBox: { width: '100%', padding: 16, alignItems: 'center', borderWidth: 1 },
+  tokenLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginBottom: 4 },
+  token: { fontFamily: 'Outfit_700Bold', fontSize: 20, letterSpacing: 2 },
+});

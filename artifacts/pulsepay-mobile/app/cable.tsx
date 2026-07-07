@@ -1,0 +1,173 @@
+import React, { useState } from 'react';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
+import { Feather } from '@expo/vector-icons';
+import { useColors } from '@/hooks/useColors';
+import { api } from '@/lib/api';
+import { FormInput } from '@/components/FormInput';
+import { Button } from '@/components/Button';
+
+// Backend provider enum: 'DSTV' | 'GOTV' | 'Startimes'
+const PROVIDERS = [
+  { id: 'DSTV', label: 'DStv', color: '#0066CC' },
+  { id: 'GOTV', label: 'GOtv', color: '#E4003A' },
+  { id: 'Startimes', label: 'StarTimes', color: '#CC6600' },
+];
+
+// planName values sent to backend
+const PACKAGES: Record<string, { planName: string; label: string; amount: number }[]> = {
+  DSTV: [
+    { planName: 'padi', label: 'Padi (₦2,150)', amount: 2150 },
+    { planName: 'yanga', label: 'Yanga (₦2,950)', amount: 2950 },
+    { planName: 'confam', label: 'Confam (₦5,300)', amount: 5300 },
+    { planName: 'compact', label: 'Compact (₦9,000)', amount: 9000 },
+    { planName: 'premium', label: 'Premium (₦24,500)', amount: 24500 },
+  ],
+  GOTV: [
+    { planName: 'smallie', label: 'Smallie (₦1,100)', amount: 1100 },
+    { planName: 'jinja', label: 'Jinja (₦1,900)', amount: 1900 },
+    { planName: 'jolli', label: 'Jolli (₦2,800)', amount: 2800 },
+    { planName: 'max', label: 'Max (₦4,150)', amount: 4150 },
+  ],
+  Startimes: [
+    { planName: 'nova', label: 'Nova (₦1,200)', amount: 1200 },
+    { planName: 'basic', label: 'Basic (₦1,850)', amount: 1850 },
+    { planName: 'smart', label: 'Smart (₦2,600)', amount: 2600 },
+    { planName: 'classic', label: 'Classic (₦2,250)', amount: 2250 },
+  ],
+};
+
+export default function CableScreen() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const [provider, setProvider] = useState('DSTV');
+  const [smartcardNumber, setSmartcardNumber] = useState('');
+  const [planName, setPlanName] = useState('');
+  const [planAmount, setPlanAmount] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState(false);
+
+  const handlePay = async () => {
+    if (!smartcardNumber.trim()) { setError('Enter smartcard number'); return; }
+    if (!planName) { setError('Select a package'); return; }
+    setError('');
+    setLoading(true);
+    try {
+      // Backend: { provider ('DSTV'|'GOTV'|'Startimes'), smartcardNumber, planName, amount (string) }
+      await api.post('/api/cable/pay', {
+        provider,
+        smartcardNumber: smartcardNumber.trim(),
+        planName,
+        amount: String(planAmount),
+      });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setSuccess(true);
+    } catch (err: any) {
+      setError(err?.message || 'Payment failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const providerLabel = PROVIDERS.find((p) => p.id === provider)?.label ?? provider;
+
+  if (success) {
+    return (
+      <View style={[styles.successContainer, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
+        <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
+          <Feather name="tv" size={48} color={colors.success} />
+        </View>
+        <Text style={[styles.successTitle, { color: colors.foreground }]}>Subscription Renewed!</Text>
+        <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
+          {providerLabel} smartcard {smartcardNumber} renewed
+        </Text>
+        <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
+      </View>
+    );
+  }
+
+  const packages = PACKAGES[provider] ?? [];
+
+  return (
+    <KeyboardAvoidingView style={[styles.flex, { backgroundColor: colors.background }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.back}><Feather name="x" size={22} color={colors.foreground} /></TouchableOpacity>
+        <Text style={[styles.headerTitle, { color: colors.foreground }]}>Cable TV</Text>
+        <View style={{ width: 32 }} />
+      </View>
+
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <View style={{ gap: 8 }}>
+          <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Provider</Text>
+          <View style={styles.providerRow}>
+            {PROVIDERS.map((p) => (
+              <TouchableOpacity
+                key={p.id}
+                style={[styles.providerBtn, { borderColor: provider === p.id ? p.color : colors.border, backgroundColor: provider === p.id ? `${p.color}18` : colors.card, borderRadius: colors.radius }]}
+                onPress={() => { setProvider(p.id); setPlanName(''); setPlanAmount(0); }}
+              >
+                <Text style={[styles.providerText, { color: provider === p.id ? p.color : colors.foreground }]}>{p.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+
+        <FormInput
+          label="Smartcard / IUC number"
+          placeholder="1234567890"
+          value={smartcardNumber}
+          onChangeText={(t) => setSmartcardNumber(t.replace(/\D/g, ''))}
+          keyboardType="number-pad"
+          leftIcon={<Feather name="hash" size={16} color={colors.mutedForeground} />}
+        />
+
+        <View style={{ gap: 8 }}>
+          <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Package</Text>
+          {packages.map((p) => (
+            <TouchableOpacity
+              key={p.planName}
+              style={[styles.packageRow, { borderColor: planName === p.planName ? colors.primary : colors.border, backgroundColor: planName === p.planName ? `${colors.primary}10` : colors.card, borderRadius: colors.radius }]}
+              onPress={() => { setPlanName(p.planName); setPlanAmount(p.amount); }}
+            >
+              <Text style={[styles.packageLabel, { color: planName === p.planName ? colors.primary : colors.foreground }]}>{p.label}</Text>
+              {planName === p.planName && <Feather name="check-circle" size={18} color={colors.primary} />}
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
+        <Button title="Pay" onPress={handlePay} loading={loading} size="lg" />
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  back: { padding: 4 },
+  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  content: { padding: 20, gap: 20 },
+  sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  providerRow: { flexDirection: 'row', gap: 10 },
+  providerBtn: { flex: 1, paddingVertical: 12, borderWidth: 1.5, alignItems: 'center' },
+  providerText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  packageRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 14, borderWidth: 1 },
+  packageLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
+  errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
+  successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
+  successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
+  successSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },
+});
