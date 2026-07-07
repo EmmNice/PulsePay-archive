@@ -2,30 +2,34 @@ FROM node:20-slim
 
 WORKDIR /app
 
-# Railway injects NPM_CONFIG_PRODUCTION=true into the build environment, which
-# causes npm to omit devDependencies regardless of flags passed on the command line.
-# Setting it here with ENV creates an image layer that takes precedence over any
-# external build-environment variable for all subsequent RUN steps.
+# Override Railway's NPM_CONFIG_PRODUCTION=true injection at the image layer level.
+# ENV in a Dockerfile takes precedence over the build system's external env vars
+# for all subsequent RUN steps.
 ENV NPM_CONFIG_PRODUCTION=false
 
-# Copy manifests and install ALL dependencies (dev + prod).
-# tsx, vite, and esbuild are required to compile the app in the next step.
-COPY package.json package-lock.json ./
+# Copy package manifests AND .npmrc so npm ci reads production=false from config too.
+# (Belt-and-suspenders: ENV above already handles this, .npmrc is a second layer.)
+COPY package.json package-lock.json .npmrc ./
+
+# Install everything — tsx, vite, esbuild are in `dependencies` (not devDeps),
+# so they install in any mode. NPM_CONFIG_PRODUCTION=false removes the last doubt.
 RUN npm ci
 
-# Copy source (node_modules is excluded by .dockerignore)
+# Copy source files. **/node_modules in .dockerignore ensures nested node_modules
+# (e.g. artifacts/mockup-sandbox/node_modules) are also excluded, so COPY never
+# overwrites the clean node_modules npm ci just built.
 COPY . .
 
-# Build frontend (Vite) + backend (esbuild) via tsx
+# Build: tsx is resolved via PATH (npm run prepends node_modules/.bin to PATH).
+# The build script uses `tsx script/build.ts` — no hardcoded symlink path.
 RUN npm run build
 
-# Copy standalone admin portal into dist
+# Copy standalone admin portal
 RUN cp server/admin-portal.html dist/admin-portal.html
 
-# Remove devDependencies now that the build is complete
+# Strip devDependencies for a smaller runtime image
 RUN npm prune --production
 
-# Switch to production at runtime (not at build time)
 ENV NODE_ENV=production
 EXPOSE 5000
 
