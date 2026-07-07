@@ -1,23 +1,24 @@
-# cache-bust: 2026-07-07 10:00:00
+# cache-bust: 2026-07-07 10:10:00
 FROM node:20-slim
 
 WORKDIR /app
 
-# Install ALL dependencies including devDeps needed for build.
-# NODE_ENV=development overrides any build-system-injected NODE_ENV=production
-# that would otherwise cause npm to skip devDependencies.
 COPY package*.json ./
-RUN NODE_ENV=development npm config set registry https://registry.npmjs.org/ \
-  && NODE_ENV=development npm ci
+
+# Railway injects NPM_CONFIG_PRODUCTION=true which causes npm to skip devDeps.
+# Unset it explicitly before npm ci so ALL deps (including tsx, esbuild, vite) install.
+RUN unset NPM_CONFIG_PRODUCTION NPM_CONFIG_OMIT \
+  && npm config set registry https://registry.npmjs.org/ \
+  && npm ci
 
 # Force Docker layer cache invalidation on every deploy
-ARG BUST=2026-07-07_10:00:00
+ARG BUST=2026-07-07_10:10:00
 
 # Copy full source AFTER installing deps
 COPY . .
 
 # Build: Vite (frontend) + esbuild (backend) => dist/
-RUN NODE_ENV=development npm run build
+RUN unset NPM_CONFIG_PRODUCTION && npm run build
 
 # Copy standalone admin portal into dist so server can serve it
 RUN cp server/admin-portal.html dist/admin-portal.html
