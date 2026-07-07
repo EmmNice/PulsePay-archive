@@ -8,6 +8,10 @@ BUST = "2026-07-01 02:16:56"
 [deploy]
 startCommand = "node dist/index.cjs"
 restartPolicyType = "on_failure"
-restartPolicyMaxRetries = 5
-healthcheckPath = "/health"
-healthcheckTimeout = 120
+# Keep restarting on transient failures instead of giving up after a few tries
+# (the old value of 5 caused the service to stay down until a manual restart).
+restartPolicyMaxRetries = 10
+# Lightweight liveness check with NO database dependency, so a brief DB hiccup
+# can never mark the whole service unhealthy and trigger a restart loop.
+healthcheckPath = "/api/health"
+healthcheckTimeout = 300

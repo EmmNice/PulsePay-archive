@@ -31,4 +31,8 @@ RUN npm prune --production
 ENV NODE_ENV=production
 EXPOSE 5000
 
-CMD sh -c "node_modules/.bin/drizzle-kit push --config=drizzle.config.ts 2>/dev/null || true && node dist/index.cjs"
+# Start the server directly. Schema changes are applied idempotently at runtime
+# by ensureNewColumns() in server/index.ts — we intentionally do NOT run
+# `drizzle-kit push` here because it can block on an interactive prompt in a
+# non-TTY container and hang the boot forever.
+CMD ["node", "dist/index.cjs"]

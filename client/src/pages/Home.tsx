@@ -161,15 +161,6 @@ export default function Home() {
     { step: "03", title: "Pay freely", desc: "Send money, pay bills, lock funds in the Vault, or spend online with your virtual card — all in one app." },
   ];
 
-  const testimonials = [
-    { name: "Adaeze O.", city: "Lagos", quote: "PulsePay is the only app I need. I pay my electricity, send money to my mum and even buy data — all without leaving one screen." },
-    { name: "Tunde A.", city: "Abuja", quote: "The virtual card is a lifesaver. I shop on Amazon and pay subscriptions without my bank card details ever being at risk." },
-    { name: "Chinaza E.", city: "Port Harcourt", quote: "The Vault feature is brilliant. I've been setting money aside for a laptop and the lock keeps me from touching it. Highly recommend." },
-    { name: "Bayo F.", city: "Ibadan", quote: "Transfers are instant and the interface is very clean. Feels like a proper bank app — but better." },
-    { name: "Ngozi K.", city: "Enugu", quote: "I tested PulsePay when I needed to send money at midnight. Money arrived in 5 seconds. I deleted my old app." },
-    { name: "Emeka C.", city: "Onitsha", quote: "Customer support is responsive and the app never crashes. That's all I ask for in a fintech and PulsePay delivers." },
-  ];
-
   const faqs = [
     { q: "Is PulsePay safe?", a: "Yes. PulsePay uses 256-bit AES encryption, PIN protection, OTP verification and real-time fraud monitoring. Your funds are secured to bank-grade standards." },
     { q: "How do I add money to my wallet?", a: "After signing up you'll get a unique virtual bank account number. Transfer from any Nigerian bank to that account and funds reflect instantly." },
@@ -387,10 +378,10 @@ export default function Home() {
           <div className="max-w-7xl mx-auto px-5">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
               {[
-                { value: 50000, suffix: "+", label: "Active Users", icon: Users },
-                { value: 99, suffix: ".9% uptime", label: "Guaranteed", icon: TrendingUp },
+                { value: 256, suffix: "-bit", label: "AES encryption", icon: ShieldCheck },
                 { value: 4, suffix: " networks", label: "MTN, Glo, Airtel, 9mobile", icon: Smartphone },
-                { value: 24, suffix: "/7", label: "Instant Delivery", icon: Clock },
+                { value: 24, suffix: "/7", label: "Support & delivery", icon: Clock },
+                { value: 100, suffix: "%", label: "Digital & secure", icon: TrendingUp },
               ].map(({ value, suffix, label, icon: Icon }) => (
                 <div key={label} className="space-y-1">
                   <Icon className="w-5 h-5 text-primary mx-auto mb-2 opacity-70" />
@@ -528,40 +519,40 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── TESTIMONIALS ── */}
+        {/* ── WHY PULSEPAY ── */}
         <section className="py-24 lg:py-32 bg-white">
           <div className="max-w-7xl mx-auto px-5">
             <div className="text-center max-w-2xl mx-auto mb-16">
-              <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Real users. Real results.</p>
+              <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Why PulsePay</p>
               <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-4 text-slate-900">
-                Loved across Nigeria.
+                Built for the way you actually spend.
               </h2>
+              <p className="text-slate-500 text-lg">
+                One secure app for transfers, bills, virtual cards and disciplined saving — no queues, no hidden charges.
+              </p>
             </div>
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              {testimonials.map((t, i) => (
+              {[
+                { icon: Zap, title: "Instant by default", desc: "Send money and pay bills in seconds. Funds land immediately, any time of day." },
+                { icon: ShieldCheck, title: "Secure by design", desc: "256-bit AES encryption, PIN and OTP protection, and real-time fraud monitoring on every transaction." },
+                { icon: CreditCard, title: "Cards for the whole internet", desc: "Create USD and NGN virtual cards to shop and pay for subscriptions online — without exposing your bank details." },
+                { icon: PiggyBank, title: "Discipline Vault", desc: "Lock funds away to stop impulse spending, and release them only when you're ready." },
+                { icon: Globe, title: "Pay anyone, anywhere", desc: "Transfer to any Nigerian bank, buy airtime and data, and settle bills across all major networks." },
+                { icon: Clock, title: "Always on", desc: "24/7 access and support. Your money works on your schedule, not banking hours." },
+              ].map((item, i) => (
                 <motion.div
-                  key={t.name}
+                  key={item.title}
                   initial={{ opacity: 0, y: 16 }}
                   whileInView={{ opacity: 1, y: 0 }}
                   viewport={{ once: true }}
                   transition={{ duration: 0.4, delay: i * 0.06 }}
                   className="bg-slate-50 rounded-2xl p-6 border border-slate-100"
                 >
-                  <div className="flex items-center gap-1 mb-4">
-                    {[...Array(5)].map((_, j) => (
-                      <Star key={j} className="w-4 h-4 fill-amber-400 text-amber-400" />
-                    ))}
+                  <div className="w-11 h-11 rounded-xl bg-primary/10 flex items-center justify-center mb-4">
+                    <item.icon className="w-5 h-5 text-primary" />
                   </div>
-                  <p className="text-slate-700 text-sm leading-relaxed mb-5">"{t.quote}"</p>
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-violet-500 flex items-center justify-center text-white font-bold text-sm shrink-0">
-                      {t.name[0]}
-                    </div>
-                    <div>
-                      <p className="font-bold text-sm text-slate-900">{t.name}</p>
-                      <p className="text-xs text-slate-400">{t.city}</p>
-                    </div>
-                  </div>
+                  <p className="font-bold text-base text-slate-900 mb-1.5">{item.title}</p>
+                  <p className="text-slate-500 text-sm leading-relaxed">{item.desc}</p>
                 </motion.div>
               ))}
             </div>

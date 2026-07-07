@@ -1601,11 +1601,11 @@ export default function VirtualCards() {
       <div className="max-w-md mx-auto space-y-5">
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-2xl font-bold">Virtual Cards</h1>
+            <h1 className="text-2xl font-bold tracking-tight">Virtual Cards</h1>
             <p className="text-muted-foreground text-sm mt-0.5">NGN & USD cards for online payments.</p>
           </div>
           {canCreate ? (
-            <Button onClick={() => setView({ screen: "create" })} data-testid="button-create-card">
+            <Button onClick={() => setView({ screen: "create" })} className="rounded-xl shadow-sm" data-testid="button-create-card">
               <Plus className="w-4 h-4 mr-1" /> New
             </Button>
           ) : (
@@ -1614,6 +1614,31 @@ export default function VirtualCards() {
             </span>
           )}
         </div>
+
+        {/* Premium balance summary — combined balances across all cards */}
+        {!isLoading && safeCards.length > 0 && (() => {
+          const ngnTotal = safeCards.filter((c) => c.currency === "NGN").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
+          const usdTotal = safeCards.filter((c) => c.currency === "USD").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
+          return (
+            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-5 text-white shadow-lg">
+              <div className="absolute -right-8 -top-10 w-36 h-36 rounded-full bg-white/5" />
+              <div className="absolute -right-4 top-8 w-24 h-24 rounded-full bg-white/[0.04]" />
+              <div className="relative flex items-center gap-2 text-white/60 text-xs font-medium">
+                <CreditCard className="w-3.5 h-3.5" /> Total across {safeCards.length} card{safeCards.length > 1 ? "s" : ""}
+              </div>
+              <div className="relative mt-3 flex items-end gap-8">
+                <div>
+                  <p className="text-[11px] uppercase tracking-wider text-white/50 mb-0.5">Naira</p>
+                  <p className="text-2xl font-bold leading-none">₦{ngnTotal.toLocaleString()}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] uppercase tracking-wider text-white/50 mb-0.5">Dollar</p>
+                  <p className="text-2xl font-bold leading-none">${usdTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {!canCreate && (
           <div className="flex gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
@@ -1629,14 +1654,19 @@ export default function VirtualCards() {
             {[1, 2].map((i) => <Skeleton key={i} className="rounded-2xl aspect-[1.586/1] w-full" />)}
           </div>
         ) : safeCards.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-border bg-card p-10 flex flex-col items-center text-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center">
-              <CreditCard className="w-6 h-6 text-primary" />
+          <div className="rounded-2xl border border-dashed border-border bg-gradient-to-b from-card to-muted/30 p-10 flex flex-col items-center text-center gap-4">
+            <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
+              <CreditCard className="w-7 h-7 text-primary" />
             </div>
             <div>
-              <p className="font-semibold text-sm">No cards yet</p>
-              <p className="text-xs text-muted-foreground mt-1">Create a USD or NGN virtual card for online payments.</p>
+              <p className="font-semibold text-base">No cards yet</p>
+              <p className="text-xs text-muted-foreground mt-1 max-w-[16rem]">Create a premium USD or NGN virtual card to shop and pay online securely.</p>
             </div>
+            {canCreate && (
+              <Button onClick={() => setView({ screen: "create" })} className="rounded-xl mt-1" data-testid="button-create-first-card">
+                <Plus className="w-4 h-4 mr-1" /> Create your first card
+              </Button>
+            )}
           </div>
         ) : (
           <div className="space-y-2">

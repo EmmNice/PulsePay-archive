@@ -563,25 +563,74 @@ async function ensureAdminAccount() {
   }
 }
 
+// Reject a promise if it does not settle within `ms`. Used to bound slow DB
+// operations at boot so a cold/slow database can NEVER hang the process forever.
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms),
+    ),
+  ]);
+}
+
+// Single-flight schema healing. `ensureNewColumns` may be invoked twice — once
+// pre-listen (bounded by withTimeout) and again in background maintenance if the
+// pre-listen attempt timed out. This guard guarantees only ONE migration run is
+// ever in flight, so a timeout can never cause overlapping DDL. Late callers
+// simply await the in-flight promise (or resolve instantly once healed).
+let schemaHealed = false;
+let schemaHealPromise: Promise<void> | null = null;
+function healSchemaOnce(): Promise<void> {
+  if (schemaHealed) return Promise.resolve();
+  if (!schemaHealPromise) {
+    schemaHealPromise = ensureNewColumns()
+      .then(() => {
+        schemaHealed = true;
+      })
+      .finally(() => {
+        schemaHealPromise = null;
+      });
+  }
+  return schemaHealPromise;
+}
+
+// Non-blocking, non-fatal maintenance run AFTER the server is already listening.
+// Each task is isolated in its own try/catch so a single failure can never take
+// the whole deployment down.
+async function runStartupMaintenance() {
+  const tasks: Array<[string, () => Promise<unknown>]> = [
+    ["ensureNewColumns", healSchemaOnce], // no-op if pre-listen healing already succeeded
+    ["removeDemoData", removeDemoData],
+    ["healMissingWallets", healMissingWallets],
+    ["ensureSuperAdmin", ensureSuperAdmin],
+    ["ensureAdminAccount", ensureAdminAccount],
+  ];
+  for (const [name, fn] of tasks) {
+    try {
+      await fn();
+    } catch (err) {
+      log(`Startup maintenance "${name}" failed (non-fatal): ${err}`, "startup");
+    }
+  }
+}
+
 (async () => {
   // Validate all required environment variables — crashes process in production if critical vars missing
   const { validateEnvironment } = await import("./startup-validation");
   validateEnvironment();
 
-  // Ensure new DB columns exist (idempotent)
-  await ensureNewColumns();
-
-  // Remove fake/demo seed users and their data on every startup
-  await removeDemoData();
-
-  // Ensure every user has exactly one wallet
-  await healMissingWallets();
-
-  // Ensure super admin has correct DB flags set
-  await ensureSuperAdmin();
-
-  // Seed the local-auth admin account if it doesn't exist in the production DB
-  await ensureAdminAccount();
+  // Ensure new DB columns exist before any route queries the DB. Bounded by a
+  // timeout so a slow/cold database can NEVER hang the boot. A hung boot means
+  // the port never opens, Railway's health check fails, and after a few retries
+  // Railway stops restarting the service (the "app stays down until I manually
+  // restart it" symptom). If this times out we still start listening, and
+  // runStartupMaintenance() retries it in the background.
+  try {
+    await withTimeout(healSchemaOnce(), 30_000, "ensureNewColumns");
+  } catch (err) {
+    log(`Schema healing deferred to background (non-fatal): ${err}`, "startup");
+  }
 
   // ── Integration status log ────────────────────────────────────────────────
   const allaweeKey  = !!process.env.ALLAWEE_API_KEY;
@@ -652,6 +701,9 @@ async function ensureAdminAccount() {
     },
     () => {
       log(`serving on port ${port}`);
+      // Run data maintenance AFTER the port is open so the health check passes
+      // immediately. All tasks are non-fatal and never crash the boot.
+      void runStartupMaintenance();
     },
   );
 })();
