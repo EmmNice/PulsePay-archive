@@ -1,7 +1,8 @@
 {
+  "framework": null,
   "buildCommand": "npm run build:client",
   "outputDirectory": "dist/public",
-  "installCommand": "npm ci --no-audit --no-fund --prefer-offline",
+  "installCommand": "npm ci --no-audit --no-fund",
   "headers": [
     {
       "source": "/assets/(.*)",
