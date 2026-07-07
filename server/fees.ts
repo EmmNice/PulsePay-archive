@@ -1,0 +1,70 @@
+/**
+ * server/fees.ts
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Module 1 — Dynamic Fee Engine (inbound funding + VAS + wholesale margin).
+ *
+ * All monetary policy is read live from the `bank_controls` table via
+ * server/controls.ts so admins can toggle/tune it without a redeploy.
+ * Every helper here is safe-by-default: when a fee is disabled it returns 0,
+ * so wiring these into money paths is a no-op until an admin turns it on.
+ */
+import { getControl, getControlBool, getControlNumber } from "./controls";
+
+/**
+ * Compute the inbound (deposit) funding fee for a credited amount.
+ * Returns 0 when the engine is disabled (the default) or when the amount is
+ * non-positive. The fee never exceeds the credited amount.
+ */
+export async function computeInboundFee(amount: number): Promise<number> {
+  if (!(amount > 0)) return 0;
+  const enabled = await getControlBool("inbound_fee_enabled");
+  if (!enabled) return 0;
+
+  const type = (await getControl("inbound_fee_type")) || "flat";
+  const cap = await getControlNumber("inbound_cap");
+
+  let fee = 0;
+  if (type === "percentage") {
+    const pct = await getControlNumber("inbound_percentage_rate");
+    fee = (amount * pct) / 100;
+  } else {
+    fee = await getControlNumber("inbound_flat_rate");
+  }
+
+  if (cap > 0) fee = Math.min(fee, cap);
+  fee = Math.min(fee, amount); // never charge more than what came in
+  return Math.max(0, parseFloat(fee.toFixed(2)));
+}
+
+/**
+ * Wholesale cost we pay the provider (Monnify) for a single outbound
+ * disbursement, tiered by transfer size. Used to compute the true margin
+ * split between the fee we charge the user and our provider cost.
+ */
+export function monnifyDisbursementCost(amount: number): number {
+  if (amount < 10000) return 10;
+  if (amount < 50000) return 20;
+  return 40;
+}
+
+/**
+ * VAS convenience fee for utility bills (electricity/cable).
+ * Returns 0 when disabled (the default).
+ */
+export async function computeUtilityConvenienceFee(): Promise<number> {
+  const enabled = await getControlBool("vas_convenience_fee_enabled");
+  if (!enabled) return 0;
+  const fee = await getControlNumber("utility_convenience_fee");
+  return Math.max(0, parseFloat((fee || 0).toFixed(2)));
+}
+
+/**
+ * KYC lookup cost to charge the user for a BVN/NIN verification.
+ * Returns 0 when the platform absorbs KYC costs (the default).
+ */
+export async function computeKycLookupFee(): Promise<number> {
+  const absorb = await getControlBool("absorb_kyc_costs");
+  if (absorb) return 0;
+  const fee = await getControlNumber("kyc_lookup_fee");
+  return Math.max(0, parseFloat((fee || 0).toFixed(2)));
+}

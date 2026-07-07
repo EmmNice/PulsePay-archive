@@ -222,17 +222,30 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async creditWallet(walletId: number, amount: number, note: string, type = "credit", opts?: { monnifyReference?: string }): Promise<{ wallet: Wallet; transaction: Transaction }> {
+  async creditWallet(walletId: number, amount: number, note: string, type = "credit", opts?: { monnifyReference?: string; capLimit?: number }): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Credit amount must be greater than zero");
     return await db.transaction(async (tx) => {
       // Lock the row to prevent concurrent credit races
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
+      // Optional KYC balance cap enforced atomically in the SAME locked update to
+      // avoid TOCTOU: if resulting balance would exceed the cap, no row updates.
+      const cap = opts?.capLimit;
+      const enforceCap = cap != null && cap !== Number.MAX_SAFE_INTEGER;
+      const whereClause = enforceCap
+        ? sql`${wallets.id} = ${walletId} AND ${wallets.balance} + ${amount.toFixed(2)}::numeric <= ${cap!.toFixed(2)}::numeric`
+        : eq(wallets.id, walletId);
       const [updated] = await tx
         .update(wallets)
         .set({ balance: sql`${wallets.balance} + ${amount.toFixed(2)}::numeric` })
-        .where(eq(wallets.id, walletId))
+        .where(whereClause)
         .returning();
-      if (!updated) throw new Error("Wallet not found");
+      if (!updated) {
+        if (enforceCap) {
+          const [existing] = await tx.select({ id: wallets.id }).from(wallets).where(eq(wallets.id, walletId));
+          if (existing) throw new Error("CAP_EXCEEDED");
+        }
+        throw new Error("Wallet not found");
+      }
       // updated.balance is the post-credit (AFTER) balance; derive the BEFORE snapshot.
       const balanceAfter = parseFloat(updated.balance);
       const balanceBefore = balanceAfter - amount;

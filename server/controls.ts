@@ -25,6 +25,19 @@ export interface BankControlDefaults {
   max_add_funds_daily_ngn: number;
   // Float alert threshold (USD) — triggers low-balance email/badge when provider float drops below
   float_alert_threshold_usd: number;
+  // ── Dynamic Fee Engine (Module 1) ──────────────────────────────────────────
+  // Inbound (deposit) funding fee. DISABLED by default — enable to start charging.
+  inbound_fee_enabled: boolean;
+  inbound_fee_type: string;          // 'flat' | 'percentage'
+  inbound_flat_rate: number;         // NGN flat fee when type = flat
+  inbound_percentage_rate: number;   // % fee when type = percentage (e.g. 0.5)
+  inbound_cap: number;               // NGN ceiling for the inbound fee
+  // Utilities/VAS convenience fee (electricity/cable). DISABLED by default.
+  vas_convenience_fee_enabled: boolean;
+  utility_convenience_fee: number;   // NGN flat convenience fee for electricity/cable
+  // KYC lookup cost handling. When true, platform absorbs the lookup fee.
+  absorb_kyc_costs: boolean;
+  kyc_lookup_fee: number;            // NGN charged to user when absorb_kyc_costs = false
 }
 
 const DEFAULTS: BankControlDefaults = {
@@ -46,6 +59,16 @@ const DEFAULTS: BankControlDefaults = {
   max_add_funds_daily_ngn: 5000000,     // ₦5M daily funding cap
   // Float monitoring
   float_alert_threshold_usd: 1000,      // Alert when card provider float < $1,000
+  // Dynamic fee engine — built but OFF by default (enable manually to start charging)
+  inbound_fee_enabled: false,
+  inbound_fee_type: "flat",
+  inbound_flat_rate: 25,
+  inbound_percentage_rate: 0.5,
+  inbound_cap: 50,
+  vas_convenience_fee_enabled: false,
+  utility_convenience_fee: 100,
+  absorb_kyc_costs: true,               // platform absorbs BVN/NIN lookup costs by default
+  kyc_lookup_fee: 50,
 };
 
 export async function getControl(key: keyof BankControlDefaults): Promise<string> {

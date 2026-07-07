@@ -22,6 +22,7 @@ import * as allawee from "./allawee";
 import { registerChatRoutes } from "./integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
 import { applyTransferFee, previewTransferFee, getPricingTiers } from "./pricing";
+import { computeInboundFee, monnifyDisbursementCost, computeUtilityConvenienceFee, computeKycLookupFee } from "./fees";
 import { checkAndProcessMilestone } from "./referral";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
@@ -402,6 +403,11 @@ export async function registerRoutes(
         `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
         "airtime",
       );
+      // Module 1: log airtime commission (the discount margin the platform earns).
+      const airtimeCommission = parseFloat((amount - discountedAmount).toFixed(2));
+      if (airtimeCommission > 0) {
+        storage.recordRevenue("airtime_commission", airtimeCommission, String(transaction.id), `Airtime commission (${input.network}) for user ${userId}`).catch(() => {});
+      }
 
       // ── Provider API Integration Hook ────────────────────────────────────
       // When VTPASS_API_KEY (or NELLOBYTE_API_KEY, SHAGO_API_KEY) is set in
@@ -504,7 +510,14 @@ export async function registerRoutes(
         return res.status(429).json(DUPLICATE_RESPONSE);
       }
       const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`;
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, amount, desc, "electricity");
+      // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
+      // with the bill in a single debit so a partial charge is impossible.
+      const elecConvFee = await computeUtilityConvenienceFee();
+      const elecTotal = parseFloat((amount + elecConvFee).toFixed(2));
+      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, elecTotal, desc, "electricity");
+      if (elecConvFee > 0) {
+        await storage.recordRevenue("vas_convenience_fee", elecConvFee, String(transaction.id), `Electricity convenience fee (₦${elecConvFee}) included; base ₦${amount} for user ${userId}`);
+      }
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       if (u?.email) {
         sendEmail({
@@ -950,7 +963,14 @@ export async function registerRoutes(
         return res.status(429).json(DUPLICATE_RESPONSE);
       }
       const desc = `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`;
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, amount, desc, "cable");
+      // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
+      // with the bill in a single debit so a partial charge is impossible.
+      const cableConvFee = await computeUtilityConvenienceFee();
+      const cableTotal = parseFloat((amount + cableConvFee).toFixed(2));
+      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, cableTotal, desc, "cable");
+      if (cableConvFee > 0) {
+        await storage.recordRevenue("vas_convenience_fee", cableConvFee, String(transaction.id), `Cable convenience fee (₦${cableConvFee}) included; base ₦${amount} for user ${userId}`);
+      }
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       if (u?.email) {
         sendEmail({
@@ -1720,14 +1740,42 @@ export async function registerRoutes(
         verificationMessage = "BVN verified (dev mode — Monnify not configured).";
       }
 
-      // Update user KYC tier (encrypt BVN before storing)
-      await db.update(users).set({
-        bvnVerified: true,
-        bvnEncrypted: encryptPii(bvn),
-        kycTier: 1,
-        dateOfBirth,
-        updatedAt: new Date(),
-      }).where(eq(users.id, userId));
+      // Module 2: KYC lookup cost — 0 when the platform absorbs it (the default).
+      // Charge (if enabled) and upgrade the tier ATOMICALLY in one transaction, so
+      // the user is never debited without being upgraded (or upgraded for free).
+      const bvnKycFee = await computeKycLookupFee();
+      const bvnFeeWallet = bvnKycFee > 0 ? await getOrCreateWallet(userId) : null;
+      try {
+        await db.transaction(async (tx) => {
+          if (bvnKycFee > 0 && bvnFeeWallet) {
+            await tx.execute(sql`SELECT id FROM wallets WHERE id = ${bvnFeeWallet.id} FOR UPDATE`);
+            const [debited] = await tx.update(wallets)
+              .set({ balance: sql`${wallets.balance} - ${bvnKycFee.toFixed(2)}::numeric` })
+              .where(sql`${wallets.id} = ${bvnFeeWallet.id} AND ${wallets.balance} >= ${bvnKycFee.toFixed(2)}::numeric`)
+              .returning();
+            if (!debited) throw new Error("INSUFFICIENT_KYC_FEE");
+            const afterBal = Number(debited.balance);
+            await tx.insert(transactions).values({
+              fromWalletId: bvnFeeWallet.id, toWalletId: null, amount: bvnKycFee.toFixed(2),
+              type: "kyc_lookup_fee", direction: "DEBIT", status: "completed", note: "BVN verification lookup fee",
+              availableBalanceBefore: (afterBal + bvnKycFee).toFixed(2), availableBalanceAfter: afterBal.toFixed(2),
+            });
+            await tx.insert(platformRevenue).values({
+              type: "kyc_lookup_fee", amount: bvnKycFee.toFixed(2), referenceId: userId,
+              description: `BVN lookup fee for user ${userId}`,
+            });
+          }
+          // Update user KYC tier (encrypt BVN before storing)
+          await tx.update(users).set({
+            bvnVerified: true, bvnEncrypted: encryptPii(bvn), kycTier: 1, dateOfBirth, updatedAt: new Date(),
+          }).where(eq(users.id, userId));
+        });
+      } catch (feeErr: any) {
+        if (feeErr?.message === "INSUFFICIENT_KYC_FEE") {
+          return res.status(402).json({ message: `Insufficient balance for the ₦${bvnKycFee} verification fee.` });
+        }
+        throw feeErr;
+      }
 
       console.log(`[KYC] BVN verified for user ${userId}`);
       // Send BVN verified email (non-blocking)
@@ -1958,12 +2006,40 @@ export async function registerRoutes(
       const result = await verifyNinWithPaystack(nin.trim());
       if (!result.verified) return res.status(400).json({ message: result.message || "NIN verification failed" });
 
-      await db.update(users).set({
-        ninVerified: true,
-        ninEncrypted: encryptPii(nin.trim()),
-        kycTier: 2,
-        updatedAt: new Date(),
-      }).where(eq(users.id, userId));
+      // Module 2: KYC lookup cost — 0 when the platform absorbs it (the default).
+      // Charge (if enabled) and upgrade the tier ATOMICALLY in one transaction.
+      const ninKycFee = await computeKycLookupFee();
+      const ninFeeWallet = ninKycFee > 0 ? await getOrCreateWallet(userId) : null;
+      try {
+        await db.transaction(async (tx) => {
+          if (ninKycFee > 0 && ninFeeWallet) {
+            await tx.execute(sql`SELECT id FROM wallets WHERE id = ${ninFeeWallet.id} FOR UPDATE`);
+            const [debited] = await tx.update(wallets)
+              .set({ balance: sql`${wallets.balance} - ${ninKycFee.toFixed(2)}::numeric` })
+              .where(sql`${wallets.id} = ${ninFeeWallet.id} AND ${wallets.balance} >= ${ninKycFee.toFixed(2)}::numeric`)
+              .returning();
+            if (!debited) throw new Error("INSUFFICIENT_KYC_FEE");
+            const afterBal = Number(debited.balance);
+            await tx.insert(transactions).values({
+              fromWalletId: ninFeeWallet.id, toWalletId: null, amount: ninKycFee.toFixed(2),
+              type: "kyc_lookup_fee", direction: "DEBIT", status: "completed", note: "NIN verification lookup fee",
+              availableBalanceBefore: (afterBal + ninKycFee).toFixed(2), availableBalanceAfter: afterBal.toFixed(2),
+            });
+            await tx.insert(platformRevenue).values({
+              type: "kyc_lookup_fee", amount: ninKycFee.toFixed(2), referenceId: userId,
+              description: `NIN lookup fee for user ${userId}`,
+            });
+          }
+          await tx.update(users).set({
+            ninVerified: true, ninEncrypted: encryptPii(nin.trim()), kycTier: 2, updatedAt: new Date(),
+          }).where(eq(users.id, userId));
+        });
+      } catch (feeErr: any) {
+        if (feeErr?.message === "INSUFFICIENT_KYC_FEE") {
+          return res.status(402).json({ message: `Insufficient balance for the ₦${ninKycFee} verification fee.` });
+        }
+        throw feeErr;
+      }
 
       console.log(`[KYC] NIN verified → Tier 2 for user ${userId}`);
       // Send NIN verified email (non-blocking)
@@ -2480,8 +2556,12 @@ export async function registerRoutes(
               };
               const cap        = CAPS[kycTier] ?? 20_000;
               const currentBal = Number(wallet?.balance ?? 0);
+              // Compare against the NET amount that will actually hit the balance
+              // (gross − inbound fee). Fee is 0 by default, so this is a no-op
+              // unless the inbound fee engine is enabled.
+              const netIncoming = incomingAmount - (await computeInboundFee(incomingAmount));
 
-              if (cap !== Number.MAX_SAFE_INTEGER && currentBal + incomingAmount > cap) {
+              if (cap !== Number.MAX_SAFE_INTEGER && currentBal + netIncoming > cap) {
                 console.log(
                   `[Monnify Webhook] REJECTED — Tier ${kycTier} cap ₦${cap.toLocaleString()} exceeded. ` +
                   `Balance: ₦${currentBal.toLocaleString()}, Incoming: ₦${incomingAmount.toLocaleString()}.`,
@@ -2663,11 +2743,37 @@ export async function registerRoutes(
             return;
           }
 
-          // Balance cap was already validated synchronously before the 200 ack (Step 2 above).
-          // If we reach here, the full amount is safe to credit.
-          // creditWallet is already atomic (db.transaction + SELECT FOR UPDATE).
+          // Module 1: inbound funding fee — disabled by default (returns 0, no-op).
+          const inboundFee = await computeInboundFee(amountPaid);
+          const netCredit = parseFloat((amountPaid - inboundFee).toFixed(2));
+
+          // Authoritative KYC cap enforcement using the SERVER-VERIFIED net amount.
+          // The cap check + credit run in ONE locked wallet transaction inside
+          // creditWallet (capLimit) — no TOCTOU: a concurrent credit cannot slip
+          // the balance over the cap. On breach we cannot HTTP-reverse post-ack,
+          // so we skip crediting and flag the queue item for manual reconciliation.
+          const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, va.userId));
+          const CAPS_VERIFY: Record<number, number> = { 0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER };
+          const capLimit = CAPS_VERIFY[capUser?.kycTier ?? 0] ?? 20_000;
+
           const note = `Bank transfer received from ${customerName}`;
-          const updatedWallet = await storage.creditWallet(wallet.id, amountPaid, note, "funding", { monnifyReference: monnifyTxRef });
+          let updatedWallet;
+          try {
+            updatedWallet = await storage.creditWallet(wallet.id, netCredit, note, "funding", { monnifyReference: monnifyTxRef, capLimit });
+          } catch (creditErr: any) {
+            if (creditErr?.message === "CAP_EXCEEDED") {
+              console.error(
+                `[Monnify Webhook] ⛔ POST-VERIFY CAP BREACH ref=${monnifyTxRef} user=${va.userId} ` +
+                `tierCap=₦${capLimit} netCredit=₦${netCredit} — NOT credited, manual reconciliation required.`,
+              );
+              await markLog("failed");
+              return;
+            }
+            throw creditErr;
+          }
+          if (inboundFee > 0) {
+            await storage.recordRevenue("inbound_fee", inboundFee, monnifyTxRef, `Inbound funding fee on ₦${amountPaid} (net credited ₦${netCredit})`);
+          }
 
           console.log(`[Monnify Webhook] ✅ Credited ₦${amountPaid} to user ${va.userId}`);
           await markLog("processed");
@@ -2982,13 +3088,16 @@ export async function registerRoutes(
           status: "pending",
         }).returning();
 
-        // Record fee as platform revenue (0 when token_fee = 0, that's fine)
+        // Record fee as platform revenue (0 when token_fee = 0, that's fine).
+        // Module 1: log the wholesale margin split (fee charged − provider cost).
         if (TRANSFER_FEE > 0) {
+          const wholesaleCost = monnifyDisbursementCost(parsed);
+          const netMargin = parseFloat((TRANSFER_FEE - wholesaleCost).toFixed(2));
           await tx.insert(platformRevenue).values({
             type: "transfer_margin",
             amount: TRANSFER_FEE.toFixed(2),
             referenceId: String(t.id),
-            description: `Transfer fee (${feeType}) from user ${userId}`,
+            description: `Transfer fee (${feeType}) from user ${userId} | wholesaleCost=₦${wholesaleCost} netMargin=₦${netMargin}`,
           });
         }
         return t;
