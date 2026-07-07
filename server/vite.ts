@@ -1,14 +1,20 @@
 import { type Express } from "express";
-import { createServer as createViteServer, createLogger } from "vite";
+import { createServer as createViteServer, createLogger, type UserConfig } from "vite";
 import { type Server } from "http";
 import viteConfig from "../vite.config";
 import fs from "fs";
 import path from "path";
-import { nanoid } from "nanoid";
 
 const viteLogger = createLogger();
 
 export async function setupVite(server: Server, app: Express) {
+  // vite.config.ts exports an async function via defineConfig(async () => {...}).
+  // Spreading a function gives {}, so we must call it to get the real config object.
+  const resolvedConfig: UserConfig =
+    typeof viteConfig === "function"
+      ? await (viteConfig as (env: any) => Promise<UserConfig>)({ command: "serve", mode: "development" })
+      : (viteConfig as UserConfig);
+
   const hmrOptions = process.env.REPLIT_DEV_DOMAIN
     ? {
         server,
@@ -18,23 +24,26 @@ export async function setupVite(server: Server, app: Express) {
       }
     : { server, path: "/vite-hmr" };
 
-  const serverOptions = {
-    middlewareMode: true,
-    hmr: hmrOptions,
-    allowedHosts: true as const,
-  };
-
   const vite = await createViteServer({
-    ...viteConfig,
+    ...resolvedConfig,
     configFile: false,
     customLogger: {
       ...viteLogger,
       error: (msg, options) => {
+        // Pre-transform errors are stale HMR noise from the browser — non-fatal.
+        if (msg.includes("Pre-transform error") || msg.includes("pre-transform")) {
+          viteLogger.warn(`[vite] non-fatal pre-transform error (ignored): ${msg.slice(0, 200)}`);
+          return;
+        }
         viteLogger.error(msg, options);
         process.exit(1);
       },
     },
-    server: serverOptions,
+    server: {
+      middlewareMode: true,
+      hmr: hmrOptions,
+      allowedHosts: true as const,
+    },
     appType: "custom",
   });
 
@@ -51,12 +60,8 @@ export async function setupVite(server: Server, app: Express) {
         "index.html",
       );
 
-      // always reload the index.html file from disk incase it changes
-      let template = await fs.promises.readFile(clientTemplate, "utf-8");
-      template = template.replace(
-        `src="/src/main.tsx"`,
-        `src="/src/main.tsx?v=${nanoid()}"`,
-      );
+      // Always reload index.html from disk so changes are reflected immediately.
+      const template = await fs.promises.readFile(clientTemplate, "utf-8");
       const page = await vite.transformIndexHtml(url, template);
       res.status(200).set({
         "Content-Type": "text/html",

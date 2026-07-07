@@ -1,1 +1,810 @@
-/**\n * Email service wrapper with timeout guards and error handling.\n * Uses existing sendEmail function from the codebase.\n * Prevents hanging promises from blocking the event loop.\n */\n\n/**\n * Wrapper around the existing sendEmail function.\n * Must be called AFTER sendEmail is available in scope.\n */\nlet sendEmailFn: ((to: string, subject: string, html: string) => Promise<void>) | null = null;\n\nexport function setSendEmailFn(fn: (to: string, subject: string, html: string) => Promise<void>) {\n  sendEmailFn = fn;\n}\n\n/**\n * Send email with timeout guard (fire-and-forget).\n * CRITICAL: Never hangs — always completes within 10 seconds.\n * Logs errors but doesn't throw.\n */\nexport async function sendEmailSafe(\n  to: string,\n  subject: string,\n  html: string\n): Promise<void> {\n  return new Promise<void>((resolve) => {\n    if (!sendEmailFn) {\n      console.error(`[Email] sendEmail function not initialized`);\n      resolve();\n      return;\n    }\n\n    // 10-second timeout to prevent event loop blocking\n    const timeout = setTimeout(() => {\n      console.warn(`[Email] Timeout sending to ${to} — resolving anyway to free event loop`);\n      resolve();\n    }, 10_000);\n\n    Promise.resolve(sendEmailFn(to, subject, html))\n      .then(() => {\n        clearTimeout(timeout);\n        console.log(`[Email] ✅ Sent to ${to}`);\n        resolve();\n      })\n      .catch((err: any) => {\n        clearTimeout(timeout);\n        console.error(`[Email] ⚠️ Failed to send to ${to}: ${err?.message || 'unknown error'}`);\n        resolve(); // Still resolve to prevent hanging\n      });\n  });\n}\n\n/**\n * Fire-and-forget email (async task queued, doesn't block).\n * Use this in cron jobs to prevent event loop blocking.\n */\nexport function sendEmailAsync(\n  to: string,\n  subject: string,\n  html: string\n): void {\n  setImmediate(() => {\n    sendEmailSafe(to, subject, html).catch((err: any) => {\n      console.error(`[Email] Async send failed: ${err?.message || 'unknown error'}`);\n    });\n  });\n}\n
+const RESEND_API_KEY = process.env.RESEND_API_KEY;
+const FROM = process.env.EMAIL_FROM || "PulsePay <info@pulsepay.com.ng>";
+
+interface EmailPayload {
+  to: string;
+  subject: string;
+  html: string;
+}
+
+export async function sendEmail({ to, subject, html }: EmailPayload): Promise<void> {
+  if (!RESEND_API_KEY) {
+    console.log(`[email] RESEND_API_KEY not set — skipping send to ${to} (subject: "${subject}")`);
+    return;
+  }
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${RESEND_API_KEY}`,
+      },
+      body: JSON.stringify({ from: FROM, to: [to], subject, html }),
+    });
+    if (!res.ok) {
+      const body = await res.text();
+      console.error(`[email] Resend error ${res.status}: ${body}`);
+    } else {
+      console.log(`[email] Sent "${subject}" → ${to}`);
+    }
+  } catch (err) {
+    console.error("[email] Failed to send email:", err);
+  }
+}
+
+// ─── Shared layout helpers ────────────────────────────────────────────────────
+
+function emailWrapper(content: string): string {
+  return `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f4f6fb;font-family:'Segoe UI',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fb;padding:40px 0;">
+    <tr><td align="center">
+      <table width="540" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.07);">
+        <tr>
+          <td style="background:linear-gradient(135deg,#1d4ed8 0%,#3b82f6 100%);padding:32px 48px;text-align:center;">
+            <div style="display:inline-flex;align-items:center;gap:10px;background:rgba(255,255,255,0.15);border-radius:12px;padding:10px 20px;">
+              <span style="font-size:22px;">⚡</span>
+              <span style="color:#ffffff;font-size:22px;font-weight:700;letter-spacing:-0.5px;">PulsePay</span>
+            </div>
+          </td>
+        </tr>
+        ${content}
+        <tr>
+          <td style="background:#f9fafb;padding:24px 48px;border-top:1px solid #f3f4f6;text-align:center;">
+            <p style="margin:0;font-size:12px;color:#9ca3af;line-height:1.6;">
+              Questions? <a href="mailto:help@pulsepay.com.ng" style="color:#1d4ed8;text-decoration:none;">Email us</a> or visit <a href="https://pulsepay.com.ng/support" style="color:#1d4ed8;text-decoration:none;">Support</a>.<br>
+              This is an automated notification from PulsePay.
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
+
+function amountBadge(label: string, amount: string, color: string): string {
+  return `<div style="background:${color};border-radius:12px;padding:20px 24px;text-align:center;margin:24px 0;">
+    <div style="font-size:13px;color:rgba(255,255,255,0.85);margin-bottom:4px;">${label}</div>
+    <div style="font-size:32px;font-weight:800;color:#ffffff;">${amount}</div>
+  </div>`;
+}
+
+function detailRow(label: string, value: string): string {
+  return `<tr>
+    <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;color:#6b7280;">${label}</td>
+    <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;font-weight:600;color:#111827;text-align:right;">${value}</td>
+  </tr>`;
+}
+
+function formatNaira(amount: number | string): string {
+  return `₦${parseFloat(String(amount)).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function formatDate(): string {
+  return new Date().toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
+}
+
+// ─── Email Templates ──────────────────────────────────────────────────────────
+
+export function guestTicketAlertEmailHtml(opts: {
+  fromEmail: string;
+  type: string;
+  subject: string;
+  message: string;
+}): string {
+  const { fromEmail, type, subject, message } = opts;
+  const badgeColors: Record<string, string> = {
+    info: "#1d4ed8", success: "#16a34a", warning: "#d97706", alert: "#dc2626",
+  };
+  const badgeColor = badgeColors[type] ?? "#1d4ed8";
+  const typeLabel = type.charAt(0).toUpperCase() + type.slice(1);
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <div style="display:inline-flex;align-items:center;gap:8px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
+      <span style="font-size:13px;">🔔</span>
+      <span style="font-size:12px;font-weight:700;color:#991b1b;text-transform:uppercase;letter-spacing:0.05em;">New External Support Ticket</span>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Landing Page Contact Received</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      A visitor submitted a support request from the PulsePay landing page. This user may not have a registered account.
+    </p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
+      <tr>
+        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;color:#6b7280;">From</td>
+        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;font-weight:600;color:#111827;text-align:right;">
+          <a href="mailto:${fromEmail}" style="color:#1d4ed8;text-decoration:none;">${fromEmail}</a>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;color:#6b7280;">Priority</td>
+        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;text-align:right;">
+          <span style="display:inline-block;padding:3px 10px;background:${badgeColor};color:#ffffff;border-radius:20px;font-size:11px;font-weight:700;text-transform:uppercase;">${typeLabel}</span>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;color:#6b7280;">Subject</td>
+        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;font-weight:600;color:#111827;text-align:right;">${subject}</td>
+      </tr>
+    </table>
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:20px 24px;margin-bottom:28px;">
+      <p style="margin:0 0 8px;font-size:11px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.08em;">Message</p>
+      <p style="margin:0;font-size:14px;color:#334155;line-height:1.7;white-space:pre-wrap;">${message}</p>
+    </div>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/admin" style="display:inline-block;padding:13px 32px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
+        Open Admin Panel → Support Tab
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+export function otpEmailHtml(firstName: string, code: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 32px;">
+    <h1 style="margin:0 0 8px;font-size:24px;font-weight:700;color:#111827;">Verify your email address</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Hi ${firstName}, enter the code below to confirm your PulsePay account. This code expires in <strong>5 minutes</strong>.
+    </p>
+
+    <div style="text-align:center;margin:0 0 32px;">
+      <div style="display:inline-block;background:#f0f4ff;border:2px dashed #3b82f6;border-radius:16px;padding:24px 40px;">
+        <p style="margin:0 0 6px;font-size:12px;font-weight:600;color:#6b7280;letter-spacing:2px;text-transform:uppercase;">Your verification code</p>
+        <p style="margin:0;font-size:42px;font-weight:800;color:#1d4ed8;letter-spacing:10px;font-family:monospace;">${code}</p>
+      </div>
+    </div>
+
+    <p style="margin:0 0 8px;font-size:13px;color:#9ca3af;text-align:center;">
+      Do not share this code with anyone — PulsePay will never ask for it.
+    </p>
+    <p style="margin:0;font-size:13px;color:#9ca3af;text-align:center;">
+      If you didn't create a PulsePay account, please ignore this email.
+    </p>
+  </td></tr>`);
+}
+
+export function welcomeEmailHtml(firstName: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 32px;">
+    <h1 style="margin:0 0 8px;font-size:26px;font-weight:700;color:#111827;">Welcome aboard, ${firstName}! 🎉</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Your PulsePay account is ready. You now have access to Nigeria's smartest digital wallet — pay bills, buy airtime, send money, and save towards your goals.
+    </p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 32px;">
+      ${[
+        ["⚡", "Airtime & Data", "Instant top-up with up to 5% discount"],
+        ["💡", "Pay Utility Bills", "Electricity, cable TV and more"],
+        ["💸", "Send Money", "Free transfers to other PulsePay users"],
+        ["🐷", "Pulse Vault", "Save towards goals and earn 7% p.a."],
+      ].map(([icon, title, desc]) => `
+      <tr><td style="padding:10px 0;border-bottom:1px solid #f3f4f6;">
+        <table cellpadding="0" cellspacing="0"><tr>
+          <td style="width:40px;font-size:20px;vertical-align:middle;">${icon}</td>
+          <td style="vertical-align:middle;">
+            <div style="font-size:14px;font-weight:600;color:#111827;">${title}</div>
+            <div style="font-size:13px;color:#9ca3af;">${desc}</div>
+          </td>
+        </tr></table>
+      </td></tr>`).join("")}
+    </table>
+    <div style="text-align:center;margin-bottom:32px;">
+      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        Go to my Dashboard →
+      </a>
+    </div>
+    <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:16px 20px;">
+      <p style="margin:0;font-size:13px;color:#92400e;line-height:1.5;">
+        🔐 <strong>Verify your BVN</strong> to unlock transfers, bank withdrawals, and virtual USD cards. It only takes 2 minutes.
+      </p>
+    </div>
+  </td></tr>`);
+}
+
+export function passwordResetEmailHtml(firstName: string, resetLink: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:48px 48px 40px;">
+    <h1 style="margin:0 0 8px;font-size:24px;font-weight:700;color:#111827;">Reset your password</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Hi ${firstName || "there"}, we received a request to reset your PulsePay password. Click the button below — this link expires in <strong>1 hour</strong>.
+    </p>
+    <div style="text-align:center;margin:32px 0;">
+      <a href="${resetLink}" style="display:inline-block;padding:14px 36px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        Reset Password →
+      </a>
+    </div>
+    <p style="margin:0;font-size:13px;color:#9ca3af;line-height:1.6;">
+      If you didn't request this, you can safely ignore this email. Your password won't change.
+    </p>
+  </td></tr>`);
+}
+
+export function billPaidEmailHtml(opts: {
+  firstName: string;
+  icon: string;
+  type: string;
+  amount: number;
+  description: string;
+  newBalance: number;
+}): string {
+  const { firstName, icon, type, amount, description, newBalance } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">${icon} ${type} Payment Successful</h1>
+    ${amountBadge("Amount Paid", formatNaira(amount), "#1d4ed8")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Description", description)}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", "✅ Successful")}
+      ${detailRow("Wallet Balance", formatNaira(newBalance))}
+    </table>
+    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
+      If you did not authorise this transaction, please contact support immediately.
+    </p>
+  </td></tr>`);
+}
+
+export function transferSentEmailHtml(opts: {
+  firstName: string;
+  amount: number;
+  recipientName: string;
+  note: string;
+  newBalance: number;
+}): string {
+  const { firstName, amount, recipientName, note, newBalance } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">💸 Transfer Sent</h1>
+    ${amountBadge("Amount Sent", formatNaira(amount), "#dc2626")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Recipient", recipientName)}
+      ${note ? detailRow("Note", note) : ""}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", "✅ Completed")}
+      ${detailRow("Wallet Balance", formatNaira(newBalance))}
+    </table>
+    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
+      If you did not authorise this transaction, please contact support immediately.
+    </p>
+  </td></tr>`);
+}
+
+export function transferReceivedEmailHtml(opts: {
+  firstName: string;
+  amount: number;
+  senderName: string;
+  note: string;
+  newBalance: number;
+}): string {
+  const { firstName, amount, senderName, note, newBalance } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">🎉 You received money!</h1>
+    ${amountBadge("Amount Received", formatNaira(amount), "#16a34a")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("From", senderName)}
+      ${note ? detailRow("Note", note) : ""}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", "✅ Credited")}
+      ${detailRow("New Wallet Balance", formatNaira(newBalance))}
+    </table>
+  </td></tr>`);
+}
+
+export function bankTransferEmailHtml(opts: {
+  firstName: string;
+  amount: number;
+  fee: number;
+  accountName: string;
+  bankName: string;
+  accountNumber: string;
+  narration: string;
+  newBalance: number;
+}): string {
+  const { firstName, amount, fee, accountName, bankName, accountNumber, narration, newBalance } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">🏦 Bank Transfer Initiated</h1>
+    ${amountBadge("Amount Sent", formatNaira(amount), "#7c3aed")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Recipient Name", accountName)}
+      ${detailRow("Bank", bankName)}
+      ${detailRow("Account Number", accountNumber)}
+      ${narration ? detailRow("Narration", narration) : ""}
+      ${detailRow("Transfer Fee", formatNaira(fee))}
+      ${detailRow("Total Debited", formatNaira(amount + fee))}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Wallet Balance", formatNaira(newBalance))}
+    </table>
+    <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:14px 18px;margin-top:24px;">
+      <p style="margin:0;font-size:13px;color:#92400e;">
+        ⏳ Bank transfers typically arrive within <strong>5–10 minutes</strong>. Contact support if funds haven't arrived after 24 hours.
+      </p>
+    </div>
+  </td></tr>`);
+}
+
+// ─── KYC Email Templates ──────────────────────────────────────────────────────
+
+export function bvnVerifiedEmailHtml(firstName: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <div style="text-align:center;margin-bottom:24px;">
+      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#dcfce7;border-radius:50%;">
+        <span style="font-size:32px;">✅</span>
+      </div>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">BVN Verified Successfully</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
+      Hi ${firstName}, your Bank Verification Number (BVN) has been confirmed. Your account is now upgraded to <strong>Tier 1</strong>.
+    </p>
+    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">🎉 Your new capabilities:</p>
+      <ul style="margin:0;padding-left:20px;font-size:14px;color:#166534;line-height:1.8;">
+        <li>Dedicated NUBAN bank account numbers generated</li>
+        <li>Receive unlimited inbound bank transfers</li>
+        <li>Daily transfer limit increased to ₦300,000</li>
+      </ul>
+    </div>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        View My Account Numbers →
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+export function bvnFailedEmailHtml(firstName: string, reason?: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <div style="text-align:center;margin-bottom:24px;">
+      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#fef2f2;border-radius:50%;">
+        <span style="font-size:32px;">❌</span>
+      </div>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">BVN Verification Failed</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
+      Hi ${firstName}, we were unable to verify your BVN at this time.
+    </p>
+    ${reason ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:14px 18px;margin-bottom:24px;"><p style="margin:0;font-size:13px;color:#991b1b;">Reason: ${reason}</p></div>` : ""}
+    <p style="margin:0 0 24px;font-size:14px;color:#6b7280;line-height:1.6;">
+      Please double-check that your BVN matches the details on your PulsePay profile (full name and date of birth). You can try again from the <strong>Profile → KYC Verification</strong> section.
+    </p>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        Try Again →
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+export function ninVerifiedEmailHtml(firstName: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <div style="text-align:center;margin-bottom:24px;">
+      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#dcfce7;border-radius:50%;">
+        <span style="font-size:32px;">🏆</span>
+      </div>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">NIN Verified — Tier 2 Unlocked!</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
+      Hi ${firstName}, your National Identification Number (NIN) has been verified. You're now a <strong>Tier 2</strong> account holder.
+    </p>
+    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">🎉 Tier 2 benefits:</p>
+      <ul style="margin:0;padding-left:20px;font-size:14px;color:#166534;line-height:1.8;">
+        <li>Create virtual USD cards</li>
+        <li>Daily transfer limit increased to ₦500,000</li>
+        <li>Wallet balance up to ₦500,000</li>
+        <li>Priority customer support</li>
+      </ul>
+    </div>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        Create My USD Card →
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+export function ninFailedEmailHtml(firstName: string, reason?: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">NIN Verification Failed</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Hi ${firstName}, we could not verify your NIN. ${reason ? `Reason: ${reason}.` : ""} Please ensure the NIN you provided exactly matches your NIMC records, then try again.
+    </p>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        Try Again →
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+export function kycDocReceivedEmailHtml(firstName: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <div style="text-align:center;margin-bottom:24px;">
+      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#eff6ff;border-radius:50%;">
+        <span style="font-size:32px;">📋</span>
+      </div>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">Documents Received — Under Review</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
+      Hi ${firstName}, we've received your identity documents for <strong>Tier 3 verification</strong>. Our compliance team will review them within <strong>1–3 business days</strong>.
+    </p>
+    <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0;font-size:14px;color:#1e40af;line-height:1.6;">
+        📌 <strong>What happens next?</strong><br>
+        You'll receive an email as soon as our team completes the review — usually within 1 business day. No action is required from you right now.
+      </p>
+    </div>
+  </td></tr>`);
+}
+
+export function kycApprovedEmailHtml(firstName: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <div style="text-align:center;margin-bottom:24px;">
+      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#dcfce7;border-radius:50%;">
+        <span style="font-size:32px;">🌟</span>
+      </div>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">Account Upgraded to Premium (Tier 3)</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
+      Hi ${firstName}, your identity documents have been reviewed and approved. Your account is now a <strong>Premium Tier 3</strong> account!
+    </p>
+    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">🎉 Premium benefits:</p>
+      <ul style="margin:0;padding-left:20px;font-size:14px;color:#166534;line-height:1.8;">
+        <li>Daily transfer limit up to ₦2,000,000</li>
+        <li>Unlimited wallet balance</li>
+        <li>Full access to all financial products</li>
+        <li>Dedicated priority support</li>
+      </ul>
+    </div>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:#16a34a;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        Explore Premium Features →
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+export function kycRejectedEmailHtml(firstName: string, reason: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Document Review — Additional Action Required</h1>
+    <p style="margin:0 0 16px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Hi ${firstName}, unfortunately we were unable to approve your Tier 3 document submission. Here's the feedback from our compliance team:
+    </p>
+    <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:16px 20px;margin-bottom:24px;">
+      <p style="margin:0;font-size:14px;color:#991b1b;line-height:1.6;">
+        <strong>Reason:</strong> ${reason}
+      </p>
+    </div>
+    <p style="margin:0 0 24px;font-size:14px;color:#6b7280;line-height:1.6;">
+      You can re-submit your documents with the corrected information from the <strong>Settings → KYC Verification</strong> page.
+    </p>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        Re-submit Documents →
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+// ─── Financial Activity Email Templates ───────────────────────────────────────
+
+export function depositReceivedEmailHtml(opts: {
+  firstName: string;
+  amount: number;
+  bankName: string;
+  accountNumber: string;
+  reference: string;
+  newBalance: number;
+}): string {
+  const { firstName, amount, bankName, accountNumber, reference, newBalance } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">🏦 Bank Deposit Received</h1>
+    ${amountBadge("Amount Credited", formatNaira(amount), "#16a34a")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Source Bank", bankName)}
+      ${detailRow("Account Number", accountNumber)}
+      ${detailRow("Reference", reference)}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", "✅ Credited")}
+      ${detailRow("New Wallet Balance", formatNaira(newBalance))}
+    </table>
+    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
+      If you did not initiate this deposit, please contact support immediately.
+    </p>
+  </td></tr>`);
+}
+
+export function cardFundedEmailHtml(opts: {
+  firstName: string;
+  amount: number;
+  cardLast4: string;
+  newCardBalance: number;
+}): string {
+  const { firstName, amount, cardLast4, newCardBalance } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">💳 Virtual Card Funded</h1>
+    ${amountBadge("Amount Loaded", `$${parseFloat(String(amount)).toFixed(2)}`, "#7c3aed")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", "✅ Funded")}
+      ${detailRow("New Card Balance", `$${parseFloat(String(newCardBalance)).toFixed(2)}`)}
+    </table>
+    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
+      Your card is ready to use for online purchases worldwide.
+    </p>
+  </td></tr>`);
+}
+
+export function cardSpendEmailHtml(opts: {
+  firstName: string;
+  amount: number;
+  merchant: string;
+  cardLast4: string;
+  reference: string;
+}): string {
+  const { firstName, amount, merchant, cardLast4, reference } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">💳 Card Transaction Alert</h1>
+    ${amountBadge("Amount Charged", `$${parseFloat(String(amount)).toFixed(2)}`, "#dc2626")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Merchant", merchant)}
+      ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
+      ${detailRow("Reference", reference)}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", "✅ Approved")}
+    </table>
+    <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:14px 18px;margin-top:24px;">
+      <p style="margin:0;font-size:13px;color:#92400e;">
+        ⚠️ Not you? Contact support immediately to freeze your card.
+      </p>
+    </div>
+  </td></tr>`);
+}
+
+export function lowFloatAlertEmailHtml(opts: {
+  adminName: string;
+  currentBalance: number;
+  threshold: number;
+}): string {
+  const { adminName, currentBalance, threshold } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <div style="text-align:center;margin-bottom:24px;">
+      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#fef2f2;border-radius:50%;">
+        <span style="font-size:32px;">🚨</span>
+      </div>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#dc2626;text-align:center;">LOW PROVIDER FLOAT — ACTION REQUIRED</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
+      Hi ${adminName}, the corporate card provider float balance has dropped below your alert threshold.
+    </p>
+    <div style="background:#fef2f2;border:2px solid #fca5a5;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <table width="100%" cellpadding="0" cellspacing="0">
+        ${detailRow("Current Balance", `$${currentBalance.toFixed(2)}`)}
+        ${detailRow("Alert Threshold", `$${threshold.toFixed(2)}`)}
+        ${detailRow("Shortfall", `$${(threshold - currentBalance).toFixed(2)}`)}
+        ${detailRow("Time Detected", formatDate())}
+      </table>
+    </div>
+    <p style="margin:0 0 24px;font-size:14px;color:#dc2626;font-weight:600;text-align:center;">
+      ⚡ Top up the provider float immediately to prevent user card transactions from failing!
+    </p>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/admin" style="display:inline-block;padding:14px 36px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        Go to Admin Dashboard →
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+export function reconciliationAlertEmailHtml(opts: {
+  adminName: string;
+  date: string;
+  discrepancyCount: number;
+  discrepancyAmountNgn: number;
+}): string {
+  const { adminName, date, discrepancyCount, discrepancyAmountNgn } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <div style="text-align:center;margin-bottom:24px;">
+      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#fef9ec;border-radius:50%;">
+        <span style="font-size:32px;">⚠️</span>
+      </div>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#92400e;text-align:center;">Ledger Discrepancy Detected</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
+      Hi ${adminName}, the nightly reconciliation engine for <strong>${date}</strong> has detected mismatches between Monnify settlements and wallet records.
+    </p>
+    <div style="background:#fef9ec;border:2px solid #fde68a;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <table width="100%" cellpadding="0" cellspacing="0">
+        ${detailRow("Discrepancies Found", discrepancyCount.toString())}
+        ${detailRow("Total Mismatch Amount", formatNaira(discrepancyAmountNgn))}
+        ${detailRow("Date Detected", date)}
+      </table>
+    </div>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/admin" style="display:inline-block;padding:14px 36px;background:#d97706;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        View Reconciliation Report →
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+export function adminInviteEmailHtml(opts: { inviterName: string; email: string; role: string; inviteLink: string; expiresIn: string }): string {
+  const { inviterName, email, role, inviteLink, expiresIn } = opts;
+  const roleName = role === "super_admin" ? "Super Administrator" : "Administrator";
+  const roleBadge = role === "super_admin" ? "Super Admin" : "Admin";
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"/><style>
+    body{margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}
+    .wrap{max-width:520px;margin:40px auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,.07);}
+    .hdr{background:#1e2d4a;padding:32px;text-align:center;}
+    .hdr-logo{color:#fff;font-size:20px;font-weight:700;letter-spacing:-.5px;}
+    .hdr-logo span{color:#818cf8;}
+    .body{padding:32px;}
+    .badge{display:inline-block;background:#eef2ff;color:#4f46e5;border-radius:999px;font-size:11px;font-weight:700;padding:4px 12px;letter-spacing:.5px;text-transform:uppercase;margin-bottom:18px;}
+    h2{margin:0 0 10px;font-size:22px;color:#0f172a;font-weight:700;}
+    p{margin:0 0 16px;color:#475569;font-size:15px;line-height:1.65;}
+    .cta{display:block;margin:24px 0;padding:15px 24px;background:#4f46e5;color:#fff !important;border-radius:12px;text-align:center;font-weight:700;font-size:15px;text-decoration:none;}
+    .cta:hover{background:#4338ca;}
+    .note{font-size:13px;color:#94a3b8;line-height:1.6;}
+    .ftr{padding:20px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;text-align:center;}
+  </style></head><body>
+    <div class="wrap">
+      <div class="hdr"><div class="hdr-logo">⚡ Pulse<span>Pay</span></div></div>
+      <div class="body">
+        <div class="badge">${roleBadge} Invitation</div>
+        <h2>You've been invited to the Admin Console</h2>
+        <p>Hi there,</p>
+        <p><strong>${inviterName}</strong> has invited <strong>${email}</strong> to join the <strong>PulsePay Admin Console</strong> as a <strong>${roleName}</strong>.</p>
+        <p>Click the button below to set your password and activate your admin account:</p>
+        <a href="${inviteLink}" class="cta">Accept Invitation &amp; Set Password →</a>
+        <p class="note">This invitation expires in <strong>${expiresIn}</strong>. If you were not expecting this, you can safely ignore this email — no account will be created.</p>
+      </div>
+      <div class="ftr">PulsePay Admin · Secure Access · Sent to ${email}</div>
+    </div>
+  </body></html>`;
+}
+
+export function loginAlertEmailHtml(firstName: string, userAgent: string, ip: string, time: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px;">
+    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">New Login Detected</h2>
+    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, we noticed a new sign-in to your PulsePay account.</p>
+    <div style="background:#fef3c7;border:2px solid #fde68a;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <table width="100%" cellpadding="0" cellspacing="0">
+        ${detailRow("Time", time)}
+        ${detailRow("Device / Browser", userAgent.slice(0, 80))}
+        ${detailRow("IP Address", ip)}
+      </table>
+    </div>
+    <p style="margin:0 0 16px;color:#6b7280;font-size:14px;">If this was you, no action is needed. If you don't recognise this activity, please change your password immediately and contact support.</p>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:12px 32px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
+        Report Suspicious Activity &rarr;
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+export function passwordChangedEmailHtml(firstName: string, time: string, method: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px;">
+    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Password Changed</h2>
+    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, your PulsePay password was successfully changed.</p>
+    <div style="background:#f0fdf4;border:2px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <table width="100%" cellpadding="0" cellspacing="0">
+        ${detailRow("Changed At", time)}
+        ${detailRow("Method", method)}
+      </table>
+    </div>
+    <p style="margin:0 0 16px;color:#6b7280;font-size:14px;">If you did not make this change, contact support immediately to secure your account.</p>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:12px 32px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
+        Contact Support &rarr;
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+export function accountLockedEmailHtml(firstName: string, reason: string, until: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px;">
+    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#dc2626;">Account Locked</h2>
+    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, your PulsePay account has been temporarily locked.</p>
+    <div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <table width="100%" cellpadding="0" cellspacing="0">
+        ${detailRow("Reason", reason)}
+        ${detailRow("Locked Until", until)}
+      </table>
+    </div>
+    <p style="margin:0 0 16px;color:#6b7280;font-size:14px;">If you believe this is an error, please contact our support team.</p>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:12px 32px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
+        Contact Support &rarr;
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+export function debitAlertEmailHtml(opts: { firstName: string; amount: number; description: string; newBalance: number; time?: string }): string {
+  const { firstName, amount, description, newBalance, time } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px;">
+    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Debit Alert</h2>
+    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a debit has been made on your PulsePay wallet.</p>
+    ${amountBadge("Amount Debited", formatNaira(amount), "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)")}
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
+      ${detailRow("Description", description)}
+      ${detailRow("New Balance", formatNaira(newBalance))}
+      ${detailRow("Time", time || formatDate())}
+    </table>
+  </td></tr>`);
+}
+
+export function creditAlertEmailHtml(opts: { firstName: string; amount: number; description: string; newBalance: number; time?: string }): string {
+  const { firstName, amount, description, newBalance, time } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px;">
+    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Credit Alert</h2>
+    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, your PulsePay wallet has been credited.</p>
+    ${amountBadge("Amount Credited", formatNaira(amount), "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)")}
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
+      ${detailRow("Description", description)}
+      ${detailRow("New Balance", formatNaira(newBalance))}
+      ${detailRow("Time", time || formatDate())}
+    </table>
+  </td></tr>`);
+}
+
+export function largeTxAlertEmailHtml(opts: { firstName: string; amount: number; type: "debit" | "credit"; description: string; newBalance: number }): string {
+  const { firstName, amount, type, description, newBalance } = opts;
+  const color = type === "debit" ? "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)" : "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)";
+  const label = type === "debit" ? "Large Debit" : "Large Credit";
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px;">
+    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">&#9888;&#65039; Large Transaction Alert</h2>
+    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a large transaction occurred on your account. Please verify this was authorised by you.</p>
+    ${amountBadge(label, formatNaira(amount), color)}
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
+      ${detailRow("Description", description)}
+      ${detailRow("New Balance", formatNaira(newBalance))}
+      ${detailRow("Time", formatDate())}
+    </table>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:12px 32px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
+        Report Suspicious Activity &rarr;
+      </a>
+    </div>
+  </td></tr>`);
+}
+
+/** Fire-and-forget email — does not block the event loop. */
+export function sendEmailAsync(to: string, subject: string, html: string): void {
+  setImmediate(() => {
+    sendEmail({ to, subject, html }).catch((err: any) => {
+      console.error(`[email] Async send failed to ${to}: ${err?.message || err}`);
+    });
+  });
+}
