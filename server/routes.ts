@@ -23,10 +23,11 @@ import { registerChatRoutes } from "./integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "./controls";
 import { applyTransferFee, previewTransferFee, getPricingTiers } from "./pricing";
 import { checkAndProcessMilestone } from "./referral";
-import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages } from "@shared/schema";
+import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@shared/schema";
 import * as cardAdapter from "./card_provider_adapter";
 import { adminClearDeviceBinding } from "./device-auth";
 import { PaymentService } from "./payment";
+import { logComplianceAudit, handleVerificationFailure, enforceComplianceLimits } from "./compliance";
 import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml,
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml
@@ -203,6 +204,9 @@ export async function registerRoutes(
     `);
   } catch (_) { /* columns already exist */ }
 
+  // NOTE: compliance_audit_logs, compliance_documents, and the users.risk_rating /
+  // failed_verification_count columns are all created by runMigrations() in
+  // server/index.ts so they exist before any drizzle query touches the users table.
 
   // Health check — Railway uses this to confirm the app is up
   // ── Health Check ─────────────────────────────────────────────────────────
@@ -380,7 +384,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -451,7 +455,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
@@ -483,7 +487,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -934,7 +938,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, enforceKycLimits, async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -2245,6 +2249,35 @@ export async function registerRoutes(
         console.log(`[Allawee Webhook] Card spend: ${cardIdFromEvent} −${rawAmount} ${currency}`);
       }
 
+      // ── Compliance audit logging (via abstraction layer) ─────────────────
+      setImmediate(async () => {
+        try {
+          const isKycFailure = event === "customer.kyc.rejected" || event === "customer.rejected";
+          const customerId = data?.customerId || data?.id;
+          if (isKycFailure && customerId) {
+            const [userRow] = await db
+              .select({ id: users.id })
+              .from(users)
+              .where(eq(users.allaweeCustomerId, customerId));
+            if (userRow) {
+              await handleVerificationFailure(userRow.id, "CARD_PROVIDER", {
+                event,
+                customerId,
+                reason: data?.reason ?? "Allawee KYC rejected",
+              });
+            }
+          } else {
+            await logComplianceAudit({
+              actorId: customerId ?? "unknown",
+              actionType: "WEBHOOK_RECEIVED",
+              provider: "CARD_PROVIDER",
+              payload: { event, customerId, dataKeys: Object.keys(data ?? {}) },
+              severity: "INFO",
+            });
+          }
+        } catch (_) {}
+      });
+
       res.json({ ok: true });
     } catch (e: any) {
       console.error("[Allawee Webhook] Error:", e);
@@ -2684,7 +2717,7 @@ export async function registerRoutes(
   });
 
   // Internal transfer (wallet-to-wallet)
-  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, async (req: any, res) => {
+  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
@@ -2841,7 +2874,7 @@ export async function registerRoutes(
   };
 
   // External transfer
-  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, async (req: any, res) => {
+  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -3210,7 +3243,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, enforceKycLimits, async (req: any, res) => {
+  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -5901,7 +5934,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // ── Card Funding via Paystack ─────────────────────────────────────────────
   // Step 1: Initialize — returns testMode ref or real Paystack authorization_url
   // Routed through PaymentService → PaystackAdapter (no raw fetch calls here).
-  app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, enforceKycLimits, async (req: any, res) => {
+  app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const numAmount = parseFloat(req.body.amount);
@@ -6137,6 +6170,361 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }).where(eq(users.email, ADMIN_EMAIL));
       return res.json({ message: "Password updated successfully", email: ADMIN_EMAIL });
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
+  });
+
+  // ── Compliance Admin Routes (super-admin only) ──────────────────────────────
+
+  // GET /api/admin/compliance/users — paginated user compliance list
+  app.get("/api/admin/compliance/users", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const page = Math.max(1, parseInt(req.query.page as string) || 1);
+      const limit = Math.min(50, parseInt(req.query.limit as string) || 20);
+      const offset = (page - 1) * limit;
+
+      // Summary stats
+      const [summary] = await db.execute(sql`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE risk_rating = 'HIGH')::int AS high,
+          COUNT(*) FILTER (WHERE risk_rating = 'BLOCKED')::int AS blocked,
+          ROUND(AVG(failed_verification_count)::numeric, 2) AS avg_failed
+        FROM users
+        WHERE is_admin = FALSE AND is_super_admin = FALSE
+      `) as unknown as any[];
+      const total = parseInt(summary?.total ?? "0", 10);
+
+      const userRows = await db.execute(sql`
+        SELECT
+          u.id, u.email, u.first_name, u.last_name,
+          u.monnify_status, u.allawee_status,
+          u.bvn_verified, u.nin_verified,
+          u.bvn_encrypted,
+          u.kyc_tier, u.risk_rating, u.failed_verification_count,
+          u.created_at
+        FROM users u
+        WHERE u.is_admin = FALSE AND u.is_super_admin = FALSE
+        ORDER BY
+          CASE u.risk_rating WHEN 'BLOCKED' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END,
+          u.failed_verification_count DESC,
+          u.created_at DESC
+        LIMIT ${limit} OFFSET ${offset}
+      `) as unknown as any[];
+
+      const userList = userRows.map((u: any) => ({
+        id: u.id,
+        email: u.email,
+        firstName: u.first_name,
+        lastName: u.last_name,
+        monnifyStatus: u.monnify_status,
+        allaweeStatus: u.allawee_status,
+        bvnVerified: u.bvn_verified,
+        ninVerified: u.nin_verified,
+        bvnHash: u.bvn_encrypted ? u.bvn_encrypted.slice(-8) : null, // last 8 chars only (not actual BVN)
+        kycTier: u.kyc_tier,
+        riskRating: u.risk_rating ?? "LOW",
+        failedVerificationCount: u.failed_verification_count ?? 0,
+        createdAt: u.created_at,
+      }));
+
+      res.json({
+        users: userList,
+        total,
+        page,
+        limit,
+        summary: {
+          high: parseInt(summary?.high ?? "0", 10),
+          blocked: parseInt(summary?.blocked ?? "0", 10),
+          avgFailed: parseFloat(summary?.avg_failed ?? "0"),
+        },
+      });
+    } catch (e: any) {
+      console.error("[Compliance] GET /users error:", e);
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // PATCH /api/admin/compliance/users/:id/override — manual risk rating override
+  app.patch("/api/admin/compliance/users/:id/override", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const { riskRating, reason } = req.body;
+      const validRatings = ["LOW", "MEDIUM", "HIGH", "BLOCKED"];
+      if (!validRatings.includes(riskRating)) {
+        return res.status(400).json({ message: "Invalid riskRating. Must be LOW|MEDIUM|HIGH|BLOCKED" });
+      }
+      if (!reason?.trim()) {
+        return res.status(400).json({ message: "Reason is required for manual override" });
+      }
+
+      const adminId = getUserId(req) ?? "unknown";
+      await db.update(users).set({ riskRating, updatedAt: new Date() }).where(eq(users.id, id));
+
+      await db.insert(complianceAuditLogs).values({
+        actorId: adminId,
+        actionType: "MANUAL_OVERRIDE",
+        provider: "SYSTEM",
+        payload: JSON.stringify({ targetUserId: id, newRating: riskRating, reason }),
+        severity: riskRating === "BLOCKED" ? "CRITICAL" : "WARNING",
+      });
+
+      logSecurityEvent("compliance_override", {
+        userId: adminId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        details: `Admin set risk_rating=${riskRating} for user ${id}: ${reason}`,
+      });
+
+      res.json({ ok: true, riskRating });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // GET /api/admin/compliance/audit-logs — paginated compliance audit log
+  app.get("/api/admin/compliance/audit-logs", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Math.min(200, parseInt(req.query.limit as string) || 100);
+      const page = Math.max(1, parseInt(req.query.page as string) || 1);
+      const offset = (page - 1) * limit;
+      const actionType = req.query.actionType as string | undefined;
+
+      const condition = actionType
+        ? sql`WHERE action_type = ${actionType}`
+        : sql``;
+
+      const auditRows = await db.execute(sql`
+        SELECT id, timestamp, actor_id, action_type, provider, payload, severity
+        FROM compliance_audit_logs
+        ${condition}
+        ORDER BY timestamp DESC
+        LIMIT ${limit} OFFSET ${offset}
+      `) as unknown as any[];
+
+      const [countRow] = await db.execute(sql`
+        SELECT COUNT(*)::int AS total FROM compliance_audit_logs ${condition}
+      `) as unknown as any[];
+      const total = parseInt(countRow?.total ?? "0", 10);
+
+      res.json({
+        logs: auditRows.map((r: any) => ({
+          id: r.id,
+          timestamp: r.timestamp,
+          actorId: r.actor_id,
+          actionType: r.action_type,
+          provider: r.provider,
+          payload: (() => { try { return JSON.parse(r.payload); } catch { return r.payload; } })(),
+          severity: r.severity,
+        })),
+        total,
+        page,
+        limit,
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // GET /api/admin/compliance/transactions — risk-flagged transaction ledger
+  app.get("/api/admin/compliance/transactions", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Math.min(200, parseInt(req.query.limit as string) || 100);
+
+      // Join transactions through wallets to get user risk_rating (DISTINCT ON to avoid duplicates from the OR join)
+      const txRows = await db.execute(sql`
+        SELECT DISTINCT ON (t.id)
+          t.id, t.type, t.amount, t.status, t.note, t.created_at,
+          u.id AS user_id, u.email AS user_email,
+          u.risk_rating, u.failed_verification_count
+        FROM transactions t
+        JOIN wallets w ON (t.from_wallet_id = w.id OR t.to_wallet_id = w.id)
+        JOIN users u ON w.user_id = u.id
+        WHERE u.risk_rating IN ('HIGH', 'BLOCKED')
+        ORDER BY t.id, t.created_at DESC
+        LIMIT ${limit}
+      `) as unknown as any[];
+
+      // Summary stats — use CTE to deduplicate before aggregating
+      const [stats] = await db.execute(sql`
+        WITH flagged AS (
+          SELECT DISTINCT ON (t.id) t.id, t.amount::numeric AS amount, u.id AS uid, u.risk_rating
+          FROM transactions t
+          JOIN wallets w ON (t.from_wallet_id = w.id OR t.to_wallet_id = w.id)
+          JOIN users u ON w.user_id = u.id
+          WHERE u.risk_rating IN ('HIGH', 'BLOCKED')
+          ORDER BY t.id
+        )
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE risk_rating = 'BLOCKED')::int AS blocked,
+          COUNT(DISTINCT uid)::int AS unique_users,
+          COALESCE(SUM(amount), 0) AS volume_ngn
+        FROM flagged
+      `) as unknown as any[];
+
+      res.json({
+        transactions: txRows.map((r: any) => ({
+          id: r.id,
+          type: r.type,
+          amount: r.amount,
+          status: r.status,
+          note: r.note,
+          createdAt: r.created_at,
+          userId: r.user_id,
+          userEmail: r.user_email,
+          riskRating: r.risk_rating,
+          failedVerificationCount: r.failed_verification_count,
+        })),
+        summary: {
+          total: stats.total ?? 0,
+          highRisk: stats.total ?? 0,
+          blocked: stats.blocked ?? 0,
+          uniqueUsers: stats.unique_users ?? 0,
+          volumeNgn: parseFloat(stats.volume_ngn ?? "0"),
+        },
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // GET /api/admin/compliance/str-export — Suspicious Transaction Reports (NFIU format)
+  app.get("/api/admin/compliance/str-export", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const format = (req.query.format as string) || "json";
+      const preview = req.query.preview === "1";
+      const limitVal = preview ? 50 : 5000;
+
+      const strRows = await db.execute(sql`
+        SELECT
+          t.id AS transaction_id,
+          t.created_at AS date,
+          t.amount AS amount_ngn,
+          t.type,
+          t.status,
+          w.user_id AS sender_id,
+          u.email AS sender_email,
+          u.risk_rating AS risk_flag,
+          u.failed_verification_count,
+          u.bvn_verified,
+          u.kyc_tier,
+          t.to_wallet_id AS receiver_wallet_id,
+          NOW() AS flagged_at
+        FROM transactions t
+        JOIN wallets w ON t.from_wallet_id = w.id
+        JOIN users u ON w.user_id = u.id
+        WHERE u.risk_rating IN ('HIGH', 'BLOCKED')
+          AND t.status = 'completed'
+        ORDER BY t.created_at DESC
+        LIMIT ${limitVal}
+      `) as unknown as any[];
+
+      const records = strRows.map((r: any) => ({
+        transaction_id: r.transaction_id,
+        date: r.date,
+        amount_ngn: r.amount_ngn,
+        sender_id: r.sender_id,
+        sender_email: r.sender_email,
+        type: r.type,
+        risk_flag: r.risk_flag,
+        failed_verification_count: r.failed_verification_count,
+        bvn_verified: r.bvn_verified,
+        kyc_tier: r.kyc_tier,
+        flagged_at: r.flagged_at,
+      }));
+
+      const [stat] = await db.execute(sql`
+        SELECT
+          COUNT(DISTINCT t.id)::int AS total,
+          COALESCE(SUM(t.amount::numeric), 0) AS total_amount,
+          COUNT(DISTINCT w.user_id)::int AS unique_users
+        FROM transactions t
+        JOIN wallets w ON t.from_wallet_id = w.id
+        JOIN users u ON w.user_id = u.id
+        WHERE u.risk_rating IN ('HIGH', 'BLOCKED') AND t.status = 'completed'
+      `) as unknown as any[];
+
+      // Audit log fires for ALL export formats — must precede any early returns
+      logSecurityEvent("str_export", {
+        userId: getUserId(req) ?? "unknown",
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        details: `STR export: ${records.length} records, format=${format}`,
+      });
+
+      if (format === "csv") {
+        const COLS = ["transaction_id","date","amount_ngn","sender_id","sender_email","type","risk_flag","flagged_at"];
+        const header = COLS.join(",");
+        const csvRows = records.map((r: any) =>
+          COLS.map(c => {
+            const v = r[c as keyof typeof r];
+            const s = v == null ? "" : String(v).replace(/"/g, '""');
+            return `"${s}"`;
+          }).join(",")
+        );
+        const csv = [header, ...csvRows].join("\n");
+        res.setHeader("Content-Type", "text/csv");
+        res.setHeader("Content-Disposition", `attachment; filename=pulsepay_str_${new Date().toISOString().split("T")[0]}.csv`);
+        return res.send(csv);
+      }
+
+      // JSON export: always return the full records (preview=1 is only for UI table preview)
+      res.json({
+        records,
+        summary: {
+          total: stat?.total ?? 0,
+          totalAmount: parseFloat(stat?.total_amount ?? "0"),
+          uniqueUsers: stat?.unique_users ?? 0,
+        },
+        exportedAt: new Date().toISOString(),
+        format,
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // GET /api/admin/compliance/documents — document vault list (super-admin only for consistency)
+  app.get("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (_req, res) => {
+    try {
+      const docs = await db
+        .select()
+        .from(complianceDocuments)
+        .orderBy(complianceDocuments.uploadedAt);
+      res.json({ documents: docs });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // POST /api/admin/compliance/documents — add a compliance document record
+  app.post("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { title, category, version, fileUrl, notes } = req.body;
+      if (!title?.trim()) return res.status(400).json({ message: "title required" });
+      const validCats = ["AML_CFT", "PRIVACY", "KYC_PROCEDURES", "STR", "OTHER"];
+      if (!validCats.includes(category)) return res.status(400).json({ message: "Invalid category" });
+
+      const adminId = getUserId(req) ?? "SYSTEM";
+      const adminUser = await storage.getUserById(adminId);
+      const uploaderEmail = adminUser?.email ?? adminId;
+
+      const [doc] = await db
+        .insert(complianceDocuments)
+        .values({ title: title.trim(), category, version: version || "1.0", fileUrl: fileUrl || null, notes: notes || null, uploadedBy: uploaderEmail, isActive: true })
+        .returning();
+
+      await logComplianceAudit({
+        actorId: adminId,
+        actionType: "DOCUMENT_ADDED",
+        provider: "SYSTEM",
+        payload: { docId: doc.id, title: doc.title, category: doc.category },
+        severity: "INFO",
+      });
+
+      res.json({ ok: true, document: doc });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
   });
 
     // Set up WebSocket chat server

@@ -392,6 +392,43 @@ async function ensureNewColumns() {
        ('High Value',      50001,   200000, 100, 50, 3),
        ('Premium',         200001,  NULL,   200, 100, 4)
      ON CONFLICT DO NOTHING`,
+    // ── Compliance risk columns (must run before ensureSuperAdmin uses the users table) ──
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS risk_rating TEXT NOT NULL DEFAULT 'LOW'`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_verification_count INTEGER NOT NULL DEFAULT 0`,
+    // ── Compliance audit log (immutable — see compliance.ts and the DENY rules below) ──
+    `CREATE TABLE IF NOT EXISTS compliance_audit_logs (
+      id SERIAL PRIMARY KEY,
+      timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      actor_id TEXT NOT NULL,
+      action_type TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'INFO'
+    )`,
+    // ── Compliance document vault ─────────────────────────────────────────────
+    `CREATE TABLE IF NOT EXISTS compliance_documents (
+      id SERIAL PRIMARY KEY,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL,
+      version TEXT NOT NULL DEFAULT '1.0',
+      file_url TEXT,
+      uploaded_by TEXT,
+      uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      notes TEXT
+    )`,
+    // Seed default compliance documents if vault is empty
+    `INSERT INTO compliance_documents (title, category, version, notes, uploaded_by)
+     SELECT v.title, v.category, v.version, v.notes, v.uploaded_by
+     FROM (VALUES
+       ('AML/CFT Policy', 'AML_CFT', '1.0', 'Anti-Money Laundering and Counter Financing of Terrorism Policy', 'SYSTEM'),
+       ('NDPA Privacy Policy', 'PRIVACY', '1.0', 'Nigeria Data Protection Act 2023 Privacy Policy', 'SYSTEM'),
+       ('Internal KYC Procedures', 'KYC_PROCEDURES', '2.1', 'Internal Know Your Customer verification procedures', 'SYSTEM')
+     ) AS v(title, category, version, notes, uploaded_by)
+     WHERE NOT EXISTS (SELECT 1 FROM compliance_documents LIMIT 1)`,
+    // Immutable compliance audit log rules (CBN/NFIU requirement) — CREATE OR REPLACE is idempotent
+    `CREATE OR REPLACE RULE deny_audit_mutation AS ON UPDATE TO compliance_audit_logs DO INSTEAD NOTHING`,
+    `CREATE OR REPLACE RULE deny_audit_delete AS ON DELETE TO compliance_audit_logs DO INSTEAD NOTHING`,
   ];
   for (const stmt of migrations) {
     try { await db.execute(sql.raw(stmt)); } catch (err) { log(`Migration skipped: ${err}`, "startup"); }

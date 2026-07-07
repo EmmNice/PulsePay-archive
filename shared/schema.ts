@@ -579,3 +579,31 @@ export const guestSupportMessages = pgTable("guest_support_messages", {
 
 export type GuestSupportMessage = typeof guestSupportMessages.$inferSelect;
 
+// ── Compliance Audit Logs (immutable — Postgres DENY_AUDIT_MUTATION rule applied at boot) ──
+// Every webhook event, manual override, and limit trigger writes a row here.
+// The immutable rule is created in registerRoutes() auto-migration on first boot.
+export const complianceAuditLogs = pgTable("compliance_audit_logs", {
+  id: serial("id").primaryKey(),
+  timestamp: timestamp("timestamp").defaultNow().notNull(),
+  actorId: text("actor_id").notNull(),           // userId, adminId, or 'SYSTEM'
+  actionType: text("action_type").notNull(),      // WEBHOOK_RECEIVED | MANUAL_OVERRIDE | LIMIT_TRIGGER | AUTO_BLOCK_TRIGGERED | VERIFICATION_FAILURE
+  provider: text("provider").notNull(),           // MONNIFY | CARD_PROVIDER | SYSTEM
+  payload: text("payload").notNull(),             // JSON string (full event context)
+  severity: text("severity").notNull().default("INFO"), // INFO | WARNING | CRITICAL
+});
+export type ComplianceAuditLog = typeof complianceAuditLogs.$inferSelect;
+
+// ── Compliance Document Vault (metadata only — files referenced by URL) ──────
+export const complianceDocuments = pgTable("compliance_documents", {
+  id: serial("id").primaryKey(),
+  title: text("title").notNull(),
+  category: text("category").notNull(),           // AML_CFT | PRIVACY | KYC_PROCEDURES | STR | OTHER
+  version: text("version").notNull().default("1.0"),
+  fileUrl: text("file_url"),                      // external URL or internal reference
+  uploadedBy: text("uploaded_by"),
+  uploadedAt: timestamp("uploaded_at").defaultNow().notNull(),
+  isActive: boolean("is_active").default(true).notNull(),
+  notes: text("notes"),
+});
+export type ComplianceDocument = typeof complianceDocuments.$inferSelect;
+

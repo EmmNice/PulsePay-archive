@@ -17,8 +17,9 @@ import {
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
   BarChart3, DollarSign, Activity, TrendingDown, Loader2,
   Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
-  Link2, Copy, KeyRound,
+  Link2, Copy, KeyRound, ShieldAlert, AlertOctagon, Database, FileText,
 } from "lucide-react";
+import { ComplianceTab, TxMonitorTab, DocVaultTab, StrReportTab } from "@/components/admin/ComplianceTabs";
 import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
 } from "recharts";
@@ -42,7 +43,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "disputes" | "guest-chat" | "audit-log" | "pricing";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "disputes" | "guest-chat" | "audit-log" | "pricing" | "compliance" | "tx-monitor" | "doc-vault" | "str-report";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -2093,6 +2094,10 @@ export default function Admin() {
     { key: "guest-chat", label: "Guest Chat", icon: MessageCircle },
     ...(isSuperAdmin ? [{ key: "audit-log" as const, label: "Audit Trail", icon: Clock }] : []),
     ...(isSuperAdmin ? [{ key: "pricing" as const, label: "Pricing & Referrals", icon: DollarSign }] : []),
+    ...(isSuperAdmin ? [{ key: "compliance" as const, label: "Compliance", icon: ShieldAlert }] : []),
+    ...(isSuperAdmin ? [{ key: "tx-monitor" as const, label: "TX Monitoring", icon: Activity }] : []),
+    ...(isSuperAdmin ? [{ key: "doc-vault" as const, label: "Document Vault", icon: Database }] : []),
+    ...(isSuperAdmin ? [{ key: "str-report" as const, label: "STR Reports", icon: AlertOctagon }] : []),
   ];
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -4841,6 +4846,34 @@ export default function Admin() {
               )}
             </div>
           </div>
+        )}
+
+        {/* ── Compliance Tab ── */}
+        {tab === "compliance" && isSuperAdmin && (
+          <TabErrorBoundary label="Compliance">
+            <ComplianceTab isSuperAdmin={isSuperAdmin} />
+          </TabErrorBoundary>
+        )}
+
+        {/* ── Transaction Monitoring Tab ── */}
+        {tab === "tx-monitor" && isSuperAdmin && (
+          <TabErrorBoundary label="Transaction Monitoring">
+            <TxMonitorTab />
+          </TabErrorBoundary>
+        )}
+
+        {/* ── Document Vault Tab ── */}
+        {tab === "doc-vault" && isSuperAdmin && (
+          <TabErrorBoundary label="Document Vault">
+            <DocVaultTab isSuperAdmin={isSuperAdmin} />
+          </TabErrorBoundary>
+        )}
+
+        {/* ── STR Report Tab ── */}
+        {tab === "str-report" && isSuperAdmin && (
+          <TabErrorBoundary label="STR Reports">
+            <StrReportTab />
+          </TabErrorBoundary>
         )}
 
         {/* ── KYC Review Tab ── */}

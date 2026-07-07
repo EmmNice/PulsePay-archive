@@ -5,7 +5,7 @@ WORKDIR /app
 
 # Install ALL dependencies (including devDeps needed for build)
 COPY package*.json ./
-RUN npm config set registry https://registry.npmjs.org/ && npm ci
+RUN npm config set registry https://registry.npmjs.org/ && npm config set production false && npm ci
 
 # Cache bust arg — changing this forces a clean rebuild of all layers
 ARG BUST=2026-07-01_01:23:18

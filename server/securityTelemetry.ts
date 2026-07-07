@@ -38,7 +38,9 @@ export type SecurityEventType =
   | "admin_card_view"
   | "pin_set"
   | "pin_reset_otp_sent"
-  | "pin_reset";
+  | "pin_reset"
+  | "compliance_override"
+  | "str_export";
 
 export type Severity = "low" | "medium" | "high" | "critical";
 
@@ -70,6 +72,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   pin_set: "low",
   pin_reset_otp_sent: "low",
   pin_reset: "low",
+  compliance_override: "high",
+  str_export: "medium",
 };
 
 async function sendCriticalAlert(type: SecurityEventType, severity: Severity, options: {

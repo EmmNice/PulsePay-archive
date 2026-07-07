@@ -83,6 +83,9 @@ export const users = pgTable("users", {
   allowNameEdit: boolean("allow_name_edit").default(false).notNull(),
   // Email OTP verification — must be true before the account can be used
   isVerified: boolean("is_verified").default(false).notNull(),
+  // Compliance risk profile
+  riskRating: text("risk_rating").default("LOW").notNull(),            // LOW | MEDIUM | HIGH | BLOCKED
+  failedVerificationCount: integer("failed_verification_count").default(0).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
