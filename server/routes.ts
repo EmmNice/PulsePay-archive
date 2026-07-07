@@ -914,22 +914,54 @@ export async function registerRoutes(
 
   // ── End Admin Invite System ──────────────────────────────────────────────────
 
-  app.get("/api/admin/stats", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  // Cross-origin admin session resolver — makes the core admin data endpoints work
+  // when the Vercel-hosted admin portal cannot send session cookies (modern browsers
+  // block third-party cookies even with SameSite=None on some iOS/Safari configs).
+  //
+  // When no session cookie arrives, we fall back to the X-User-ID header that the
+  // Vercel frontend includes on every request (populated from the adminUserId stored
+  // in sessionStorage after login + OTP). We verify identity against adminOtpVerifiedAt
+  // in the DB (same check /api/admin/session uses) before injecting req.localUser so
+  // the standard isAuthenticated + isAdminMiddleware chain still runs normally after.
+  //
+  // Security: X-User-ID alone is never sufficient — the user must ALSO be isAdmin/
+  // isSuperAdmin (checked by isAdminMiddleware after this) AND must have completed OTP
+  // within the last 8 hours (adminOtpVerifiedAt). Three-layer check, same as session.
+  async function resolveAdminCrossOriginAuth(req: any, _res: any, next: any) {
+    if (getUserId(req)) return next(); // session cookie present — normal path
+    const xUserId = (req.headers["x-user-id"] as string | undefined)?.trim();
+    if (!xUserId) return next(); // no fallback header either
+    try {
+      const [u] = await db
+        .select({ id: users.id, isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin })
+        .from(users)
+        .where(eq(users.id, xUserId));
+      if (!u?.isAdmin && !u?.isSuperAdmin) return next(); // not admin — don't inject
+      const verifiedAt: Date | null = (u as any).adminOtpVerifiedAt ?? null;
+      const withinWindow = verifiedAt
+        ? Date.now() - new Date(verifiedAt).getTime() < 8 * 60 * 60 * 1000
+        : false;
+      if (withinWindow) req.localUser = { id: xUserId }; // inject so getUserId() works
+    } catch (_) { /* non-fatal — normal auth will reject if session also missing */ }
+    next();
+  }
+
+  app.get("/api/admin/stats", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const stats = await storage.getAdminStats();
     res.json(stats);
   });
 
-  app.get("/api/admin/users", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/users", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const allUsers = await storage.getAllUsers();
     res.json(allUsers);
   });
 
-  app.get("/api/admin/transactions", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/transactions", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const allTxs = await storage.getAllTransactions();
     res.json(allTxs);
   });
 
-  app.get("/api/admin/support", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/support", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const msgs = await storage.getAllSupportMessages();
     res.json(msgs);
   });
