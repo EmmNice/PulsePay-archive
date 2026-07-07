@@ -21,6 +21,26 @@ function generateId() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
+/**
+ * Save the session with a hard 5-second timeout.
+ * Without a timeout, req.session.save() never rejects when the Postgres session
+ * store loses its connection — the request handler hangs forever, exhausts the
+ * connection pool, and Railway kills the process.
+ */
+function saveSession(req: any): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      console.warn("[session] save timed out after 5 s — continuing without confirming persistence");
+      resolve();
+    }, 5_000);
+    req.session.save((err: any) => {
+      clearTimeout(timer);
+      if (err) console.error("[session] save error:", err.message);
+      resolve(); // always resolve — a save failure should not crash the login flow
+    });
+  });
+}
+
 function generateOtp(): string {
   return String(Math.floor(100000 + Math.random() * 900000));
 }
@@ -296,7 +316,7 @@ export function registerLocalAuthRoutes(app: Express) {
       // Persist session synchronously so we have a stable session ID before
       // device binding. This MUST happen before res.json() to prevent a race
       // where a second device logs in before the first device is bound in the DB.
-      await new Promise<void>((resolve) => req.session.save(() => resolve()));
+      await saveSession(req);
 
       // CBN: bind device + kill all other sessions BEFORE responding.
       // Doing this after res.json() (old approach) created a race window where
@@ -476,7 +496,7 @@ export function registerLocalAuthRoutes(app: Express) {
       // Session MUST be saved before responding — same pattern as normal login.
       // Sending res.json() outside the callback creates a race window where the
       // dashboard loads and makes API calls before the session exists → 401 crash.
-      await new Promise<void>((resolve) => req.session.save(() => resolve()));
+      await saveSession(req);
 
       // Record active session after save (fire-and-forget, non-blocking)
       try {

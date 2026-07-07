@@ -7,6 +7,7 @@ import type { Express, RequestHandler } from "express";
 import memoize from "memoizee";
 import connectPg from "connect-pg-simple";
 import { authStorage } from "./storage";
+import { pool } from "../../db";
 
 const getOidcConfig = memoize(
   async () => {
@@ -20,28 +21,25 @@ const getOidcConfig = memoize(
 
 export function getSession() {
   const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
-  // Use same DB priority as db.ts: PRIMARY_DATABASE_URL (Neon/Railway) first,
-  // falling back to DATABASE_URL (Replit dev). Without this the session store
-  // silently uses MemoryStore on Railway (where DATABASE_URL is not set),
-  // causing every request to lose its session and redirect back to login.
-  const sessionDbUrl = process.env.PRIMARY_DATABASE_URL || process.env.DATABASE_URL;
   const pgStore = connectPg(session);
+  // Reuse the single shared pg pool from db.ts instead of creating a second
+  // pool. Two pools hitting the same Neon database caused connection exhaustion
+  // which made session saves hang silently and crash the Railway process.
   const sessionStore = new pgStore({
-    conString: sessionDbUrl,
+    pool,
     createTableIfMissing: true,
     ttl: sessionTtl,
     tableName: "sessions",
   });
   // The frontend (Vercel) and backend (Railway) are on different domains in production.
   // SameSite=None + Secure is REQUIRED for cross-origin credentialed cookies.
-  // This is what allows the Vercel admin panel to send cookies to Railway.
   const isProduction = process.env.NODE_ENV === "production";
   return session({
     secret: process.env.SESSION_SECRET ?? "pulsepay-dev-secret-change-in-prod",
     store: sessionStore,
-    resave: true,           // force session re-save to keep it fresh across origins
+    resave: false,          // don't write to DB on every request — only when session changes
     saveUninitialized: false,
-    rolling: true,          // reset expiry on every request (keeps admin sessions alive)
+    rolling: true,          // reset cookie expiry on every request (keeps sessions alive)
     proxy: true,            // trust Railway's reverse proxy for secure cookie detection
     cookie: {
       httpOnly: true,
@@ -49,7 +47,6 @@ export function getSession() {
       sameSite: isProduction ? ("none" as const) : ("lax" as const),
       maxAge: sessionTtl,
       // Never set `domain` — it breaks cross-site cookies
-      // (setting domain to .pulsepay.com.ng won't help Vercel)
     },
   });
 }
