@@ -2,7 +2,7 @@
   "framework": null,
   "buildCommand": "npm run build:client",
   "outputDirectory": "dist/public",
-  "installCommand": "npm ci --no-audit --no-fund",
+  "installCommand": "npm install --no-audit --no-fund --no-save",
   "headers": [
     {
       "source": "/assets/(.*)",
