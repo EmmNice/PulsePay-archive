@@ -25,6 +25,24 @@ Preferred communication style: Simple, everyday language.
 - **API Pattern**: RESTful endpoints defined in shared routes file
 - **Build Tool**: Vite for frontend, esbuild for server bundling
 
+### Deployment Architecture — TWO independent platforms, no interference
+The same GitHub repo deploys to two platforms on every push to `main`. They are **fully isolated** — a change targeting one platform must never break the other. Keep platform-specific settings in platform-specific files.
+
+| | **Railway** (full app) | **Vercel** (admin portal only) |
+|---|---|---|
+| Serves | Frontend + API + admin backend at `pulsepay.com.ng` | React admin UI only; calls Railway API |
+| Config files (edit these ONLY for that platform) | `Dockerfile`, `railway.json`, `railway.toml` | `vercel.json` |
+| Build command | `node script/build.mjs` (client **and** server, programmatic Vite + esbuild) | `npm run build:client` → `node script/build-client.mjs` (client only, programmatic Vite) |
+| Install | `npm ci --include=dev` (in Dockerfile; sets `NPM_CONFIG_PRODUCTION=false` itself) | `npm ci --no-audit --no-fund --maxsockets=3` (in vercel.json) |
+| Node version | `node:20-slim` (Dockerfile) | pinned via `engines.node: "20.x"` + dashboard Node 20 |
+
+**Isolation rules (why the two never interfere):**
+- **Separate build scripts**: Railway uses `script/build.mjs`, Vercel uses `script/build-client.mjs`. Editing one build cannot affect the other.
+- **Build via programmatic Vite API, never the `vite` CLI.** Both scripts do `import { build } from "vite"`. The `vite` CLI depends on the `node_modules/.bin/vite` symlink, which is not reliably resolvable on Vercel's builder (caused repeated `exited with 127`). Never change these back to `"vite build"`.
+- **Vercel needs no devDependencies**: `vite` and `@vitejs/plugin-react` live in `dependencies`, so the Vercel client build works even with `--omit=dev`. It does not depend on `.npmrc production=false` (that setting is legacy; Railway sets its own via Dockerfile). A Railway-motivated `.npmrc` change cannot starve Vercel of build tools.
+- **Shared files** (`package.json`, `package-lock.json`, `vite.config.ts`) describe the shared frontend and intentionally affect both — that is correct, they are the same app. Keep them platform-agnostic (no Railway-only or Vercel-only hacks).
+- Pin `engines.node` to a concrete major (`"20.x"`), never a range like `">=20"` — a range lets Vercel pick a newer Node/npm than tested, which crashes its install (`Exit handler never called!`).
+
 ### Data Storage
 - **Database**: PostgreSQL with Drizzle ORM
 - **Primary DB**: Neon (neon.tech) — single external database shared by BOTH dev preview and production deployment
