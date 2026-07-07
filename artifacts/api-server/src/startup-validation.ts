@@ -5,7 +5,7 @@
  * In development: warns but continues.
  */
 
-import { log } from "./index";
+import { logger } from "./lib/logger";
 
 interface EnvCheck {
   name: string;
@@ -145,7 +145,7 @@ function check(): void {
 export function validateEnvironment(): void {
   try {
     check();
-    log("Environment validation passed", "startup");
+    logger.info("Environment validation passed");
   } catch (err) {
     console.error("[startup-validation] Unexpected error during validation:", err);
     if (process.env.NODE_ENV === "production") process.exit(1);

@@ -2,6 +2,7 @@ import express, { type Express } from "express";
 import { createServer } from "http";
 import { logger } from "./lib/logger";
 import { registerRoutes } from "./routes/routes";
+import { serveStatic } from "./static";
 import {
   generalApiLimiter,
   securityHeaders,
@@ -85,7 +86,7 @@ app.use(securityHeaders);
 // General API rate limit
 app.use("/api/", generalApiLimiter);
 
-// Boot: run migrations + register all routes
+// Boot: run migrations + register all routes + serve frontend in production
 (async () => {
   try {
     await runMigrations();
@@ -93,6 +94,11 @@ app.use("/api/", generalApiLimiter);
     logger.warn({ err: e }, "Startup migrations failed (non-fatal)");
   }
   await registerRoutes(httpServer, app);
+  // In production Railway deploys the React frontend is built into dist/public/
+  // alongside this bundle and served by Express (same origin, no CORS needed).
+  if (process.env.NODE_ENV === "production") {
+    serveStatic(app);
+  }
 })();
 
 export { app, httpServer };

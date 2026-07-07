@@ -1,0 +1,17 @@
+[build]
+builder = "nixpacks"
+# Build order matters:
+#   1. api-server (esbuild → dist/)  — cleans dist/ first, so must run before frontend copy
+#   2. pulsepay-web (vite → artifacts/pulsepay-web/dist/public/)
+#   3. copy frontend output into dist/public/ so Express serveStatic() finds it
+buildCommand = """
+pnpm install && \
+pnpm --filter @workspace/api-server run build && \
+BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build && \
+cp -r artifacts/pulsepay-web/dist/public artifacts/api-server/dist/public
+"""
+
+[deploy]
+startCommand = "node --enable-source-maps artifacts/api-server/dist/index.mjs"
+healthcheckPath = "/api/health"
+healthcheckTimeout = 30
