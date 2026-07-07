@@ -1,0 +1,87 @@
+import { sql } from "drizzle-orm";
+import { boolean, index, integer, jsonb, pgTable, text, timestamp, varchar } from "drizzle-orm/pg-core";
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    sid: varchar("sid").primaryKey(),
+    sess: jsonb("sess").notNull(),
+    expire: timestamp("expire").notNull(),
+  },
+  (table) => [index("IDX_session_expire").on(table.expire)]
+);
+
+export const users = pgTable("users", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  email: varchar("email").unique(),
+  firstName: varchar("first_name"),
+  lastName: varchar("last_name"),
+  middleName: varchar("middle_name"),
+  profileImageUrl: varchar("profile_image_url"),
+  phone: varchar("phone"),
+  passwordHash: varchar("password_hash"),
+  authProvider: varchar("auth_provider").default("local").notNull(),
+  isAdmin: boolean("is_admin").default(false).notNull(),
+  isSuperAdmin: boolean("is_super_admin").default(false).notNull(),
+  isFinanceAdmin: boolean("is_finance_admin").default(false).notNull(),
+  isSupportAdmin: boolean("is_support_admin").default(false).notNull(),
+  isCardAdmin: boolean("is_card_admin").default(false).notNull(),
+  isSuspended: boolean("is_suspended").default(false).notNull(),
+  adminOtpVerifiedAt: timestamp("admin_otp_verified_at"),
+  adminOtpCode: varchar("admin_otp_code"),
+  adminOtpExpiresAt: timestamp("admin_otp_expires_at"),
+  suspendedReason: text("suspended_reason"),
+  canBuyAirtime: boolean("can_buy_airtime").default(true).notNull(),
+  canBuyData: boolean("can_buy_data").default(true).notNull(),
+  canPayElectricity: boolean("can_pay_electricity").default(true).notNull(),
+  canPayCableTV: boolean("can_pay_cable_tv").default(true).notNull(),
+  canFundWallet: boolean("can_fund_wallet").default(true).notNull(),
+  canUseWallet: boolean("can_use_wallet").default(true).notNull(),
+  restrictionReason: text("restriction_reason"),
+  // KYC / identity verification
+  kycTier: integer("kyc_tier").default(0).notNull(), // 0=Basic 1=BVN 2=NIN 3=Address verified
+  bvnVerified: boolean("bvn_verified").default(false).notNull(),
+  ninVerified: boolean("nin_verified").default(false).notNull(),
+  dateOfBirth: varchar("date_of_birth"), // YYYY-MM-DD, used for BVN matching
+  address: text("address"),
+  // Encrypted PII (AES-256-GCM — see server/kyc.ts encryptPii/decryptPii)
+  bvnEncrypted: text("bvn_encrypted"),   // encrypted BVN — NEVER log plain text
+  ninEncrypted: text("nin_encrypted"),   // encrypted NIN — NEVER log plain text
+  // KYC pipeline statuses
+  monnifyStatus: varchar("monnify_status"), // null | PENDING | VERIFIED | FAILED
+  allaweeStatus: varchar("allawee_status"), // null | PENDING | PENDING_ADDRESS | APPROVED | FAILED
+  allaweeCustomerId: varchar("allawee_customer_id"), // Allawee customer profile ID
+  kycRejectionReason: text("kyc_rejection_reason"), // why KYC was rejected
+  // Tier 3 address document review
+  kycStatus: varchar("kyc_status"),         // null | PENDING_REVIEW | APPROVED | REJECTED
+  kycDocPath: text("kyc_doc_path"),         // server-side filename of uploaded proof-of-address
+  kycReviewedBy: text("kyc_reviewed_by"),   // admin user ID who approved/rejected
+  kycReviewedAt: timestamp("kyc_reviewed_at"), // timestamp of admin review
+  // Monnify virtual account reference (one per user)
+  monnifyAccountReference: varchar("monnify_account_reference"),
+  // Transfer PIN security (bcrypt-hashed, 4-digit)
+  transferPinHash: varchar("transfer_pin_hash"),
+  pinAttempts: integer("pin_attempts").default(0).notNull(),
+  accountLockedUntil: timestamp("account_locked_until"),
+  isManuallyLocked: boolean("is_manually_locked").default(false).notNull(),
+  forcesPinReset: boolean("forces_pin_reset").default(false).notNull(),
+  // Login brute-force protection
+  passwordAttempts: integer("password_attempts").default(0).notNull(),
+  isLoginBlocked: boolean("is_login_blocked").default(false).notNull(),
+  // CBN One-Account-One-Device enforcement
+  boundDeviceId: text("bound_device_id"),                        // fingerprint of the one allowed device
+  accountState: varchar("account_state").default("ACTIVE").notNull(), // ACTIVE | PENDING_REACTIVATION
+  reactivationLimitUntil: timestamp("reactivation_limit_until"), // CBN 24-hour ₦20k cap expires at this time
+  reactivationOtp: text("reactivation_otp"),                     // bcrypt-hashed 6-digit OTP
+  reactivationOtpExpiresAt: timestamp("reactivation_otp_expires_at"),
+  reactivationOtpAttempts: integer("reactivation_otp_attempts").default(0).notNull(), // brute-force counter
+  // Admin-granted permission: user may edit their own name/email once
+  allowNameEdit: boolean("allow_name_edit").default(false).notNull(),
+  // Email OTP verification — must be true before the account can be used
+  isVerified: boolean("is_verified").default(false).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export type UpsertUser = typeof users.$inferInsert;
+export type User = typeof users.$inferSelect;

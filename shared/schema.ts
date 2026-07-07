@@ -1,0 +1,540 @@
+import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varchar, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { createInsertSchema } from "drizzle-zod";
+import { z } from "zod";
+import { users } from "./models/auth";
+import { relations } from "drizzle-orm";
+
+export * from "./models/auth";
+export * from "./models/chat";
+
+// ── Wallets ─────────────────────────────────────────────────────────────────
+export const wallets = pgTable("wallets", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull().unique().references(() => users.id),
+  balance: numeric("balance", { precision: 10, scale: 2 }).default("0.00").notNull(),
+  currency: text("currency").default("NGN").notNull(),
+});
+
+// ── Transactions ─────────────────────────────────────────────────────────────
+export const transactions = pgTable("transactions", {
+  id: serial("id").primaryKey(),
+  fromWalletId: integer("from_wallet_id").references(() => wallets.id),
+  toWalletId: integer("to_wallet_id").references(() => wallets.id),
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  type: text("type").notNull(),
+  status: text("status").default("completed").notNull(),
+  note: text("note"),
+  createdAt: timestamp("created_at").defaultNow(),
+  assignedAdminId: text("assigned_admin_id"),
+  transferNote: text("transfer_note"),
+});
+
+// ── Subscriptions ─────────────────────────────────────────────────────────────
+export const subscriptions = pgTable("subscriptions", {
+  id: serial("id").primaryKey(),
+  walletId: integer("wallet_id").notNull().references(() => wallets.id),
+  name: text("name").notNull(),
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  frequency: text("frequency").default("monthly").notNull(),
+  nextPaymentDate: timestamp("next_payment_date").notNull(),
+  isActive: boolean("is_active").default(true).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Virtual Accounts (Monnify dedicated NUBAN per user) ─────────────────────
+export const virtualAccounts = pgTable("virtual_accounts", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  accountReference: text("account_reference").notNull().unique(),
+  accountName: text("account_name").notNull(),
+  // Monnify can return multiple bank accounts; store primary one
+  accountNumber: text("account_number").notNull(),
+  bankName: text("bank_name").notNull(),
+  bankCode: text("bank_code"),
+  // All accounts JSON (for showing all bank options)
+  allAccounts: text("all_accounts"), // JSON string
+  contractCode: text("contract_code"),
+  currencyCode: text("currency_code").default("NGN"),
+  isActive: boolean("is_active").default(true).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Bank Transfers (external Monnify disbursements) ─────────────────────────
+export const bankTransfers = pgTable("bank_transfers", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  walletId: integer("wallet_id").notNull().references(() => wallets.id),
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  fee: numeric("fee", { precision: 10, scale: 2 }).default("10.00").notNull(),
+  recipientBankCode: text("recipient_bank_code").notNull(),
+  recipientBankName: text("recipient_bank_name").notNull(),
+  recipientAccountNumber: text("recipient_account_number").notNull(),
+  recipientAccountName: text("recipient_account_name").notNull(),
+  narration: text("narration"),
+  status: text("status").default("pending").notNull(), // pending | completed | failed
+  monnifyReference: text("monnify_reference"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Virtual Cards (Allawee) ──────────────────────────────────────────────────
+export const virtualCards = pgTable("virtual_cards", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  cardId: text("card_id").notNull().unique(), // Allawee card ID
+  maskedNumber: text("masked_number"), // e.g. •••• •••• •••• 1234
+  expiryMonth: text("expiry_month"),
+  expiryYear: text("expiry_year"),
+  cardType: text("card_type").default("VISA"),
+  currency: text("currency").default("USD"),
+  balance: numeric("balance", { precision: 10, scale: 2 }).default("0.00").notNull(),
+  nameOnCard: text("name_on_card"),
+  status: text("status").default("active").notNull(), // active | frozen | terminated
+  nsfDay: integer("nsf_day").default(0).notNull(), // 0=ok, 1=Day1-email, 3=Day3, 7=Day7, 14=Day14-frozen, 30=terminated
+  lastMaintenanceDate: timestamp("last_maintenance_date"), // when last $1 monthly fee was charged
+  alertsEnabled: boolean("alerts_enabled").default(true).notNull(), // per-card Transaction Alerts toggle
+  fullCardNumber: text("full_card_number"), // full PAN — only stored for mock cards; never returned by list/detail endpoints
+  cardCvv: text("card_cvv"), // 3-digit CVV — only stored for mock cards; returned only by /reveal endpoint
+  // ── Card security controls ──────────────────────────────────────────────────
+  cardPinHash: text("card_pin_hash"),           // bcrypt hash of 4-digit card PIN for POS/ATM
+  onlinePaymentsEnabled: boolean("online_payments_enabled").default(true).notNull(), // toggle online/e-commerce payments
+  contactlessEnabled: boolean("contactless_enabled").default(true).notNull(),        // tap-to-pay toggle
+  spendingLimitUsd: numeric("spending_limit_usd", { precision: 10, scale: 2 }),     // per-transaction USD limit (null = no limit)
+  cardPinAttempts: integer("card_pin_attempts").default(0).notNull(),               // wrong PIN counter (max 3 → freeze)
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Pulse Vault (savings pots) ───────────────────────────────────────────────
+export const vaultSavings = pgTable("vault_savings", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  walletId: integer("wallet_id").notNull().references(() => wallets.id),
+  name: text("name").notNull(),
+  targetAmount: numeric("target_amount", { precision: 10, scale: 2 }).notNull(),
+  savedAmount: numeric("saved_amount", { precision: 10, scale: 2 }).default("0.00").notNull(),
+  interestRate: numeric("interest_rate", { precision: 5, scale: 2 }).default("7.00").notNull(), // 7% p.a.
+  lockUntil: timestamp("lock_until"),
+  isLocked: boolean("is_locked").default(false).notNull(),
+  isBroken: boolean("is_broken").default(false).notNull(),    // withdrawn early
+  isCompleted: boolean("is_completed").default(false).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Platform Revenue (internal tracking) ────────────────────────────────────
+export const platformRevenue = pgTable("platform_revenue", {
+  id: serial("id").primaryKey(),
+  type: text("type").notNull(), // transfer_margin | fx_spread | vtu_margin | vault_break_penalty
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  referenceId: text("reference_id"),
+  description: text("description"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Live Chat ────────────────────────────────────────────────────────────────
+export const chatRooms = pgTable("chat_rooms", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  status: text("status").default("open").notNull(),
+  mode: text("mode").default("ai").notNull(), // 'ai' | 'human'
+  title: text("title"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const chatMessages = pgTable("chat_messages", {
+  id: serial("id").primaryKey(),
+  roomId: integer("room_id").notNull().references(() => chatRooms.id),
+  senderId: varchar("sender_id").notNull(),
+  senderName: text("sender_name").notNull(),
+  isAdmin: boolean("is_admin").default(false).notNull(),
+  message: text("message").notNull(),
+  isRead: boolean("is_read").default(false).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Password Reset Tokens ─────────────────────────────────────────────────────
+export const passwordResetTokens = pgTable("password_reset_tokens", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  token: varchar("token", { length: 128 }).notNull().unique(),
+  expiresAt: timestamp("expires_at").notNull(),
+  used: boolean("used").default(false).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Support Messages ──────────────────────────────────────────────────────────
+export const supportMessages = pgTable("support_messages", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").references(() => users.id),
+  name: text("name").notNull(),
+  email: text("email").notNull(),
+  phone: text("phone"),
+  subject: text("subject").notNull(),
+  message: text("message").notNull(),
+  status: text("status").default("open").notNull(),
+  resolvedAt: timestamp("resolved_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Bank Controls (dynamic kill-switches and config) ─────────────────────────
+export const bankControls = pgTable("bank_controls", {
+  id: serial("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  value: text("value").notNull(),
+  description: text("description"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  updatedBy: text("updated_by"),
+});
+
+// ── App Banners (marketing banners shown in user app) ─────────────────────────
+export const appBanners = pgTable("app_banners", {
+  id: serial("id").primaryKey(),
+  title: text("title").notNull(),
+  message: text("message").notNull(),
+  bgColor: text("bg_color").default("#6366f1").notNull(),
+  textColor: text("text_color").default("#ffffff").notNull(),
+  imageUrl: text("image_url"),
+  ctaText: text("cta_text"),
+  ctaUrl: text("cta_url"),
+  isActive: boolean("is_active").default(false).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+  createdBy: text("created_by"),
+});
+
+// ── Card Transactions Ledger ──────────────────────────────────────────────────
+export const cardTransactions = pgTable("card_transactions", {
+  id: serial("id").primaryKey(),
+  cardId: text("card_id").notNull().references(() => virtualCards.cardId),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  amount: numeric("amount", { precision: 10, scale: 4 }).notNull(),
+  currency: text("currency").notNull(), // USD | NGN
+  type: text("type").notNull(), // DEBIT | CREDIT | FEE | REVERSAL
+  status: text("status").default("SUCCESS").notNull(), // SUCCESS | FAILED | PENDING
+  description: text("description"),
+  providerRef: text("provider_ref"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Card Chargeback Disputes ──────────────────────────────────────────────────
+// PCI DSS: disputes are looked up by txId / userId / RRN — never by raw card number
+export const cardChargebacks = pgTable("card_chargebacks", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  cardId: text("card_id").notNull(),
+  txId: integer("tx_id").references(() => cardTransactions.id),
+  adminId: text("admin_id").notNull(),
+  adminEmail: text("admin_email"),
+  rrn: text("rrn"),           // Retrieval Reference Number from aggregator
+  providerRef: text("provider_ref"), // Aggregator reference ID
+  reason: text("reason").notNull(),
+  status: text("status").default("OPEN").notNull(), // OPEN | INVESTIGATING | RESOLVED | REJECTED
+  notes: text("notes"),
+  resolvedAt: timestamp("resolved_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Card Settings (admin-controlled FX and fees) ───────────────────────────
+export const cardSettings = pgTable("card_settings", {
+  id: serial("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  value: text("value").notNull(),
+  description: text("description"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  updatedBy: text("updated_by"),
+});
+
+// ── Admin Audit Trails ────────────────────────────────────────────────────────
+export const adminAuditTrails = pgTable("admin_audit_trails", {
+  id: serial("id").primaryKey(),
+  adminId: text("admin_id").notNull(),
+  adminEmail: text("admin_email"),
+  action: text("action").notNull(),
+  targetType: text("target_type"),
+  targetId: text("target_id"),
+  details: text("details"),
+  ipAddress: text("ip_address"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ── Relations ─────────────────────────────────────────────────────────────────
+export const walletsRelations = relations(wallets, ({ one, many }) => ({
+  user: one(users, { fields: [wallets.userId], references: [users.id] }),
+  outgoingTransactions: many(transactions, { relationName: "fromWallet" }),
+  incomingTransactions: many(transactions, { relationName: "toWallet" }),
+  subscriptions: many(subscriptions),
+}));
+
+export const transactionsRelations = relations(transactions, ({ one }) => ({
+  fromWallet: one(wallets, { fields: [transactions.fromWalletId], references: [wallets.id], relationName: "fromWallet" }),
+  toWallet: one(wallets, { fields: [transactions.toWalletId], references: [wallets.id], relationName: "toWallet" }),
+}));
+
+export const subscriptionsRelations = relations(subscriptions, ({ one }) => ({
+  wallet: one(wallets, { fields: [subscriptions.walletId], references: [wallets.id] }),
+}));
+
+// ── Insert Schemas ─────────────────────────────────────────────────────────────
+export const insertWalletSchema = createInsertSchema(wallets).omit({ id: true });
+export const insertTransactionSchema = createInsertSchema(transactions).omit({ id: true, createdAt: true });
+export const insertSubscriptionSchema = createInsertSchema(subscriptions, {
+  nextPaymentDate: z.string().or(z.date()),
+}).omit({ id: true, createdAt: true });
+
+export const insertSupportMessageSchema = createInsertSchema(supportMessages)
+  .omit({ id: true, createdAt: true, status: true, resolvedAt: true })
+  .extend({
+    userId: z.string().nullable().optional(),
+    name: z.string().min(1, "Name is required"),
+    email: z.string().email("Valid email required"),
+    phone: z.string().optional(),
+    subject: z.string().min(1, "Subject is required"),
+    message: z.string().min(1, "Message is required"),
+  });
+
+export const insertVaultSchema = createInsertSchema(vaultSavings).omit({ id: true, createdAt: true });
+
+// ── Insert schemas for new tables ─────────────────────────────────────────────
+export const insertBankControlSchema = createInsertSchema(bankControls).omit({ id: true, updatedAt: true });
+export const insertAppBannerSchema = createInsertSchema(appBanners).omit({ id: true, createdAt: true });
+export const insertAuditTrailSchema = createInsertSchema(adminAuditTrails).omit({ id: true, createdAt: true });
+
+// ── Webhook Processing Queue (high-availability failsafe) ────────────────────
+// Monnify webhook handler stores raw payload here instantly, returns 200 OK,
+// then background worker processes each item asynchronously with retries.
+export const webhookQueue = pgTable("webhook_queue", {
+  id: serial("id").primaryKey(),
+  provider: text("provider").notNull(),
+  payload: text("payload").notNull(),     // raw JSON body
+  headers: text("headers"),              // JSON-serialised request headers
+  status: text("status").default("pending").notNull(), // pending | processing | done | failed
+  attempts: integer("attempts").default(0).notNull(),
+  lastError: text("last_error"),
+  processedAt: timestamp("processed_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+export type WebhookQueueItem = typeof webhookQueue.$inferSelect;
+
+// ── Daily Reconciliation Reports ──────────────────────────────────────────────
+// Generated every night at 23:59 by comparing Monnify webhook_logs vs
+// wallet transactions to surface any ledger discrepancies.
+export const reconciliationReports = pgTable("reconciliation_reports", {
+  id: serial("id").primaryKey(),
+  runDate: timestamp("run_date").defaultNow().notNull(),
+  periodStart: timestamp("period_start"),
+  periodEnd: timestamp("period_end"),
+  totalWebhookEvents: integer("total_webhook_events").default(0).notNull(),
+  totalDbTransactions: integer("total_db_transactions").default(0).notNull(),
+  matchedCount: integer("matched_count").default(0).notNull(),
+  discrepancyCount: integer("discrepancy_count").default(0).notNull(),
+  totalInflowWebhook: numeric("total_inflow_webhook", { precision: 14, scale: 2 }).default("0"),
+  totalInflowWallet: numeric("total_inflow_wallet", { precision: 14, scale: 2 }).default("0"),
+  discrepancyAmountNgn: numeric("discrepancy_amount_ngn", { precision: 14, scale: 2 }).default("0"),
+  status: text("status").default("ok").notNull(), // ok | discrepancy | error
+  discrepancyDetails: text("discrepancy_details"), // JSON array of mismatch objects
+  notes: text("notes"),
+});
+export type ReconciliationReport = typeof reconciliationReports.$inferSelect;
+
+// ── Webhook Idempotency Log ───────────────────────────────────────────────────
+// Tracks every inbound webhook event that was successfully processed.
+// The UNIQUE constraint on (provider, event_ref) acts as a DB-level mutex
+// that prevents replay attacks from double-crediting wallets.
+export const webhookLogs = pgTable("webhook_logs", {
+  id: serial("id").primaryKey(),
+  provider: text("provider").notNull(),    // "monnify" | "allawee"
+  eventRef: text("event_ref").notNull(),   // Provider's unique transaction/event ID
+  eventType: text("event_type"),           // e.g. "SUCCESSFUL_TRANSACTION"
+  status: text("status").notNull().default("processed"), // "processed" | "failed" | "skipped"
+  processedAt: timestamp("processed_at").defaultNow().notNull(),
+}, (t) => ({
+  uniqueProviderRef: uniqueIndex("webhook_logs_provider_event_ref_idx").on(t.provider, t.eventRef),
+}));
+export type WebhookLog = typeof webhookLogs.$inferSelect;
+
+// ── Admin Invites ─────────────────────────────────────────────────────────────
+export const adminInvites = pgTable("admin_invites", {
+  id: serial("id").primaryKey(),
+  email: text("email").notNull(),
+  role: text("role").notNull().default("admin"),
+  token: text("token").notNull().unique(),
+  invitedBy: text("invited_by").notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+  expiresAt: timestamp("expires_at").notNull(),
+  usedAt: timestamp("used_at"),
+});
+export type AdminInvite = typeof adminInvites.$inferSelect;
+
+// ── Saved Beneficiaries ───────────────────────────────────────────────────────
+export const savedBeneficiaries = pgTable("saved_beneficiaries", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  accountNumber: text("account_number").notNull(),
+  accountName: text("account_name").notNull(),
+  bankCode: text("bank_code").notNull().default("internal"),
+  bankName: text("bank_name").notNull().default("PulsePay"),
+  transferType: text("transfer_type").notNull().default("external"),
+  lastUsedAt: timestamp("last_used_at").defaultNow(),
+  useCount: integer("use_count").notNull().default(1),
+}, (t) => ({
+  uniqueUserAccount: uniqueIndex("saved_beneficiaries_user_account_idx").on(t.userId, t.accountNumber),
+}));
+export type SavedBeneficiary = typeof savedBeneficiaries.$inferSelect;
+
+// ── Security Events (telemetry / audit) ──────────────────────────────────────
+export const securityEvents = pgTable("security_events", {
+  id: serial("id").primaryKey(),
+  type: text("type").notNull(),
+  severity: text("severity").notNull().default("low"),
+  userId: varchar("user_id"),
+  ipAddress: text("ip_address"),
+  endpoint: text("endpoint"),
+  details: text("details"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+export type SecurityEvent = typeof securityEvents.$inferSelect;
+
+// ── Active Sessions (user device tracker) ────────────────────────────────────
+export const activeSessions = pgTable("active_sessions", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  sessionToken: text("session_token").notNull().unique(),
+  deviceInfo: text("device_info"),
+  ipAddress: text("ip_address"),
+  lastActive: timestamp("last_active").defaultNow(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+export type ActiveSession = typeof activeSessions.$inferSelect;
+
+// ── User Notifications ────────────────────────────────────────────────────────
+export const notifications = pgTable("notifications", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  title: text("title").notNull(),
+  body: text("body").notNull(),
+  type: text("type").notNull().default("info"),
+  isRead: boolean("is_read").notNull().default(false),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+export type Notification = typeof notifications.$inferSelect;
+export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true, createdAt: true });
+export type InsertNotification = typeof notifications.$inferInsert;
+
+// ── Disputes ──────────────────────────────────────────────────────────────────
+export const disputes = pgTable("disputes", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  transactionRef: text("transaction_ref").notNull(),
+  transactionType: text("transaction_type").notNull().default("transfer"),
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  issueType: text("issue_type").notNull(),
+  status: text("status").notNull().default("PENDING"),
+  userComment: text("user_comment"),
+  adminNotes: text("admin_notes"),
+  recipientName: text("recipient_name"),
+  recipientBank: text("recipient_bank"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export type Dispute = typeof disputes.$inferSelect;
+export type InsertDispute = typeof disputes.$inferInsert;
+export const insertDisputeSchema = createInsertSchema(disputes).omit({ id: true, createdAt: true, updatedAt: true });
+
+// ── Push Subscriptions (Web Push API) ─────────────────────────────────────────
+export const pushSubscriptions = pgTable("push_subscriptions", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  endpoint: text("endpoint").notNull(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+export type PushSubscription = typeof pushSubscriptions.$inferSelect;
+
+// ── Temporary Invite Links ───────────────────────────────────────────────────
+export const temporaryInvites = pgTable("temporary_invites", {
+  id: serial("id").primaryKey(),
+  token: text("token").notNull().unique(),
+  recipientName: text("recipient_name").notNull(),
+  isUsed: boolean("is_used").default(false).notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  deviceFingerprint: text("device_fingerprint"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+export type TemporaryInvite = typeof temporaryInvites.$inferSelect;
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+export type Wallet = typeof wallets.$inferSelect;
+export type Transaction = typeof transactions.$inferSelect;
+export type Subscription = typeof subscriptions.$inferSelect;
+export type VirtualAccount = typeof virtualAccounts.$inferSelect;
+export type BankTransfer = typeof bankTransfers.$inferSelect;
+export type VirtualCard = typeof virtualCards.$inferSelect;
+export type VaultSaving = typeof vaultSavings.$inferSelect;
+export type PlatformRevenue = typeof platformRevenue.$inferSelect;
+export type SupportMessage = typeof supportMessages.$inferSelect;
+export type ChatRoom = typeof chatRooms.$inferSelect;
+export type ChatMessage = typeof chatMessages.$inferSelect;
+export type PasswordResetToken = typeof passwordResetTokens.$inferSelect;
+export type BankControl = typeof bankControls.$inferSelect;
+export type AppBanner = typeof appBanners.$inferSelect;
+export type AdminAuditTrail = typeof adminAuditTrails.$inferSelect;
+export type CardTransaction = typeof cardTransactions.$inferSelect;
+export type CardSetting = typeof cardSettings.$inferSelect;
+
+export const insertCardTransactionSchema = createInsertSchema(cardTransactions).omit({ id: true, createdAt: true });
+export type InsertCardTransaction = z.infer<typeof insertCardTransactionSchema>;
+
+export type InsertTransaction = z.infer<typeof insertTransactionSchema>;
+export type InsertSubscription = z.infer<typeof insertSubscriptionSchema>;
+export type InsertSupportMessage = z.infer<typeof insertSupportMessageSchema>;
+export type InsertVault = z.infer<typeof insertVaultSchema>;
+
+// ── OTP Verifications (email verification on signup) ─────────────────────────
+export const otpVerifications = pgTable(
+  "otp_verifications",
+  {
+    id: serial("id").primaryKey(),
+    email: text("email").notNull(),
+    code: text("code").notNull(),
+    createdAt: timestamp("created_at").defaultNow(),
+    expiresAt: timestamp("expires_at").notNull(),
+  },
+  (t) => [index("idx_otp_verifications_email").on(t.email)]
+);
+
+// ── Admin Audit Log ──────────────────────────────────────────────────────────
+// Every admin action is recorded here. Immutable — no UPDATE/DELETE allowed.
+export const adminAuditLogs = pgTable("admin_audit_logs", {
+  id: serial("id").primaryKey(),
+  adminId: text("admin_id").notNull(),       // who did the action
+  adminEmail: text("admin_email").notNull(), // denormalised for fast display
+  adminRole: text("admin_role").notNull(),   // SUPER_ADMIN | SUPPORT | FINANCE | CARD | COMPLIANCE
+  action: text("action").notNull(),          // e.g. "SUSPEND_USER", "UPDATE_FEE", "SEND_NOTIFICATION"
+  category: text("category").notNull(),      // USERS | TRANSACTIONS | CONTROLS | SECURITY | CHAT | CARDS
+  targetId: text("target_id"),               // entity acted on (user ID, transaction ID, etc.)
+  targetType: text("target_type"),           // "user" | "transaction" | "card" | "control"
+  details: text("details"),                  // JSON string with before/after or context
+  ipAddress: text("ip_address"),
+  userAgent: text("user_agent"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export type AdminAuditLog = typeof adminAuditLogs.$inferSelect;
+export type InsertAdminAuditLog = typeof adminAuditLogs.$inferInsert;
+
+// ── Guest/Pre-login Chat Messages ────────────────────────────────────────────
+// Messages from users who are NOT logged in (support page visible to all)
+export const guestSupportMessages = pgTable("guest_support_messages", {
+  id: serial("id").primaryKey(),
+  sessionId: text("session_id").notNull(),   // browser session identifier
+  guestName: text("guest_name").notNull().default("Guest"),
+  guestEmail: text("guest_email"),           // optional email they provide
+  message: text("message").notNull(),
+  isAdminReply: boolean("is_admin_reply").default(false).notNull(),
+  adminId: text("admin_id"),                 // set when admin replies
+  isRead: boolean("is_read").default(false).notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export type GuestSupportMessage = typeof guestSupportMessages.$inferSelect;
+

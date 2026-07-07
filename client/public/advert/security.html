@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=1280">
+<title>PulsePay Security</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    width: 1280px; height: 720px; overflow: hidden;
+    background: #0f0e17;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    color: #fff;
+    display: flex;
+  }
+  .page {
+    width: 100%; height: 100%;
+    background: radial-gradient(ellipse at 30% 50%, rgba(34,197,94,0.08) 0%, transparent 55%),
+                radial-gradient(ellipse at 80% 20%, rgba(108,71,255,0.1) 0%, transparent 50%),
+                #0f0e17;
+    display: flex; align-items: center; justify-content: center; gap: 70px;
+    padding: 40px;
+  }
+
+  /* Shield visual */
+  .shield-wrap {
+    display: flex; flex-direction: column; align-items: center; gap: 24px;
+    flex-shrink: 0;
+  }
+  .shield-outer {
+    width: 200px; height: 220px; position: relative;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .shield-glow {
+    position: absolute; inset: -30px;
+    background: radial-gradient(circle, rgba(34,197,94,0.15) 0%, transparent 70%);
+    border-radius: 50%;
+  }
+  .shield-svg {
+    width: 160px; height: 180px;
+    background: linear-gradient(160deg, #16a34a 0%, #22c55e 60%, #4ade80 100%);
+    clip-path: polygon(50% 0%, 100% 15%, 100% 55%, 50% 100%, 0% 55%, 0% 15%);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 64px;
+    box-shadow: 0 0 60px rgba(34,197,94,0.4);
+    position: relative; z-index: 1;
+  }
+
+  .kyc-tiers { display: flex; flex-direction: column; gap: 8px; }
+  .tier-row {
+    display: flex; align-items: center; gap: 10px;
+    background: rgba(255,255,255,0.04); border-radius: 10px; padding: 10px 14px;
+    border: 1px solid rgba(255,255,255,0.07);
+  }
+  .tier-badge {
+    font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 20px;
+    min-width: 56px; text-align: center;
+  }
+  .t0 { background: rgba(156,163,175,0.15); color: #9ca3af; border: 1px solid rgba(156,163,175,0.2); }
+  .t1 { background: rgba(59,130,246,0.15); color: #60a5fa; border: 1px solid rgba(59,130,246,0.25); }
+  .t2 { background: rgba(168,85,247,0.15); color: #c084fc; border: 1px solid rgba(168,85,247,0.25); }
+  .t3 { background: rgba(34,197,94,0.15); color: #4ade80; border: 1px solid rgba(34,197,94,0.25); }
+  .tier-row .info { font-size: 12px; color: #8b8fa8; }
+  .tier-row .limit { font-size: 13px; font-weight: 700; color: #fff; margin-left: auto; }
+
+  /* Right panel */
+  .info-panel { flex: 1; max-width: 520px; display: flex; flex-direction: column; gap: 20px; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: rgba(34,197,94,0.12); border: 1px solid rgba(34,197,94,0.25);
+    border-radius: 20px; padding: 6px 14px;
+    font-size: 12px; color: #4ade80; font-weight: 600; width: fit-content;
+  }
+  .info-panel h1 {
+    font-size: 36px; font-weight: 800; line-height: 1.15;
+    background: linear-gradient(135deg, #fff 40%, #4ade80 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .info-panel p { font-size: 15px; color: #8b8fa8; line-height: 1.6; }
+
+  .security-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .sec-card {
+    background: #1a1930; border-radius: 16px; padding: 18px;
+    border: 1px solid rgba(255,255,255,0.06);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .sec-icon { font-size: 24px; }
+  .sec-title { font-size: 13px; font-weight: 700; color: #fff; }
+  .sec-sub { font-size: 11px; color: #8b8fa8; line-height: 1.4; }
+
+  .compliance-strip {
+    display: flex; align-items: center; gap: 12px;
+    background: rgba(34,197,94,0.07); border: 1px solid rgba(34,197,94,0.15);
+    border-radius: 14px; padding: 14px 18px;
+  }
+  .compliance-strip .icon { font-size: 28px; }
+  .compliance-strip .text h4 { font-size: 14px; font-weight: 700; color: #fff; }
+  .compliance-strip .text p { font-size: 12px; color: #8b8fa8; margin-top: 3px; }
+</style>
+</head>
+<body>
+  <div class="page">
+    <div class="shield-wrap">
+      <div class="shield-outer">
+        <div class="shield-glow"></div>
+        <div class="shield-svg">🔒</div>
+      </div>
+
+      <div class="kyc-tiers">
+        <div style="font-size:12px;color:#8b8fa8;font-weight:600;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px">KYC Verification Tiers</div>
+        <div class="tier-row">
+          <div class="tier-badge t0">Tier 0</div>
+          <div class="info">Basic signup</div>
+          <div class="limit">₦3k / day</div>
+        </div>
+        <div class="tier-row">
+          <div class="tier-badge t1">Tier 1</div>
+          <div class="info">BVN verified</div>
+          <div class="limit">₦50k / day</div>
+        </div>
+        <div class="tier-row">
+          <div class="tier-badge t2">Tier 2</div>
+          <div class="info">NIN verified</div>
+          <div class="limit">₦200k / day</div>
+        </div>
+        <div class="tier-row">
+          <div class="tier-badge t3">Tier 3</div>
+          <div class="info">Address doc</div>
+          <div class="limit">₦2M / day</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="info-panel">
+      <div class="tag">🔒 Bank-Grade Security</div>
+      <h1>Your Money,<br>Always Protected</h1>
+      <p>PulsePay is built with the highest security standards, so every naira you hold is fully protected at all times.</p>
+
+      <div class="security-grid">
+        <div class="sec-card">
+          <div class="sec-icon">🔑</div>
+          <div class="sec-title">Transfer PIN</div>
+          <div class="sec-sub">Every transfer requires your personal 4-digit PIN. Wrong attempts trigger account lockout.</div>
+        </div>
+        <div class="sec-card">
+          <div class="sec-icon">🧬</div>
+          <div class="sec-title">AES-256 Encryption</div>
+          <div class="sec-sub">BVN and NIN data encrypted with AES-256-GCM — the same standard used by global banks.</div>
+        </div>
+        <div class="sec-card">
+          <div class="sec-icon">📱</div>
+          <div class="sec-title">Device Binding</div>
+          <div class="sec-sub">One account, one device. Switching devices triggers identity re-verification.</div>
+        </div>
+        <div class="sec-card">
+          <div class="sec-icon">🕵️</div>
+          <div class="sec-title">Fraud Monitoring</div>
+          <div class="sec-sub">Real-time transaction monitoring detects and blocks suspicious activity 24/7.</div>
+        </div>
+      </div>
+
+      <div class="compliance-strip">
+        <div class="icon">🏛️</div>
+        <div class="text">
+          <h4>CBN Compliant &amp; Regulated</h4>
+          <p>PulsePay operates fully within Central Bank of Nigeria guidelines and data protection standards.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

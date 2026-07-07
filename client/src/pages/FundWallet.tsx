@@ -1,0 +1,404 @@
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Layout } from "@/components/Layout";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useToast } from "@/hooks/use-toast";
+import { Copy, Check, Building2, CreditCard, RefreshCw, Landmark, ArrowRight, CheckCircle2, AlertCircle, Loader2, X } from "lucide-react";
+import { apiRequest } from "@/lib/queryClient";
+import { useState } from "react";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+
+interface VirtualAccount {
+  id: number;
+  accountName: string;
+  accountNumber: string;
+  bankName: string;
+  bankCode?: string;
+  allAccounts?: string;
+  currencyCode: string;
+  isActive: boolean;
+}
+
+interface ParsedAccount {
+  bankName: string;
+  bankCode: string;
+  accountNumber: string;
+  accountName: string;
+}
+
+const QUICK_AMOUNTS = [500, 1000, 2000, 5000, 10000, 20000];
+
+export default function FundWallet() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+
+  // Card funding modal state
+  const [showCardModal, setShowCardModal] = useState(false);
+  const [cardAmount, setCardAmount] = useState("");
+  const [cardStep, setCardStep] = useState<"enter" | "confirm" | "processing" | "success">("enter");
+  const [cardResult, setCardResult] = useState<{ amount: number; newBalance: string } | null>(null);
+  const [cardError, setCardError] = useState("");
+  const [pendingRef, setPendingRef] = useState<{ reference: string; amount: number; testMode: boolean } | null>(null);
+
+  const { data: virtualAccount, isLoading, error } = useQuery<VirtualAccount>({
+    queryKey: ["/api/virtual-account"],
+    retry: false,
+  });
+
+  const createMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/virtual-account/create");
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/virtual-account"] });
+      toast({ title: "Account created!", description: "Your dedicated Wema Bank account is ready." });
+    },
+    onError: (e: any) => {
+      toast({ title: "Failed to create account", description: e.message, variant: "destructive" });
+    },
+  });
+
+  const initMutation = useMutation({
+    mutationFn: async (amount: number) => {
+      const res = await apiRequest("POST", "/api/wallet/fund-card/initialize", { amount });
+      if (!res.ok) { const d = await res.json(); throw new Error(d.message || "Failed to initialize"); }
+      return res.json() as Promise<{ testMode: boolean; reference: string; amount: number; authorizationUrl?: string; publicKey?: string }>;
+    },
+    onSuccess: (data) => {
+      setPendingRef({ reference: data.reference, amount: data.amount, testMode: data.testMode });
+      if (data.testMode) {
+        setCardStep("confirm");
+      } else if (data.authorizationUrl) {
+        // Open Paystack checkout in new tab; user returns and clicks "I've paid"
+        window.open(data.authorizationUrl, "_blank");
+        setCardStep("confirm");
+      }
+    },
+    onError: (e: any) => setCardError(e.message || "Initialization failed"),
+  });
+
+  const verifyMutation = useMutation({
+    mutationFn: async ({ reference, amount }: { reference: string; amount: number }) => {
+      const res = await apiRequest("POST", "/api/wallet/fund-card/verify", { reference, amount });
+      if (!res.ok) { const d = await res.json(); throw new Error(d.message || "Verification failed"); }
+      return res.json() as Promise<{ success: boolean; amount: number; newBalance: string }>;
+    },
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
+      setCardResult({ amount: data.amount, newBalance: data.newBalance });
+      setCardStep("success");
+    },
+    onError: (e: any) => {
+      setCardError(e.message || "Payment verification failed");
+      setCardStep("confirm");
+    },
+  });
+
+  function openCardModal() {
+    setCardAmount("");
+    setCardStep("enter");
+    setCardError("");
+    setCardResult(null);
+    setPendingRef(null);
+    setShowCardModal(true);
+  }
+
+  function closeCardModal() {
+    if (verifyMutation.isPending || initMutation.isPending) return;
+    setShowCardModal(false);
+  }
+
+  function handleInitialize() {
+    const amt = parseFloat(cardAmount);
+    if (!amt || isNaN(amt) || amt < 100) { setCardError("Minimum amount is ₦100"); return; }
+    if (amt > 1_000_000) { setCardError("Maximum is ₦1,000,000 per transaction"); return; }
+    setCardError("");
+    initMutation.mutate(amt);
+  }
+
+  function handleVerify() {
+    if (!pendingRef) return;
+    setCardError("");
+    setCardStep("processing");
+    verifyMutation.mutate({ reference: pendingRef.reference, amount: pendingRef.amount });
+  }
+
+  function copyToClipboard(text: string, idx: number) {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopiedIdx(idx);
+      toast({ title: "Copied!", description: "Account number copied." });
+      setTimeout(() => setCopiedIdx(null), 2000);
+    });
+  }
+
+  const allAccounts: ParsedAccount[] = (() => {
+    if (!virtualAccount?.allAccounts) return [];
+    try { return JSON.parse(virtualAccount.allAccounts); } catch { return []; }
+  })();
+
+  const accounts: ParsedAccount[] = allAccounts.length > 0
+    ? allAccounts
+    : virtualAccount
+      ? [{ bankName: virtualAccount.bankName, bankCode: virtualAccount.bankCode || "", accountNumber: virtualAccount.accountNumber, accountName: virtualAccount.accountName }]
+      : [];
+
+  const wemaAccounts = accounts.filter(a => a.bankName?.toLowerCase().includes("wema") || a.bankCode === "035");
+  const displayAccounts = wemaAccounts.length > 0 ? wemaAccounts : accounts;
+  const hasAccount = !!virtualAccount && !(error as any);
+
+  return (
+    <Layout>
+      <div className="max-w-md mx-auto space-y-5">
+
+        {isLoading && (
+          <div className="space-y-3">
+            <Skeleton className="h-[140px] w-full rounded-2xl" />
+            <Skeleton className="h-12 w-full rounded-2xl" />
+          </div>
+        )}
+
+        {!isLoading && !hasAccount && (
+          <div className="rounded-2xl border border-border/60 bg-card p-6 text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto">
+              <Landmark className="w-7 h-7 text-primary" />
+            </div>
+            <div>
+              <p className="font-bold text-base text-foreground">Get Your Bank Account</p>
+              <p className="text-sm text-muted-foreground mt-1">
+                Generate a dedicated Wema Bank account number. Transfer any amount from any bank to fund your wallet instantly.
+              </p>
+            </div>
+            <Button
+              onClick={() => createMutation.mutate()}
+              disabled={createMutation.isPending}
+              className="w-full rounded-xl"
+              data-testid="button-create-virtual-account"
+            >
+              {createMutation.isPending
+                ? <><RefreshCw className="w-4 h-4 mr-2 animate-spin" /> Creating...</>
+                : <><Building2 className="w-4 h-4 mr-2" /> Generate Account Number</>}
+            </Button>
+          </div>
+        )}
+
+        {!isLoading && hasAccount && displayAccounts.map((acct, idx) => (
+          <div key={idx} className="rounded-2xl border border-border/60 bg-card overflow-hidden" data-testid={`fund-wallet-card-${idx}`}>
+            <div className="flex items-center gap-3 px-5 pt-5 pb-4 border-b border-border/40">
+              <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+                <Building2 className="w-5 h-5 text-primary" />
+              </div>
+              <div className="flex-1">
+                <p className="font-bold text-sm text-foreground">{acct.bankName || "Wema Bank"}</p>
+                <p className="text-xs text-muted-foreground">Bank Transfer · Instant · No fees</p>
+              </div>
+            </div>
+            <div className="px-5 py-4 space-y-3">
+              <div>
+                <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Number</p>
+                <div className="flex items-center justify-between">
+                  <p className="text-2xl font-bold tracking-[0.15em] font-mono text-foreground" data-testid={`text-account-number-${idx}`}>
+                    {acct.accountNumber}
+                  </p>
+                  <button
+                    onClick={() => copyToClipboard(acct.accountNumber, idx)}
+                    className="flex items-center gap-1.5 text-xs font-semibold text-primary bg-primary/10 hover:bg-primary/20 px-3 py-1.5 rounded-lg transition-colors"
+                    data-testid={`button-copy-account-${idx}`}
+                  >
+                    {copiedIdx === idx ? <><Check className="w-3.5 h-3.5" /> Copied</> : <><Copy className="w-3.5 h-3.5" /> Copy</>}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Name</p>
+                <p className="font-semibold text-sm text-foreground">{acct.accountName}</p>
+              </div>
+            </div>
+            <div className="bg-muted/40 border-t border-border/30 px-5 py-3">
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Transfer from any bank app or USSD · Wallet credited within 1–5 minutes · Account number is permanent
+              </p>
+            </div>
+          </div>
+        ))}
+
+        {/* Fund via ATM Card */}
+        <button
+          onClick={openCardModal}
+          className="w-full flex items-center justify-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/30 bg-primary/5 hover:bg-primary/10 hover:border-primary/50 transition-all py-4 text-sm font-semibold text-primary active:scale-[0.98]"
+          data-testid="button-fund-atm-card"
+        >
+          <CreditCard className="w-4 h-4" />
+          Fund via ATM / Debit Card
+        </button>
+
+      </div>
+
+      {/* ── Card Funding Modal ──────────────────────────────────────────────── */}
+      <Dialog open={showCardModal} onOpenChange={(o) => { if (!o) closeCardModal(); }}>
+        <DialogContent className="rounded-3xl max-w-sm mx-auto" data-testid="card-funding-modal">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+              <CreditCard className="w-4 h-4 text-primary" />
+              Fund via Card
+            </DialogTitle>
+          </DialogHeader>
+
+          {/* Step: Enter Amount */}
+          {(cardStep === "enter" || initMutation.isPending) && (
+            <div className="space-y-5 pt-1">
+              <div className="space-y-2">
+                <Label>Amount (₦)</Label>
+                <Input
+                  type="number"
+                  placeholder="e.g. 5000"
+                  value={cardAmount}
+                  onChange={e => { setCardAmount(e.target.value); setCardError(""); }}
+                  className="rounded-xl text-lg font-semibold h-12"
+                  data-testid="input-card-amount"
+                  disabled={initMutation.isPending}
+                />
+                {cardError && (
+                  <p className="text-xs text-destructive flex items-center gap-1">
+                    <AlertCircle className="w-3 h-3" />{cardError}
+                  </p>
+                )}
+              </div>
+
+              {/* Quick amounts */}
+              <div className="grid grid-cols-3 gap-2">
+                {QUICK_AMOUNTS.map(q => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => { setCardAmount(String(q)); setCardError(""); }}
+                    className={`py-2 rounded-xl text-sm font-semibold border transition-all ${cardAmount === String(q) ? "bg-primary text-primary-foreground border-primary" : "bg-muted/40 border-border/50 hover:border-primary/40 text-foreground"}`}
+                    data-testid={`quick-amount-${q}`}
+                  >
+                    ₦{q.toLocaleString()}
+                  </button>
+                ))}
+              </div>
+
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/50 px-4 py-3 text-xs text-amber-800 dark:text-amber-300 space-y-1">
+                <p className="font-semibold">How it works</p>
+                <p>Enter an amount, then securely pay with your debit or ATM card. Your wallet is credited instantly after payment.</p>
+              </div>
+
+              <Button
+                className="w-full rounded-xl"
+                onClick={handleInitialize}
+                disabled={initMutation.isPending || !cardAmount}
+                data-testid="button-proceed-card-payment"
+              >
+                {initMutation.isPending
+                  ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Setting up payment...</>
+                  : <><ArrowRight className="w-4 h-4 mr-2" /> Proceed to Payment</>}
+              </Button>
+            </div>
+          )}
+
+          {/* Step: Confirm (test mode or after Paystack redirect) */}
+          {cardStep === "confirm" && pendingRef && (
+            <div className="space-y-5 pt-1">
+              {pendingRef.testMode ? (
+                <div className="rounded-2xl border border-border/60 bg-muted/30 p-5 space-y-3 text-center">
+                  <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center mx-auto">
+                    <CreditCard className="w-6 h-6 text-primary" />
+                  </div>
+                  <div>
+                    <p className="font-bold text-base">Simulated Payment</p>
+                    <p className="text-sm text-muted-foreground mt-1">
+                      ₦{pendingRef.amount.toLocaleString()} will be credited to your wallet
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-700/40 px-4 py-3 text-xs text-blue-700 dark:text-blue-300">
+                    <p className="font-semibold">Test Mode Active</p>
+                    <p>Paystack API keys not yet configured. This is a simulated payment — no real card is charged.</p>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-border/60 bg-muted/30 p-5 space-y-3 text-center">
+                  <div className="w-12 h-12 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center mx-auto">
+                    <CheckCircle2 className="w-6 h-6 text-green-600" />
+                  </div>
+                  <div>
+                    <p className="font-bold text-base">Payment Page Opened</p>
+                    <p className="text-sm text-muted-foreground mt-1">
+                      Complete your ₦{pendingRef.amount.toLocaleString()} payment in the Paystack window, then click below.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {cardError && (
+                <p className="text-xs text-destructive flex items-center gap-1">
+                  <AlertCircle className="w-3 h-3" />{cardError}
+                </p>
+              )}
+
+              <div className="flex gap-3">
+                <Button
+                  variant="outline"
+                  className="flex-1 rounded-xl"
+                  onClick={() => { setCardStep("enter"); setCardError(""); setPendingRef(null); }}
+                  data-testid="button-card-cancel"
+                >
+                  <X className="w-4 h-4 mr-1" /> Cancel
+                </Button>
+                <Button
+                  className="flex-1 rounded-xl"
+                  onClick={handleVerify}
+                  data-testid="button-card-confirm"
+                >
+                  {pendingRef.testMode ? "Confirm & Credit" : "I've Paid — Credit Wallet"}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Step: Processing */}
+          {cardStep === "processing" && (
+            <div className="flex flex-col items-center gap-4 py-8">
+              <Loader2 className="w-10 h-10 animate-spin text-primary" />
+              <div className="text-center">
+                <p className="font-semibold">Processing payment...</p>
+                <p className="text-sm text-muted-foreground mt-1">Verifying and crediting your wallet</p>
+              </div>
+            </div>
+          )}
+
+          {/* Step: Success */}
+          {cardStep === "success" && cardResult && (
+            <div className="space-y-5 pt-1">
+              <div className="rounded-2xl border border-green-200 dark:border-green-700/40 bg-green-50 dark:bg-green-900/20 p-6 text-center space-y-3">
+                <div className="w-14 h-14 rounded-full bg-green-100 dark:bg-green-900/40 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-7 h-7 text-green-600 dark:text-green-400" />
+                </div>
+                <div>
+                  <p className="font-bold text-lg text-green-800 dark:text-green-200">
+                    ₦{Number(cardResult.amount).toLocaleString()} Credited!
+                  </p>
+                  <p className="text-sm text-green-700 dark:text-green-300 mt-1">
+                    Your wallet has been funded successfully.
+                  </p>
+                </div>
+                <div className="text-xs text-green-600 dark:text-green-400 bg-green-100 dark:bg-green-900/40 rounded-xl px-4 py-2">
+                  New Balance: <span className="font-bold">₦{Number(cardResult.newBalance).toLocaleString()}</span>
+                </div>
+              </div>
+              <Button className="w-full rounded-xl" onClick={() => setShowCardModal(false)} data-testid="button-card-done">
+                Done
+              </Button>
+            </div>
+          )}
+
+        </DialogContent>
+      </Dialog>
+    </Layout>
+  );
+}

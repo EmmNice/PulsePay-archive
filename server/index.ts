@@ -1,0 +1,513 @@
+import express, { type Request, Response, NextFunction } from "express";
+import { registerRoutes } from "./routes";
+import { serveStatic } from "./static";
+import { createServer } from "http";
+import { db } from "./db";
+import { sql, eq } from "drizzle-orm";
+import { users } from "@shared/models/auth";
+import { generalApiLimiter, securityHeaders, inactivityCheck, adminPortalKeyGuard,
+} from "./security";
+
+const app = express();
+const httpServer = createServer(app);
+
+// Trust the first proxy layer (required for correct IP in rate limiters on Replit)
+app.set("trust proxy", 1);
+
+// ── Cross-Origin Resource Sharing ─────────────────────────────────────────────
+// Allows the Vercel-hosted admin frontend (and any other approved origins) to
+// make credentialed requests to this Railway backend.
+// Set CORS_ORIGINS in Railway env vars, e.g.:
+//   CORS_ORIGINS=https://pulsepay-admin.vercel.app,https://admin.pulsepay.com.ng
+// Always-allowed origins — the production frontend domains.
+// Additional origins can be added via the CORS_ORIGINS Railway env var.
+// Hard-coded allowed origins — always trusted
+const _hardcodedOrigins = new Set([
+  "https://pulsepay.com.ng",
+  "https://www.pulsepay.com.ng",
+]);
+
+// Extra origins from env var (comma-separated) — set on Railway dashboard
+const _envOrigins = (process.env.CORS_ORIGINS ?? "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+_envOrigins.forEach((o) => _hardcodedOrigins.add(o));
+
+function isAllowedOrigin(origin: string | undefined): boolean {
+  if (!origin) return false;
+  if (_hardcodedOrigins.has(origin)) return true;
+  // Auto-allow ALL Vercel preview/production deployments for this project
+  // Pattern: https://<anything>-enice-group.vercel.app OR https://pulse-<anything>.vercel.app
+  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin)) return true;
+  // Also allow localhost for development
+  if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return true;
+  return false;
+}
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (isAllowedOrigin(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin!);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Access-Control-Allow-Methods", "GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,X-User-ID,X-Admin-Token");
+    res.setHeader("Vary", "Origin");
+  }
+  if (req.method === "OPTIONS") return res.status(204).end();
+  next();
+});
+
+declare module "http" {
+  interface IncomingMessage {
+    rawBody: unknown;
+  }
+}
+
+app.use(
+  express.json({
+    limit: "12mb",
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }),
+);
+
+app.use(express.urlencoded({ extended: false }));
+
+// Defensive HTTP headers on every response (X-Frame-Options, CSP, HSTS, etc.)
+app.use(securityHeaders);
+
+// General API rate limit — 120 req/min per IP across all /api/ routes
+app.use("/api/", generalApiLimiter);
+
+// Session inactivity check — auto-expires idle authenticated sessions after 15 min
+app.use(inactivityCheck);
+
+export function log(message: string, source = "express") {
+  const formattedTime = new Date().toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  });
+
+  console.log(`${formattedTime} [${source}] ${message}`);
+}
+
+app.use((req, res, next) => {
+  const start = Date.now();
+  const path = req.path;
+  let capturedJsonResponse: Record<string, any> | undefined = undefined;
+
+  const originalResJson = res.json;
+  res.json = function (bodyJson, ...args) {
+    capturedJsonResponse = bodyJson;
+    return originalResJson.apply(res, [bodyJson, ...args]);
+  };
+
+  res.on("finish", () => {
+    const duration = Date.now() - start;
+    if (path.startsWith("/api")) {
+      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
+      // Suppress full response body logging in production — prevents leaking PII/tokens in server logs
+      if (capturedJsonResponse && process.env.NODE_ENV !== "production") {
+        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
+      }
+      log(logLine);
+    }
+  });
+
+  next();
+});
+
+async function healMissingWallets() {
+  try {
+    await db.execute(sql.raw(`
+      INSERT INTO wallets (user_id, balance, currency)
+      SELECT u.id, 0.00, 'NGN'
+      FROM users u
+      LEFT JOIN wallets w ON w.user_id = u.id
+      WHERE w.id IS NULL
+      ON CONFLICT (user_id) DO NOTHING;
+    `));
+    log("Wallet heal complete", "startup");
+  } catch (err) {
+    log(`Wallet heal error (non-fatal): ${err}`, "startup");
+  }
+}
+
+async function removeDemoData() {
+  try {
+    const fakeUserIds = ["user_1", "user_2", "user_3"];
+    const idList = fakeUserIds.map(id => `'${id}'`).join(", ");
+
+    // Delete in dependency order: transactions → subscriptions → wallets → users
+    await db.execute(sql.raw(`
+      DELETE FROM transactions
+      WHERE from_wallet_id IN (SELECT id FROM wallets WHERE user_id IN (${idList}))
+         OR to_wallet_id IN (SELECT id FROM wallets WHERE user_id IN (${idList}));
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM subscriptions
+      WHERE wallet_id IN (SELECT id FROM wallets WHERE user_id IN (${idList}));
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM chat_messages
+      WHERE room_id IN (SELECT id FROM chat_rooms WHERE user_id IN (${idList}));
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM chat_rooms WHERE user_id IN (${idList});
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM support_messages WHERE user_id IN (${idList});
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM password_reset_tokens WHERE user_id IN (${idList});
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM wallets WHERE user_id IN (${idList});
+    `));
+
+    await db.execute(sql.raw(`
+      DELETE FROM users WHERE id IN (${idList});
+    `));
+
+    log("Demo data cleanup complete", "startup");
+  } catch (err) {
+    log(`Demo data cleanup error (non-fatal): ${err}`, "startup");
+  }
+}
+
+async function ensureNewColumns() {
+  const migrations = [
+    // KYC pipeline columns on users
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS monnify_status VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS allawee_status VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS allawee_customer_id VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_rejection_reason TEXT`,
+    // KYC Tier 2/3 columns
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS nin_verified BOOLEAN NOT NULL DEFAULT false`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS bvn_encrypted TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS nin_encrypted TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_status VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_doc_path TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_reviewed_by TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_reviewed_at TIMESTAMPTZ`,
+    // Chat room title and mode
+    `ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS title TEXT`,
+    `ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'ai'`,
+    // Virtual card NSF tracking
+    `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS nsf_day INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS last_maintenance_date TIMESTAMPTZ`,
+    `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS alerts_enabled BOOLEAN NOT NULL DEFAULT true`,
+    `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS full_card_number TEXT`,
+    `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS card_cvv TEXT`,
+    // RBAC: Finance Admin + Support Admin + Card Admin roles
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_finance_admin BOOLEAN NOT NULL DEFAULT false`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_support_admin BOOLEAN NOT NULL DEFAULT false`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_card_admin BOOLEAN NOT NULL DEFAULT false`,
+    // CBN One-Account-One-Device enforcement
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS bound_device_id TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS account_state VARCHAR NOT NULL DEFAULT 'ACTIVE'`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_limit_until TIMESTAMPTZ`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_otp TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_otp_expires_at TIMESTAMPTZ`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS reactivation_otp_attempts INTEGER NOT NULL DEFAULT 0`,
+    // Security telemetry table
+    `CREATE TABLE IF NOT EXISTS security_events (
+      id SERIAL PRIMARY KEY,
+      type TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'low',
+      user_id VARCHAR,
+      ip_address TEXT,
+      endpoint TEXT,
+      details TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    // Card chargeback disputes (PCI DSS — lookup by txId/userId/RRN, never by raw PAN)
+    `CREATE TABLE IF NOT EXISTS card_chargebacks (
+      id SERIAL PRIMARY KEY,
+      user_id VARCHAR NOT NULL,
+      card_id TEXT NOT NULL,
+      tx_id INTEGER,
+      admin_id TEXT NOT NULL,
+      admin_email TEXT,
+      rrn TEXT,
+      provider_ref TEXT,
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'OPEN',
+      notes TEXT,
+      resolved_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    // Active sessions tracker table
+    `CREATE TABLE IF NOT EXISTS active_sessions (
+      id SERIAL PRIMARY KEY,
+      user_id VARCHAR NOT NULL,
+      session_token TEXT NOT NULL UNIQUE,
+      device_info TEXT,
+      ip_address TEXT,
+      last_active TIMESTAMPTZ DEFAULT NOW(),
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    // Admin-granted one-time name-edit permission
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS allow_name_edit BOOLEAN NOT NULL DEFAULT false`,
+    // Middle name field (may already exist in newer DBs, safe to run)
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS middle_name VARCHAR`,
+    // Secure temporary invite links for stakeholder testing
+    `CREATE TABLE IF NOT EXISTS temporary_invites (
+      id SERIAL PRIMARY KEY,
+      token TEXT NOT NULL UNIQUE,
+      recipient_name TEXT NOT NULL,
+      is_used BOOLEAN NOT NULL DEFAULT false,
+      expires_at TIMESTAMPTZ NOT NULL,
+      device_fingerprint TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
+    )`,
+    // Email OTP verification — existing users default to verified; new signups start false
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT true`,
+    // OTP records table (5-minute expiry codes for signup verification)
+    `CREATE TABLE IF NOT EXISTS otp_verifications (
+      id SERIAL PRIMARY KEY,
+      email TEXT NOT NULL,
+      code TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      expires_at TIMESTAMPTZ NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_otp_verifications_email ON otp_verifications(email)`,
+    // Transfer PIN security columns
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS transfer_pin_hash VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_attempts INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS account_locked_until TIMESTAMPTZ`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_manually_locked BOOLEAN NOT NULL DEFAULT false`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS forces_pin_reset BOOLEAN NOT NULL DEFAULT false`,
+    // Login brute-force protection columns
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_attempts INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_login_blocked BOOLEAN NOT NULL DEFAULT false`,
+    // ── Dispute Management ─────────────────────────────────────────────────
+    `CREATE TABLE IF NOT EXISTS disputes (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      transaction_ref TEXT NOT NULL,
+      transaction_type TEXT NOT NULL DEFAULT 'transfer',
+      amount NUMERIC(10,2) NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      issue_type TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      user_comment TEXT,
+      admin_notes TEXT,
+      recipient_name TEXT,
+      recipient_bank TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+      updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
+    )`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_otp_verified_at TIMESTAMPTZ`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_otp_code VARCHAR`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_otp_expires_at TIMESTAMPTZ`,
+    `CREATE TABLE IF NOT EXISTS admin_audit_logs (
+      id SERIAL PRIMARY KEY,
+      admin_id TEXT NOT NULL,
+      admin_email TEXT NOT NULL,
+      admin_role TEXT NOT NULL,
+      action TEXT NOT NULL,
+      category TEXT NOT NULL,
+      target_id TEXT,
+      target_type TEXT,
+      details TEXT,
+      ip_address TEXT,
+      user_agent TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    `CREATE TABLE IF NOT EXISTS guest_support_messages (
+      id SERIAL PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      guest_name TEXT NOT NULL DEFAULT 'Guest',
+      guest_email TEXT,
+      message TEXT NOT NULL,
+      is_admin_reply BOOLEAN NOT NULL DEFAULT FALSE,
+      admin_id TEXT,
+      is_read BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+  ];
+  for (const stmt of migrations) {
+    try { await db.execute(sql.raw(stmt)); } catch (err) { log(`Migration skipped: ${err}`, "startup"); }
+  }
+  log("Column migrations complete", "startup");
+}
+
+async function ensureSuperAdmin() {
+  try {
+    const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
+    const [adminUser] = await db.select().from(users).where(eq(users.id, SUPER_ADMIN_ID));
+    if (adminUser && (!adminUser.isAdmin || !adminUser.isSuperAdmin)) {
+      await db.update(users).set({ isAdmin: true, isSuperAdmin: true }).where(eq(users.id, SUPER_ADMIN_ID));
+      log(`Super admin flags set for user ${SUPER_ADMIN_ID}`, "startup");
+    }
+  } catch (err) {
+    log(`Super admin init (non-fatal): ${err}`, "startup");
+  }
+}
+
+// Ensures the local-auth admin account exists in the database.
+// On Railway the Neon DB starts empty — this seeds it so the admin can log in.
+// Set ADMIN_EMAIL (default: info@pulsepay.com.ng) and ADMIN_PASSWORD in Railway env vars.
+async function ensureAdminAccount() {
+  try {
+    const bcrypt = await import("bcryptjs");
+    const { wallets } = await import("@shared/schema");
+
+    const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
+    const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "@Emmy6nice"; // fallback ensures admin can always log in
+
+    const [existing] = await db.select().from(users).where(eq(users.email, ADMIN_EMAIL));
+    if (existing) {
+      // Account exists — always clear login block + sync admin flags.
+      // IMPORTANT: Never overwrite the password on restarts — the admin may have
+      // changed it via the app. Only reset password if FORCE_ADMIN_PASSWORD_RESET=true.
+      const forceReset = process.env.FORCE_ADMIN_PASSWORD_RESET === "true";
+      const updates: Record<string, any> = {
+        isAdmin: true,
+        isSuperAdmin: true,
+        authProvider: "local",
+        isLoginBlocked: false,
+        passwordAttempts: 0,
+      };
+      if (ADMIN_PASSWORD && forceReset) {
+        updates.passwordHash = await bcrypt.default.hash(ADMIN_PASSWORD, 12);
+        log(`Admin password FORCE-RESET from env var for ${ADMIN_EMAIL}`, "startup");
+      }
+      await db.update(users).set(updates).where(eq(users.email, ADMIN_EMAIL));
+      log(`Admin account synced (flags + block cleared${forceReset ? " + password RESET" : ""}) for ${ADMIN_EMAIL} ✅`, "startup");
+      return;
+    }
+
+    if (!ADMIN_PASSWORD) {
+      log("⚠️  ADMIN_PASSWORD not set — cannot create admin account (set it in Railway env vars)", "startup");
+      return;
+    }
+
+    // Create the admin account
+    const passwordHash = await bcrypt.default.hash(ADMIN_PASSWORD, 12);
+    const id = "admin_" + Date.now().toString(36);
+    await db.insert(users).values({
+      id,
+      email: ADMIN_EMAIL,
+      firstName: "PulsePay",
+      lastName: "Admin",
+      passwordHash,
+      authProvider: "local",
+      isAdmin: true,
+      isSuperAdmin: true,
+    });
+
+    // Create a wallet for the admin account
+    const [existingWallet] = await db.select().from(wallets).where(eq(wallets.userId, id));
+    if (!existingWallet) {
+      await db.insert(wallets).values({ userId: id, balance: "0", currency: "NGN" });
+    }
+
+    log(`✅ Admin account created: ${ADMIN_EMAIL}`, "startup");
+  } catch (err) {
+    log(`Admin account seed (non-fatal): ${err}`, "startup");
+  }
+}
+
+(async () => {
+  // Validate all required environment variables — crashes process in production if critical vars missing
+  const { validateEnvironment } = await import("./startup-validation");
+  validateEnvironment();
+
+  // Ensure new DB columns exist (idempotent)
+  await ensureNewColumns();
+
+  // Remove fake/demo seed users and their data on every startup
+  await removeDemoData();
+
+  // Ensure every user has exactly one wallet
+  await healMissingWallets();
+
+  // Ensure super admin has correct DB flags set
+  await ensureSuperAdmin();
+
+  // Seed the local-auth admin account if it doesn't exist in the production DB
+  await ensureAdminAccount();
+
+  // ── Integration status log ────────────────────────────────────────────────
+  const allaweeKey  = !!process.env.ALLAWEE_API_KEY;
+  const monnifyKey  = !!(process.env.MONNIFY_API_KEY && process.env.MONNIFY_SECRET_KEY && process.env.MONNIFY_CONTRACT_CODE);
+  const monnifySandbox = !(process.env.MONNIFY_BASE_URL || "").includes("api.monnify.com");
+  const ipWhitelist = process.env.MONNIFY_IP_WHITELIST_ENABLED === "true";
+  const allaweeMode = process.env.ALLAWEE_API_KEY?.startsWith("live_") ? "live mode" : "test mode";
+  log(`Allawee: ${allaweeKey ? `✅ API key set (${allaweeMode})` : "⚠️  key missing (mock mode)"}`, "startup");
+  log(`Monnify: ${monnifyKey ? `✅ enabled — ${monnifySandbox ? "SANDBOX" : "PRODUCTION"}` : "⚠️  not configured (dev mode)"}`, "startup");
+  log(`Monnify webhook: POST /api/webhooks/monnify — IP whitelist ${ipWhitelist ? "ENFORCED" : "OPEN (sandbox/dev mode)"}`, "startup");
+
+  // ── Admin Portal Honeypot Guard ───────────────────────────────────────────
+  // Any request to /admin* or /api/admin* must carry the correct X-Admin-Key header.
+  // Without it the server returns 404 (not 401/403) — attacker sees "not found" and stops.
+  // Activate by setting ADMIN_PORTAL_KEY in Railway environment variables.
+  app.use(["/admin-login", "/admin", "/api/admin"], adminPortalKeyGuard);
+
+  await registerRoutes(httpServer, app);
+
+  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+    const status = err.status || err.statusCode || 500;
+    const isProd = process.env.NODE_ENV === "production";
+
+    // ── Always log the full technical detail server-side ──────────────────
+    const reqLabel = `${req.method} ${req.path}`;
+    if (status >= 500) {
+      console.error(`[ERROR] ${reqLabel} → HTTP ${status}`);
+      console.error(err instanceof Error ? err.stack : String(err));
+    } else {
+      console.warn(`[WARN] ${reqLabel} → HTTP ${status}: ${err.message}`);
+    }
+
+    // ── Sanitize every outgoing response: no raw traces or DB terms ───────
+    if (res.headersSent) return;
+
+    if (status >= 500) {
+      // 5xx: always return a generic safe message regardless of environment
+      return void res.status(status).json({
+        message: "Unable to complete request at this time. Please try again later or contact support if the issue persists.",
+      });
+    }
+
+    // 4xx: safe to surface the message (already user-facing in our code)
+    const clientMessage = err.message || "An error occurred. Please try again.";
+    return void res.status(status).json({ message: clientMessage });
+  });
+
+  // importantly only setup vite in development and after
+  // setting up all the other routes so the catch-all route
+  // doesn't interfere with the other routes
+  if (process.env.NODE_ENV === "production") {
+    serveStatic(app);
+  } else {
+    const { setupVite } = await import("./vite");
+    await setupVite(httpServer, app);
+  }
+
+  // ALWAYS serve the app on the port specified in the environment variable PORT
+  // Other ports are firewalled. Default to 5000 if not specified.
+  // this serves both the API and the client.
+  // It is the only port that is not firewalled.
+  const port = parseInt(process.env.PORT || "5000", 10);
+  httpServer.listen(
+    {
+      port,
+      host: "0.0.0.0",
+      reusePort: true,
+    },
+    () => {
+      log(`serving on port ${port}`);
+    },
+  );
+})();

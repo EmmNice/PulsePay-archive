@@ -1,0 +1,75 @@
+PULSEPAY — FINAL FIX + INTEGRATION PROMPT (SHORT EXECUTION MODE)
+
+You are in FINAL INTEGRATION MODE. Fix and connect the PulsePay system for production testing.
+
+Do NOT add new features. Only fix, connect, and stabilize.
+1. CORE RULES
+- Backend is source of truth
+- Frontend only displays backend responses
+- All wallet operations must be atomic (FOR UPDATE lock)
+- External APIs (Monnify, Allawee, VTU) run AFTER DB commit
+- Any external failure must trigger rollback
+- No mock or placeholder logic allowed
+
+2. WALLET ENGINE (CRITICAL)
+All transactions must:
+1. Lock wallet row
+2. Check balance + tier + daily limits
+3. Update DB first (ledger + balance)
+4. Commit transaction
+5. Call external API
+6. If API fails → rollback
+
+3. TIER LIMITS (BACKEND ONLY)
+Tier 1: ₦150k balance / ₦100k daily
+Tier 2: ₦800k / ₦500k
+Tier 3: ₦2M / ₦2M
+Block violations in backend only.
+
+4. ADMIN DASHBOARD FIX (URGENT)
+Admin page is NOT loading. Fix ONLY:
+- Restore "/admin" route in frontend
+- Ensure admin layout is registered
+- Fix "is_admin" check from Supabase
+- Remove redirect/auth blocking errors
+- Verify "/api/admin/*" endpoints work
+- Ensure admin UI renders again
+DO NOT rebuild system. ONLY restore visibility + access.
+
+5. SYSTEM MODULES (MUST WORK)
+- Auth + KYC → Tier system
+- Wallet engine (debit/credit/transfers)
+- Monnify virtual accounts
+- Allawee virtual cards
+- VTU services
+- Admin dashboard
+All must be connected end-to-end.
+
+6. INTEGRATION RULE
+- Monnify = accounts + transfers
+- Allawee = cards
+- DB commit ALWAYS happens before API call
+- API failure ALWAYS triggers rollback
+
+7. FRONTEND RULE
+Frontend must:
+- Never calculate limits
+- Never enforce rules
+- Only display backend results/errors
+
+8. FINAL GOAL
+System must fully support:
+- Registration → KYC → tier upgrade
+- Wallet funding + spending
+- Transfers
+- Cards
+- VTU
+- Admin panel restored
+
+EXECUTION ORDER
+1. Fix wallet engine
+2. Fix KYC/tier system
+3. Fix transfers
+4. Fix cards
+5. Fix VTU
+6. FIX ADMIN DASHBOARD (PRIORITY)

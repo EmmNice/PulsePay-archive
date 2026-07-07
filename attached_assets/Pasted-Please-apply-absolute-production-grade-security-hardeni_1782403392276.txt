@@ -1,0 +1,16 @@
+Please apply absolute production-grade security hardening across our backend architecture:
+1. WEBHOOK VALDIATION: Enforce strict cryptographic signature verification on all incoming Monnify and Allawee webhook routes. Reject unauthorized payloads immediately.
+2. IDEMPOTENCY: Pass a secure, unique Idempotency Key header on all outbound Monnify payout API calls to completely prevent accidental double-debits.
+3. RATE LIMITING & SECURITY: Implement basic rate-limiting across our API gateway to guard against brute-force or spam attacks on financial endpoints. Ensure database row-level security (RLS) restricts data views strictly to authenticated owners.
+
+Please implement a Duplicate Transaction Prevention Guardrail across all financial endpoints (Transfers, Airtime, Cable TV, and Electricity):
+
+1. BACKEND CHECK: Before processing any financial ledger debit, query the transactions table for any records created by the same user within the last 120 seconds that match BOTH the exact same 'amount' and exact same 'recipient_identifier' (e.g., account number, phone number, or utility meter number).
+2. DYNAMIC INTERRUPTION: If an identical match is found, halt the execution immediately. Return a distinct error code/status (e.g., 429 DualTransactionConflict) along with a professional warning payload.
+3. FRONTEND MODAL: When the client app receives this conflict error, display a premium warning modal explaining that an identical request was just detected, advising them to wait 2 minutes or verify their transaction history feed to prevent double-debits.
+
+Please implement a strict Duplicate Transaction Guardrail across all payment routes (Transfers, Airtime, Utilities):
+
+1. IDENTICAL MATCH FILTER: Before debiting a user's ledger, scan the database for any transaction completed by this user within the last 120 seconds. 
+2. LOCK CONDITIONS: Trigger the restriction ONLY if the transaction matches BOTH the exact same 'amount' AND the exact same 'recipient identifier' (e.g., same account number, phone number, or meter card). If the amount is different (e.g., ₦200 then ₦300), process it instantly without interruption.
+3. LOCK RESPONSES: If an identical match is found, block the transaction, return a 429 error, and prompt the user via a smooth frontend alert to wait 2 minutes or check their history feed to confirm it wasn't a double-click.

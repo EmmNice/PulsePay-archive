@@ -1,0 +1,804 @@
+import { db } from "./db";
+import {
+  wallets,
+  transactions,
+  subscriptions,
+  supportMessages,
+  virtualAccounts,
+  bankTransfers,
+  virtualCards,
+  vaultSavings,
+  platformRevenue,
+  bankControls,
+  appBanners,
+  adminAuditTrails,
+  notifications,
+  type Wallet,
+  type Transaction,
+  type Subscription,
+  type VirtualAccount,
+  type BankTransfer,
+  type VirtualCard,
+  type VaultSaving,
+  type SupportMessage,
+  type BankControl,
+  type AppBanner,
+  type AdminAuditTrail,
+  type Notification,
+  type InsertTransaction,
+  type InsertSubscription,
+  type InsertSupportMessage,
+} from "@shared/schema";
+import { eq, desc, sql, or, and, lte } from "drizzle-orm";
+import { users } from "@shared/models/auth";
+
+export interface IStorage {
+  // Wallet
+  getWallet(userId: string): Promise<Wallet | undefined>;
+  createWallet(userId: string): Promise<Wallet>;
+  updateBalance(walletId: number, amountChange: number): Promise<Wallet>;
+  debitWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
+  creditWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
+  getDailySpending(walletId: number): Promise<number>;
+  searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]>;
+
+  // Transactions
+  createTransaction(transaction: InsertTransaction): Promise<Transaction>;
+  getTransactions(walletId: number): Promise<Transaction[]>;
+
+  // Subscriptions
+  createSubscription(subscription: InsertSubscription): Promise<Subscription>;
+  getSubscriptions(walletId: number): Promise<Subscription[]>;
+  cancelSubscription(id: number, walletId: number): Promise<boolean>;
+  processRecurringPayments(): Promise<void>;
+
+  // Support
+  createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage>;
+  updateSupportMessageStatus(id: number, status: "open" | "resolved"): Promise<SupportMessage>;
+
+  // Virtual Accounts (Monnify)
+  getVirtualAccount(userId: string): Promise<VirtualAccount | undefined>;
+  getVirtualAccountByNumber(accountNumber: string): Promise<(VirtualAccount & { user: { id: string; firstName: string | null; lastName: string | null; email: string | null } }) | undefined>;
+  createVirtualAccount(params: {
+    userId: string;
+    accountReference: string;
+    accountName: string;
+    accountNumber: string;
+    bankName: string;
+    bankCode?: string;
+    allAccounts?: string;
+    contractCode?: string;
+  }): Promise<VirtualAccount>;
+
+  // Bank Transfers
+  createBankTransfer(params: {
+    userId: string;
+    walletId: number;
+    amount: number;
+    fee: number;
+    recipientBankCode: string;
+    recipientBankName: string;
+    recipientAccountNumber: string;
+    recipientAccountName: string;
+    narration?: string;
+    monnifyReference?: string;
+    status?: string;
+  }): Promise<BankTransfer>;
+  updateBankTransferStatus(id: number, status: string, monnifyReference?: string): Promise<BankTransfer>;
+  getBankTransfers(userId: string): Promise<BankTransfer[]>;
+
+  // Virtual Cards (Allawee)
+  getVirtualCards(userId: string): Promise<VirtualCard[]>;
+  createVirtualCard(params: {
+    userId: string;
+    cardId: string;
+    maskedNumber?: string;
+    fullCardNumber?: string;
+    cardCvv?: string;
+    expiryMonth?: string;
+    expiryYear?: string;
+    cardType?: string;
+    currency?: string;
+    balance?: number;
+    nameOnCard?: string;
+    status?: string;
+  }): Promise<VirtualCard>;
+  updateVirtualCard(cardId: string, updates: Partial<VirtualCard>): Promise<VirtualCard>;
+
+  // Vault Savings
+  getVaultSavings(userId: string): Promise<VaultSaving[]>;
+  createVaultSaving(params: {
+    userId: string;
+    walletId: number;
+    name: string;
+    targetAmount: number;
+    lockUntil?: Date;
+    isLocked?: boolean;
+  }): Promise<VaultSaving>;
+  depositToVault(vaultId: number, amount: number): Promise<VaultSaving>;
+  withdrawFromVault(vaultId: number, userId: string): Promise<{ vault: VaultSaving; penalty: number; payout: number }>;
+  refundTransaction(txId: number): Promise<{ refundTransaction: Transaction; amount: string } | null>;
+
+  // Platform Revenue
+  recordRevenue(type: string, amount: number, referenceId?: string, description?: string): Promise<void>;
+
+  // Admin
+  getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; phone: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean; isSuspended: boolean; suspendedReason: string | null; kycTier: number; bvnVerified: boolean }[]>;
+  getAllTransactions(): Promise<Transaction[]>;
+  getAllSupportMessages(): Promise<SupportMessage[]>;
+  getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number; totalRevenue: string }>;
+  setAdminRole(userId: string, isAdmin: boolean): Promise<void>;
+  setSuperAdminRole(userId: string, isSuperAdmin: boolean): Promise<void>;
+  getUserById(userId: string): Promise<typeof users.$inferSelect | undefined>;
+
+  // Bank Controls
+  getAllControls(): Promise<BankControl[]>;
+  upsertControl(key: string, value: string, description?: string, updatedBy?: string): Promise<BankControl>;
+
+  // App Banners
+  getAllBanners(): Promise<AppBanner[]>;
+  getActiveBanner(): Promise<AppBanner | undefined>;
+  getActiveBanners(): Promise<AppBanner[]>;
+  createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string }): Promise<AppBanner>;
+  updateBanner(id: number, data: Partial<AppBanner>): Promise<AppBanner>;
+  deleteBanner(id: number): Promise<void>;
+  setActiveBanner(id: number): Promise<void>;
+
+  // Audit Trails
+  createAuditTrail(data: { adminId: string; adminEmail?: string; action: string; targetType?: string; targetId?: string; details?: string; ipAddress?: string }): Promise<AdminAuditTrail>;
+  getAuditTrails(limit?: number): Promise<AdminAuditTrail[]>;
+
+  // Notifications
+  getNotifications(userId: string): Promise<Notification[]>;
+  markNotificationRead(id: number, userId: string): Promise<void>;
+  markAllNotificationsRead(userId: string): Promise<void>;
+  createNotification(params: { userId: string; title: string; body: string; type?: string }): Promise<Notification>;
+
+  // Push Subscriptions
+  savePushSubscription(userId: string, sub: { endpoint: string; p256dh: string; auth: string }): Promise<void>;
+  getPushSubscriptions(userId: string): Promise<{ endpoint: string; p256dh: string; auth: string }[]>;
+  getAllPushSubscriptions(): Promise<{ userId: string; endpoint: string; p256dh: string; auth: string }[]>;
+  deletePushSubscription(userId: string, endpoint: string): Promise<void>;
+}
+
+export class DatabaseStorage implements IStorage {
+  async getWallet(userId: string): Promise<Wallet | undefined> {
+    const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+    return wallet;
+  }
+
+  async createWallet(userId: string): Promise<Wallet> {
+    const [wallet] = await db.insert(wallets).values({ userId, balance: "0.00", currency: "NGN" }).returning();
+    return wallet;
+  }
+
+  async updateBalance(walletId: number, amountChange: number): Promise<Wallet> {
+    const [wallet] = await db
+      .update(wallets)
+      .set({ balance: sql`${wallets.balance} + ${amountChange.toFixed(2)}` })
+      .where(
+        amountChange < 0
+          ? sql`${wallets.id} = ${walletId} AND (${wallets.balance} + ${amountChange.toFixed(2)}) >= 0`
+          : eq(wallets.id, walletId)
+      )
+      .returning();
+    if (!wallet) throw new Error("Insufficient balance or wallet not found");
+    return wallet;
+  }
+
+  async debitWallet(walletId: number, amount: number, note: string, type = "debit"): Promise<{ wallet: Wallet; transaction: Transaction }> {
+    if (amount <= 0) throw new Error("Debit amount must be greater than zero");
+    return await db.transaction(async (tx) => {
+      // Lock the row to prevent race conditions / double-spend
+      await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
+      const [updated] = await tx
+        .update(wallets)
+        .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
+        .where(sql`${wallets.id} = ${walletId} AND ${wallets.balance} >= ${amount.toFixed(2)}::numeric`)
+        .returning();
+      if (!updated) {
+        const [existing] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.id, walletId));
+        if (!existing) throw new Error("Wallet not found");
+        const available = parseFloat(existing.balance).toLocaleString("en-NG");
+        throw new Error(`Insufficient balance. Available: ₦${available}`);
+      }
+      const [record] = await tx.insert(transactions).values({
+        fromWalletId: walletId,
+        toWalletId: null,
+        amount: amount.toFixed(2),
+        type,
+        status: "completed",
+        note,
+      }).returning();
+      return { wallet: updated, transaction: record };
+    });
+  }
+
+  async creditWallet(walletId: number, amount: number, note: string, type = "credit"): Promise<{ wallet: Wallet; transaction: Transaction }> {
+    if (amount <= 0) throw new Error("Credit amount must be greater than zero");
+    return await db.transaction(async (tx) => {
+      // Lock the row to prevent concurrent credit races
+      await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
+      const [updated] = await tx
+        .update(wallets)
+        .set({ balance: sql`${wallets.balance} + ${amount.toFixed(2)}::numeric` })
+        .where(eq(wallets.id, walletId))
+        .returning();
+      if (!updated) throw new Error("Wallet not found");
+      const [record] = await tx.insert(transactions).values({
+        fromWalletId: null,
+        toWalletId: walletId,
+        amount: amount.toFixed(2),
+        type,
+        status: "completed",
+        note,
+      }).returning();
+      return { wallet: updated, transaction: record };
+    });
+  }
+
+  async getDailySpending(walletId: number): Promise<number> {
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const [result] = await db
+      .select({ total: sql<string>`coalesce(sum(${transactions.amount}), '0')` })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.fromWalletId, walletId),
+          sql`${transactions.createdAt} >= ${todayStart}`,
+          sql`${transactions.status} = 'completed'`,
+        )
+      );
+    return parseFloat(result?.total ?? "0");
+  }
+
+  async searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]> {
+    return await db.select({ id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName, profileImageUrl: users.profileImageUrl })
+      .from(users)
+      .where(or(sql`${users.email} ILIKE ${'%' + query + '%'}`, sql`${users.firstName} ILIKE ${'%' + query + '%'}`))
+      .limit(10);
+  }
+
+  async createTransaction(transaction: InsertTransaction): Promise<Transaction> {
+    const [tx] = await db.insert(transactions).values(transaction).returning();
+    return tx;
+  }
+
+  async getTransactions(walletId: number): Promise<Transaction[]> {
+    const results = await db.select({ transaction: transactions }).from(transactions)
+      .where(or(eq(transactions.fromWalletId, walletId), eq(transactions.toWalletId, walletId)))
+      .orderBy(desc(transactions.createdAt));
+    return results.map((r) => r.transaction);
+  }
+
+  async createSubscription(subscription: InsertSubscription): Promise<Subscription> {
+    const nextPaymentDate = typeof subscription.nextPaymentDate === "string" ? new Date(subscription.nextPaymentDate) : subscription.nextPaymentDate;
+    const [sub] = await db.insert(subscriptions).values([{ ...subscription, nextPaymentDate }]).returning();
+    return sub;
+  }
+
+  async getSubscriptions(walletId: number): Promise<Subscription[]> {
+    return await db.select().from(subscriptions).where(eq(subscriptions.walletId, walletId)).orderBy(desc(subscriptions.createdAt));
+  }
+
+  async cancelSubscription(id: number, walletId: number): Promise<boolean> {
+    const rows = await db
+      .update(subscriptions)
+      .set({ isActive: false })
+      .where(and(eq(subscriptions.id, id), eq(subscriptions.walletId, walletId)))
+      .returning({ id: subscriptions.id });
+    return rows.length > 0;
+  }
+
+  async processRecurringPayments(): Promise<void> {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const activeSubs = await db.select().from(subscriptions).where(and(eq(subscriptions.isActive, true), lte(subscriptions.nextPaymentDate, today)));
+    for (const sub of activeSubs) {
+      try {
+        await db.transaction(async (tx) => {
+          // Lock wallet row — prevents concurrent cron runs from double-charging
+          await tx.execute(sql`SELECT id FROM wallets WHERE id = ${sub.walletId} FOR UPDATE`);
+          const [wallet] = await tx.select().from(wallets).where(eq(wallets.id, sub.walletId)).limit(1);
+          if (!wallet) return;
+          const amount = parseFloat(sub.amount);
+          const balance = parseFloat(wallet.balance);
+          if (balance < amount) return; // Skip — insufficient balance; will retry next cycle
+          // Advance next payment date
+          const nextDate = new Date(sub.nextPaymentDate);
+          if (sub.frequency === "weekly") nextDate.setDate(nextDate.getDate() + 7);
+          else if (sub.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
+          else if (sub.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
+          // All three writes in the same atomic transaction — none can partially succeed
+          await tx.update(wallets)
+            .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
+            .where(eq(wallets.id, sub.walletId));
+          await tx.insert(transactions).values({
+            fromWalletId: sub.walletId, toWalletId: null,
+            amount: sub.amount, type: "subscription", status: "completed",
+            note: `Paid ${sub.name} subscription`,
+          });
+          await tx.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, sub.id));
+        });
+      } catch (err: any) {
+        console.error(`[RecurringPayments] Failed for subscription ${sub.id}:`, err?.stack ?? err?.message);
+      }
+    }
+  }
+
+  async createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage> {
+    const [msg] = await db.insert(supportMessages).values([message]).returning();
+    return msg;
+  }
+
+  async updateSupportMessageStatus(id: number, status: "open" | "resolved"): Promise<SupportMessage> {
+    const [msg] = await db.update(supportMessages).set({ status, resolvedAt: status === "resolved" ? new Date() : null }).where(eq(supportMessages.id, id)).returning();
+    return msg;
+  }
+
+  // ── Virtual Accounts ───────────────────────────────────────────────────────
+
+  async getVirtualAccount(userId: string): Promise<VirtualAccount | undefined> {
+    const [va] = await db.select().from(virtualAccounts).where(eq(virtualAccounts.userId, userId));
+    return va;
+  }
+
+  async getVirtualAccountByNumber(accountNumber: string): Promise<(VirtualAccount & { user: { id: string; firstName: string | null; lastName: string | null; email: string | null } }) | undefined> {
+    const rows = await db
+      .select({
+        va: virtualAccounts,
+        userId: users.id,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        email: users.email,
+      })
+      .from(virtualAccounts)
+      .innerJoin(users, eq(virtualAccounts.userId, users.id))
+      .where(eq(virtualAccounts.accountNumber, accountNumber));
+    if (!rows[0]) return undefined;
+    const { va, userId, firstName, lastName, email } = rows[0];
+    return { ...va, user: { id: userId, firstName, lastName, email } };
+  }
+
+  async createVirtualAccount(params: {
+    userId: string;
+    accountReference: string;
+    accountName: string;
+    accountNumber: string;
+    bankName: string;
+    bankCode?: string;
+    allAccounts?: string;
+    contractCode?: string;
+  }): Promise<VirtualAccount> {
+    const [va] = await db.insert(virtualAccounts).values({
+      userId: params.userId,
+      accountReference: params.accountReference,
+      accountName: params.accountName,
+      accountNumber: params.accountNumber,
+      bankName: params.bankName,
+      bankCode: params.bankCode,
+      allAccounts: params.allAccounts,
+      contractCode: params.contractCode,
+      currencyCode: "NGN",
+      isActive: true,
+    }).returning();
+    return va;
+  }
+
+  // ── Bank Transfers ─────────────────────────────────────────────────────────
+
+  async createBankTransfer(params: {
+    userId: string;
+    walletId: number;
+    amount: number;
+    fee: number;
+    recipientBankCode: string;
+    recipientBankName: string;
+    recipientAccountNumber: string;
+    recipientAccountName: string;
+    narration?: string;
+    monnifyReference?: string;
+    status?: string;
+  }): Promise<BankTransfer> {
+    const [transfer] = await db.insert(bankTransfers).values({
+      userId: params.userId,
+      walletId: params.walletId,
+      amount: params.amount.toFixed(2),
+      fee: params.fee.toFixed(2),
+      recipientBankCode: params.recipientBankCode,
+      recipientBankName: params.recipientBankName,
+      recipientAccountNumber: params.recipientAccountNumber,
+      recipientAccountName: params.recipientAccountName,
+      narration: params.narration,
+      monnifyReference: params.monnifyReference,
+      status: params.status ?? "pending",
+    }).returning();
+    return transfer;
+  }
+
+  async updateBankTransferStatus(id: number, status: string, monnifyReference?: string): Promise<BankTransfer> {
+    const updates: any = { status };
+    if (monnifyReference) updates.monnifyReference = monnifyReference;
+    const [transfer] = await db.update(bankTransfers).set(updates).where(eq(bankTransfers.id, id)).returning();
+    return transfer;
+  }
+
+  async getBankTransfers(userId: string): Promise<BankTransfer[]> {
+    return await db.select().from(bankTransfers).where(eq(bankTransfers.userId, userId)).orderBy(desc(bankTransfers.createdAt));
+  }
+
+  // ── Virtual Cards ──────────────────────────────────────────────────────────
+
+  async getVirtualCards(userId: string): Promise<VirtualCard[]> {
+    return await db.select().from(virtualCards).where(eq(virtualCards.userId, userId)).orderBy(desc(virtualCards.createdAt));
+  }
+
+  async createVirtualCard(params: {
+    userId: string;
+    cardId: string;
+    maskedNumber?: string;
+    fullCardNumber?: string;
+    cardCvv?: string;
+    expiryMonth?: string;
+    expiryYear?: string;
+    cardType?: string;
+    currency?: string;
+    balance?: number;
+    nameOnCard?: string;
+    status?: string;
+  }): Promise<VirtualCard> {
+    const [card] = await db.insert(virtualCards).values({
+      userId: params.userId,
+      cardId: params.cardId,
+      maskedNumber: params.maskedNumber,
+      fullCardNumber: params.fullCardNumber,
+      cardCvv: params.cardCvv,
+      expiryMonth: params.expiryMonth,
+      expiryYear: params.expiryYear,
+      cardType: params.cardType ?? "VISA",
+      currency: params.currency ?? "USD",
+      balance: (params.balance ?? 0).toFixed(2),
+      nameOnCard: params.nameOnCard,
+      status: params.status ?? "active",
+    }).returning();
+    return card;
+  }
+
+  async updateVirtualCard(cardId: string, updates: Partial<VirtualCard>): Promise<VirtualCard> {
+    const [card] = await db.update(virtualCards).set(updates).where(eq(virtualCards.cardId, cardId)).returning();
+    return card;
+  }
+
+  // ── Vault Savings ──────────────────────────────────────────────────────────
+
+  async getVaultSavings(userId: string): Promise<VaultSaving[]> {
+    return await db.select().from(vaultSavings).where(eq(vaultSavings.userId, userId)).orderBy(desc(vaultSavings.createdAt));
+  }
+
+  async createVaultSaving(params: {
+    userId: string;
+    walletId: number;
+    name: string;
+    targetAmount: number;
+    lockUntil?: Date;
+    isLocked?: boolean;
+  }): Promise<VaultSaving> {
+    const [vault] = await db.insert(vaultSavings).values({
+      userId: params.userId,
+      walletId: params.walletId,
+      name: params.name,
+      targetAmount: params.targetAmount.toFixed(2),
+      savedAmount: "0.00",
+      interestRate: "7.00",
+      lockUntil: params.lockUntil,
+      isLocked: params.isLocked ?? false,
+      isBroken: false,
+      isCompleted: false,
+    }).returning();
+    return vault;
+  }
+
+  async depositToVault(vaultId: number, amount: number): Promise<VaultSaving> {
+    const [vault] = await db.update(vaultSavings)
+      .set({ savedAmount: sql`${vaultSavings.savedAmount} + ${amount.toFixed(2)}::numeric` })
+      .where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.isBroken, false)))
+      .returning();
+    if (!vault) throw new Error("Vault not found or already broken");
+    // Auto-complete if target reached
+    if (parseFloat(vault.savedAmount) >= parseFloat(vault.targetAmount)) {
+      const [completed] = await db.update(vaultSavings).set({ isCompleted: true }).where(eq(vaultSavings.id, vaultId)).returning();
+      return completed;
+    }
+    return vault;
+  }
+
+  async withdrawFromVault(vaultId: number, userId: string): Promise<{ vault: VaultSaving; penalty: number; payout: number }> {
+    // Whole operation is ONE transaction: claim the vault, credit the wallet, and
+    // record the penalty atomically. If the credit fails, the vault stays intact.
+    return await db.transaction(async (tx) => {
+      // Atomically CLAIM the withdrawal, scoped to the owner — succeeds at most once.
+      const [updated] = await tx
+        .update(vaultSavings)
+        .set({ isBroken: true, isCompleted: false })
+        .where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId), eq(vaultSavings.isBroken, false)))
+        .returning();
+      if (!updated) throw new Error("Vault not found or already withdrawn");
+
+      const saved = parseFloat(updated.savedAmount);
+      const isLocked = updated.isLocked && updated.lockUntil && new Date() < new Date(updated.lockUntil);
+      const PENALTY_RATE = 0.025; // 2.5% early-break penalty
+      const penalty = isLocked ? parseFloat((saved * PENALTY_RATE).toFixed(2)) : 0;
+      const payout = parseFloat((saved - penalty).toFixed(2));
+
+      if (payout > 0) {
+        // Resolve the owner's wallet inside the same tx (create if missing)
+        let [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, userId));
+        if (!wallet) {
+          [wallet] = await tx.insert(wallets).values({ userId, balance: "0.00", currency: "NGN" }).returning();
+        }
+        // Lock + credit the wallet
+        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
+        await tx
+          .update(wallets)
+          .set({ balance: sql`${wallets.balance} + ${payout.toFixed(2)}::numeric` })
+          .where(eq(wallets.id, wallet.id));
+        await tx.insert(transactions).values({
+          fromWalletId: null,
+          toWalletId: wallet.id,
+          amount: payout.toFixed(2),
+          type: "vault_withdrawal",
+          status: "completed",
+          note: `Vault withdrawal: ${updated.name}`,
+        });
+        if (penalty > 0) {
+          await tx.insert(platformRevenue).values({
+            type: "vault_break_penalty",
+            amount: penalty.toFixed(2),
+            referenceId: String(vaultId),
+            description: `Early break penalty for vault ${vaultId}`,
+          });
+        }
+      }
+
+      return { vault: updated, penalty, payout };
+    });
+  }
+
+  async refundTransaction(txId: number): Promise<{ refundTransaction: Transaction; amount: string } | null> {
+    // Claim + credit in ONE transaction. The original tx is only marked refunded if
+    // the wallet credit also succeeds, so a partial failure can never strand money.
+    return await db.transaction(async (tx) => {
+      // Lock the original transaction row to serialize concurrent refunds
+      await tx.execute(sql`SELECT id FROM transactions WHERE id = ${txId} FOR UPDATE`);
+      const [orig] = await tx.select().from(transactions).where(eq(transactions.id, txId));
+      if (!orig) throw new Error("Transaction not found");
+      if (!orig.fromWalletId) throw new Error("No wallet to refund to");
+      // Idempotency: a failed/already-refunded transaction cannot be refunded again
+      if (orig.status === "failed" || (orig.note ?? "").includes("[Refunded]")) return null;
+
+      const amt = parseFloat(orig.amount);
+
+      // Mark the original as refunded
+      await tx
+        .update(transactions)
+        .set({ status: "failed", note: (orig.note || "") + " [Refunded]" })
+        .where(eq(transactions.id, txId));
+
+      // Lock + credit the destination wallet
+      await tx.execute(sql`SELECT id FROM wallets WHERE id = ${orig.fromWalletId} FOR UPDATE`);
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({ balance: sql`${wallets.balance} + ${amt.toFixed(2)}::numeric` })
+        .where(eq(wallets.id, orig.fromWalletId))
+        .returning();
+      if (!updatedWallet) throw new Error("Wallet not found");
+
+      const [refundRec] = await tx
+        .insert(transactions)
+        .values({
+          fromWalletId: null,
+          toWalletId: orig.fromWalletId,
+          amount: amt.toFixed(2),
+          type: "credit",
+          status: "completed",
+          note: `Refund for transaction #${txId}`,
+        })
+        .returning();
+
+      return { refundTransaction: refundRec, amount: amt.toFixed(2) };
+    });
+  }
+
+  // ── Platform Revenue ───────────────────────────────────────────────────────
+
+  async recordRevenue(type: string, amount: number, referenceId?: string, description?: string): Promise<void> {
+    await db.insert(platformRevenue).values({ type, amount: amount.toFixed(2), referenceId, description });
+  }
+
+  // ── Admin ──────────────────────────────────────────────────────────────────
+
+  async getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; phone: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean; isSuspended: boolean; suspendedReason: string | null; kycTier: number; bvnVerified: boolean }[]> {
+    const rows = await db
+      .select({
+        id: users.id,
+        email: users.email,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        profileImageUrl: users.profileImageUrl,
+        phone: users.phone,
+        createdAt: users.createdAt,
+        isAdmin: users.isAdmin,
+        isSuperAdmin: users.isSuperAdmin,
+        isSuspended: users.isSuspended,
+        suspendedReason: users.suspendedReason,
+        kycTier: users.kycTier,
+        bvnVerified: users.bvnVerified,
+        balance: sql<string>`coalesce(${wallets.balance}::text, '0.00')`,
+      })
+      .from(users)
+      .leftJoin(wallets, eq(wallets.userId, users.id))
+      .orderBy(desc(users.createdAt));
+    return rows;
+  }
+
+  async setAdminRole(userId: string, isAdmin: boolean): Promise<void> {
+    await db.update(users).set({ isAdmin }).where(eq(users.id, userId));
+  }
+
+  async setSuperAdminRole(userId: string, isSuperAdmin: boolean): Promise<void> {
+    await db.update(users).set({ isSuperAdmin, isAdmin: isSuperAdmin ? true : undefined }).where(eq(users.id, userId));
+  }
+
+  async getUserById(userId: string): Promise<typeof users.$inferSelect | undefined> {
+    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    return user;
+  }
+
+  async getAllTransactions(): Promise<Transaction[]> {
+    return await db.select().from(transactions).orderBy(desc(transactions.createdAt)).limit(500);
+  }
+
+  async getAllControls(): Promise<BankControl[]> {
+    return db.select().from(bankControls).orderBy(bankControls.key);
+  }
+
+  async upsertControl(key: string, value: string, description?: string, updatedBy?: string): Promise<BankControl> {
+    const [existing] = await db.select().from(bankControls).where(eq(bankControls.key, key));
+    if (existing) {
+      const [updated] = await db.update(bankControls)
+        .set({ value, description: description ?? existing.description, updatedAt: new Date(), updatedBy })
+        .where(eq(bankControls.key, key)).returning();
+      return updated;
+    }
+    const [created] = await db.insert(bankControls).values({ key, value, description, updatedBy }).returning();
+    return created;
+  }
+
+  async getAllBanners(): Promise<AppBanner[]> {
+    return db.select().from(appBanners).orderBy(desc(appBanners.createdAt));
+  }
+
+  async getActiveBanner(): Promise<AppBanner | undefined> {
+    const [banner] = await db.select().from(appBanners).where(eq(appBanners.isActive, true)).limit(1);
+    return banner;
+  }
+
+  async getActiveBanners(): Promise<AppBanner[]> {
+    return db.select().from(appBanners).where(eq(appBanners.isActive, true)).orderBy(appBanners.id);
+  }
+
+  async createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string }): Promise<AppBanner> {
+    const [banner] = await db.insert(appBanners).values({
+      title: data.title,
+      message: data.message,
+      bgColor: data.bgColor ?? "#6366f1",
+      textColor: data.textColor ?? "#ffffff",
+      imageUrl: data.imageUrl,
+      ctaText: data.ctaText,
+      ctaUrl: data.ctaUrl,
+      createdBy: data.createdBy,
+      isActive: true,
+    }).returning();
+    return banner;
+  }
+
+  async updateBanner(id: number, data: Partial<AppBanner>): Promise<AppBanner> {
+    const [updated] = await db.update(appBanners).set(data).where(eq(appBanners.id, id)).returning();
+    if (!updated) throw new Error("Banner not found");
+    return updated;
+  }
+
+  async deleteBanner(id: number): Promise<void> {
+    await db.delete(appBanners).where(eq(appBanners.id, id));
+  }
+
+  async setActiveBanner(id: number): Promise<void> {
+    await db.update(appBanners).set({ isActive: false });
+    if (id > 0) await db.update(appBanners).set({ isActive: true }).where(eq(appBanners.id, id));
+  }
+
+  async createAuditTrail(data: { adminId: string; adminEmail?: string; action: string; targetType?: string; targetId?: string; details?: string; ipAddress?: string }): Promise<AdminAuditTrail> {
+    const [trail] = await db.insert(adminAuditTrails).values(data).returning();
+    return trail;
+  }
+
+  async getAuditTrails(limit = 200): Promise<AdminAuditTrail[]> {
+    return db.select().from(adminAuditTrails).orderBy(desc(adminAuditTrails.createdAt)).limit(limit);
+  }
+
+  async getAllSupportMessages(): Promise<SupportMessage[]> {
+    return await db.select().from(supportMessages).orderBy(desc(supportMessages.createdAt));
+  }
+
+  async getNotifications(userId: string): Promise<Notification[]> {
+    return db.select().from(notifications).where(eq(notifications.userId, userId)).orderBy(desc(notifications.createdAt)).limit(50);
+  }
+
+  async markNotificationRead(id: number, userId: string): Promise<void> {
+    await db.update(notifications).set({ isRead: true }).where(and(eq(notifications.id, id), eq(notifications.userId, userId)));
+  }
+
+  async markAllNotificationsRead(userId: string): Promise<void> {
+    await db.update(notifications).set({ isRead: true }).where(eq(notifications.userId, userId));
+  }
+
+  async deleteNotification(userId: string, notificationId: number): Promise<void> {
+    await db.delete(notifications).where(
+      and(eq(notifications.id, notificationId), eq(notifications.userId, userId))
+    );
+  }
+
+  async deleteAllNotifications(userId: string): Promise<void> {
+    await db.delete(notifications).where(eq(notifications.userId, userId));
+  }
+
+  async createNotification(params: { userId: string; title: string; body: string; type?: string }): Promise<Notification> {
+    const [n] = await db.insert(notifications).values({
+      userId: params.userId,
+      title: params.title,
+      body: params.body,
+      type: params.type ?? "info",
+      isRead: false,
+    }).returning();
+    return n;
+  }
+
+  async savePushSubscription(userId: string, sub: { endpoint: string; p256dh: string; auth: string }): Promise<void> {
+    await db.execute(sql`
+      INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+      VALUES (${userId}, ${sub.endpoint}, ${sub.p256dh}, ${sub.auth})
+      ON CONFLICT (endpoint) DO UPDATE SET user_id = ${userId}, p256dh = ${sub.p256dh}, auth = ${sub.auth}
+    `);
+  }
+
+  async getPushSubscriptions(userId: string): Promise<{ endpoint: string; p256dh: string; auth: string }[]> {
+    const rows = await db.execute(sql`SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ${userId}`);
+    return (rows as any).rows ?? rows as any;
+  }
+
+  async getAllPushSubscriptions(): Promise<{ userId: string; endpoint: string; p256dh: string; auth: string }[]> {
+    const rows = await db.execute(sql`SELECT user_id as "userId", endpoint, p256dh, auth FROM push_subscriptions`);
+    return (rows as any).rows ?? rows as any;
+  }
+
+  async deletePushSubscription(userId: string, endpoint: string): Promise<void> {
+    await db.execute(sql`DELETE FROM push_subscriptions WHERE user_id = ${userId} AND endpoint = ${endpoint}`);
+  }
+
+  async getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number; totalRevenue: string }> {
+    const [userCount] = await db.select({ count: sql<number>`count(*)` }).from(users);
+    const [txCount] = await db.select({ count: sql<number>`count(*)`, volume: sql<string>`coalesce(sum(amount), 0)` }).from(transactions);
+    const [msgCount] = await db.select({ count: sql<number>`count(*)` }).from(supportMessages);
+    const [revTotal] = await db.select({ total: sql<string>`coalesce(sum(amount), 0)` }).from(platformRevenue);
+    return {
+      totalUsers: Number(userCount?.count ?? 0),
+      totalTransactions: Number(txCount?.count ?? 0),
+      totalVolume: Number(txCount?.volume ?? 0).toFixed(2),
+      totalSupportMessages: Number(msgCount?.count ?? 0),
+      totalRevenue: Number(revTotal?.total ?? 0).toFixed(2),
+    };
+  }
+}
+
+export const storage = new DatabaseStorage();
