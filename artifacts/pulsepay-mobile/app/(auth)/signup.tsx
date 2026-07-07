@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   KeyboardAvoidingView,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -8,7 +9,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -17,17 +18,17 @@ import { Logo } from '@/components/Logo';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 
+// Strip referralCode from SignupData sent to auth context
 export default function SignupScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { signup } = useAuth();
-  const params = useLocalSearchParams<{ referralCode?: string }>();
 
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [referralCode, setReferralCode] = useState(params.referralCode || '');
+  const [termsAccepted, setTermsAccepted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -40,6 +41,10 @@ export default function SignupScreen() {
       setError('Password must be at least 8 characters.');
       return;
     }
+    if (!termsAccepted) {
+      setError('You must accept the Terms of Service and Privacy Policy to continue.');
+      return;
+    }
     setError('');
     setLoading(true);
     try {
@@ -48,7 +53,6 @@ export default function SignupScreen() {
         lastName: lastName.trim(),
         email: email.trim().toLowerCase(),
         password,
-        referralCode: referralCode.trim() || undefined,
       });
       router.push({ pathname: '/(auth)/otp', params: { email: email.trim(), mode: 'signup' } });
     } catch (err: any) {
@@ -76,6 +80,7 @@ export default function SignupScreen() {
         </TouchableOpacity>
 
         <View style={styles.header}>
+          <Logo size="sm" />
           <Text style={[styles.title, { color: colors.foreground }]}>Create account</Text>
           <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
             Join Nigeria's modern digital wallet
@@ -120,14 +125,41 @@ export default function SignupScreen() {
             secureTextEntry
             leftIcon={<Feather name="lock" size={16} color={colors.mutedForeground} />}
           />
-          <FormInput
-            label="Referral code (optional)"
-            placeholder="Enter code"
-            value={referralCode}
-            onChangeText={setReferralCode}
-            autoCapitalize="characters"
-            leftIcon={<Feather name="gift" size={16} color={colors.mutedForeground} />}
-          />
+
+          {/* Terms & Privacy checkbox */}
+          <TouchableOpacity
+            style={styles.termsRow}
+            onPress={() => setTermsAccepted((v) => !v)}
+            activeOpacity={0.7}
+          >
+            <View
+              style={[
+                styles.checkbox,
+                {
+                  borderColor: termsAccepted ? colors.primary : colors.border,
+                  backgroundColor: termsAccepted ? colors.primary : 'transparent',
+                },
+              ]}
+            >
+              {termsAccepted && <Feather name="check" size={12} color="#fff" />}
+            </View>
+            <Text style={[styles.termsText, { color: colors.mutedForeground }]}>
+              I agree to the{' '}
+              <Text
+                style={[styles.termsLink, { color: colors.primary }]}
+                onPress={() => Linking.openURL('https://pulsepay.com.ng/terms')}
+              >
+                Terms of Service
+              </Text>
+              {' '}and{' '}
+              <Text
+                style={[styles.termsLink, { color: colors.primary }]}
+                onPress={() => Linking.openURL('https://pulsepay.com.ng/privacy')}
+              >
+                Privacy Policy
+              </Text>
+            </Text>
+          </TouchableOpacity>
 
           {error ? (
             <View style={[styles.errorBox, { backgroundColor: `${colors.destructive}15`, borderRadius: colors.radius }]}>
@@ -160,14 +192,32 @@ export default function SignupScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  container: { paddingHorizontal: 24, gap: 28, flexGrow: 1 },
+  container: { paddingHorizontal: 24, gap: 24, flexGrow: 1 },
   back: { marginBottom: 4, alignSelf: 'flex-start', padding: 4 },
-  header: { gap: 6 },
+  header: { gap: 8 },
   title: { fontFamily: 'Outfit_700Bold', fontSize: 28, letterSpacing: -0.5 },
   subtitle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
   form: { gap: 14 },
   row: { flexDirection: 'row', gap: 12 },
   half: { flex: 1 },
+  termsRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginTop: 2 },
+  checkbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+    flexShrink: 0,
+  },
+  termsText: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 13,
+    lineHeight: 20,
+    flex: 1,
+  },
+  termsLink: { fontFamily: 'PlusJakartaSans_600SemiBold' },
   errorBox: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, flex: 1 },
   btn: { marginTop: 4 },
