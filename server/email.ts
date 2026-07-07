@@ -5,9 +5,10 @@ interface EmailPayload {
   to: string;
   subject: string;
   html: string;
+  replyTo?: string;
 }
 
-export async function sendEmail({ to, subject, html }: EmailPayload): Promise<void> {
+export async function sendEmail({ to, subject, html, replyTo }: EmailPayload): Promise<void> {
   if (!RESEND_API_KEY) {
     console.log(`[email] RESEND_API_KEY not set — skipping send to ${to} (subject: "${subject}")`);
     return;
@@ -19,7 +20,7 @@ export async function sendEmail({ to, subject, html }: EmailPayload): Promise<vo
         "Content-Type": "application/json",
         Authorization: `Bearer ${RESEND_API_KEY}`,
       },
-      body: JSON.stringify({ from: FROM, to: [to], subject, html }),
+      body: JSON.stringify({ from: FROM, to: [to], subject, html, ...(replyTo ? { reply_to: replyTo } : {}) }),
     });
     if (!res.ok) {
       const body = await res.text();
@@ -54,7 +55,7 @@ function emailWrapper(content: string): string {
         <tr>
           <td style="background:#f9fafb;padding:24px 48px;border-top:1px solid #f3f4f6;text-align:center;">
             <p style="margin:0;font-size:12px;color:#9ca3af;line-height:1.6;">
-              Questions? <a href="mailto:help@pulsepay.com.ng" style="color:#1d4ed8;text-decoration:none;">Email us</a> or visit <a href="https://pulsepay.com.ng/support" style="color:#1d4ed8;text-decoration:none;">Support</a>.<br>
+              Questions? <a href="mailto:support@pulsepay.com.ng" style="color:#1d4ed8;text-decoration:none;">Email us</a> or visit <a href="https://pulsepay.com.ng/support" style="color:#1d4ed8;text-decoration:none;">Support</a>.<br>
               This is an automated notification from PulsePay.
             </p>
           </td>
@@ -110,7 +111,8 @@ export function guestTicketAlertEmailHtml(opts: {
     </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Landing Page Contact Received</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-      A visitor submitted a support request from the PulsePay landing page. This user may not have a registered account.
+      A visitor submitted a message from the PulsePay landing page. This user may not have a registered account.
+      Just hit <strong>Reply</strong> to respond to them directly.
     </p>
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
       <tr>
@@ -135,8 +137,8 @@ export function guestTicketAlertEmailHtml(opts: {
       <p style="margin:0;font-size:14px;color:#334155;line-height:1.7;white-space:pre-wrap;">${message}</p>
     </div>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/admin" style="display:inline-block;padding:13px 32px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
-        Open Admin Panel → Support Tab
+      <a href="mailto:${fromEmail}?subject=Re:%20Your%20message%20to%20PulsePay" style="display:inline-block;padding:13px 32px;background:#1d4ed8;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
+        Reply to ${fromEmail}
       </a>
     </div>
   </td></tr>`);

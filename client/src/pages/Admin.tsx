@@ -993,13 +993,14 @@ async function logAdminAction(action: string, category: string, targetId?: strin
   } catch (_) {} // silent — audit log failure should never block UI
 }
 
-// ── Guest Chat Panel ─────────────────────────────────────────────────────────
-function GuestChatPanel({ apiBase, logAction }: { apiBase: string; logAction: Function }) {
+// ── Landing Page Emails Panel (read-only notice board) ───────────────────────
+// Non-logged-in visitors who message us from the landing page are delivered
+// straight to the support@pulsepay.com.ng inbox — the team replies from there.
+// This panel is just a heads-up list so admins know an email arrived and can
+// attend to the person quickly. It is intentionally NOT a reply thread.
+function GuestChatPanel() {
   const [threads, setThreads] = React.useState<any[]>([]);
   const [selected, setSelected] = React.useState<string | null>(null);
-  const [reply, setReply] = React.useState("");
-  const [sending, setSending] = React.useState(false);
-  const { toast } = useToast();
 
   const load = React.useCallback(async () => {
     try {
@@ -1012,79 +1013,85 @@ function GuestChatPanel({ apiBase, logAction }: { apiBase: string; logAction: Fu
   React.useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
 
   const selectedThread = threads.find(t => t.sessionId === selected);
-
-  async function sendReply() {
-    if (!reply.trim() || !selected) return;
-    setSending(true);
-    try {
-      await apiRequest("POST", `/api/admin/guest-support/${selected}/reply`, { message: reply });
-      setReply("");
-      await load();
-      await logAction("GUEST_CHAT_REPLY", "CHAT", selected);
-    } catch (e: any) {
-      toast({ title: "Failed to send", description: e.message, variant: "destructive" });
-    }
-    setSending(false);
-  }
-
   const unreadTotal = threads.reduce((sum, t) => sum + (t.unreadCount || 0), 0);
 
+  function openNotice(t: any) {
+    setSelected(t.sessionId);
+    if (t.unreadCount > 0) {
+      apiRequest("PATCH", `/api/admin/guest-support/${t.sessionId}/read`)
+        .then(() => { setThreads(prev => prev.map(x => x.sessionId === t.sessionId ? { ...x, unreadCount: 0 } : x)); })
+        .catch(() => {});
+    }
+  }
+
+  const fmtDate = (d: any) => d ? new Date(d).toLocaleString("en-NG", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+
   return (
-    <div className="flex gap-4 h-[70vh]">
-      {/* Thread list */}
-      <div className="w-72 shrink-0 border border-border rounded-xl bg-card overflow-y-auto">
-        <div className="px-4 py-3 border-b border-border">
-          <h3 className="font-bold text-sm text-foreground">Guest Inquiries</h3>
-          {unreadTotal > 0 && <span className="text-xs text-primary font-semibold">{unreadTotal} unread</span>}
+    <div className="space-y-4">
+      {/* Info banner */}
+      <div className="flex items-start gap-3 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3">
+        <Mail className="w-5 h-5 text-primary shrink-0 mt-0.5" />
+        <div>
+          <p className="text-sm font-bold text-foreground">Landing Page Emails</p>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Messages from visitors on the landing page are sent to <span className="font-semibold text-foreground">support@pulsepay.com.ng</span>.
+            This is a heads-up list — <span className="font-semibold">reply directly from that inbox</span> to attend to the person.
+          </p>
         </div>
-        {threads.length === 0 && (
-          <p className="text-xs text-muted-foreground p-4">No guest messages yet.</p>
-        )}
-        {threads.map(t => (
-          <button key={t.sessionId} onClick={() => { setSelected(t.sessionId); apiRequest("PATCH", `/api/admin/guest-support/${t.sessionId}/read`); }}
-            className={`w-full text-left px-4 py-3 border-b border-border transition-all ${selected === t.sessionId ? "bg-primary/10 border-l-2 border-l-primary" : "hover:bg-accent"}`}>
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-bold text-foreground truncate">{t.guestName || "Guest"}</p>
-              {t.unreadCount > 0 && <span className="w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center shrink-0">{t.unreadCount}</span>}
-            </div>
-            {t.guestEmail && <p className="text-[10px] text-muted-foreground truncate">{t.guestEmail}</p>}
-            <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{t.lastMessage?.message?.slice(0,50)}…</p>
-          </button>
-        ))}
       </div>
-      {/* Chat window */}
-      <div className="flex-1 flex flex-col border border-border rounded-xl bg-card overflow-hidden">
-        {!selectedThread ? (
-          <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Select a conversation</div>
-        ) : (
-          <>
-            <div className="px-4 py-3 border-b border-border bg-muted/30">
-              <p className="font-bold text-sm text-foreground">{selectedThread.guestName}</p>
-              {selectedThread.guestEmail && <p className="text-xs text-muted-foreground">{selectedThread.guestEmail}</p>}
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              {(selectedThread.messages || []).map((msg: any) => (
-                <div key={msg.id} className={`flex ${msg.isAdminReply ? "justify-end" : "justify-start"}`}>
-                  <div className={`max-w-[75%] px-3 py-2 rounded-2xl text-xs ${msg.isAdminReply ? "bg-primary text-primary-foreground rounded-br-sm" : "bg-muted text-foreground rounded-bl-sm"}`}>
-                    <p>{msg.message}</p>
-                    <p className={`text-[10px] mt-1 ${msg.isAdminReply ? "text-primary-foreground/60" : "text-muted-foreground"}`}>
-                      {new Date(msg.createdAt).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"})}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="px-4 py-3 border-t border-border flex gap-2">
-              <input value={reply} onChange={e => setReply(e.target.value)}
-                onKeyDown={e => e.key === "Enter" && !e.shiftKey && sendReply()}
-                placeholder="Type a reply…" className="flex-1 text-xs px-3 py-2 rounded-xl border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30" />
-              <button onClick={sendReply} disabled={sending || !reply.trim()}
-                className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold disabled:opacity-50">
-                {sending ? "…" : "Send"}
-              </button>
-            </div>
-          </>
-        )}
+
+      <div className="flex gap-4 h-[65vh]">
+        {/* Notice list */}
+        <div className="w-72 shrink-0 border border-border rounded-xl bg-card overflow-y-auto">
+          <div className="px-4 py-3 border-b border-border flex items-center justify-between">
+            <h3 className="font-bold text-sm text-foreground">Inbox Alerts</h3>
+            {unreadTotal > 0 && <span className="text-xs text-primary font-semibold">{unreadTotal} new</span>}
+          </div>
+          {threads.length === 0 && (
+            <p className="text-xs text-muted-foreground p-4">No landing page emails yet.</p>
+          )}
+          {threads.map(t => (
+            <button key={t.sessionId} onClick={() => openNotice(t)}
+              className={`w-full text-left px-4 py-3 border-b border-border transition-all ${selected === t.sessionId ? "bg-primary/10 border-l-2 border-l-primary" : "hover:bg-accent"}`}>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-foreground truncate">{t.guestEmail || t.guestName || "Visitor"}</p>
+                {t.unreadCount > 0 && <span className="w-2 h-2 bg-red-500 rounded-full shrink-0" />}
+              </div>
+              <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{t.lastMessage?.message?.slice(0,60)}…</p>
+              <p className="text-[10px] text-muted-foreground/70 mt-0.5">{fmtDate(t.createdAt)}</p>
+            </button>
+          ))}
+        </div>
+
+        {/* Notice detail (read-only) */}
+        <div className="flex-1 flex flex-col border border-border rounded-xl bg-card overflow-hidden">
+          {!selectedThread ? (
+            <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Select an email alert to read it</div>
+          ) : (
+            <>
+              <div className="px-5 py-4 border-b border-border bg-muted/30">
+                <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide">From</p>
+                <p className="font-bold text-sm text-foreground">{selectedThread.guestEmail || "Unknown sender"}</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">{selectedThread.guestName} · {fmtDate(selectedThread.createdAt)}</p>
+              </div>
+              <div className="flex-1 overflow-y-auto p-5">
+                <p className="text-sm text-foreground whitespace-pre-wrap leading-relaxed">
+                  {(selectedThread.messages || []).find((m: any) => !m.isAdminReply)?.message || selectedThread.lastMessage?.message}
+                </p>
+              </div>
+              <div className="px-5 py-3 border-t border-border bg-muted/20">
+                {selectedThread.guestEmail ? (
+                  <a href={`mailto:${selectedThread.guestEmail}?subject=Re: Your message to PulsePay`}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity">
+                    <Mail className="w-3.5 h-3.5" /> Reply via email
+                  </a>
+                ) : (
+                  <p className="text-xs text-muted-foreground">No email address provided — check the support@ inbox.</p>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -2091,7 +2098,7 @@ export default function Admin() {
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
     ...(isSuperAdmin ? [{ key: "security" as const, label: "Security", icon: ShieldCheck }] : []),
-    { key: "guest-chat", label: "Guest Chat", icon: MessageCircle },
+    { key: "guest-chat", label: "Landing Emails", icon: Mail },
     ...(isSuperAdmin ? [{ key: "audit-log" as const, label: "Audit Trail", icon: Clock }] : []),
     ...(isSuperAdmin ? [{ key: "pricing" as const, label: "Pricing & Referrals", icon: DollarSign }] : []),
     ...(isSuperAdmin ? [{ key: "compliance" as const, label: "Compliance", icon: ShieldAlert }] : []),
@@ -4547,9 +4554,9 @@ export default function Admin() {
           </div>
         )}
 
-        {/* ── Guest Support Chat ──────────────────────────────────────────── */}
+        {/* ── Landing Page Emails (read-only notice board) ─────────────────── */}
         {tab === "guest-chat" && (
-          <GuestChatPanel apiBase={API_BASE} logAction={logAdminAction} />
+          <GuestChatPanel />
         )}
 
         {/* ── Admin Audit Log ─────────────────────────────────────────────── */}

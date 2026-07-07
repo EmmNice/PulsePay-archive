@@ -708,8 +708,8 @@ export default function Home() {
 
                 <p className="text-center text-xs text-slate-400">
                   Alternatively, email us directly at{" "}
-                  <a href="mailto:help@pulsepay.com.ng" className="text-primary font-medium hover:underline">
-                    help@pulsepay.com.ng
+                  <a href="mailto:support@pulsepay.com.ng" className="text-primary font-medium hover:underline">
+                    support@pulsepay.com.ng
                   </a>
                 </p>
               </form>

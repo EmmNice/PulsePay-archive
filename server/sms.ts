@@ -63,7 +63,7 @@ export function smsLoginAlert(time: string): string {
 }
 
 export function smsAccountLocked(): string {
-  return `PulsePay: Your account has been temporarily locked due to multiple failed attempts. Contact support at help@pulsepay.com.ng`;
+  return `PulsePay: Your account has been temporarily locked due to multiple failed attempts. Contact support at support@pulsepay.com.ng`;
 }
 
 export function smsPasswordChanged(time: string): string {

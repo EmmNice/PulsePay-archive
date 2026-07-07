@@ -58,14 +58,14 @@ import webpush from "web-push";
 const VAPID_PUBLIC  = process.env.VAPID_PUBLIC_KEY  ?? "";
 const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY ?? "";
 if (VAPID_PUBLIC && VAPID_PRIVATE) {
-  webpush.setVapidDetails("mailto:help@pulsepay.com.ng", VAPID_PUBLIC, VAPID_PRIVATE);
+  webpush.setVapidDetails("mailto:support@pulsepay.com.ng", VAPID_PUBLIC, VAPID_PRIVATE);
 } else {
   try {
     const keys = webpush.generateVAPIDKeys();
     console.warn("[Push] VAPID keys not set — generated ephemeral keys. Set VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY env vars:");
     console.warn("[Push] VAPID_PUBLIC_KEY=" + keys.publicKey);
     console.warn("[Push] VAPID_PRIVATE_KEY=" + keys.privateKey);
-    webpush.setVapidDetails("mailto:help@pulsepay.com.ng", keys.publicKey, keys.privateKey);
+    webpush.setVapidDetails("mailto:support@pulsepay.com.ng", keys.publicKey, keys.privateKey);
     (globalThis as any).__ephemeralVapidPublic = keys.publicKey;
   } catch {}
 }
@@ -1413,37 +1413,38 @@ export async function registerRoutes(
         info: "General Inquiry", success: "Positive Feedback",
         warning: "Account Issue", alert: "Urgent Matter",
       };
-      const prefixedSubject = `[GUEST][${ticketType.toUpperCase()}] ${title.trim()}`;
+      const cleanEmail = email.toLowerCase().trim();
+      const cleanTitle = title.trim();
+      const cleanMessage = message.trim();
+      const registeredNote = existingUser ? " (registered user)" : "";
 
-      const [ticket] = await db.insert(supportMessages).values({
-        userId: existingUser?.id ?? null,
-        name: existingUser ? `Guest (registered: ${email})` : `Guest Contact`,
-        email: email.toLowerCase().trim(),
-        phone: null,
-        subject: prefixedSubject,
-        message: message.trim(),
-        status: "open",
+      // 1) Deliver the actual message to the support inbox — the team replies from email.
+      const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL || "support@pulsepay.com.ng";
+      sendEmail({
+        to: SUPPORT_EMAIL,
+        replyTo: cleanEmail,
+        subject: `[LANDING][${ticketType.toUpperCase()}] ${cleanTitle} — from ${cleanEmail}`,
+        html: guestTicketAlertEmailHtml({
+          fromEmail: cleanEmail,
+          type: ticketType,
+          subject: cleanTitle,
+          message: cleanMessage,
+        }),
+      }).catch((e) => console.error("[public-ticket] support email failed", e));
+
+      // 2) Drop a lightweight, read-only notice in the admin panel so the team
+      //    knows an email just landed and can attend to it quickly. This is NOT a
+      //    replyable ticket — replies happen from the support@ inbox.
+      const [notice] = await db.insert(guestSupportMessages).values({
+        sessionId: `landing-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        guestName: `Landing Page Contact${registeredNote}`,
+        guestEmail: cleanEmail,
+        message: `[${typeLabel[ticketType] ?? "General Inquiry"}] ${cleanTitle}\n\n${cleanMessage}`,
+        isAdminReply: false,
+        isRead: false,
       }).returning();
 
-      // Fire admin alert emails (non-blocking)
-      db.select({ email: users.email }).from(users).where(eq(users.isAdmin, true))
-        .then((admins) => {
-          for (const admin of admins.filter((a) => a.email)) {
-            sendEmail({
-              to: admin.email!,
-              subject: `🔔 New External Support Ticket from ${email}`,
-              html: guestTicketAlertEmailHtml({
-                fromEmail: email,
-                type: ticketType,
-                subject: title.trim(),
-                message: message.trim(),
-              }),
-            }).catch(() => {});
-          }
-        })
-        .catch(() => {});
-
-      res.status(201).json({ ok: true, id: ticket.id });
+      res.status(201).json({ ok: true, id: notice.id });
     } catch (err) {
       console.error("[public-ticket]", err);
       res.status(500).json({ message: "Failed to submit ticket. Please try again." });
@@ -1619,7 +1620,7 @@ export async function registerRoutes(
       await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
       await db.insert(chatMessages).values({
         roomId, senderId: "system", senderName: "System", isAdmin: false, isRead: true,
-        message: "🔄 You've been connected to a live support agent. Our team typically responds within a few minutes. You can also reach us at help@pulsepay.com.ng.",
+        message: "🔄 You've been connected to a live support agent. Our team typically responds within a few minutes. You can also reach us at support@pulsepay.com.ng.",
       });
       res.json({ mode: "human" });
     } catch (e) {
@@ -5170,25 +5171,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
-  app.post("/api/admin/guest-support/:sessionId/reply", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
-    try {
-      const { message } = req.body;
-      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
-      const adminUserId = getUserId(req);
-      const admin = await storage.getUserById(adminUserId!);
-      const [row] = await db.insert(guestSupportMessages).values({
-        sessionId: req.params.sessionId,
-        guestName: admin?.firstName ? (admin.firstName + " (Support)") : "Support Agent",
-        message: message.trim(),
-        isAdminReply: true,
-        adminId: adminUserId,
-        isRead: true,
-      }).returning();
-      await logAdminAction(req, { action: "GUEST_CHAT_REPLY", category: "CHAT", targetId: req.params.sessionId });
-      return res.json({ success: true, id: row.id });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
-  });
-
+  // NOTE: Landing-page emails are answered from the support@ inbox, not in-app.
+  // The admin panel only marks a notice as read once viewed.
   app.patch("/api/admin/guest-support/:sessionId/read", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       await db.update(guestSupportMessages).set({ isRead: true })
