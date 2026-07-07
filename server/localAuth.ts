@@ -23,20 +23,30 @@ function generateId() {
 
 /**
  * Save the session with a hard 5-second timeout.
+ * Returns "ok" | "error" | "timeout".
+ *
  * Without a timeout, req.session.save() never rejects when the Postgres session
- * store loses its connection — the request handler hangs forever, exhausts the
- * connection pool, and Railway kills the process.
+ * store loses its connection (stale Neon socket) — the request handler hangs
+ * forever, exhausts the connection pool, and Railway kills the process.
+ *
+ * Callers MUST check the return value and treat anything other than "ok" as a
+ * failed login — returning success when the session was never persisted causes
+ * a successful login response immediately followed by 401 on every subsequent call.
  */
-function saveSession(req: any): Promise<void> {
-  return new Promise<void>((resolve) => {
+function saveSession(req: any): Promise<"ok" | "error" | "timeout"> {
+  return new Promise((resolve) => {
     const timer = setTimeout(() => {
-      console.warn("[session] save timed out after 5 s — continuing without confirming persistence");
-      resolve();
+      console.error("[session] save timed out after 5 s — session not persisted");
+      resolve("timeout");
     }, 5_000);
     req.session.save((err: any) => {
       clearTimeout(timer);
-      if (err) console.error("[session] save error:", err.message);
-      resolve(); // always resolve — a save failure should not crash the login flow
+      if (err) {
+        console.error("[session] save error:", err.message);
+        resolve("error");
+      } else {
+        resolve("ok");
+      }
     });
   });
 }
@@ -316,7 +326,12 @@ export function registerLocalAuthRoutes(app: Express) {
       // Persist session synchronously so we have a stable session ID before
       // device binding. This MUST happen before res.json() to prevent a race
       // where a second device logs in before the first device is bound in the DB.
-      await saveSession(req);
+      const saveResult = await saveSession(req);
+      if (saveResult !== "ok") {
+        // Session was not persisted — returning success here would cause every
+        // subsequent API call to get a 401. Fail clearly so the client retries.
+        return res.status(503).json({ message: "Login service temporarily unavailable. Please try again in a moment." });
+      }
 
       // CBN: bind device + kill all other sessions BEFORE responding.
       // Doing this after res.json() (old approach) created a race window where
@@ -496,7 +511,10 @@ export function registerLocalAuthRoutes(app: Express) {
       // Session MUST be saved before responding — same pattern as normal login.
       // Sending res.json() outside the callback creates a race window where the
       // dashboard loads and makes API calls before the session exists → 401 crash.
-      await saveSession(req);
+      const saveResult = await saveSession(req);
+      if (saveResult !== "ok") {
+        return res.status(503).json({ message: "Verification service temporarily unavailable. Please try again in a moment." });
+      }
 
       // Record active session after save (fire-and-forget, non-blocking)
       try {
