@@ -67,6 +67,13 @@ function check(): void {
       prodOnly: true,
     },
     {
+      name: "PSB_WAAS_CLIENT_ID",
+      valid: () => !!(process.env.PSB_WAAS_USERNAME && process.env.PSB_WAAS_PASSWORD && process.env.PSB_WAAS_CLIENT_ID && process.env.PSB_WAAS_CLIENT_SECRET),
+      message: "9PSB WAAS credentials not fully set — bank list/transfer/name-lookup functions will be unavailable.",
+      severity: "warn",
+      prodOnly: true,
+    },
+    {
       name: "ALLAWEE_API_KEY",
       valid: () => !!process.env.ALLAWEE_API_KEY,
       message: "ALLAWEE_API_KEY not set — virtual cards will run in mock mode.",

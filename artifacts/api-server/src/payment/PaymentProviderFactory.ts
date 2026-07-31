@@ -13,6 +13,7 @@ import type { IPaymentProvider, ProviderName } from "./types/IPaymentProvider.js
 import { MonnifyAdapter } from "./adapters/MonnifyAdapter.js";
 import { PaystackAdapter } from "./adapters/PaystackAdapter.js";
 import { AllaweeAdapter } from "./adapters/AllaweeAdapter.js";
+import { PsbAdapter } from "./adapters/PsbAdapter.js";
 
 type AdapterConstructor = new () => IPaymentProvider;
 
@@ -28,6 +29,7 @@ class PaymentProviderFactoryImpl {
     this.register("monnify", MonnifyAdapter);
     this.register("paystack", PaystackAdapter);
     this.register("allawee", AllaweeAdapter);
+    this.register("psb", PsbAdapter);
   }
 
   /**

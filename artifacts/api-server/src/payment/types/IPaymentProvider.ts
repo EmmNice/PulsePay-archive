@@ -33,7 +33,7 @@ import type {
 export type { HealthCheckDTO };
 
 /** Identifier for each concrete adapter — used as factory key. */
-export type ProviderName = "monnify" | "paystack" | "allawee" | "mock";
+export type ProviderName = "monnify" | "paystack" | "allawee" | "psb" | "mock";
 
 export interface IPaymentProvider {
   /** Identifies this adapter — must match a ProviderName key. */
