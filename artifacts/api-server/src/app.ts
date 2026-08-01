@@ -1,5 +1,7 @@
 import express, { type Express } from "express";
 import { createServer } from "http";
+import fs from "fs";
+import path from "path";
 import { logger } from "./lib/logger";
 import { registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
@@ -94,10 +96,16 @@ app.use("/api/", generalApiLimiter);
     logger.warn({ err: e }, "Startup migrations failed (non-fatal)");
   }
   await registerRoutes(httpServer, app);
-  // In production Railway deploys the React frontend is built into dist/public/
-  // alongside this bundle and served by Express (same origin, no CORS needed).
-  if (process.env.NODE_ENV === "production") {
+  // Serve the React frontend whenever the dist/public directory exists.
+  // Checking the directory (rather than NODE_ENV) is more reliable because
+  // Railway does not automatically set NODE_ENV=production — it must be
+  // declared explicitly, and omitting it caused "Cannot GET /" in production.
+  const distPublic = path.resolve(__dirname, "public");
+  if (fs.existsSync(distPublic)) {
     serveStatic(app);
+    logger.info({ distPublic }, "Serving static frontend");
+  } else {
+    logger.info("No dist/public found — skipping static serving (dev mode)");
   }
 })();
 
