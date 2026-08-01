@@ -21,9 +21,10 @@ export function serveStatic(app: Express) {
   app.use(express.static(distPath, { index: false, maxAge: 0 }));
 
   // ── SPA catch-all — always serve index.html; never cache the HTML shell ────
-  // Admin panel routes are now hosted on Vercel (admin.pulsepay.com.ng).
-  // Railway serves the user-facing app at pulsepay.com.ng.
-  app.use("*", (_req, res) => {
+  // Express 5 changed wildcard handling: app.use("*", ...) no longer works as
+  // a universal catch-all. Using app.use with no path matches all unhandled
+  // requests, which is the correct SPA fallback pattern.
+  app.use((_req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Expires", "0");
