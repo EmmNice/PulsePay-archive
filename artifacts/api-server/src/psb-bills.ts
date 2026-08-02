@@ -1,0 +1,368 @@
+/**
+ * 9PSB VAS Bills Payment orchestrator — airtime, data, electricity, cable.
+ *
+ * Mirrors the money-safety contract of monnify-bills.ts EXACTLY so it can be
+ * swapped in behind the same deliverBill() call sites in routes.ts with zero
+ * behavioral surprises:
+ *  - The caller ALWAYS debits the wallet first, then calls deliverBill().
+ *  - On a CONFIRMED provider failure, deliverBill() atomically refunds the
+ *    wallet and marks the debit transaction `refunded`.
+ *  - On an UNCERTAIN outcome, it NEVER refunds — marks `processing` for the
+ *    reconciliation worker to finalize later. Never both deliver AND refund.
+ *  - Refund credits use the same deterministic `REFUND-<txId>` reference as
+ *    monnify-bills.ts, so they stay idempotent regardless of which provider
+ *    actually handled the transaction.
+ *
+ * NOT YET WIRED INTO routes.ts. This module is safe to import/build/test in
+ * isolation — it has zero effect on production behavior until a call site is
+ * switched over. See bottom-of-file notes for what's needed before cutover.
+ */
+import { db } from "./db";
+import { bankControls, transactions } from "@workspace/db";
+import { eq, and, inArray, lt, sql } from "drizzle-orm";
+import { storage } from "./storage";
+import {
+  psbVasEnabled,
+  purchaseAirtime,
+  purchaseData,
+  getTopupStatus,
+  getBillerFields,
+  validateBillerInputs,
+  initiateBillsPayment,
+  getBillsPaymentStatus,
+} from "./psb-vas";
+
+const PRODUCT_MAP_KEY = "bills_product_map_9psb";
+
+export type BillKind = "airtime" | "data" | "electricity" | "cable";
+
+const KIND_PREFIX: Record<BillKind, string> = {
+  airtime: "A",
+  data: "D",
+  electricity: "E",
+  cable: "C",
+};
+
+/** Deterministic, unique-per-transaction reference. Kept short (<18 chars per
+ *  the 9PSB doc's field-length limit) and prefixed distinctly from Monnify's
+ *  `PP-<KIND>-<txId>` so the two providers' references never collide if both
+ *  are ever inspected side by side during migration testing. */
+export function billReference(kind: BillKind, txId: number): string {
+  return `9P${KIND_PREFIX[kind]}${txId}`;
+}
+
+// ── Product-code mapping (admin-configurable, stored in bank_controls) ─────────
+//
+// 9PSB's discovery flow is categories → billers → fields (unlike Monnify's
+// flat productCode). For electricity/cable we map PulsePay's existing
+// `${provider}:${type}` product key straight to a 9PSB billerId, e.g.:
+//   { "electricity": { "ikeja-electric:prepaid": "<billerId>" },
+//     "cable":       { "dstv:compact": "<billerId>" } }
+// Airtime needs no map (network passed straight through). Data needs no admin
+// map either — productId comes live from GET DATA PLANS at call time; the
+// caller is expected to pass productKey as `${network}:${productId}`.
+
+export type ProductMap = Partial<Record<"electricity" | "cable", Record<string, string>>>;
+
+export async function getProductMap(): Promise<ProductMap> {
+  const [row] = await db.select({ value: bankControls.value }).from(bankControls).where(eq(bankControls.key, PRODUCT_MAP_KEY));
+  if (!row?.value) return {};
+  try {
+    return JSON.parse(row.value) as ProductMap;
+  } catch (err: any) {
+    console.error(`[9PsbBillsConfig] CRITICAL: ${PRODUCT_MAP_KEY} is not valid JSON — bill delivery is DISABLED until fixed. ${err?.message}`);
+    return {};
+  }
+}
+
+export async function setProductMap(map: ProductMap): Promise<void> {
+  const value = JSON.stringify(map ?? {});
+  JSON.parse(value);
+  await db.insert(bankControls).values({ key: PRODUCT_MAP_KEY, value })
+    .onConflictDoUpdate({ target: bankControls.key, set: { value, updatedAt: new Date() } });
+}
+
+async function resolveBillerId(kind: "electricity" | "cable", productKey: string): Promise<string | null> {
+  const map = await getProductMap();
+  const id = map[kind]?.[productKey];
+  return id && String(id).trim() ? String(id).trim() : null;
+}
+
+// ── Transaction state helpers (identical semantics to monnify-bills.ts) ───────
+
+async function markTx(txId: number, status: string, providerRef?: string) {
+  const set: Record<string, any> = { status };
+  if (providerRef) set.monnifyTransactionReference = providerRef; // shared generic column, name predates multi-provider support
+  await db.update(transactions).set(set).where(eq(transactions.id, txId));
+}
+
+async function refundOnce(txId: number, walletId: number, amount: number, note: string): Promise<boolean> {
+  const refundRef = `REFUND-${txId}`;
+  try {
+    await storage.creditWallet(walletId, amount, note, "bill_refund", { monnifyReference: refundRef });
+    return true;
+  } catch (err: any) {
+    const msg = String(err?.message || "");
+    if (err?.code === "23505" || /duplicate key|unique constraint/i.test(msg)) return false;
+    throw err;
+  }
+}
+
+function normalizeStatus(raw: string): "SUCCESS" | "FAILED" | "IN_PROGRESS" | "UNKNOWN" {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "success") return "SUCCESS";
+  if (s === "failed") return "FAILED";
+  if (s === "pending") return "IN_PROGRESS";
+  return "UNKNOWN";
+}
+
+async function pollTopupStatus(reference: string, attempts = 3, delayMs = 1500) {
+  for (let i = 0; i < attempts; i++) {
+    await new Promise((r) => setTimeout(r, delayMs));
+    try {
+      const s = await getTopupStatus(reference);
+      const n = normalizeStatus(s.status);
+      if (n === "SUCCESS" || n === "FAILED") return n;
+    } catch { /* keep polling */ }
+  }
+  return "IN_PROGRESS" as const;
+}
+
+async function pollBillsStatus(reference: string, attempts = 3, delayMs = 1500) {
+  for (let i = 0; i < attempts; i++) {
+    await new Promise((r) => setTimeout(r, delayMs));
+    try {
+      const s = await getBillsPaymentStatus(reference);
+      const n = normalizeStatus(s.status);
+      if (n === "SUCCESS" || n === "FAILED") return n;
+    } catch { /* keep polling */ }
+  }
+  return "IN_PROGRESS" as const;
+}
+
+// ── Orchestration: validate → vend → requery → auto-refund ────────────────────
+
+export interface DeliverBillOpts {
+  kind: BillKind;
+  transactionId: number;
+  productKey: string;      // airtime: network name; data: `${network}:${productId}`; electricity/cable: `${provider}:${type}`
+  customerId: string;      // phone number / meter number / smartcard number
+  amount: number;
+  walletId: number;
+  refundAmount: number;
+  refundNote: string;
+  needsValidation: boolean; // true for electricity/cable, false for airtime/data
+  itemId?: string;          // electricity/cable: itemId from GET BILLER INPUT FIELDS, when isSelectData=Y
+  emailAddress?: string;
+  phoneNumber?: string;
+}
+
+export interface DeliverBillResult {
+  status: "unconfigured" | "delivered" | "pending" | "refunded";
+  providerRef?: string;
+  token?: string;
+  message?: string;
+}
+
+export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
+  if (!psbVasEnabled) return { status: "unconfigured" };
+
+  const reference = billReference(opts.kind, opts.transactionId);
+
+  const doRefund = async (message: string): Promise<DeliverBillResult> => {
+    await markTx(opts.transactionId, "refunded");
+    await refundOnce(opts.transactionId, opts.walletId, opts.refundAmount, opts.refundNote);
+    return { status: "refunded", message };
+  };
+
+  // ── Airtime / Data → TOPUP endpoints ────────────────────────────────────
+  if (opts.kind === "airtime" || opts.kind === "data") {
+    try {
+      let vr;
+      if (opts.kind === "airtime") {
+        vr = await purchaseAirtime({
+          phoneNumber: opts.customerId,
+          network: opts.productKey,
+          amount: opts.amount,
+          transactionReference: reference,
+        });
+      } else {
+        const [network, productId] = opts.productKey.split(":");
+        if (!network || !productId) throw new Error(`9PSB data: malformed productKey "${opts.productKey}", expected "network:productId"`);
+        vr = await purchaseData({
+          phoneNumber: opts.customerId,
+          network,
+          productId,
+          amount: opts.amount,
+          transactionReference: reference,
+        });
+      }
+      const status = normalizeStatus(vr.status);
+      if (status === "SUCCESS") {
+        await markTx(opts.transactionId, "completed", reference);
+        return { status: "delivered", providerRef: reference };
+      }
+      if (status === "FAILED") return doRefund(vr.message || "Top-up was declined by the provider");
+
+      const final = await pollTopupStatus(reference);
+      if (final === "SUCCESS") {
+        await markTx(opts.transactionId, "completed", reference);
+        return { status: "delivered", providerRef: reference };
+      }
+      if (final === "FAILED") return doRefund("Top-up was declined by the provider");
+      await markTx(opts.transactionId, "processing", reference);
+      return { status: "pending", providerRef: reference };
+    } catch (err: any) {
+      const final = await pollTopupStatus(reference, 2, 1500);
+      if (final === "SUCCESS") {
+        await markTx(opts.transactionId, "completed", reference);
+        return { status: "delivered", providerRef: reference };
+      }
+      if (final === "IN_PROGRESS") {
+        await markTx(opts.transactionId, "processing", reference);
+        return { status: "pending", providerRef: reference };
+      }
+      return doRefund(err?.message || "Top-up could not be completed");
+    }
+  }
+
+  // ── Electricity / Cable → BILLS PAYMENT endpoints ───────────────────────
+  const billerId = await resolveBillerId(opts.kind, opts.productKey);
+  if (!billerId) return { status: "unconfigured" };
+
+  try {
+    const validated = await validateBillerInputs({
+      billerId,
+      customerId: opts.customerId,
+      itemId: opts.itemId,
+      amount: opts.amount,
+    });
+
+    const vr = await initiateBillsPayment({
+      customerId: opts.customerId,
+      billerId,
+      itemId: opts.itemId || "",
+      customerPhone: opts.phoneNumber || opts.customerId,
+      customerName: validated.customerName,
+      otherField: validated.otherField,
+      amount: opts.amount,
+      transactionReference: reference,
+    });
+
+    const status = normalizeStatus(vr.status);
+    if (status === "SUCCESS") {
+      await markTx(opts.transactionId, "completed", reference);
+      return { status: "delivered", providerRef: reference, token: vr.token };
+    }
+    if (status === "FAILED") return doRefund(vr.message || "Bill payment was declined by the provider");
+
+    const final = await pollBillsStatus(reference);
+    if (final === "SUCCESS") {
+      await markTx(opts.transactionId, "completed", reference);
+      return { status: "delivered", providerRef: reference };
+    }
+    if (final === "FAILED") return doRefund("Bill payment was declined by the provider");
+    await markTx(opts.transactionId, "processing", reference);
+    return { status: "pending", providerRef: reference };
+  } catch (err: any) {
+    const final = await pollBillsStatus(reference, 2, 1500);
+    if (final === "SUCCESS") {
+      await markTx(opts.transactionId, "completed", reference);
+      return { status: "delivered", providerRef: reference };
+    }
+    if (final === "IN_PROGRESS") {
+      await markTx(opts.transactionId, "processing", reference);
+      return { status: "pending", providerRef: reference };
+    }
+    return doRefund(err?.message || "Bill payment could not be completed");
+  }
+}
+
+// ── Reconciliation worker ──────────────────────────────────────────────────
+//
+// IMPORTANT: transactions.status is provider-agnostic — it doesn't record
+// WHICH provider (Monnify vs 9PSB) handled a given bill. Only run this
+// reconciler once 9PSB is the sole active bill provider; running it
+// alongside monnify-bills.ts's reconciler against the same `processing` rows
+// would waste calls re-querying the wrong provider's API (harmless, since
+// refunds stay idempotent, but noisy and pointless). A cleaner long-term fix
+// is a `bill_provider` column on transactions — add it at actual cutover time.
+
+const BILL_TYPES: BillKind[] = ["airtime", "data", "electricity", "cable"];
+
+export async function reconcilePendingBills(): Promise<void> {
+  if (!psbVasEnabled) return;
+  const now = Date.now();
+  const olderThan = new Date(now - 3 * 60 * 1000);
+  const escalateBefore = new Date(now - 24 * 60 * 60 * 1000);
+
+  const stale = await db.select().from(transactions).where(and(
+    eq(transactions.status, "processing"),
+    inArray(transactions.type, BILL_TYPES as unknown as string[]),
+    lt(transactions.createdAt, olderThan),
+  ));
+  if (!stale.length) return;
+  console.log(`[9PsbBillRecon] Checking ${stale.length} pending bill transaction(s)`);
+
+  for (const tx of stale) {
+    try {
+      const kind = tx.type as BillKind;
+      const reference = billReference(kind, tx.id);
+      const isTopup = kind === "airtime" || kind === "data";
+      const s = isTopup ? await getTopupStatus(reference) : await getBillsPaymentStatus(reference);
+      const status = normalizeStatus(s.status);
+
+      if (status === "SUCCESS") {
+        await db.update(transactions).set({ status: "completed" })
+          .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")));
+        console.log(`[9PsbBillRecon] Bill tx ${tx.id} confirmed SUCCESS → completed`);
+      } else if (status === "FAILED") {
+        const claimed = await db.update(transactions).set({ status: "refunded" })
+          .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing"))).returning({ id: transactions.id });
+        if (claimed.length && tx.fromWalletId) {
+          const did = await refundOnce(tx.id, tx.fromWalletId, Number(tx.amount), `Auto-refund: ${tx.type} #${tx.id} failed at provider`);
+          console.log(`[9PsbBillRecon] Bill tx ${tx.id} FAILED → refunded=${did}`);
+        }
+      } else if (tx.createdAt && new Date(tx.createdAt) < escalateBefore) {
+        console.error(`[9PsbBillRecon] ESCALATION: bill tx ${tx.id} (${tx.type}) still unresolved after 24h — provider status ${status}. Needs manual reconciliation.`);
+      }
+    } catch (err: any) {
+      console.error(`[9PsbBillRecon] Error reconciling bill tx ${tx.id}: ${err?.message}`);
+    }
+  }
+
+  // Self-heal pass, identical logic to monnify-bills.ts.
+  try {
+    const rows: any = await db.execute(sql`
+      SELECT t.id, t.from_wallet_id AS "fromWalletId", t.amount, t.type
+      FROM transactions t
+      WHERE t.status = 'refunded'
+        AND t.type IN ('airtime','data','electricity','cable')
+        AND NOT EXISTS (
+          SELECT 1 FROM transactions r
+          WHERE r.type = 'bill_refund'
+            AND r.monnify_transaction_reference = 'REFUND-' || t.id::text
+        )
+    `);
+    const list: any[] = rows?.rows ?? rows ?? [];
+    for (const tx of list) {
+      if (!tx.fromWalletId) continue;
+      const did = await refundOnce(Number(tx.id), Number(tx.fromWalletId), Number(tx.amount), `Auto-refund: ${tx.type} #${tx.id} failed at provider`);
+      if (did) console.log(`[9PsbBillRecon] Self-healed missing refund credit for bill tx ${tx.id}`);
+    }
+  } catch (err: any) {
+    console.error(`[9PsbBillRecon] Self-heal pass error: ${err?.message}`);
+  }
+}
+
+/**
+ * BEFORE CUTOVER (switching routes.ts's `monnifyBills` import to this module):
+ *  1. Set PSB_VAS_API_KEY / PSB_VAS_SECRET_KEY / PSB_VAS_DEBIT_ACCOUNT in Railway.
+ *  2. Populate `bills_product_map_9psb` via setProductMap() with real billerIds
+ *     (fetched live from getCategories()/getCategoryBillers() against sandbox).
+ *  3. Frontend: the data-purchase flow must fetch live plans via getDataPlans()
+ *     and pass back `${network}:${productId}` — the current UI passes a static
+ *     Monnify plan id, which won't resolve against 9PSB.
+ *  4. Verify one real sandbox airtime + data + electricity transaction end-to-end
+ *     before flipping any production traffic.
+ */
