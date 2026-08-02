@@ -26,6 +26,10 @@ Frontend uses Tailwind v3 (not v4). vite.config.ts uses `css.postcss.plugins` wi
 
 bcryptjs, connect-pg-simple, express-session, express-rate-limit, memorystore, multer, passport, passport-local, p-limit, p-retry, memoizee, web-push, openid-client, date-fns, @google/genai, ws, pg, zod + all their @types packages.
 
+## Express 5 SPA catch-all
+
+`app.use("*", handler)` does NOT work as a universal catch-all in Express 5 — sub-routes like `/login` return "Cannot GET /login". Use `app.use(handler)` with no path argument instead. **Why:** Express 5 changed wildcard path handling (path-to-regexp v8); the no-path form is the reliable cross-version pattern.
+
 ## Dynamic import fix
 
 `oidcAuth.ts` had `await import("@shared/models/auth")` (dynamic) — changed to `await import("@workspace/db")`.
