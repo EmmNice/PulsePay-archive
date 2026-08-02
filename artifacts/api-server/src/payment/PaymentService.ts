@@ -9,9 +9,11 @@
  *   - Health check aggregation across all providers
  *
  * Routing map (mirrors the real-world provider capabilities):
- *   Virtual Accounts / Transfers / BVN / Banks  →  Monnify
- *   Card Payments (ATM/Debit) / NIN             →  Paystack
- *   Virtual Cards / Customers / Tokens          →  Allawee
+ *   Wallet creation / Disbursements / Banks / Name enquiry  →  9PSB WAAS
+ *   Virtual Accounts (legacy Monnify users)                 →  Monnify
+ *   BVN identity verification (simple name-match)           →  Monnify
+ *   Card Payments (ATM/Debit) / NIN                         →  Paystack
+ *   Virtual Cards / Customers / Tokens                      →  Allawee
  *
  * Adding a new operation:
  *   1. Add the method signature to IPaymentProvider.
@@ -178,21 +180,21 @@ export const PaymentService = Object.freeze({
     );
   },
 
-  // ── Banks (→ Monnify) ──────────────────────────────────────────────────────
+  // ── Banks (→ 9PSB WAAS) ───────────────────────────────────────────────────
 
   getBanks(forceRefresh?: boolean): Promise<BankDTO[]> {
-    return callWithRetry("monnify", "getBanks", () =>
-      PaymentProviderFactory.getProvider("monnify").getBanks(forceRefresh),
+    return callWithRetry("psb" as ProviderName, "getBanks", () =>
+      PaymentProviderFactory.getProvider("psb" as ProviderName).getBanks(forceRefresh),
     );
   },
 
   verifyBankAccount(accountNumber: string, bankCode: string): Promise<BankAccountDTO> {
-    return callWithRetry("monnify", "verifyBankAccount", () =>
-      PaymentProviderFactory.getProvider("monnify").verifyBankAccount(accountNumber, bankCode),
+    return callWithRetry("psb" as ProviderName, "verifyBankAccount", () =>
+      PaymentProviderFactory.getProvider("psb" as ProviderName).verifyBankAccount(accountNumber, bankCode),
     );
   },
 
-  // ── Disbursements (→ Monnify) ──────────────────────────────────────────────
+  // ── Disbursements (→ 9PSB WAAS) ───────────────────────────────────────────
 
   disburseFunds(params: {
     amount: number;
@@ -202,24 +204,25 @@ export const PaymentService = Object.freeze({
     destinationAccountNumber: string;
     currency?: string;
     sourceAccountNumber: string;
+    destinationAccountName?: string;
     idempotencyKey?: string;
   }): Promise<DisbursementDTO> {
-    return callWithRetry("monnify", "disburseFunds", () =>
-      PaymentProviderFactory.getProvider("monnify").disburseFunds(params),
+    return callWithRetry("psb" as ProviderName, "disburseFunds", () =>
+      PaymentProviderFactory.getProvider("psb" as ProviderName).disburseFunds(params),
     );
   },
 
   getDisbursementStatus(reference: string): Promise<DisbursementDTO> {
-    return callWithRetry("monnify", "getDisbursementStatus", () =>
-      PaymentProviderFactory.getProvider("monnify").getDisbursementStatus(reference),
+    return callWithRetry("psb" as ProviderName, "getDisbursementStatus", () =>
+      PaymentProviderFactory.getProvider("psb" as ProviderName).getDisbursementStatus(reference),
     );
   },
 
-  // ── Transaction Verification (→ Monnify) ──────────────────────────────────
+  // ── Transaction Verification (→ 9PSB WAAS) ────────────────────────────────
 
   verifyTransaction(transactionReference: string): Promise<TransactionStatusDTO> {
-    return callWithRetry("monnify", "verifyTransaction", () =>
-      PaymentProviderFactory.getProvider("monnify").verifyTransaction(transactionReference),
+    return callWithRetry("psb" as ProviderName, "verifyTransaction", () =>
+      PaymentProviderFactory.getProvider("psb" as ProviderName).verifyTransaction(transactionReference),
     );
   },
 

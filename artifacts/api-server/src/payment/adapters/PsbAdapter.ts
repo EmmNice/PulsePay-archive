@@ -1,30 +1,26 @@
 /**
  * PsbAdapter — IPaymentProvider implementation backed by 9PSB WAAS.
  *
- * SCOPE (explicitly confirmed with 9PSB — do not expand without re-confirming):
- *   - 9PSB Virtual Accounts are a SEPARATE product from WAAS. This adapter
- *     does NOT create/manage virtual accounts — createVirtualAccount and
- *     getVirtualAccount throw UnsupportedOperationError. That stays on
- *     Monnify until 9PSB's dedicated VA solution is integrated.
- *   - Supported here: bank list, other-bank account name lookup, wallet-to-
- *     other-bank transfer (disbursement), transaction status query (TSQ).
+ * Routing (confirmed against "WALLET AS A SERVICE - BUEZ Final" Postman collection):
+ *   getBanks               → GET  /api/v1/get_banks
+ *   verifyBankAccount      → POST /api/v1/other_banks_enquiry
+ *   disburseFunds          → POST /api/v1/wallet_other_banks  (PSB_BASE_URL2)
+ *   getDisbursementStatus  → POST /api/v1/wallet_requery      (body: {transactionId})
+ *   verifyTransaction      → POST /api/v1/wallet_requery
+ *   checkProviderHealth    → POST /api/v1/authenticate (token check)
  *
- * CONFIRMATION STATUS (source: 9PSB WAAS API Doc v3, Dec 2024):
- *   - getBanks, verifyTransaction (TSQ), checkProviderHealth → endpoint +
- *     payload CONFIRMED from official doc.
- *   - verifyBankAccount, disburseFunds → endpoint URLs confirmed, but the
- *     doc references nested JSON shapes ("customer"/"order"/"merchant"
- *     objects) it doesn't fully spell out ("see Postman collection" — not
- *     provided). Implemented on a best-effort basis. DO NOT route
- *     production traffic to these two until verified against a live
- *     sandbox call (see psb-waas.ts for details).
+ * Wallet lifecycle (new — replaces Monnify VA for 9PSB-native users):
+ *   createVirtualAccount   → POST /api/v1/open_wallet
+ *   getVirtualAccount      → POST /api/v1/wallet_enquiry
  *
- * All other operations (VA, card payments, virtual cards, customers,
- * merchant tokens, NIN, webhooks) throw UnsupportedOperationError.
+ * Identity:
+ *   verifyBvn              → POST /api/v1/identity/initiate (FACIAL or OTP)
+ *
+ * All other IPaymentProvider operations throw UnsupportedOperationError.
  */
 
 import * as psb from "../../psb-waas.js";
-import { classifyProviderError, UnsupportedOperationError, ProviderUnavailableError } from "../types/errors.js";
+import { classifyProviderError, UnsupportedOperationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
 import type {
   VirtualAccountDTO,
@@ -47,35 +43,142 @@ import type {
 
 const PROVIDER: ProviderName = "psb" as ProviderName;
 
-// Maps 9PSB WAAS "Wallet to Other Bank" response codes to our DisbursementStatus.
-// Source: WAAS doc §1 overview table (response codes 00, 09, etc.)
-function mapDisbursementStatus(responseCode: string): "SUCCESS" | "PENDING" | "FAILED" | "PROCESSING" {
-  if (responseCode === "00") return "SUCCESS";
-  if (responseCode === "09") return "PROCESSING"; // "Request Processing In Progress" — TSQ required
-  if (["96", "97", "98", "99", "68"].includes(responseCode)) return "PENDING"; // ambiguous/timeout — needs TSQ
-  return "FAILED";
-}
-
 export class PsbAdapter implements IPaymentProvider {
   readonly providerName: ProviderName = PROVIDER;
 
-  // ── Virtual Accounts — UNSUPPORTED (separate 9PSB product, stays on Monnify) ─
-  async createVirtualAccount(): Promise<VirtualAccountDTO> {
-    throw new UnsupportedOperationError(PROVIDER, "createVirtualAccount");
-  }
-  async getVirtualAccount(): Promise<VirtualAccountDTO> {
-    throw new UnsupportedOperationError(PROVIDER, "getVirtualAccount");
+  // ── Wallet (open_wallet → maps to VirtualAccountDTO) ─────────────────────
+  // 9PSB open_wallet creates a numbered wallet account (accountNumber returned).
+  // We map it to VirtualAccountDTO so PaymentService can route transparently.
+
+  async createVirtualAccount(params: {
+    accountReference: string;
+    accountName:      string;
+    customerEmail:    string;
+    customerName:     string;
+    bvn?:             string;
+    // Extended fields passed through metadata by PulsePay registration flow:
+    dateOfBirth?:     string;
+    gender?:          number;
+    lastName?:        string;
+    otherNames?:      string;
+    phoneNo?:         string;
+    placeOfBirth?:    string;
+    address?:         string;
+    nin?:             string;
+    nextOfKinName?:   string;
+    nextOfKinPhone?:  string;
+  }): Promise<VirtualAccountDTO> {
+    if (!params.bvn) {
+      throw new (await import("../types/errors.js")).ValidationError(
+        PROVIDER,
+        "createVirtualAccount",
+        "bvn is required for 9PSB wallet creation",
+      );
+    }
+    try {
+      const nameParts  = (params.customerName ?? "").split(" ");
+      const lastName   = params.lastName   ?? nameParts.slice(-1)[0]  ?? "";
+      const otherNames = params.otherNames ?? nameParts.slice(0, -1).join(" ") ?? "";
+
+      const r = await psb.openWallet({
+        bvn:                    params.bvn,
+        dateOfBirth:            params.dateOfBirth ?? "",
+        gender:                 params.gender      ?? 1,
+        lastName,
+        otherNames,
+        phoneNo:                params.phoneNo     ?? "",
+        transactionTrackingRef: params.accountReference,
+        placeOfBirth:           params.placeOfBirth ?? "",
+        address:                params.address      ?? "",
+        nationalIdentityNo:     params.nin,
+        nextOfKinName:          params.nextOfKinName,
+        nextOfKinPhoneNo:       params.nextOfKinPhone,
+        email:                  params.customerEmail,
+      });
+
+      return {
+        accountReference:  params.accountReference,
+        accountNumber:     r.accountNumber,
+        bankCode:          "120001", // 9PSB bank code
+        bankName:          "9PSB",
+        customerName:      r.fullName || params.customerName,
+        customerEmail:     params.customerEmail,
+        accountName:       r.fullName || params.accountName,
+        status:            "ACTIVE",
+        createdAt:         new Date().toISOString(),
+        meta:              { customerID: r.customerID, orderRef: r.orderRef },
+      };
+    } catch (err) {
+      throw classifyProviderError(PROVIDER, err, "createVirtualAccount");
+    }
   }
 
-  // ── Identity Verification — UNSUPPORTED on this adapter ───────────────────────
-  async verifyBvn(): Promise<BvnVerificationDTO> {
-    throw new UnsupportedOperationError(PROVIDER, "verifyBvn");
+  async getVirtualAccount(accountReference: string): Promise<VirtualAccountDTO> {
+    try {
+      const r = await psb.walletEnquiry(accountReference);
+      return {
+        accountReference,
+        accountNumber:    r.nuban  || r.number || accountReference,
+        bankCode:         "120001",
+        bankName:         "9PSB",
+        customerName:     r.name   || `${r.firstName} ${r.lastName}`.trim(),
+        customerEmail:    r.email  || "",
+        accountName:      r.name   || "",
+        status:           r.status || "ACTIVE",
+        createdAt:        new Date().toISOString(),
+        meta: {
+          tier:             r.tier,
+          ledgerBalance:    r.ledgerBalance,
+          availableBalance: r.availableBalance,
+          freezeStatus:     r.freezeStatus,
+        },
+      };
+    } catch (err) {
+      throw classifyProviderError(PROVIDER, err, "getVirtualAccount");
+    }
   }
+
+  // ── Identity — BVN via identity/initiate (FACIAL mode) ───────────────────
+  // Returns verified identity data immediately on SUCCESS, or PENDING for OTP.
+  async verifyBvn(params: {
+    bvn:         string;
+    name:        string;
+    dateOfBirth: string;
+    mobileNo:    string;
+  }): Promise<BvnVerificationDTO> {
+    try {
+      const ref = `BVN-${params.bvn}-${Date.now()}`;
+      const r = await psb.identityInitiate({
+        transactionRef: ref,
+        bvn:            params.bvn,
+        phoneNo:        params.mobileNo,
+        type:           "OTP", // Use OTP — does not require a selfie photo
+      });
+
+      // OTP path: returns PENDING — verification is incomplete until OTP confirmed.
+      // Callers that need full verification should use identityInitiate + identityVerifyOtp directly.
+      const d = r.identityData;
+      return {
+        bvn:         params.bvn,
+        firstName:   d?.firstName  ?? "",
+        lastName:    d?.lastName   ?? "",
+        dateOfBirth: d?.dateOfBirth ?? "",
+        phoneNumber: d?.phoneNumber ?? params.mobileNo,
+        verified:    r.status === "SUCCESS",
+        status:      r.status,
+        message:     r.message,
+        meta:        { transactionRef: r.transactionRef, maskedPhone: r.maskedPhone },
+      };
+    } catch (err) {
+      throw classifyProviderError(PROVIDER, err, "verifyBvn");
+    }
+  }
+
   async verifyNin(): Promise<NinVerificationDTO> {
     throw new UnsupportedOperationError(PROVIDER, "verifyNin");
   }
 
-  // ── Banks — CONFIRMED ──────────────────────────────────────────────────────
+  // ── Banks ─────────────────────────────────────────────────────────────────
   async getBanks(forceRefresh?: boolean): Promise<BankDTO[]> {
     try {
       const banks = await psb.getBanks(forceRefresh);
@@ -85,47 +188,54 @@ export class PsbAdapter implements IPaymentProvider {
     }
   }
 
-  // Best-effort — see file header. Verify against sandbox before production use.
   async verifyBankAccount(accountNumber: string, bankCode: string): Promise<BankAccountDTO> {
     try {
       const r = await psb.verifyOtherBankAccount(accountNumber, bankCode);
-      return { accountNumber: r.accountNumber, accountName: r.accountName, bankCode: r.bankCode };
+      return {
+        accountNumber: r.accountNumber,
+        accountName:   r.accountName,
+        bankCode:      r.bankCode,
+      };
     } catch (err) {
       throw classifyProviderError(PROVIDER, err, "verifyBankAccount");
     }
   }
 
-  // ── Disbursements — best-effort, see file header ───────────────────────────
+  // ── Disbursements ─────────────────────────────────────────────────────────
   async disburseFunds(params: {
-    amount: number;
-    reference: string;
-    narration: string;
-    destinationBankCode: string;
+    amount:                   number;
+    reference:                string;
+    narration:                string;
+    destinationBankCode:      string;
     destinationAccountNumber: string;
-    currency?: string;
-    sourceAccountNumber: string;
-    idempotencyKey?: string;
+    currency?:                string;
+    sourceAccountNumber:      string;
+    destinationAccountName?:  string;
+    idempotencyKey?:          string;
   }): Promise<DisbursementDTO> {
     try {
       const r = await psb.walletToOtherBank({
-        reference: params.reference,
-        amount: params.amount,
-        narration: params.narration,
+        reference:                params.reference,
+        amount:                   params.amount,
+        narration:                params.narration,
         destinationAccountNumber: params.destinationAccountNumber,
-        destinationBankCode: params.destinationBankCode,
-        sourceAccountNumber: params.sourceAccountNumber,
+        destinationBankCode:      params.destinationBankCode,
+        destinationAccountName:   params.destinationAccountName,
+        senderAccountNumber:      params.sourceAccountNumber,
+        senderName:               "PulsePay",
       });
       return {
-        reference: params.reference,
-        paymentReference: params.reference,
-        status: mapDisbursementStatus(r.responseCode),
-        amount: params.amount,
-        fee: 0,
-        narration: params.narration,
-        destinationBankCode: params.destinationBankCode,
+        reference:                params.reference,
+        paymentReference:         params.reference,
+        status:                   psb.mapDisbursementStatus(r.responseCode),
+        amount:                   params.amount,
+        fee:                      0,
+        narration:                params.narration,
+        destinationBankCode:      params.destinationBankCode,
         destinationAccountNumber: params.destinationAccountNumber,
-        currency: params.currency ?? "NGN",
-        createdAt: new Date().toISOString(),
+        currency:                 params.currency ?? "NGN",
+        createdAt:                new Date().toISOString(),
+        meta:                     { responseCode: r.responseCode, raw: r.raw },
       };
     } catch (err) {
       throw classifyProviderError(PROVIDER, err, "disburseFunds");
@@ -133,23 +243,45 @@ export class PsbAdapter implements IPaymentProvider {
   }
 
   async getDisbursementStatus(reference: string): Promise<DisbursementDTO> {
-    // 9PSB TSQ (wallet_requery) needs amount/type/date/accountNo which aren't
-    // available from a bare reference — callers must use verifyTransaction
-    // with full params for this provider. Kept here only to satisfy the
-    // interface; real status checks should go through verifyTransaction.
-    throw new UnsupportedOperationError(PROVIDER, "getDisbursementStatus (use verifyTransaction with full TSQ params)");
+    try {
+      const r = await psb.walletRequery(reference);
+      return {
+        reference,
+        paymentReference: r.reference || reference,
+        status:           psb.mapDisbursementStatus(r.responseCode),
+        amount:           0, // amount not returned by requery
+        fee:              0,
+        narration:        r.responseMessage,
+        destinationBankCode:      "",
+        destinationAccountNumber: "",
+        currency:         "NGN",
+        createdAt:        new Date().toISOString(),
+        meta:             { responseCode: r.responseCode, raw: r.raw },
+      };
+    } catch (err) {
+      throw classifyProviderError(PROVIDER, err, "getDisbursementStatus");
+    }
   }
 
-  // ── Transaction Verification — CONFIRMED (TSQ / wallet_requery) ──────────────
+  // ── Transaction Verification ──────────────────────────────────────────────
   async verifyTransaction(transactionReference: string): Promise<TransactionStatusDTO> {
-    // NOTE: 9PSB's TSQ requires amount/transactionType/transactionDate/accountNo,
-    // not just a reference. This generic-interface method can't supply those,
-    // so business logic needing PSB TSQ should call psb-waas.ts#walletRequery
-    // directly with full params rather than through this generic method.
-    throw new UnsupportedOperationError(PROVIDER, "verifyTransaction (use psb-waas.walletRequery with full TSQ params)");
+    try {
+      const r = await psb.walletRequery(transactionReference);
+      return {
+        transactionReference,
+        status:          psb.mapDisbursementStatus(r.responseCode),
+        amount:          0,
+        currency:        "NGN",
+        paymentMethod:   "WALLET_TRANSFER",
+        paidAt:          new Date().toISOString(),
+        meta:            { responseCode: r.responseCode, raw: r.raw },
+      };
+    } catch (err) {
+      throw classifyProviderError(PROVIDER, err, "verifyTransaction");
+    }
   }
 
-  // ── Card Payments — UNSUPPORTED ────────────────────────────────────────────
+  // ── Card Payments — UNSUPPORTED ───────────────────────────────────────────
   async initializeCardPayment(): Promise<CardPaymentInitDTO> {
     throw new UnsupportedOperationError(PROVIDER, "initializeCardPayment");
   }
@@ -157,7 +289,7 @@ export class PsbAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "verifyCardPayment");
   }
 
-  // ── Virtual Cards — UNSUPPORTED ─────────────────────────────────────────────
+  // ── Virtual Cards — UNSUPPORTED ───────────────────────────────────────────
   async createVirtualCard(): Promise<VirtualCardDTO> {
     throw new UnsupportedOperationError(PROVIDER, "createVirtualCard");
   }
@@ -186,7 +318,7 @@ export class PsbAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "getCardTransactions");
   }
 
-  // ── Customer Management — UNSUPPORTED ──────────────────────────────────────
+  // ── Customer Management — UNSUPPORTED ─────────────────────────────────────
   async createCustomer(): Promise<CustomerDTO> {
     throw new UnsupportedOperationError(PROVIDER, "createCustomer");
   }
@@ -200,7 +332,7 @@ export class PsbAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "terminateCustomerCards");
   }
 
-  // ── Merchant Tokens — UNSUPPORTED ───────────────────────────────────────────
+  // ── Merchant Tokens — UNSUPPORTED ─────────────────────────────────────────
   async listMerchantTokens(): Promise<MerchantTokenDTO[]> {
     throw new UnsupportedOperationError(PROVIDER, "listMerchantTokens");
   }
@@ -208,12 +340,12 @@ export class PsbAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "revokeMerchantToken");
   }
 
-  // ── Webhooks — UNSUPPORTED for now (inflow/upgrade webhooks not wired yet) ──
+  // ── Webhooks — UNSUPPORTED (9PSB uses inbound notifications, not signed webhooks) ──
   async processWebhook(): Promise<WebhookEventDTO> {
     throw new UnsupportedOperationError(PROVIDER, "processWebhook");
   }
 
-  // ── Health ─────────────────────────────────────────────────────────────────
+  // ── Health ────────────────────────────────────────────────────────────────
   async checkProviderHealth(): Promise<HealthCheckDTO> {
     if (!psb.psbWaasEnabled) {
       return { provider: PROVIDER, healthy: false, latencyMs: 0, message: "9PSB WAAS not configured" };
@@ -225,9 +357,9 @@ export class PsbAdapter implements IPaymentProvider {
     } catch (err) {
       return {
         provider: PROVIDER,
-        healthy: false,
+        healthy:  false,
         latencyMs: Date.now() - start,
-        message: err instanceof Error ? err.message : String(err),
+        message:  err instanceof Error ? err.message : String(err),
       };
     }
   }
