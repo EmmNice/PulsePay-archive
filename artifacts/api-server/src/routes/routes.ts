@@ -18,7 +18,7 @@ import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "../chat";
 import * as monnify from "../monnify";
-import * as monnifyBills from "../monnify-bills";
+import * as monnifyBills from "../bills";
 import * as allawee from "../allawee";
 import { registerChatRoutes } from "../integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "../controls";
