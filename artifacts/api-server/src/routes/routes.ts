@@ -247,8 +247,10 @@ export async function registerRoutes(
     res.json({
       waasConfigured,
       waasAuthOk: waasAuth.ok,
+      waasAuthMessage: waasAuth.message,
       vasConfigured,
       vasAuthOk: vasAuth.ok,
+      vasAuthMessage: vasAuth.message,
     });
   });
 
