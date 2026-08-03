@@ -19,6 +19,8 @@ import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "../chat";
 import * as monnify from "../monnify";
 import * as monnifyBills from "../bills";
+import * as psbWaas from "../psb-waas";
+import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import { registerChatRoutes } from "../integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "../controls";
@@ -232,6 +234,23 @@ export async function registerRoutes(
   });
 
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+
+  // TEMPORARY diagnostic — booleans only, no secrets exposed. Remove once
+  // 9PSB credential status has been confirmed on Railway.
+  app.get("/api/diag/psb", async (_req, res) => {
+    const waasConfigured = psbWaas.psbWaasEnabled;
+    const vasConfigured = psbVas.psbVasEnabled;
+    const [waasAuth, vasAuth] = await Promise.all([
+      waasConfigured ? psbWaas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
+      vasConfigured ? psbVas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
+    ]);
+    res.json({
+      waasConfigured,
+      waasAuthOk: waasAuth.ok,
+      vasConfigured,
+      vasAuthOk: vasAuth.ok,
+    });
+  });
 
   // ONE-TIME ADMIN PASSWORD RESET — remove after use
   app.post("/api/admin/force-reset", async (req: any, res) => {
