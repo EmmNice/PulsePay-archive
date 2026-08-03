@@ -10,6 +10,7 @@ export const MONNIFY_CONTRACT_CODE = process.env.MONNIFY_CONTRACT_CODE || "";
 const MONNIFY_BASE_URL = process.env.MONNIFY_BASE_URL || "https://sandbox.monnify.com";
 
 export const monnifyEnabled = !!(MONNIFY_API_KEY && MONNIFY_SECRET_KEY && MONNIFY_CONTRACT_CODE);
+export const transferProviderEnabled = monnifyEnabled; // uniform name for the transfers.ts dispatcher
 export const monnifyIsSandbox = MONNIFY_BASE_URL.includes("sandbox.monnify.com");
 
 if (!monnifyEnabled) {

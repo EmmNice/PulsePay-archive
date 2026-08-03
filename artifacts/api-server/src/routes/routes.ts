@@ -18,6 +18,7 @@ import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "../chat";
 import * as monnify from "../monnify";
+import * as transfers from "../transfers";
 import * as monnifyBills from "../bills";
 import * as psbWaas from "../psb-waas";
 import * as psbVas from "../psb-vas";
@@ -1320,7 +1321,7 @@ export async function registerRoutes(
         let providerStatus: string | null = "PENDING";
         let providerReachable = true;
         try {
-          const result = await monnify.getDisbursementStatus(providerRef);
+          const result = await transfers.getDisbursementStatus(providerRef);
           providerStatus = (result?.status || "PENDING").toUpperCase();
         } catch (e: any) {
           // Provider has no record of it, or is unreachable — we cannot confirm status.
@@ -2855,7 +2856,7 @@ export async function registerRoutes(
           if (monnify.monnifyEnabled && monnifyTxRef) {
             let verified = false;
             try {
-              const txStatus = await monnify.queryTransaction(monnifyTxRef);
+              const txStatus = await transfers.queryTransaction(monnifyTxRef);
               verified = txStatus.paymentStatus === "PAID";
               if (!verified) {
                 console.warn(
@@ -3149,11 +3150,11 @@ export async function registerRoutes(
   // Bank list
   app.get("/api/transfers/banks", isAuthenticated, async (_req, res) => {
     try {
-      if (!monnify.monnifyEnabled) {
+      if (!transfers.transferProviderEnabled) {
         return res.status(503).json({ message: "Bank list unavailable — payment provider not configured." });
       }
       // Live, dynamic list from Monnify GET /api/v1/banks (cached 24h server-side)
-      const banks = await monnify.getBanks();
+      const banks = await transfers.getBanks();
       res.json(banks);
     } catch (e: any) {
       console.error("[Banks] Failed to fetch from Monnify:", e.message);
@@ -3167,8 +3168,8 @@ export async function registerRoutes(
       const { accountNumber, bankCode } = req.body;
       if (!accountNumber || !bankCode) return res.status(400).json({ message: "Account number and bank code required" });
 
-      if (monnify.monnifyEnabled) {
-        const result = await monnify.verifyBankAccount(accountNumber, bankCode);
+      if (transfers.transferProviderEnabled) {
+        const result = await transfers.verifyBankAccount(accountNumber, bankCode);
         return res.json({ accountName: result.accountName, accountNumber: result.accountNumber });
       }
 
@@ -3298,16 +3299,23 @@ export async function registerRoutes(
         return t;
       });
 
-      // Attempt to send via Monnify
+      // Attempt to send via the active transfer provider (Monnify by default; see transfers.ts)
       let capturedExternalRef: string | null = null;
-      if (monnify.monnifyEnabled) {
+      if (transfers.transferProviderEnabled) {
         try {
-          const vaRef = user?.monnifyAccountReference;
-          const va = vaRef ? await storage.getVirtualAccount(userId) : null;
-          const sourceAccount = va?.accountNumber;
+          // Monnify's disbursement source is the user's Monnify virtual account.
+          // 9PSB's would be a 9PSB WAAS wallet accountNumber — not provisioned yet
+          // (no user has one), so this stays undefined on that path and
+          // psb-transfers.sendMoney() safely throws rather than guessing.
+          let sourceAccount: string | undefined;
+          if (transfers.activeTransferProvider === "monnify") {
+            const vaRef = user?.monnifyAccountReference;
+            const va = vaRef ? await storage.getVirtualAccount(userId) : null;
+            sourceAccount = va?.accountNumber;
+          }
 
           if (sourceAccount) {
-            const result = await monnify.sendMoney({
+            const result = await transfers.sendMoney({
               amount: parsed,
               // Deterministic reference (matches idempotencyKey) so a lost response
               // can always be reconciled by requerying the provider — never guessed.
@@ -3322,7 +3330,7 @@ export async function registerRoutes(
             await storage.updateBankTransferStatus(transfer.id, result.status === "SUCCESS" ? "completed" : "pending", result.transactionReference);
           }
         } catch (mErr: any) {
-          console.error("[Transfer] Monnify disbursement error:", mErr.message);
+          console.error("[Transfer] Disbursement error:", mErr.message);
           // Don't fail — mark as pending for manual processing
         }
       } else {
@@ -6197,7 +6205,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         for (const t of stale) {
           const ageMin = (Date.now() - new Date(t.createdAt ?? Date.now()).getTime()) / 60000;
           try {
-            if (monnify.monnifyEnabled) {
+            if (transfers.transferProviderEnabled) {
               // Always ask the provider for the real outcome. The dispatch reference is
               // deterministic (`PP-XFER-<id>`), so even if the response was lost when the
               // transfer was created, we can still requery it. We ONLY refund when the
@@ -6206,7 +6214,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
               const providerRef = t.monnifyReference || `PP-XFER-${t.id}`;
               let providerStatus = "PENDING";
               try {
-                const result = await monnify.getDisbursementStatus(providerRef);
+                const result = await transfers.getDisbursementStatus(providerRef);
                 providerStatus = (result?.status || "PENDING").toUpperCase();
               } catch (qErr: any) {
                 // Not found / transient error — cannot confirm. Do NOT refund; escalate if old.
