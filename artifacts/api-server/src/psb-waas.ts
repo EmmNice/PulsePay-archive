@@ -31,7 +31,10 @@ async function getToken(): Promise<string> {
   if (cachedToken && Date.now() < cachedToken.expiresAt) return cachedToken.token;
   if (!psbWaasEnabled) throw new Error("9PSB WAAS credentials not configured");
 
-  const res = await fetch(`${PSB_BASE_URL}/api/v1/authenticate`, {
+  // NOTE: WAAS authenticate lives at /waas/api/v1/authenticate on the shared
+  // 9PSB host — confirmed against the real test credentials doc (differs from
+  // the Postman collection's {{baseUrl}}/api/v1/authenticate placeholder).
+  const res = await fetch(`${PSB_BASE_URL}/waas/api/v1/authenticate`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "*/*" },
     body: JSON.stringify({
@@ -105,7 +108,7 @@ export interface PsbEnvelope<T = any> {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 1. AUTHENTICATE  POST /api/v1/authenticate
+// 1. AUTHENTICATE  POST /waas/api/v1/authenticate
 //    (handled internally by getToken above)
 // ─────────────────────────────────────────────────────────────────────────────
 
