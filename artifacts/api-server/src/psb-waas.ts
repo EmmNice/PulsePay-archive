@@ -4,15 +4,16 @@
  * Source: "WALLET AS A SERVICE - BUEZ Final" Postman collection (July 2026),
  * confirmed against all 22 WALLET endpoints including real response examples.
  *
- * NOTE: wallet_other_banks uses a SEPARATE base URL (PSB_BASE_URL2).
- * Confirm the second URL with 9PSB and set PSB_BASE_URL2 in your env.
+ * NOTE: 9PSB confirmed (2026-08-04) that wallet_other_banks uses the SAME
+ * base URL as everything else — no separate PSB_BASE_URL2 needed. 9PSB will
+ * provide a different base URL for production go-live, so this stays fully
+ * configurable via the PSB_BASE_URL env var.
  *
  * NOTE: wallet_upgrade_file_upload has NO /api/v1/ prefix — it's served at
  * the root of the base URL.
  */
 
-const PSB_BASE_URL  = process.env.PSB_BASE_URL  || "http://102.216.128.75:9090";
-const PSB_BASE_URL2 = process.env.PSB_BASE_URL2 || PSB_BASE_URL; // wallet_other_banks uses a second host
+const PSB_BASE_URL = process.env.PSB_BASE_URL || "http://102.216.128.75:9090";
 const PSB_WAAS_USERNAME      = process.env.PSB_WAAS_USERNAME;
 const PSB_WAAS_PASSWORD      = process.env.PSB_WAAS_PASSWORD;
 const PSB_WAAS_CLIENT_ID     = process.env.PSB_WAAS_CLIENT_ID;
@@ -234,7 +235,7 @@ export async function verifyOtherBankAccount(
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 6. WALLET OTHER BANKS (disbursement)  POST /api/v1/wallet_other_banks
-//    ⚠️  Uses PSB_BASE_URL2 (separate host confirmed by Postman {{baseUrl2}})
+//    Uses PSB_BASE_URL (confirmed by 9PSB 2026-08-04 — same host as everything else)
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface WalletToOtherBankParams {
@@ -286,7 +287,6 @@ export async function walletToOtherBank(p: WalletToOtherBankParams): Promise<Wal
         merchantFeeAmount:  p.merchantFeeAmount  ?? "",
       },
     },
-    PSB_BASE_URL2,
   );
   return {
     responseCode: res.responseCode ?? res.data?.responseCode ?? "",

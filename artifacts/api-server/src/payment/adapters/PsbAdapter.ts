@@ -4,7 +4,7 @@
  * Routing (confirmed against "WALLET AS A SERVICE - BUEZ Final" Postman collection):
  *   getBanks               → GET  /api/v1/get_banks
  *   verifyBankAccount      → POST /api/v1/other_banks_enquiry
- *   disburseFunds          → POST /api/v1/wallet_other_banks  (PSB_BASE_URL2)
+ *   disburseFunds          → POST /api/v1/wallet_other_banks  (PSB_BASE_URL — confirmed by 9PSB 2026-08-04, same host as everything else)
  *   getDisbursementStatus  → POST /api/v1/wallet_requery      (body: {transactionId})
  *   verifyTransaction      → POST /api/v1/wallet_requery
  *   checkProviderHealth    → POST /api/v1/authenticate (token check)

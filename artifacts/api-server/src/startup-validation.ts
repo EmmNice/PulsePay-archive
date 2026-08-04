@@ -74,13 +74,6 @@ function check(): void {
       prodOnly: true,
     },
     {
-      name: "PSB_BASE_URL2",
-      valid: () => !!process.env.PSB_BASE_URL2,
-      message: "PSB_BASE_URL2 not set — wallet_other_banks (disbursements) will fall back to PSB_BASE_URL. Confirm the correct second host with 9PSB.",
-      severity: "warn",
-      prodOnly: true,
-    },
-    {
       name: "ALLAWEE_API_KEY",
       valid: () => !!process.env.ALLAWEE_API_KEY,
       message: "ALLAWEE_API_KEY not set — virtual cards will run in mock mode.",
