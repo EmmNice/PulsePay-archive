@@ -96,12 +96,21 @@ async function waasRequest<T = any>(
   }
 
   // 9PSB standard envelope: { status, responseCode, message, data, error }
-  const status = data?.status ?? "";
-  if (!res.ok || (status && status !== "SUCCESS" && status !== "PENDING")) {
+  // CONFIRMED 2026-08-04 via live sandbox: credit/transfer returns lowercase
+  // "success" (not "SUCCESS") alongside data.responseCode "00" — e.g.
+  // {"message":"Approved by Financial Institution","status":"success",
+  //  "data":{"responseCode":"00","reference":"A220301204023"}}.
+  // Our uppercase-only check was misreading real approvals as failures.
+  // Normalize case, and also accept responseCode "00"/"0" as an unambiguous
+  // success signal regardless of how `status` is cased.
+  const status = String(data?.status ?? "").toUpperCase();
+  const responseCode = data?.responseCode ?? data?.data?.responseCode ?? "";
+  const isSuccess =
+    status === "SUCCESS" || status === "PENDING" || status === "APPROVED" ||
+    responseCode === "00" || responseCode === "0";
+  if (!res.ok || (status && !isSuccess)) {
     const err: any = new Error(data?.message || `9PSB ${method} ${path} failed: ${res.status}`);
-    err.raw = data; // DEBUG (2026-08-04): some endpoints (e.g. credit/transfer) may use a
-    // different envelope shape than {status: "SUCCESS"|"PENDING"} — attach raw
-    // response so callers/diagnostics can inspect the actual shape.
+    err.raw = data;
     throw err;
   }
 
