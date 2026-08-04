@@ -98,7 +98,11 @@ async function waasRequest<T = any>(
   // 9PSB standard envelope: { status, responseCode, message, data, error }
   const status = data?.status ?? "";
   if (!res.ok || (status && status !== "SUCCESS" && status !== "PENDING")) {
-    throw new Error(data?.message || `9PSB ${method} ${path} failed: ${res.status}`);
+    const err: any = new Error(data?.message || `9PSB ${method} ${path} failed: ${res.status}`);
+    err.raw = data; // DEBUG (2026-08-04): some endpoints (e.g. credit/transfer) may use a
+    // different envelope shape than {status: "SUCCESS"|"PENDING"} — attach raw
+    // response so callers/diagnostics can inspect the actual shape.
+    throw err;
   }
 
   return data;

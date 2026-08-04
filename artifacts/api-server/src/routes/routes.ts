@@ -328,6 +328,7 @@ export async function registerRoutes(
       res.json(result);
     } catch (e: any) {
       result.error = e.message;
+      if (e.raw) result.errorRaw = e.raw;
       res.status(200).json(result); // 200 so we can always see the failure detail
     }
   });
