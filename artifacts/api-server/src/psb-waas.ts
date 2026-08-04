@@ -73,7 +73,13 @@ async function waasRequest<T = any>(
   baseUrl = PSB_BASE_URL,
 ): Promise<T> {
   const token = await getToken();
-  const res = await fetch(`${baseUrl}${path}`, {
+  // BUG FOUND 2026-08-04 via live E2E test: every WAAS business endpoint sits
+  // under /waas (same as authenticate — see getToken above), but this was
+  // building bare "${baseUrl}${path}" with no /waas prefix, so open_wallet
+  // (and all 18 other waasRequest call sites) 404'd. Never caught before
+  // because prior diagnostics only exercised authenticate, which builds its
+  // URL separately and already had /waas hardcoded in.
+  const res = await fetch(`${baseUrl}/waas${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${token}`,
