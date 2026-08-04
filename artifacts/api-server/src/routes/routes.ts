@@ -297,6 +297,21 @@ export async function registerRoutes(
         return res.json(result);
       }
 
+      // Run 2 confirmed the wallet_other_banks call format is correct, but the
+      // fresh test wallet has ₦0 balance ("Insufficient balance to cover the
+      // transaction"). Fund it via credit/transfer before attempting to send.
+      // Pass ?skipFund=1 once the wallet already has enough test balance.
+      if (req.query.skipFund !== "1") {
+        result.step = "creditWallet";
+        const credit = await psbWaas.creditWallet({
+          accountNo: wallet.accountNumber,
+          narration: "PulsePay test fund",
+          totalAmount: 5000,
+          transactionId: `PPFUND${runId}`,
+        });
+        result.credit = credit;
+      }
+
       result.step = "walletToOtherBank";
       const transfer = await psbWaas.walletToOtherBank({
         reference: `PP${runId}`, // kept short — 9PSB rejects fields over ~25 chars
