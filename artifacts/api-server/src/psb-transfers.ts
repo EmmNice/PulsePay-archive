@@ -1,26 +1,28 @@
 /**
  * 9PSB WAAS-backed bank transfer (disbursement) adapter.
  *
- * Safety gate: 9PSB's wallet_other_banks disbursement call debits a 9PSB
- * WAAS wallet (opened via open_wallet), NOT a Monnify virtual account. Per
- * standing instruction, we have NOT replaced virtual-account functionality
- * yet — no PulsePay user currently has a 9PSB wallet/accountNumber. Throws
- * "9PSB wallet not provisioned" if called without sourceAccountNumber.
+ * 9PSB confirmed (2026-08-04) that the accountNumber returned by open_wallet
+ * IS NIBSS/NIP-routable — the VA question is no longer a blocker. 9PSB
+ * wallet provisioning (open_wallet) can now proceed for real users.
+ *
+ * This still debits a 9PSB WAAS wallet (opened via open_wallet), NOT a
+ * Monnify virtual account, so a real transfer requires the user to actually
+ * have a 9PSB wallet/accountNumber on file. The sourceAccountNumber !== null
+ * check below is just a defensive guard (no user has a wallet wired up in
+ * routes.ts yet, pending the production wallet-provisioning rollout) — not a
+ * standing blocker anymore.
  *
  * PSB_BASE_URL2 is NOT needed — 9PSB confirmed (2026-08-04) that
  * wallet_other_banks uses the same base URL (PSB_BASE_URL) as every other
  * WAAS endpoint. That URL stays env-configurable since 9PSB will supply a
- * different one for production go-live.
+ * different one for production go-live (production base URL and IP
+ * whitelisting are the only remaining external items, and neither blocks
+ * sandbox testing).
  *
  * IMPORTANT (9PSB sandbox limitation, confirmed 2026-08-04): the sandbox can
- * only simulate transfers to 9PSB test accounts. Transfers to OTHER Nigerian
- * banks only work in production. So even once wallets are provisioned,
- * expect other-bank transfers to fail/be unsimulatable in sandbox — that's
- * expected, not a bug.
- *
- * Becomes fully usable for real inter-bank transfers once 9PSB answers the
- * VA/NIBSS-routing question, we provision wallets, and we're on production
- * credentials.
+ * only simulate transfers to 9PSB test accounts (bank code 120001, i.e.
+ * wallet-to-wallet within 9PSB). Transfers to OTHER Nigerian banks only work
+ * in production — that's expected, not a bug.
  */
 import * as waas from "./psb-waas";
 

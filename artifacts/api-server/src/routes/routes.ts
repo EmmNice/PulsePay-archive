@@ -255,6 +255,59 @@ export async function registerRoutes(
     });
   });
 
+  // TEMPORARY E2E test — provisions a 9PSB sandbox test wallet via open_wallet,
+  // then attempts a wallet-to-wallet (9PSB-to-9PSB) sandbox transfer using 9PSB's
+  // own documented Postman example destination (bank 120001 = 9PSB itself,
+  // account 1100033670). Per 9PSB (2026-08-04): sandbox can ONLY simulate
+  // 9PSB-to-9PSB transfers; other-bank transfers require production. Remove
+  // this route once the E2E test is confirmed working.
+  app.get("/api/diag/psb-e2e-test", async (_req, res) => {
+    const runId = Date.now();
+    const result: any = { step: "open_wallet" };
+    try {
+      const wallet = await psbWaas.openWallet({
+        bvn: "22416208831",
+        dateOfBirth: "29/04/1995",
+        gender: 1,
+        lastName: "Matthew",
+        otherNames: "Oluwole",
+        phoneNo: "07034478568",
+        transactionTrackingRef: `PP-TEST-${runId}`,
+        placeOfBirth: "Lagos",
+        address: "7, Ikate Elegushi",
+        nationalIdentityNo: "65241199803",
+        ninUserId: "ABCDEF-1238",
+        nextOfKinPhoneNo: "09134567894",
+        nextOfKinName: "Mark Oluwole",
+        email: `matthew.oluwole.${runId}@yopmail.com`,
+      });
+      result.wallet = wallet;
+
+      if (!wallet.accountNumber) {
+        result.error = "open_wallet did not return an accountNumber";
+        return res.json(result);
+      }
+
+      result.step = "walletToOtherBank";
+      const transfer = await psbWaas.walletToOtherBank({
+        reference: `PP-TEST-XFER-${runId}`,
+        amount: 100,
+        narration: "PulsePay E2E sandbox test",
+        destinationBankCode: "120001", // 9PSB's own bank code (Postman example)
+        destinationAccountNumber: "1100033670", // 9PSB's own documented sandbox test account
+        destinationAccountName: "John Doe",
+        senderAccountNumber: wallet.accountNumber,
+        senderName: wallet.fullName || "PulsePay Test",
+      });
+      result.transfer = transfer;
+      result.step = "done";
+      res.json(result);
+    } catch (e: any) {
+      result.error = e.message;
+      res.status(200).json(result); // 200 so we can always see the failure detail
+    }
+  });
+
   // ONE-TIME ADMIN PASSWORD RESET — remove after use
   app.post("/api/admin/force-reset", async (req: any, res) => {
     const token = req.headers["x-reset-token"] || req.body?.token;
@@ -3304,8 +3357,9 @@ export async function registerRoutes(
       if (transfers.transferProviderEnabled) {
         try {
           // Monnify's disbursement source is the user's Monnify virtual account.
-          // 9PSB's would be a 9PSB WAAS wallet accountNumber — not provisioned yet
-          // (no user has one), so this stays undefined on that path and
+          // 9PSB's would be a 9PSB WAAS wallet accountNumber (confirmed NIBSS/NIP-
+          // routable by 9PSB 2026-08-04) — production wallet-provisioning for real
+          // users isn't wired up here yet, so this stays undefined on that path and
           // psb-transfers.sendMoney() safely throws rather than guessing.
           let sourceAccount: string | undefined;
           if (transfers.activeTransferProvider === "monnify") {

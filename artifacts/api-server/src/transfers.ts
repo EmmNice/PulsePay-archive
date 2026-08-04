@@ -4,10 +4,10 @@
  *
  * DEFAULT: "monnify" — matches current production behavior exactly. Nothing
  * changes for live traffic until TRANSFER_PROVIDER=9psb is explicitly set on
- * Railway, AND every 9PSB prerequisite is actually met (wallet provisioning
- * per user) — see psb-transfers.ts for the safety gate. Note: 9PSB sandbox
- * can only simulate 9PSB-to-9PSB transfers; other-bank transfers require
- * production credentials.
+ * Railway AND real users have 9PSB wallets provisioned (open_wallet's
+ * accountNumber is confirmed NIBSS/NIP-routable as of 2026-08-04 — see
+ * psb-transfers.ts). Note: 9PSB sandbox can only simulate 9PSB-to-9PSB
+ * transfers; other-bank transfers require production credentials.
  *
  * routes.ts imports this module (not monnify.ts / psb-transfers.ts directly)
  * so the whole app switches providers from one env var, with no per-call-site
