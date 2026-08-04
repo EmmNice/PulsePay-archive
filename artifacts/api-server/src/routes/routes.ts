@@ -261,27 +261,36 @@ export async function registerRoutes(
   // account 1100033670). Per 9PSB (2026-08-04): sandbox can ONLY simulate
   // 9PSB-to-9PSB transfers; other-bank transfers require production. Remove
   // this route once the E2E test is confirmed working.
-  app.get("/api/diag/psb-e2e-test", async (_req, res) => {
+  app.get("/api/diag/psb-e2e-test", async (req, res) => {
     const runId = Date.now();
     const result: any = { step: "open_wallet" };
     try {
-      const wallet = await psbWaas.openWallet({
-        bvn: "22416208831",
-        dateOfBirth: "29/04/1995",
-        gender: 1,
-        lastName: "Matthew",
-        otherNames: "Oluwole",
-        phoneNo: "07034478568",
-        transactionTrackingRef: `PP-TEST-${runId}`,
-        placeOfBirth: "Lagos",
-        address: "7, Ikate Elegushi",
-        nationalIdentityNo: "65241199803",
-        ninUserId: "ABCDEF-1238",
-        nextOfKinPhoneNo: "09134567894",
-        nextOfKinName: "Mark Oluwole",
-        email: `matthew.oluwole.${runId}@yopmail.com`,
-      });
-      result.wallet = wallet;
+      // Pass ?reuseAccount=1100090121 to skip re-provisioning and reuse an
+      // already-created test wallet from a previous run.
+      const reuseAccount = req.query.reuseAccount as string | undefined;
+      let wallet: { accountNumber: string; fullName?: string };
+      if (reuseAccount) {
+        wallet = { accountNumber: reuseAccount, fullName: "PULSEPAY/MATTHEW OLUWOLE" };
+        result.wallet = { ...wallet, reused: true };
+      } else {
+        wallet = await psbWaas.openWallet({
+          bvn: "22416208831",
+          dateOfBirth: "29/04/1995",
+          gender: 1,
+          lastName: "Matthew",
+          otherNames: "Oluwole",
+          phoneNo: "07034478568",
+          transactionTrackingRef: `PP-TEST-${runId}`,
+          placeOfBirth: "Lagos",
+          address: "7, Ikate Elegushi",
+          nationalIdentityNo: "65241199803",
+          ninUserId: "ABCDEF-1238",
+          nextOfKinPhoneNo: "09134567894",
+          nextOfKinName: "Mark Oluwole",
+          email: `matthew.oluwole.${runId}@yopmail.com`,
+        });
+        result.wallet = wallet;
+      }
 
       if (!wallet.accountNumber) {
         result.error = "open_wallet did not return an accountNumber";
@@ -290,9 +299,9 @@ export async function registerRoutes(
 
       result.step = "walletToOtherBank";
       const transfer = await psbWaas.walletToOtherBank({
-        reference: `PP-TEST-XFER-${runId}`,
+        reference: `PP${runId}`, // kept short — 9PSB rejects fields over ~25 chars
         amount: 100,
-        narration: "PulsePay E2E sandbox test",
+        narration: "PulsePay E2E test", // shortened after "max character limit of 25 exceeded"
         destinationBankCode: "120001", // 9PSB's own bank code (Postman example)
         destinationAccountNumber: "1100033670", // 9PSB's own documented sandbox test account
         destinationAccountName: "John Doe",
