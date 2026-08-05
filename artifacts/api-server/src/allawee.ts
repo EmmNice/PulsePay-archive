@@ -97,6 +97,20 @@ export async function getCardTransactions(cardId: string): Promise<any[]> {
   return Array.isArray(data) ? data : [];
 }
 
+// Lightweight, read-only connectivity check for /api/diag/allawee — does not
+// create/modify anything. Confirms the API key + base URL actually reach a
+// live, authenticated Allawee endpoint (same pattern used to catch the 9PSB
+// missing-prefix and case-sensitivity bugs).
+export async function testConnection(): Promise<{ ok: boolean; message: string }> {
+  if (!allaweeEnabled) return { ok: false, message: "ALLAWEE_API_KEY not set" };
+  try {
+    await allaweeRequest("GET", "/v1/cards?userId=__diag_test__");
+    return { ok: true, message: "Allawee API reachable and authenticated" };
+  } catch (e: any) {
+    return { ok: false, message: e.message };
+  }
+}
+
 // ── Customer Profile (KYC Tier 2) ────────────────────────────────────────────
 
 export interface AllaweeCustomer {

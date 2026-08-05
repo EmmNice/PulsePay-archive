@@ -238,6 +238,14 @@ export async function registerRoutes(
 
   // TEMPORARY diagnostic — booleans only, no secrets exposed. Remove once
   // 9PSB credential status has been confirmed on Railway.
+  app.get("/api/diag/allawee", async (_req, res) => {
+    const configured = allawee.allaweeEnabled;
+    const auth = configured
+      ? await allawee.testConnection()
+      : { ok: false, message: "not configured" };
+    res.json({ configured, authOk: auth.ok, authMessage: auth.message });
+  });
+
   app.get("/api/diag/psb", async (_req, res) => {
     const waasConfigured = psbWaas.psbWaasEnabled;
     const vasConfigured = psbVas.psbVasEnabled;
