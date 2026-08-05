@@ -55,7 +55,7 @@ export async function createCard(params: {
   nameOnCard: string;
   fundingAmount?: number;
 }): Promise<AllaweeCard> {
-  return allaweeRequest("POST", "/v1/cards", {
+  return allaweeRequest("POST", "/cards", {
     currency: params.currency ?? "USD",
     nameOnCard: params.nameOnCard,
     fundingAmount: params.fundingAmount ?? 0,
@@ -64,36 +64,36 @@ export async function createCard(params: {
 }
 
 export async function getCard(cardId: string): Promise<AllaweeCard> {
-  return allaweeRequest("GET", `/v1/cards/${cardId}`);
+  return allaweeRequest("GET", `/cards/${cardId}`);
 }
 
 export async function listCards(userId: string): Promise<AllaweeCard[]> {
-  const data = await allaweeRequest("GET", `/v1/cards?userId=${userId}`);
+  const data = await allaweeRequest("GET", `/cards?customer=${userId}`);
   return Array.isArray(data) ? data : [];
 }
 
 export async function freezeCard(cardId: string): Promise<AllaweeCard> {
-  return allaweeRequest("POST", `/v1/cards/${cardId}/freeze`);
+  return allaweeRequest("POST", `/cards/${cardId}/block`);
 }
 
 export async function unfreezeCard(cardId: string): Promise<AllaweeCard> {
-  return allaweeRequest("POST", `/v1/cards/${cardId}/unfreeze`);
+  return allaweeRequest("POST", `/cards/${cardId}/unblock`);
 }
 
 export async function terminateCard(cardId: string): Promise<void> {
-  await allaweeRequest("DELETE", `/v1/cards/${cardId}`);
+  await allaweeRequest("DELETE", `/cards/${cardId}`);
 }
 
 export async function fundCard(cardId: string, amountUsd: number): Promise<AllaweeCard> {
-  return allaweeRequest("POST", `/v1/cards/${cardId}/fund`, { amount: amountUsd });
+  return allaweeRequest("POST", `/cards/${cardId}/fund`, { amount: amountUsd });
 }
 
 export async function withdrawFromCard(cardId: string, amountUsd: number): Promise<AllaweeCard> {
-  return allaweeRequest("POST", `/v1/cards/${cardId}/withdraw`, { amount: amountUsd });
+  return allaweeRequest("POST", `/cards/${cardId}/withdraw`, { amount: amountUsd });
 }
 
 export async function getCardTransactions(cardId: string): Promise<any[]> {
-  const data = await allaweeRequest("GET", `/v1/cards/${cardId}/transactions`);
+  const data = await allaweeRequest("GET", `/cards/${cardId}/transactions`);
   return Array.isArray(data) ? data : [];
 }
 
@@ -104,7 +104,7 @@ export async function getCardTransactions(cardId: string): Promise<any[]> {
 export async function testConnection(): Promise<{ ok: boolean; message: string }> {
   if (!allaweeEnabled) return { ok: false, message: "ALLAWEE_API_KEY not set" };
   try {
-    await allaweeRequest("GET", "/v1/cards?userId=__diag_test__");
+    await allaweeRequest("GET", "/cards?limit=1");
     return { ok: true, message: "Allawee API reachable and authenticated" };
   } catch (e: any) {
     return { ok: false, message: e.message };
@@ -129,7 +129,7 @@ export async function createCustomer(params: {
   dateOfBirth: string; // YYYY-MM-DD
   phone: string;
 }): Promise<AllaweeCustomer> {
-  return allaweeRequest("POST", "/v1/customers", params);
+  return allaweeRequest("POST", "/customers", params);
 }
 
 export async function verifyCustomerAddress(params: {
@@ -142,18 +142,18 @@ export async function verifyCustomerAddress(params: {
   documentUrl?: string;
 }): Promise<AllaweeCustomer> {
   const { customerId, ...body } = params;
-  return allaweeRequest("PUT", `/v1/customers/${customerId}/address`, {
+  return allaweeRequest("PUT", `/customers/${customerId}/address`, {
     ...body,
     country: body.country ?? "NG",
   });
 }
 
 export async function getCustomer(customerId: string): Promise<AllaweeCustomer> {
-  return allaweeRequest("GET", `/v1/customers/${customerId}`);
+  return allaweeRequest("GET", `/customers/${customerId}`);
 }
 
 export async function terminateCustomerCards(customerId: string): Promise<void> {
-  await allaweeRequest("DELETE", `/v1/customers/${customerId}/cards`);
+  await allaweeRequest("DELETE", `/customers/${customerId}/cards`);
 }
 
 // ── Merchant Token Management ─────────────────────────────────────────────────
@@ -173,10 +173,10 @@ export interface MerchantToken {
 }
 
 export async function listMerchantTokens(cardId: string): Promise<MerchantToken[]> {
-  const data = await allaweeRequest("GET", `/v1/cards/${cardId}/linked-accounts`);
+  const data = await allaweeRequest("GET", `/cards/${cardId}/linked-accounts`);
   return Array.isArray(data) ? data : [];
 }
 
 export async function revokeMerchantToken(cardId: string, tokenId: string): Promise<{ status: string }> {
-  return allaweeRequest("DELETE", `/v1/cards/${cardId}/linked-accounts/${tokenId}`);
+  return allaweeRequest("DELETE", `/cards/${cardId}/linked-accounts/${tokenId}`);
 }
