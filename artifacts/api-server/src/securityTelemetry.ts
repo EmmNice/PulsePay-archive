@@ -40,7 +40,11 @@ export type SecurityEventType =
   | "pin_reset_otp_sent"
   | "pin_reset"
   | "compliance_override"
-  | "str_export";
+  | "str_export"
+  // Break-glass admin password reset (see /api/admin/force-reset).
+  | "admin_force_reset_used"
+  | "admin_force_reset_fail"
+  | "admin_force_reset_blocked";
 
 export type Severity = "low" | "medium" | "high" | "critical";
 
@@ -74,6 +78,12 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   pin_reset: "low",
   compliance_override: "high",
   str_export: "medium",
+  // A successful break-glass reset is always critical — it must page a human.
+  admin_force_reset_used: "critical",
+  // A failed attempt means someone is probing the break-glass secret.
+  admin_force_reset_fail: "critical",
+  // Someone hit the endpoint while it was disabled/misconfigured.
+  admin_force_reset_blocked: "high",
 };
 
 async function sendCriticalAlert(type: SecurityEventType, severity: Severity, options: {

@@ -188,6 +188,24 @@ export interface DisbursementDTO {
  */
 export type TransactionStatus = "SUCCESS" | "PENDING" | "PROCESSING" | "FAILED";
 
+/**
+ * Extra context some providers require to query a transaction's status.
+ *
+ * 9PSB's §8 TSQ marks amount, transactionType, transactionDate and accountNo as
+ * MANDATORY alongside the reference — a reference alone is not a valid query.
+ * Providers that only need a reference simply ignore this.
+ */
+export interface TransactionQueryContext {
+  /** Original transaction amount, in major units. */
+  amount?: number;
+  /** The wallet/account the transaction was performed on. */
+  accountNumber?: string;
+  /** When the transaction was initiated (Date or ISO string). */
+  transactionDate?: Date | string;
+  /** Provider transaction type, e.g. OTHER_BANKS for a bank payout. */
+  transactionType?: string;
+}
+
 export interface TransactionStatusDTO {
   transactionReference: string;
   status: TransactionStatus;

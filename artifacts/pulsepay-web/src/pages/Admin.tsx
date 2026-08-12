@@ -1463,13 +1463,13 @@ export default function Admin() {
   const [copiedInvite, setCopiedInvite] = useState(false);
 
   const { data: tempInvites, refetch: refetchTempInvites } = useQuery<any[]>({
-    queryKey: ["/api/admin/invites", "security"],
+    queryKey: ["/api/admin/temporary-invites"],
     enabled: tab === "security" && isSuperAdmin,
     staleTime: 30 * 1000,
   });
 
   const generateTempInviteMutation = useMutation({
-    mutationFn: () => apiRequest("POST", "/api/admin/invites/generate", { recipientName: inviteName.trim(), hours: parseInt(inviteHours) }).then(r => r.json()),
+    mutationFn: () => apiRequest("POST", "/api/admin/temporary-invites", { recipientName: inviteName.trim(), hours: parseInt(inviteHours) }).then(r => r.json()),
     onSuccess: (data: any) => {
       setGeneratedUrl(data.url);
       setInviteName("");
@@ -1480,7 +1480,7 @@ export default function Admin() {
   });
 
   const revokeTempInviteMutation = useMutation({
-    mutationFn: (id: number) => apiRequest("DELETE", `/api/admin/invites/${id}`),
+    mutationFn: (id: number) => apiRequest("DELETE", `/api/admin/temporary-invites/${id}`),
     onSuccess: () => { refetchTempInvites(); toast({ title: "Invite revoked", variant: "success" }); },
     onError: (e: any) => toast({ title: "Failed to revoke", description: e.message, variant: "destructive" }),
   });

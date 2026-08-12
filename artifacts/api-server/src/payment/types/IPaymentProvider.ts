@@ -21,6 +21,7 @@ import type {
   BankAccountDTO,
   DisbursementDTO,
   TransactionStatusDTO,
+  TransactionQueryContext,
   CardPaymentInitDTO,
   CardPaymentVerifyDTO,
   VirtualCardDTO,
@@ -119,10 +120,23 @@ export interface IPaymentProvider {
     idempotencyKey?: string;
   }): Promise<DisbursementDTO>;
 
-  getDisbursementStatus(reference: string): Promise<DisbursementDTO>;
+  /**
+   * Query a disbursement's status.
+   *
+   * `ctx` carries the extra fields some providers mandate (9PSB §8 TSQ requires
+   * amount/transactionType/transactionDate/accountNo in addition to the
+   * reference). Providers that don't need it ignore it.
+   */
+  getDisbursementStatus(
+    reference: string,
+    ctx?: TransactionQueryContext,
+  ): Promise<DisbursementDTO>;
 
   // ── Transaction Verification ───────────────────────────────────────────────
-  verifyTransaction(transactionReference: string): Promise<TransactionStatusDTO>;
+  verifyTransaction(
+    transactionReference: string,
+    ctx?: TransactionQueryContext,
+  ): Promise<TransactionStatusDTO>;
 
   // ── Card Payments (ATM / Debit Card funding) ───────────────────────────────
   initializeCardPayment(params: {
