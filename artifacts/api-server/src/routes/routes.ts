@@ -1,6 +1,6 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { randomBytes } from "crypto";
+import { randomBytes, timingSafeEqual } from "crypto";
 import path from "path";
 import fs from "fs";
 import { storage } from "../storage";
@@ -270,105 +270,26 @@ export async function registerRoutes(
     });
   });
 
-  // TEMPORARY E2E test — provisions a 9PSB sandbox test wallet via open_wallet,
-  // then attempts a wallet-to-wallet (9PSB-to-9PSB) sandbox transfer using 9PSB's
-  // own documented Postman example destination (bank 120001 = 9PSB itself,
-  // account 1100033670). Per 9PSB (2026-08-04): sandbox can ONLY simulate
-  // 9PSB-to-9PSB transfers; other-bank transfers require production. Remove
-  // this route once the E2E test is confirmed working.
-  app.get("/api/diag/psb-e2e-test", async (req, res) => {
-    const runId = Date.now();
-    const result: any = { step: "open_wallet" };
-    try {
-      // Pass ?reuseAccount=1100090121 to skip re-provisioning and reuse an
-      // already-created test wallet from a previous run.
-      const reuseAccount = req.query.reuseAccount as string | undefined;
-      let wallet: { accountNumber: string; fullName?: string };
-      if (reuseAccount) {
-        wallet = { accountNumber: reuseAccount, fullName: "PULSEPAY/MATTHEW OLUWOLE" };
-        result.wallet = { ...wallet, reused: true };
-      } else {
-        wallet = await psbWaas.openWallet({
-          bvn: "22416208831",
-          dateOfBirth: "29/04/1995",
-          gender: 1,
-          lastName: "Matthew",
-          otherNames: "Oluwole",
-          phoneNo: "07034478568",
-          transactionTrackingRef: `PP-TEST-${runId}`,
-          placeOfBirth: "Lagos",
-          address: "7, Ikate Elegushi",
-          nationalIdentityNo: "65241199803",
-          ninUserId: "ABCDEF-1238",
-          nextOfKinPhoneNo: "09134567894",
-          nextOfKinName: "Mark Oluwole",
-          email: `matthew.oluwole.${runId}@yopmail.com`,
-        });
-        result.wallet = wallet;
-      }
+  // ── REMOVED (2026-08-12): GET /api/diag/psb-e2e-test ─────────────────────
+  // Deleted as a CRITICAL security fix. It was an UNAUTHENTICATED GET that:
+  //   • called open_wallet with hardcoded real-looking PII (BVN, NIN, DOB,
+  //     phone, address, full name) committed into a PUBLIC repository, and
+  //   • called creditWallet for NGN 5,000 and then sent NGN 100 on every hit.
+  // Because it moved real money on the float account with no auth and no rate
+  // limit, anyone who knew the URL could drain the float NGN 5,000 per request.
+  // Provider connectivity is already covered by /api/diag/psb (read-only).
+  // Do NOT reintroduce a diagnostic route that can move money.
 
-      if (!wallet.accountNumber) {
-        result.error = "open_wallet did not return an accountNumber";
-        { res.json(result); return; }
-      }
-
-      // Run 2 confirmed the wallet_other_banks call format is correct, but the
-      // fresh test wallet has ₦0 balance ("Insufficient balance to cover the
-      // transaction"). Fund it via credit/transfer before attempting to send.
-      // Pass ?skipFund=1 once the wallet already has enough test balance.
-      if (req.query.skipFund !== "1") {
-        result.step = "creditWallet";
-        const credit = await psbWaas.creditWallet({
-          accountNo: wallet.accountNumber,
-          narration: "PulsePay test fund",
-          totalAmount: 5000,
-          transactionId: `PPFUND${runId}`,
-        });
-        result.credit = credit;
-      }
-
-      result.step = "walletToOtherBank";
-      const transfer = await psbWaas.walletToOtherBank({
-        reference: `PP${runId}`, // kept short — 9PSB rejects fields over ~25 chars
-        amount: 100,
-        narration: "PulsePay E2E test", // shortened after "max character limit of 25 exceeded"
-        destinationBankCode: "120001", // 9PSB's own bank code (Postman example)
-        destinationAccountNumber: "1100033670", // 9PSB's own documented sandbox test account
-        destinationAccountName: "John Doe",
-        senderAccountNumber: wallet.accountNumber,
-        senderName: wallet.fullName || "PulsePay Test",
-      });
-      result.transfer = transfer;
-      result.step = "done";
-      res.json(result);
-    } catch (e: any) {
-      result.error = e.message;
-      if (e.raw) result.errorRaw = e.raw;
-      res.status(200).json(result); // 200 so we can always see the failure detail
-    }
-  });
-
-  // ONE-TIME ADMIN PASSWORD RESET — remove after use
-  app.post("/api/admin/force-reset", async (req: any, res) => {
-    const token = req.headers["x-reset-token"] || req.body?.token;
-    if (token !== "pulsepay-reset-2026-secure") return res.status(403).json({ error: "Forbidden" });
-    try {
-      const newPassword = req.body?.newPassword || "Admin@Pulsepay1!";
-      const hash = await bcrypt.hash(newPassword, 12);
-      await db.update(users).set({
-        passwordHash: hash,
-        isAdmin: true,
-        isSuperAdmin: true,
-        isLoginBlocked: false,
-        passwordAttempts: 0,
-      }).where(eq(users.email, "info@pulsepay.com.ng"));
-      return res.json({ success: true, message: "Password reset to: " + newPassword });
-    } catch(e: any) {
-      return res.status(500).json({ error: e.message });
-    }
-  });
-
-
+  // ── REMOVED (2026-08-12): the hardcoded-token /api/admin/force-reset ─────
+  // Deleted as a CRITICAL security fix. It was an unauthenticated POST guarded
+  // only by the literal string "pulsepay-reset-2026-secure" — committed to a
+  // PUBLIC repo — which granted isAdmin + isSuperAdmin on the primary admin
+  // account, defaulted the new password to a known value, and echoed that
+  // password back in the response. Full admin takeover by anyone reading the
+  // source. It also shadowed the env-secured route defined later in this file
+  // (Express matches the FIRST registration), so the safer implementation was
+  // dead code. The surviving route now requires ADMIN_RESET_SECRET and fails
+  // closed when it is unset.
 
   // Auth setup (Replit OIDC + session middleware)
   await setupAuth(app);
@@ -1417,10 +1338,20 @@ export async function registerRoutes(
         let providerStatus: string | null = "PENDING";
         let providerReachable = true;
         try {
-          const result = await transfers.getDisbursementStatus(providerRef);
+          // 9PSB §8 TSQ needs the original amount, the source wallet and the
+          // transaction date — not just the reference. Sourced from the stored
+          // transfer row so a requery is always reproducible.
+          const srcVa = await storage.getVirtualAccount(t.userId);
+          const result = await transfers.getDisbursementStatus(providerRef, {
+            amount: Number(t.amount),
+            accountNumber: srcVa?.accountNumber,
+            transactionDate: t.createdAt ?? undefined,
+          });
           providerStatus = (result?.status || "PENDING").toUpperCase();
         } catch (e: any) {
-          // Provider has no record of it, or is unreachable — we cannot confirm status.
+          // Provider has no record of it, is unreachable, or we lack the data
+          // required to form a valid TSQ — either way we cannot confirm status.
+          console.warn(`[Transfer Requery] Could not confirm ${providerRef}: ${e?.message}`);
           providerReachable = false;
         }
         if (providerReachable && providerStatus === "SUCCESS") {
@@ -6189,10 +6120,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
               const providerRef = t.gatewayReference || `PP-XFER-${t.id}`;
               let providerStatus = "PENDING";
               try {
-                const result = await transfers.getDisbursementStatus(providerRef);
+                // §8 TSQ mandatory fields, taken from the stored transfer row.
+                const srcVa = await storage.getVirtualAccount(t.userId);
+                const result = await transfers.getDisbursementStatus(providerRef, {
+                  amount: Number(t.amount),
+                  accountNumber: srcVa?.accountNumber,
+                  transactionDate: t.createdAt ?? undefined,
+                });
                 providerStatus = (result?.status || "PENDING").toUpperCase();
               } catch (qErr: any) {
-                // Not found / transient error — cannot confirm. Do NOT refund; escalate if old.
+                // Not found / transient error / insufficient data to form a valid
+                // TSQ — cannot confirm. Do NOT refund; escalate if old.
                 if (ageMin >= ESCALATE_MINUTES) notifyAdminsOfStuckTransfer(t, Math.round(ageMin)).catch(() => {});
                 continue;
               }
@@ -6309,8 +6247,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
-  // ── POST /api/admin/invites/generate — super-admin only ──────────────────
-  app.post("/api/admin/invites/generate", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  // ── POST /api/admin/temporary-invites — super-admin only ─────────────────
+  // NOTE: previously mounted under /api/admin/invites/*, which COLLIDED with the
+  // adminInvites routes defined earlier in this file. Express matches the first
+  // registration, so the temporary-invite list/revoke handlers were unreachable
+  // and the admin UI was silently operating on the wrong table.
+  app.post("/api/admin/temporary-invites", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { recipientName, hours = 4 } = req.body;
       if (!recipientName?.trim()) { res.status(400).json({ message: "recipientName is required" }); return; }
@@ -6325,16 +6267,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
-  // ── GET /api/admin/invites — list all invites (super-admin only) ──────────
-  app.get("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+  // ── GET /api/admin/temporary-invites — list all temporary invites ─────────
+  app.get("/api/admin/temporary-invites", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
     try {
       const rows = await db.select().from(temporaryInvites).orderBy(desc(temporaryInvites.createdAt)).limit(100);
       res.json(rows);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
-  // ── DELETE /api/admin/invites/:id — revoke an invite ─────────────────────
-  app.delete("/api/admin/invites/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  // ── DELETE /api/admin/temporary-invites/:id — revoke a temporary invite ──
+  app.delete("/api/admin/temporary-invites/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       await db.delete(temporaryInvites).where(eq(temporaryInvites.id, parseInt(req.params.id)));
       res.json({ success: true });
@@ -6636,26 +6578,87 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
 
-  // ── Emergency admin password reset (secured by ADMIN_RESET_SECRET) ────────
-  // DELETE after use. Call: POST /api/admin/force-reset {"secret":"...", "newPassword":"..."}
-  app.post("/api/admin/force-reset", async (req: any, res) => {
+  // ── Emergency admin password reset ────────────────────────────────────────
+  //
+  // Break-glass only. Hardened 2026-08-12 after a duplicate route guarded by a
+  // hardcoded, publicly-visible token was removed.
+  //
+  // Security properties:
+  //   • FAILS CLOSED — disabled entirely unless ADMIN_RESET_SECRET is set. There
+  //     is deliberately no fallback secret; a default would be a public backdoor.
+  //   • Requires a strong secret (>= 24 chars) so a guessable value can't enable it.
+  //   • Rate limited, and every attempt (success or failure) is logged as a
+  //     security event with the caller's IP.
+  //   • Never echoes the new password back in the response.
+  //   • Constant-time secret comparison.
+  app.post("/api/admin/force-reset", adminAuthLimiter, async (req: any, res) => {
+    const ip = getClientIp(req);
     try {
-      const { secret, newPassword } = req.body;
-      const RESET_SECRET = process.env.ADMIN_RESET_SECRET || "pp-reset-2026";
-      if (secret !== RESET_SECRET) return res.status(403).json({ message: "Forbidden" });
-      if (!newPassword || newPassword.length < 6) return res.status(400).json({ message: "Password too short" });
-      const bcrypt = await import("bcryptjs");
-      const hash = await bcrypt.default.hash(newPassword, 12);
+      const RESET_SECRET = process.env.ADMIN_RESET_SECRET ?? "";
+
+      if (!RESET_SECRET || RESET_SECRET.length < 24) {
+        // Not configured (or too weak to be safe) → the endpoint does not exist.
+        logSecurityEvent("admin_force_reset_blocked", {
+          ipAddress: ip,
+          endpoint: "/api/admin/force-reset",
+          severity: "high",
+          details: RESET_SECRET
+            ? "ADMIN_RESET_SECRET is shorter than 24 chars — endpoint disabled"
+            : "ADMIN_RESET_SECRET not set — endpoint disabled",
+        });
+        { res.status(404).json({ message: "Not found" }); return; }
+      }
+
+      const { secret, newPassword } = req.body ?? {};
+
+      const provided = Buffer.from(String(secret ?? ""), "utf8");
+      const expected = Buffer.from(RESET_SECRET, "utf8");
+      const secretOk =
+        provided.length === expected.length && timingSafeEqual(provided, expected);
+
+      if (!secretOk) {
+        logSecurityEvent("admin_force_reset_fail", {
+          ipAddress: ip,
+          endpoint: "/api/admin/force-reset",
+          severity: "critical",
+          details: "Invalid ADMIN_RESET_SECRET supplied to the break-glass admin reset",
+        });
+        { res.status(403).json({ message: "Forbidden" }); return; }
+      }
+
+      if (!newPassword || String(newPassword).length < 12) {
+        { res.status(400).json({ message: "Password must be at least 12 characters" }); return; }
+      }
+
+      const hash = await bcrypt.hash(String(newPassword), 12);
       const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
-      await db.update(users).set({
+
+      const updated = await db.update(users).set({
         passwordHash: hash,
         isLoginBlocked: false,
         passwordAttempts: 0,
-        isAdmin: true,
-        isSuperAdmin: true,
-      }).where(eq(users.email, ADMIN_EMAIL));
-      return res.json({ message: "Password updated successfully", email: ADMIN_EMAIL });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+        updatedAt: new Date(),
+      }).where(eq(users.email, ADMIN_EMAIL)).returning({ id: users.id });
+
+      if (!updated.length) {
+        { res.status(404).json({ message: "Admin account not found" }); return; }
+      }
+
+      logSecurityEvent("admin_force_reset_used", {
+        ipAddress: ip,
+        endpoint: "/api/admin/force-reset",
+        severity: "critical",
+        details: `Break-glass admin password reset performed for ${ADMIN_EMAIL}`,
+      });
+
+      // NOTE: unlike the removed route, this no longer silently grants
+      // isAdmin/isSuperAdmin. A password reset must not be a privilege-escalation
+      // primitive — grant roles deliberately through the admin tooling instead.
+      { res.json({ message: "Password updated successfully", email: ADMIN_EMAIL }); return; }
+    } catch (e: any) {
+      console.error("[ForceReset] error:", e?.message);
+      { res.status(500).json({ message: "Internal error" }); return; }
+    }
   });
 
   // ── Compliance Admin Routes (super-admin only) ──────────────────────────────

@@ -38,6 +38,7 @@ import type {
   BankAccountDTO,
   DisbursementDTO,
   TransactionStatusDTO,
+  TransactionQueryContext,
   CardPaymentInitDTO,
   CardPaymentVerifyDTO,
   VirtualCardDTO,
@@ -388,14 +389,48 @@ export class PsbAdapter implements IPaymentProvider {
     }
   }
 
-  async getDisbursementStatus(reference: string): Promise<DisbursementDTO> {
+  /**
+   * Build the §8 TSQ body. All five fields are mandatory per the doc, so a
+   * missing one is a hard error here rather than an opaque 9PSB rejection.
+   */
+  private buildRequeryParams(
+    reference: string,
+    ctx: TransactionQueryContext | undefined,
+    operation: string,
+  ): psb.WalletRequeryParams {
+    const accountNo = ctx?.accountNumber;
+    const amount = ctx?.amount;
+    if (!accountNo || amount === undefined || amount === null) {
+      throw new ValidationError(
+        PROVIDER,
+        `${operation} requires ctx.accountNumber and ctx.amount — 9PSB §8 marks ` +
+          `accountNo, amount, transactionType and transactionDate mandatory for a ` +
+          `transaction status query (a reference alone is not a valid request).`,
+      );
+    }
+    return {
+      transactionId: reference,
+      amount,
+      transactionType: ctx?.transactionType ?? psb.PSB_TXN_TYPE_OTHER_BANKS,
+      transactionDate: psb.toPsbApiDate(ctx?.transactionDate ?? new Date()),
+      accountNo,
+    };
+  }
+
+  async getDisbursementStatus(
+    reference: string,
+    ctx?: TransactionQueryContext,
+  ): Promise<DisbursementDTO> {
     try {
-      const r = await psb.walletRequery(reference);
+      const r = await psb.walletRequery(
+        this.buildRequeryParams(reference, ctx, "getDisbursementStatus"),
+      );
       return {
         reference,
         paymentReference: r.reference || reference,
         status:           psb.mapDisbursementStatus(r.responseCode),
-        amount:           0, // amount not returned by requery
+        // Echo back the amount we queried with — requery does not restate it.
+        amount:           ctx?.amount ?? 0,
         fee:              0,
         narration:        r.responseMessage,
         destinationBankCode:      "",
@@ -410,15 +445,20 @@ export class PsbAdapter implements IPaymentProvider {
   }
 
   // ── Transaction Verification ──────────────────────────────────────────────
-  async verifyTransaction(transactionReference: string): Promise<TransactionStatusDTO> {
+  async verifyTransaction(
+    transactionReference: string,
+    ctx?: TransactionQueryContext,
+  ): Promise<TransactionStatusDTO> {
     try {
-      const r = await psb.walletRequery(transactionReference);
+      const r = await psb.walletRequery(
+        this.buildRequeryParams(transactionReference, ctx, "verifyTransaction"),
+      );
       return {
         transactionReference,
         status:          psb.mapDisbursementStatus(r.responseCode),
-        amount:          0,
+        amount:          ctx?.amount ?? 0,
         currency:        "NGN",
-        paymentMethod:   "WALLET_TRANSFER",
+        paymentMethod:   ctx?.transactionType ?? "WALLET_TRANSFER",
         paidAt:          new Date().toISOString(),
         meta:            { responseCode: r.responseCode, raw: r.raw },
       };

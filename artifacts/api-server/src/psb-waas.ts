@@ -171,7 +171,25 @@ export interface OpenWalletResult {
 }
 
 export async function openWallet(p: OpenWalletParams): Promise<OpenWalletResult> {
-  const res: PsbEnvelope<OpenWalletResult> = await waasRequest("POST", "/api/v1/open_wallet", p);
+  // §3: `ninUserId` is "Mandatory where NIN is provided", and `bvn` is only
+  // optional when BOTH nin and ninUserId are supplied. Sending a NIN without
+  // its ninUserId is an invalid request, so drop the partial NIN rather than
+  // let 9PSB reject the whole wallet creation. The BVN alone is a valid path.
+  const body: OpenWalletParams = { ...p };
+  if (body.nationalIdentityNo && !body.ninUserId) {
+    console.warn(
+      "[9PSB] open_wallet: nationalIdentityNo supplied without ninUserId — " +
+        "omitting the NIN (§3 requires both together). Proceeding with BVN only.",
+    );
+    delete body.nationalIdentityNo;
+  }
+  if (!body.bvn && !(body.nationalIdentityNo && body.ninUserId)) {
+    throw new Error(
+      "9PSB open_wallet (§3) requires either a bvn, or both nationalIdentityNo and ninUserId",
+    );
+  }
+
+  const res: PsbEnvelope<OpenWalletResult> = await waasRequest("POST", "/api/v1/open_wallet", body);
   const d = res.data ?? {};
   return {
     orderRef:      d.orderRef      ?? "",
@@ -305,6 +323,9 @@ export async function walletToOtherBank(p: WalletToOtherBankParams): Promise<Wal
         merchantFeeAccount: p.merchantFeeAccount ?? "",
         merchantFeeAmount:  p.merchantFeeAmount  ?? "",
       },
+      // §10 lists transactionType as Mandatory with default value OTHER_BANKS.
+      // It was previously omitted entirely.
+      transactionType: PSB_TXN_TYPE_OTHER_BANKS,
     },
   );
   return {
@@ -329,14 +350,70 @@ export interface WalletRequeryResult {
   raw:             any;
 }
 
-export async function walletRequery(transactionId: string): Promise<WalletRequeryResult> {
-  const res = await waasRequest("POST", "/api/v1/wallet_requery", { transactionId });
+/**
+ * §8 TRANSACTION STATUS request body. ALL FIVE fields are marked Mandatory in
+ * the doc's request table — a previous build sent only `transactionId`, which
+ * means every TSQ was malformed.
+ *
+ * Why that mattered: TSQ is the ONLY way to resolve the ambiguous
+ * wallet-to-other-bank response codes (09, 96, 97, 98, 99, 68). The doc's own
+ * "Action / Treatment" column says for each of them: "TSQ required which can
+ * return 00, if not reversal can only happen by settlement after
+ * reconciliation." So a broken TSQ leaves every ambiguous transfer permanently
+ * unresolvable — funds stranded in `pending` with no way to confirm or reverse.
+ */
+export interface WalletRequeryParams {
+  /** Our transaction reference (the same value sent as transaction.reference). */
+  transactionId:   string;
+  /** §8: Mandatory, typed Integer in the doc. */
+  amount:          number;
+  /** §8: Mandatory. Use OTHER_BANKS for disbursements, matching §10. */
+  transactionType: string;
+  /**
+   * §8: Mandatory. The doc does not state a format for this field; we send
+   * `yyyy-MM-dd`, consistent with §7 wallet_transactions' fromDate/toDate,
+   * which is the only dated request format the doc does pin down.
+   */
+  transactionDate: string;
+  /** §8: Mandatory. The wallet the transaction was performed on. */
+  accountNo:       string;
+}
+
+export const PSB_TXN_TYPE_OTHER_BANKS = "OTHER_BANKS";
+
+/** Format a Date (or ISO string) as the `yyyy-MM-dd` TSQ/statement format. */
+export function toPsbApiDate(value: Date | string): string {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) {
+    throw new Error(`Cannot format "${String(value)}" as a 9PSB yyyy-MM-dd date`);
+  }
+  return d.toISOString().slice(0, 10);
+}
+
+export async function walletRequery(p: WalletRequeryParams): Promise<WalletRequeryResult> {
+  // Fail loudly rather than firing a request the doc says is invalid.
+  const missing = (["transactionId", "transactionType", "transactionDate", "accountNo"] as const)
+    .filter((k) => !p[k]);
+  if (missing.length || p.amount === undefined || p.amount === null) {
+    throw new Error(
+      `9PSB wallet_requery (§8) requires transactionId, amount, transactionType, ` +
+        `transactionDate and accountNo — missing: ${[...missing, ...(p.amount == null ? ["amount"] : [])].join(", ")}`,
+    );
+  }
+
+  const res = await waasRequest("POST", "/api/v1/wallet_requery", {
+    transactionId:   p.transactionId,
+    amount:          p.amount,
+    transactionType: p.transactionType,
+    transactionDate: p.transactionDate,
+    accountNo:       p.accountNo,
+  });
   const d = res.data ?? {};
   return {
     isSuccessful:    d.isSuccessful    ?? (d.responseCode === "00"),
     responseCode:    d.responseCode    ?? res.responseCode ?? "",
     responseMessage: d.responseMessage ?? res.message ?? "",
-    reference:       d.reference       ?? transactionId,
+    reference:       d.reference       ?? p.transactionId,
     status:          d.status          ?? res.status ?? "",
     raw:             res,
   };
@@ -586,8 +663,13 @@ export async function getBanks(forceRefresh = false): Promise<Psb9Bank[]> {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 21. CHANGE WALLET STATUS  POST /api/v1/change_wallet_status
-//    accountStatus: "ACTIVE" | "INACTIVE" | "FREEZE" | "DORMANT"
+//    §13 documents exactly two accepted values: "ACTIVE" or "SUSPENDED".
+//    The previous comment claimed INACTIVE/FREEZE/DORMANT were also valid —
+//    they are not in the doc, so the type below is narrowed to what's specified.
 // ─────────────────────────────────────────────────────────────────────────────
+
+/** §13 accepted wallet statuses. */
+export type PsbWalletStatus = "ACTIVE" | "SUSPENDED";
 
 export interface ChangeWalletStatusResult {
   newWalletStatus: string;
@@ -596,7 +678,7 @@ export interface ChangeWalletStatusResult {
 
 export async function changeWalletStatus(
   accountNumber: string,
-  accountStatus: string,
+  accountStatus: PsbWalletStatus,
 ): Promise<ChangeWalletStatusResult> {
   const res = await waasRequest("POST", "/api/v1/change_wallet_status", {
     accountNumber,
