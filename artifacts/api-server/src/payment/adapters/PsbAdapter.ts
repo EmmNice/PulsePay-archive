@@ -14,18 +14,26 @@
  *   getVirtualAccount      → POST /api/v1/wallet_enquiry
  *
  * Identity:
- *   verifyBvn              → POST /api/v1/identity/initiate (FACIAL or OTP)
+ *   verifyBvn              → POST /api/v1/get_wallet   (§16 — existence pre-check only)
+ *   verifyNin              → UNSUPPORTED (no such endpoint; NIN rides along with
+ *                            open_wallet / wallet_upgrade and is validated there)
+ *
+ * Inbound notifications:
+ *   confirmInflow          → POST /api/v1/notification_requery (§15)
  *
  * All other IPaymentProvider operations throw UnsupportedOperationError.
  */
 
 import * as psb from "../../psb-waas.js";
+import { toPsbDateOfBirth, toPsbGender } from "../../psb-format.js";
 import { classifyProviderError, UnsupportedOperationError, ValidationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
 import type {
   VirtualAccountDTO,
   BvnVerificationDTO,
   NinVerificationDTO,
+  WalletTierUpgradeDTO,
+  WalletTierUpgradeDocuments,
   BankDTO,
   BankAccountDTO,
   DisbursementDTO,
@@ -57,8 +65,12 @@ export class PsbAdapter implements IPaymentProvider {
     customerName:     string;
     bvn?:             string;
     // Extended fields passed through metadata by PulsePay registration flow:
+    /** ISO `yyyy-MM-dd` or `dd/MM/yyyy` — converted to 9PSB's dd/MM/yyyy here. */
     dateOfBirth?:     string;
+    /** 9PSB code: 0 = Male, 1 = Female. */
     gender?:          number;
+    /** Alternative to `gender`: "male" | "female" | "M" | "F". */
+    genderLabel?:     string;
     lastName?:        string;
     otherNames?:      string;
     phoneNo?:         string;
@@ -80,10 +92,17 @@ export class PsbAdapter implements IPaymentProvider {
       const lastName   = params.lastName   ?? nameParts.slice(-1)[0]  ?? "";
       const otherNames = params.otherNames ?? nameParts.slice(0, -1).join(" ") ?? "";
 
+      // Format conversion happens HERE, at the provider boundary — the app
+      // stores ISO dates and human-readable genders; 9PSB §3 wants dd/MM/yyyy
+      // and 0=Male/1=Female. Both throw rather than guess, because a silently
+      // wrong DOB or gender is a KYC data-integrity failure.
+      const dateOfBirth = toPsbDateOfBirth(params.dateOfBirth ?? "");
+      const gender = toPsbGender(params.gender ?? params.genderLabel);
+
       const r = await psb.openWallet({
         bvn:                    params.bvn,
-        dateOfBirth:            params.dateOfBirth ?? "",
-        gender:                 params.gender      ?? 1,
+        dateOfBirth,
+        gender,
         lastName,
         otherNames,
         phoneNo:                params.phoneNo     ?? "",
@@ -138,8 +157,24 @@ export class PsbAdapter implements IPaymentProvider {
     }
   }
 
-  // ── Identity — BVN via identity/initiate (FACIAL mode) ───────────────────
-  // Returns verified identity data immediately on SUCCESS, or PENDING for OTP.
+  // ── Identity — BVN pre-check via §16 GET WALLET BY BVN ───────────────────
+  //
+  // IMPORTANT: 9PSB WAAS has NO standalone identity-verification endpoint.
+  // A prior session invented `/api/v1/identity/initiate` + `/verify-otp`;
+  // neither exists in the official "WALLET AS A SERVICE (Version 3)" doc.
+  //
+  // What the real API actually gives us:
+  //   §3  open_wallet   — validates the BVN/NIN implicitly. An invalid BVN
+  //                       fails the call ("BVN Validation Not Successful",
+  //                       doc §1 response-message #15). This is the REAL
+  //                       verification step.
+  //   §16 get_wallet    — looks up an existing wallet by BVN.
+  //
+  // So this method is a *pre-check*, not a verification: it reports whether a
+  // 9PSB wallet already exists for the BVN. That prevents a duplicate-wallet
+  // attempt (doc §1 response code 94 "Invalid Wallet Operation — trying to
+  // open a wallet for a customer who already exists"). Authoritative BVN
+  // validation happens in createVirtualAccount/open_wallet.
   async verifyBvn(params: {
     bvn:         string;
     name:        string;
@@ -147,27 +182,24 @@ export class PsbAdapter implements IPaymentProvider {
     mobileNo:    string;
   }): Promise<BvnVerificationDTO> {
     try {
-      const ref = `BVN-${params.bvn}-${Date.now()}`;
-      const r = await psb.identityInitiate({
-        transactionRef: ref,
-        bvn:            params.bvn,
-        phoneNo:        params.mobileNo,
-        type:           "OTP", // Use OTP — does not require a selfie photo
-      });
+      const res = await psb.getWalletByBvn(params.bvn);
+      const d: any = res?.data ?? {};
+      const existingAccount = d.accountNumber ?? d.nuban ?? d.number ?? "";
 
-      // OTP path: returns PENDING — verification is incomplete until OTP confirmed.
-      // Callers that need full verification should use identityInitiate + identityVerifyOtp directly.
-      const d = r.identityData;
       return {
         bvn:         params.bvn,
-        firstName:   d?.firstName  ?? "",
-        lastName:    d?.lastName   ?? "",
-        dateOfBirth: d?.dateOfBirth ?? "",
-        phoneNumber: d?.phoneNumber ?? params.mobileNo,
-        verified:    r.status === "SUCCESS",
-        status:      r.status,
-        message:     r.message,
-        meta:        { transactionRef: r.transactionRef, maskedPhone: r.maskedPhone },
+        firstName:   d.firstName ?? "",
+        lastName:    d.lastName ?? "",
+        dateOfBirth: d.dateOfBirth ?? "",
+        phoneNumber: d.phoneNo ?? d.phoneNumber ?? params.mobileNo,
+        // A wallet already existing proves 9PSB holds a validated record for
+        // this BVN. Anything else is NOT a verification verdict.
+        verified:    !!existingAccount,
+        status:      existingAccount ? "SUCCESS" : "PENDING",
+        message:     existingAccount
+          ? "An existing 9PSB wallet was found for this BVN."
+          : "No existing wallet. The BVN will be validated by 9PSB when the wallet is created.",
+        meta: { existingAccountNumber: existingAccount || undefined, walletExists: !!existingAccount },
       };
     } catch (err) {
       throw classifyProviderError(PROVIDER, err, "verifyBvn");
@@ -175,47 +207,120 @@ export class PsbAdapter implements IPaymentProvider {
   }
 
   /**
-   * NIN verification — POST /api/v1/identity/initiate with the `nin` field.
+   * NIN verification — NOT SUPPORTED as a standalone operation by 9PSB WAAS.
    *
-   * The 9PSB identity endpoint takes { transactionRef, phoneNo, type, nin }.
-   * With type="OTP" a successful initiate returns PENDING plus a transactionRef
-   * and masked phone; the caller completes it via identityVerifyOtp. We surface
-   * that state honestly rather than pretending the NIN is already verified.
+   * Per the official doc, a NIN is supplied as part of §3 open_wallet
+   * (`nationalIdentityNo` + `ninUserId`) or §6 wallet_upgrade (`nin`), and is
+   * validated by 9PSB as part of THAT call. There is no lookup-only endpoint.
+   *
+   * Throwing here is deliberate: silently returning `verified: true` would be
+   * a KYC control failure, and inventing an endpoint is what caused the bug
+   * this replaces. Tier-2 upgrades must go through upgradeWalletTier().
    */
-  async verifyNin(
-    nin: string,
-    opts?: { phoneNo?: string; transactionRef?: string },
-  ): Promise<NinVerificationDTO> {
-    if (!opts?.phoneNo) {
-      // Fail loudly instead of guessing a phone number — 9PSB requires it.
-      throw new ValidationError(
-        PROVIDER,
-        "9PSB NIN verification requires the customer's phone number (opts.phoneNo)",
-      );
+  async verifyNin(): Promise<NinVerificationDTO> {
+    throw new UnsupportedOperationError(PROVIDER, "verifyNin");
+  }
+
+  /**
+   * §6a UPGRADE ACCOUNT — POST /api/v1/wallet_upgrade
+   *
+   * This is the REAL path to tier 2/3, and the only thing that may raise a
+   * user's tier. The doc marks a large document bundle mandatory (userPhoto,
+   * idCardFront, address parts, signature, utilityBill, nearestLandmark…), so
+   * we validate the mandatory set up-front and return a precise FAILED result
+   * rather than firing an incomplete request and surfacing an opaque provider
+   * error. `proofOfAddressVerification` is additionally mandatory for tier 3.
+   */
+  async upgradeWalletTier(params: {
+    accountNumber: string;
+    bvn: string;
+    nin: string;
+    accountName: string;
+    phoneNumber: string;
+    tier: "2" | "3";
+    email: string;
+    documents?: WalletTierUpgradeDocuments;
+  }): Promise<WalletTierUpgradeDTO> {
+    const d = params.documents ?? {};
+
+    // Mandatory per doc §6a. Listed explicitly so the failure message tells the
+    // caller exactly what to collect instead of a generic provider rejection.
+    const required: Array<[string, unknown]> = [
+      ["userPhoto", d.userPhoto],
+      ["idType", d.idType],
+      ["idNumber", d.idNumber],
+      ["idIssueDate", d.idIssueDate],
+      ["idCardFront", d.idCardFront],
+      ["houseNumber", d.houseNumber],
+      ["streetName", d.streetName],
+      ["state", d.state],
+      ["city", d.city],
+      ["localGovernment", d.localGovernment],
+      ["pep", d.pep],
+      ["customerSignature", d.customerSignature],
+      ["utilityBill", d.utilityBill],
+      ["nearestLandmark", d.nearestLandmark],
+    ];
+    if (params.tier === "3") {
+      required.push(["proofOfAddressVerification", d.proofOfAddressVerification]);
     }
 
-    const ref = opts.transactionRef ?? `PP-NIN-${Date.now()}`;
+    const missing = required.filter(([, v]) => !v).map(([k]) => k);
+    if (missing.length) {
+      return {
+        status: "FAILED",
+        message: `Missing required document fields for a tier ${params.tier} upgrade: ${missing.join(", ")}`,
+        meta: { missing },
+      };
+    }
+
     try {
-      const r = await psb.identityInitiate({
-        transactionRef: ref,
-        nin,
-        phoneNo: opts.phoneNo,
-        type: "OTP",
+      const res = await psb.walletUpgrade({
+        accountNumber: params.accountNumber,
+        bvn: params.bvn,
+        nin: params.nin,
+        accountName: params.accountName,
+        // `channelType` is required by our client's param type; WAAS treats it
+        // as the originating channel.
+        channelType: "WAAS",
+        phoneNumber: params.phoneNumber,
+        tier: params.tier,
+        email: params.email,
+        userPhoto: d.userPhoto,
+        idType: d.idType,
+        idNumber: d.idNumber,
+        idIssueDate: d.idIssueDate,
+        idExpiryDate: d.idExpiryDate,
+        idCardFront: d.idCardFront,
+        idCardBack: d.idCardBack,
+        houseNumber: d.houseNumber,
+        streetName: d.streetName,
+        state: d.state,
+        city: d.city,
+        localGovernment: d.localGovernment,
+        pep: d.pep,
+        customerSignature: d.customerSignature,
+        utilityBill: d.utilityBill,
+        nearestLandmark: d.nearestLandmark,
+        placeOfBirth: d.placeOfBirth,
+        proofOfAddressVerification: d.proofOfAddressVerification,
       });
 
-      const d = r.identityData;
+      // §6a response: { message, data, status } where status is SUCCESS|FAILED.
+      // An accepted-but-unreviewed upgrade surfaces later via the §9b webhook,
+      // so treat a non-FAILED, non-SUCCESS reply as PENDING rather than success.
+      const status = String(res?.status ?? "").toUpperCase();
+      const normalized: "SUCCESS" | "PENDING" | "FAILED" =
+        status === "SUCCESS" ? "SUCCESS" : status === "FAILED" ? "FAILED" : "PENDING";
+
       return {
-        verified: r.status === "SUCCESS",
-        message: r.message,
-        firstName: d?.firstName,
-        lastName: d?.lastName,
-        dateOfBirth: d?.dateOfBirth,
-        phoneNumber: d?.phoneNumber ?? opts.phoneNo,
-        status: r.status,
-        meta: { transactionRef: r.transactionRef ?? ref, maskedPhone: r.maskedPhone },
+        status: normalized,
+        message: res?.message ?? "Upgrade request submitted",
+        tier: params.tier,
+        meta: { raw: res },
       };
     } catch (err) {
-      throw classifyProviderError(PROVIDER, err, "verifyNin");
+      throw classifyProviderError(PROVIDER, err, "upgradeWalletTier");
     }
   }
 

@@ -328,6 +328,65 @@ export function verifyAllaweeSignature(
   }
 }
 
+// ── 9PSB Webhook Basic Auth ───────────────────────────────────────────────────
+//
+// Per the 9PSB WAAS API doc (§9 "WEBHOOKS"): "This webhook should be protected
+// only using BASIC AUTH i.e. username and password." The client (us) chooses
+// the username/password and gives them to 9PSB; every inbound webhook request
+// must then carry `Authorization: Basic base64(username:password)`.
+//
+// This is NOT an HMAC over the body — it's a static credential check — so
+// verification is a constant-time comparison of the decoded username/password
+// against our own configured values. Fails closed: if either credential is
+// unset, every request is rejected (never silently accepted).
+const PSB_WEBHOOK_USERNAME = process.env.PSB_WEBHOOK_USERNAME ?? "";
+const PSB_WEBHOOK_PASSWORD = process.env.PSB_WEBHOOK_PASSWORD ?? "";
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  // Buffers of different length can't be passed to timingSafeEqual, so pad the
+  // shorter one — the length check itself already fails the comparison, this
+  // just avoids a thrown RangeError leaking timing information via the catch.
+  if (bufA.length !== bufB.length) {
+    // Compare against a same-length dummy so the operation still takes
+    // constant time relative to the (fixed) expected credential length.
+    crypto.timingSafeEqual(bufA, Buffer.alloc(bufA.length));
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Verify the `Authorization: Basic base64(username:password)` header 9PSB
+ * sends on every inbound webhook notification (transfer / account-upgrade).
+ */
+export function verifyPsbWebhookBasicAuth(authHeader: string | undefined): boolean {
+  if (!PSB_WEBHOOK_USERNAME || !PSB_WEBHOOK_PASSWORD) {
+    console.warn(
+      "[9PSB Webhook] PSB_WEBHOOK_USERNAME/PSB_WEBHOOK_PASSWORD not configured — rejecting all requests.",
+    );
+    return false;
+  }
+  if (!authHeader || !authHeader.startsWith("Basic ")) return false;
+
+  let decoded: string;
+  try {
+    decoded = Buffer.from(authHeader.slice(6), "base64").toString("utf8");
+  } catch {
+    return false;
+  }
+  const sep = decoded.indexOf(":");
+  if (sep === -1) return false;
+
+  const user = decoded.slice(0, sep);
+  const pass = decoded.slice(sep + 1);
+  return (
+    timingSafeStringEqual(user, PSB_WEBHOOK_USERNAME) &&
+    timingSafeStringEqual(pass, PSB_WEBHOOK_PASSWORD)
+  );
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // ADMIN PORTAL SECURITY — Banking-Grade Protection
 // ══════════════════════════════════════════════════════════════════════════════

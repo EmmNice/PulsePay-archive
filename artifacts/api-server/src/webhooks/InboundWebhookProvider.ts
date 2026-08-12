@@ -1,0 +1,135 @@
+/**
+ * Provider-agnostic inbound webhook contract.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THIS EXISTS
+ *
+ * Inbound money notifications differ wildly between providers:
+ *   • 9PSB       — Basic Auth, event chosen by `?event=` query param, and TWO
+ *                  payload shapes (SHORT and LONG) for the same event.
+ *   • Flutterwave— `verif-hash` header, event in the JSON body.
+ * ...but the money-safety pipeline around them is IDENTICAL every time:
+ *
+ *   authenticate → log receipt → dedupe → ack fast → re-confirm
+ *   server-to-server → exact-amount check → credit exactly once under lock
+ *
+ * That pipeline is the risky part, so it is written ONCE in
+ * `handleInboundWebhook` and never duplicated per provider. A provider only
+ * supplies the three things that are genuinely provider-specific:
+ *
+ *   1. authenticate()  — how to prove the request is really from them
+ *   2. parse()         — how to read their payload into a normalized event
+ *   3. confirm()       — how to independently re-verify the event is real
+ *   4. ack()           — the exact response body they require
+ *
+ * ── SWAPPING / ADDING A PROVIDER ─────────────────────────────────────────────
+ * 1. Create a file implementing `InboundWebhookProvider`.
+ * 2. Register it in `webhooks/registry.ts`.
+ * Done. No route changes, no changes to the crediting logic, no schema changes.
+ * The generic route `POST /api/webhooks/:provider` picks it up automatically,
+ * and `INBOUND_CREDIT_PROVIDER` decides which one owns bank-transfer inflows.
+ */
+
+/** Everything a provider needs to inspect an incoming request. */
+export interface InboundWebhookContext {
+  /** Lower-cased header map. */
+  headers: Record<string, string | string[] | undefined>;
+  /** Parsed JSON body. */
+  body: Record<string, any>;
+  /** Raw body buffer — required for HMAC-style schemes. */
+  rawBody?: Buffer | string;
+  /** Query params (9PSB routes its event type through `?event=`). */
+  query: Record<string, any>;
+}
+
+/**
+ * A normalized inbound event. `kind` drives what the generic handler does:
+ *   bank_credit     — money landed in a user's NUBAN → credit their wallet
+ *   card_credit     — a card charge settled → credit their wallet
+ *   account_upgrade — KYC tier change notification → update the user record
+ *   ignored         — recognized but not money-affecting → ack and drop
+ */
+export interface NormalizedInboundEvent {
+  kind: "bank_credit" | "card_credit" | "account_upgrade" | "ignored";
+
+  /**
+   * The provider's own unique identifier for this notification. This is the
+   * idempotency key — it MUST be stable across retries (9PSB retries up to 5x).
+   */
+  providerRef: string;
+
+  /** Our reference, when the provider echoes one back. */
+  merchantRef?: string;
+
+  /** Destination NUBAN / wallet account number (bank_credit). */
+  accountNumber?: string;
+
+  /**
+   * Amount as a decimal STRING in major units (naira), never a float.
+   * The generic handler converts to integer kobo for all comparisons.
+   */
+  amount?: string;
+
+  currency?: string;
+
+  /** Payment-source telemetry for reconciliation (Module 4 §4). */
+  senderName?: string;
+  senderAccountNumber?: string;
+  senderBank?: string;
+  narration?: string;
+
+  /** account_upgrade only. */
+  upgradeStatus?: string;
+  upgradeMessage?: string;
+
+  /** Raw payload, persisted for audit. */
+  raw: unknown;
+}
+
+/** Result of the mandatory server-to-server re-confirmation. */
+export interface InboundConfirmation {
+  /**
+   * true ONLY when the provider independently confirms this credit is real and
+   * settled. Anything else (false / throw) must never credit a wallet.
+   */
+  confirmed: boolean;
+  /**
+   * The provider-authoritative amount, if returned. When present the generic
+   * handler credits THIS value, not the webhook's (zero-trust).
+   */
+  amount?: string;
+  message?: string;
+  raw?: unknown;
+}
+
+export interface InboundWebhookProvider {
+  /** URL slug — becomes `POST /api/webhooks/<name>`. */
+  readonly name: string;
+
+  /** True when credentials/config for this provider are present. */
+  readonly enabled: boolean;
+
+  /**
+   * Prove the request genuinely came from the provider.
+   * MUST fail closed (return false) when its secret is unconfigured.
+   */
+  authenticate(ctx: InboundWebhookContext): boolean;
+
+  /** Read the provider's payload into the normalized shape. */
+  parse(ctx: InboundWebhookContext): NormalizedInboundEvent;
+
+  /**
+   * Independently re-verify the event server-to-server. A valid signature only
+   * proves authenticity — never settlement — so this is what actually
+   * authorizes money movement.
+   *
+   * Throwing means INDETERMINATE (provider unreachable): the handler will mark
+   * the webhook failed for reconciliation and will NOT credit.
+   */
+  confirm(evt: NormalizedInboundEvent): Promise<InboundConfirmation>;
+
+  /**
+   * The exact ack body the provider requires. 9PSB, for example, treats
+   * anything other than its documented shape as a failure and retries 5x.
+   */
+  ack(evt?: NormalizedInboundEvent): Record<string, unknown>;
+}

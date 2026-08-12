@@ -78,6 +78,47 @@ export interface BvnVerificationDTO {
   meta?: Record<string, unknown>;
 }
 
+/**
+ * Result of a wallet KYC-tier upgrade request.
+ *
+ * PENDING is the common case for real providers: the upgrade is queued for
+ * review and the outcome arrives later by webhook (9PSB doc §9b) or is polled
+ * via the upgrade-status endpoint (§6). Only SUCCESS may raise a user's tier.
+ */
+export interface WalletTierUpgradeDTO {
+  status: "SUCCESS" | "PENDING" | "FAILED";
+  message: string;
+  /** The tier the provider reports after processing, when it says. */
+  tier?: string;
+  meta?: Record<string, unknown>;
+}
+
+/**
+ * Documents a provider may require to grant a tier upgrade.
+ * All base64 image strings. Which are mandatory is provider- and tier-specific,
+ * so the adapter validates rather than this type.
+ */
+export interface WalletTierUpgradeDocuments {
+  userPhoto?: string;
+  idType?: string;
+  idNumber?: string;
+  idIssueDate?: string;
+  idExpiryDate?: string;
+  idCardFront?: string;
+  idCardBack?: string;
+  houseNumber?: string;
+  streetName?: string;
+  state?: string;
+  city?: string;
+  localGovernment?: string;
+  pep?: string;
+  customerSignature?: string;
+  utilityBill?: string;
+  nearestLandmark?: string;
+  placeOfBirth?: string;
+  proofOfAddressVerification?: string;
+}
+
 export interface NinVerificationDTO {
   verified: boolean;
   message: string;
