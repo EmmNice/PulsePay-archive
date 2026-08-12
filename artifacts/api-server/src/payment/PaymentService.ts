@@ -181,6 +181,9 @@ export const PaymentService = Object.freeze({
     name: string;
     dateOfBirth: string;
     mobileNo: string;
+    /** Base64 selfie — selects the synchronous FACIAL path when supported. */
+    image?: string;
+    transactionRef?: string;
   }): Promise<BvnVerificationDTO> {
     return callWithRetry("psb", "verifyBvn", () =>
       PaymentProviderFactory.getProvider("psb").verifyBvn(params),
@@ -188,17 +191,33 @@ export const PaymentService = Object.freeze({
   },
 
   /**
-   * NIN verification.
+   * NIN verification — 9PSB POST /api/v1/identity/initiate with the `nin` field.
    *
-   * NOTE: 9PSB WAAS has no standalone NIN-verification endpoint, so this
-   * currently throws UnsupportedOperationError. A NIN is validated by the
-   * provider as part of wallet creation (open_wallet) or a tier upgrade
-   * (upgradeWalletTier). Kept on the interface so a future provider that DOES
-   * offer a lookup can be dropped in without touching call sites.
+   * Returns PENDING when an OTP was dispatched; identity is NOT proven until
+   * completeIdentityOtp() returns verified.
    */
-  verifyNin(nin: string, opts?: { phoneNo?: string; transactionRef?: string }): Promise<NinVerificationDTO> {
+  verifyNin(
+    nin: string,
+    opts?: { phoneNo?: string; transactionRef?: string; image?: string },
+  ): Promise<NinVerificationDTO> {
     return callWithRetry("psb", "verifyNin", () =>
       PaymentProviderFactory.getProvider("psb").verifyNin(nin, opts),
+    );
+  },
+
+  /**
+   * Complete a pending OTP identity verification —
+   * 9PSB POST /api/v1/identity/verify-otp.
+   *
+   * This is the ONLY thing that converts a PENDING identity check into proven
+   * identity. Never grant a KYC tier without a `verified: true` from here.
+   */
+  completeIdentityOtp(
+    transactionRef: string,
+    otp: string,
+  ): Promise<{ verified: boolean; message: string; identity?: unknown }> {
+    return callWithRetry("psb", "completeIdentityOtp", () =>
+      PaymentProviderFactory.getProvider("psb").completeIdentityOtp(transactionRef, otp),
     );
   },
 

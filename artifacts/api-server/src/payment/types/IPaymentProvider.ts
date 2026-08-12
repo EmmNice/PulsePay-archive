@@ -65,11 +65,20 @@ export interface IPaymentProvider {
   getVirtualAccount(accountReference: string): Promise<VirtualAccountDTO>;
 
   // ── Identity Verification ──────────────────────────────────────────────────
+  /**
+   * Begin identity verification.
+   *
+   * A PENDING result means a second factor (OTP) was dispatched and identity is
+   * NOT yet proven — callers must not grant a KYC tier on PENDING. Supplying
+   * `image` selects the synchronous facial path where the provider supports it.
+   */
   verifyBvn(params: {
     bvn: string;
     name: string;
     dateOfBirth: string; // YYYY-MM-DD
     mobileNo: string;
+    image?: string;
+    transactionRef?: string;
   }): Promise<BvnVerificationDTO>;
 
   /**
@@ -79,8 +88,17 @@ export interface IPaymentProvider {
    */
   verifyNin(
     nin: string,
-    opts?: { phoneNo?: string; transactionRef?: string },
+    opts?: { phoneNo?: string; transactionRef?: string; image?: string },
   ): Promise<NinVerificationDTO>;
+
+  /**
+   * Complete a pending OTP identity verification.
+   * Only a `verified: true` result here proves identity.
+   */
+  completeIdentityOtp(
+    transactionRef: string,
+    otp: string,
+  ): Promise<{ verified: boolean; message: string; identity?: unknown }>;
 
   /**
    * Request a KYC tier upgrade on a provisioned wallet.

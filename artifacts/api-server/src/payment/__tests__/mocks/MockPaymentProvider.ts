@@ -104,6 +104,10 @@ export class MockPaymentProvider implements IPaymentProvider {
     return this.handle("verifyNin", args);
   }
 
+  completeIdentityOtp(...args: unknown[]): Promise<{ verified: boolean; message: string }> {
+    return this.handle("completeIdentityOtp", args);
+  }
+
   upgradeWalletTier(...args: unknown[]): Promise<WalletTierUpgradeDTO> {
     return this.handle("upgradeWalletTier", args);
   }
