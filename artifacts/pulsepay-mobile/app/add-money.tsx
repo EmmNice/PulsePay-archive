@@ -141,7 +141,7 @@ export default function AddMoneyScreen() {
         {tab === 'card' && (
           <View style={styles.section}>
             <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-              Fund your wallet instantly using a Nigerian debit card via Paystack.
+              Fund your wallet instantly using a Nigerian debit card via Flutterwave.
             </Text>
             <FormInput
               label="Amount (₦)"

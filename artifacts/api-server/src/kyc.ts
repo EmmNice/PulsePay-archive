@@ -7,7 +7,7 @@
  *  - enforceKycLimits — Express middleware applied to all outbound payment routes
  *  - generateDocToken / verifyDocToken — 60-second HMAC-signed doc access tokens
  *  - kycUpload — multer instance for proof-of-address file uploads
- *  - verifyNinWithPaystack — Paystack Identity API wrapper
+ *  - verifyNinWith9Psb — 9PSB identity API wrapper
  */
 
 import crypto from "crypto";
@@ -263,13 +263,50 @@ export const kycUpload = multer({
   },
 });
 
-// ── NIN Verification via Paystack ─────────────────────────────────────────────
-// Routed through PaymentService → PaystackAdapter.
-// In dev mode (no PAYSTACK_SECRET_KEY), the adapter auto-approves with a warning.
-export async function verifyNinWithPaystack(
+// ── NIN Verification via 9PSB ────────────────────────────────────────────────
+// Routed through PaymentService → PsbAdapter → POST /api/v1/identity/initiate.
+//
+// 9PSB requires the customer's phone number for a NIN lookup, so callers MUST
+// pass it. We do not fabricate one — a missing phone is a hard error, surfaced
+// as `verified: false` with an explanatory message rather than a silent pass.
+//
+// The OTP flow returns status "PENDING": the NIN was accepted and an OTP was
+// dispatched, but identity is NOT yet proven. Callers must treat PENDING as
+// "not verified" and complete the flow via the OTP confirmation endpoint.
+export async function verifyNinWith9Psb(
   nin: string,
-): Promise<{ verified: boolean; message: string }> {
+  opts: { phoneNo: string; transactionRef?: string },
+): Promise<{
+  verified: boolean;
+  message: string;
+  status?: "SUCCESS" | "PENDING" | "FAILED";
+  firstName?: string;
+  lastName?: string;
+  dateOfBirth?: string;
+  meta?: Record<string, unknown>;
+}> {
+  if (!opts?.phoneNo) {
+    return {
+      verified: false,
+      message: "A phone number is required for NIN verification.",
+      status: "FAILED",
+    };
+  }
+
   // Lazy import avoids circular dependency (kyc.ts ← routes.ts ← payment/)
   const { PaymentService } = await import("./payment/index.js");
-  return PaymentService.verifyNin(nin);
+  const r = await PaymentService.verifyNin(nin, {
+    phoneNo: opts.phoneNo,
+    transactionRef: opts.transactionRef,
+  });
+
+  return {
+    verified: r.verified,
+    message: r.message,
+    status: r.status,
+    firstName: r.firstName,
+    lastName: r.lastName,
+    dateOfBirth: r.dateOfBirth,
+    meta: r.meta,
+  };
 }

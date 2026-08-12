@@ -32,8 +32,19 @@ import type {
 
 export type { HealthCheckDTO };
 
-/** Identifier for each concrete adapter — used as factory key. */
-export type ProviderName = "monnify" | "paystack" | "allawee" | "psb" | "mock";
+/**
+ * Identifier for each concrete adapter — used as factory key.
+ *
+ * Provider scope (do not widen without explicit product-owner approval):
+ *   psb         — 9PSB WAAS. Banking: wallets/NUBANs, identity, disbursements,
+ *                 transaction verification, statements. PRIMARY.
+ *   allawee     — virtual (USD/NGN) cards only.
+ *   flutterwave — FALLBACK, scoped to ATM/debit-card wallet funding and bills.
+ *   mock        — tests only.
+ *
+ * Monnify and Paystack were removed entirely on 2026-08-12.
+ */
+export type ProviderName = "psb" | "allawee" | "flutterwave" | "mock";
 
 export interface IPaymentProvider {
   /** Identifies this adapter — must match a ProviderName key. */
@@ -58,7 +69,15 @@ export interface IPaymentProvider {
     mobileNo: string;
   }): Promise<BvnVerificationDTO>;
 
-  verifyNin(nin: string): Promise<NinVerificationDTO>;
+  /**
+   * NIN lookup. 9PSB's identity endpoint requires a phone number and a caller
+   * -supplied correlation ref, so both are accepted as optional extras rather
+   * than being invented inside the adapter.
+   */
+  verifyNin(
+    nin: string,
+    opts?: { phoneNo?: string; transactionRef?: string },
+  ): Promise<NinVerificationDTO>;
 
   // ── Banks ──────────────────────────────────────────────────────────────────
   getBanks(forceRefresh?: boolean): Promise<BankDTO[]>;

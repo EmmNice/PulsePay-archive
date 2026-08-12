@@ -37,11 +37,19 @@ export async function computeInboundFee(amount: number): Promise<number> {
 }
 
 /**
- * Wholesale cost we pay the provider (Monnify) for a single outbound
- * disbursement, tiered by transfer size. Used to compute the true margin
- * split between the fee we charge the user and our provider cost.
+ * Wholesale cost we pay 9PSB for a single outbound disbursement, tiered by
+ * transfer size. Used to compute the true margin between the fee charged to the
+ * user (dynamic, from admin_pricing_tiers) and our provider cost.
+ *
+ * These are 9PSB's wholesale tiers, NOT user-facing pricing:
+ *   < ₦10,000            → ₦10
+ *   ₦10,000 – ₦49,999    → ₦20
+ *   ≥ ₦50,000            → ₦40
+ *
+ * Intentionally hardcoded: this is a negotiated provider rate card, not an
+ * admin-tunable knob. The user-facing fee IS admin-tunable — see pricing.ts.
  */
-export function monnifyDisbursementCost(amount: number): number {
+export function psbDisbursementCost(amount: number): number {
   if (amount < 10000) return 10;
   if (amount < 50000) return 20;
   return 40;

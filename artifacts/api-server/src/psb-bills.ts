@@ -1,21 +1,21 @@
 /**
  * 9PSB VAS Bills Payment orchestrator — airtime, data, electricity, cable.
  *
- * Mirrors the money-safety contract of monnify-bills.ts EXACTLY so it can be
- * swapped in behind the same deliverBill() call sites in routes.ts with zero
- * behavioral surprises:
+ * Primary bill provider. Shares an identical money-safety contract with
+ * flutterwave-bills.ts (the fallback) so both are interchangeable behind the
+ * bills.ts dispatcher with zero behavioral surprises:
  *  - The caller ALWAYS debits the wallet first, then calls deliverBill().
  *  - On a CONFIRMED provider failure, deliverBill() atomically refunds the
  *    wallet and marks the debit transaction `refunded`.
  *  - On an UNCERTAIN outcome, it NEVER refunds — marks `processing` for the
  *    reconciliation worker to finalize later. Never both deliver AND refund.
  *  - Refund credits use the same deterministic `REFUND-<txId>` reference as
- *    monnify-bills.ts, so they stay idempotent regardless of which provider
- *    actually handled the transaction.
+ *    flutterwave-bills.ts, so they stay idempotent regardless of which
+ *    provider actually handled the transaction.
  *
- * NOT YET WIRED INTO routes.ts. This module is safe to import/build/test in
- * isolation — it has zero effect on production behavior until a call site is
- * switched over. See bottom-of-file notes for what's needed before cutover.
+ * WIRED IN via bills.ts, which calls this module first and only falls back to
+ * Flutterwave when this one reports `unconfigured` (i.e. provably never vended).
+ * See bottom-of-file notes for the product-map prerequisites.
  */
 import { db } from "./db";
 import { bankControls, transactions } from "@workspace/db";
@@ -44,17 +44,17 @@ const KIND_PREFIX: Record<BillKind, string> = {
 };
 
 /** Deterministic, unique-per-transaction reference. Kept short (<18 chars per
- *  the 9PSB doc's field-length limit) and prefixed distinctly from Monnify's
- *  `PP-<KIND>-<txId>` so the two providers' references never collide if both
- *  are ever inspected side by side during migration testing. */
+ *  the 9PSB doc's field-length limit) and prefixed distinctly from
+ *  Flutterwave's `FW<KIND><txId>` so the two providers' references can never
+ *  collide during a mixed-mode window. */
 export function billReference(kind: BillKind, txId: number): string {
   return `9P${KIND_PREFIX[kind]}${txId}`;
 }
 
 // ── Product-code mapping (admin-configurable, stored in bank_controls) ─────────
 //
-// 9PSB's discovery flow is categories → billers → fields (unlike Monnify's
-// flat productCode). For electricity/cable we map PulsePay's existing
+// 9PSB's discovery flow is categories → billers → fields (unlike Flutterwave's
+// flat billerCode:itemCode pair). For electricity/cable we map PulsePay's existing
 // `${provider}:${type}` product key straight to a 9PSB billerId, e.g.:
 //   { "electricity": { "ikeja-electric:prepaid": "<billerId>" },
 //     "cable":       { "dstv:compact": "<billerId>" } }
@@ -88,18 +88,18 @@ async function resolveBillerId(kind: "electricity" | "cable", productKey: string
   return id && String(id).trim() ? String(id).trim() : null;
 }
 
-// ── Transaction state helpers (identical semantics to monnify-bills.ts) ───────
+// ── Transaction state helpers (identical semantics to flutterwave-bills.ts) ───
 
 async function markTx(txId: number, status: string, providerRef?: string) {
   const set: Record<string, any> = { status };
-  if (providerRef) set.monnifyTransactionReference = providerRef; // shared generic column, name predates multi-provider support
+  if (providerRef) set.gatewayTransactionReference = providerRef; // shared generic column, name predates multi-provider support
   await db.update(transactions).set(set).where(eq(transactions.id, txId));
 }
 
 async function refundOnce(txId: number, walletId: number, amount: number, note: string): Promise<boolean> {
   const refundRef = `REFUND-${txId}`;
   try {
-    await storage.creditWallet(walletId, amount, note, "bill_refund", { monnifyReference: refundRef });
+    await storage.creditWallet(walletId, amount, note, "bill_refund", { gatewayReference: refundRef });
     return true;
   } catch (err: any) {
     const msg = String(err?.message || "");
@@ -281,9 +281,9 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 // ── Reconciliation worker ──────────────────────────────────────────────────
 //
 // IMPORTANT: transactions.status is provider-agnostic — it doesn't record
-// WHICH provider (Monnify vs 9PSB) handled a given bill. Only run this
+// WHICH provider (9PSB vs Flutterwave) handled a given bill. Only run this
 // reconciler once 9PSB is the sole active bill provider; running it
-// alongside monnify-bills.ts's reconciler against the same `processing` rows
+// alongside flutterwave-bills.ts's reconciler against the same `processing` rows
 // would waste calls re-querying the wrong provider's API (harmless, since
 // refunds stay idempotent, but noisy and pointless). A cleaner long-term fix
 // is a `bill_provider` column on transactions — add it at actual cutover time.
@@ -331,7 +331,7 @@ export async function reconcilePendingBills(): Promise<void> {
     }
   }
 
-  // Self-heal pass, identical logic to monnify-bills.ts.
+  // Self-heal pass, identical logic to flutterwave-bills.ts.
   try {
     const rows: any = await db.execute(sql`
       SELECT t.id, t.from_wallet_id AS "fromWalletId", t.amount, t.type
@@ -341,7 +341,7 @@ export async function reconcilePendingBills(): Promise<void> {
         AND NOT EXISTS (
           SELECT 1 FROM transactions r
           WHERE r.type = 'bill_refund'
-            AND r.monnify_transaction_reference = 'REFUND-' || t.id::text
+            AND r.gateway_transaction_reference = 'REFUND-' || t.id::text
         )
     `);
     const list: any[] = rows?.rows ?? rows ?? [];
@@ -356,13 +356,13 @@ export async function reconcilePendingBills(): Promise<void> {
 }
 
 /**
- * BEFORE CUTOVER (switching routes.ts's `monnifyBills` import to this module):
+ * PREREQUISITES (before relying on this provider in production):
  *  1. Set PSB_VAS_API_KEY / PSB_VAS_SECRET_KEY / PSB_VAS_DEBIT_ACCOUNT in Railway.
  *  2. Populate `bills_product_map_9psb` via setProductMap() with real billerIds
  *     (fetched live from getCategories()/getCategoryBillers() against sandbox).
  *  3. Frontend: the data-purchase flow must fetch live plans via getDataPlans()
  *     and pass back `${network}:${productId}` — the current UI passes a static
- *     Monnify plan id, which won't resolve against 9PSB.
+ *     Flutterwave item code, which won't resolve against 9PSB.
  *  4. Verify one real sandbox airtime + data + electricity transaction end-to-end
  *     before flipping any production traffic.
  */

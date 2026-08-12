@@ -73,16 +73,25 @@ async function checkDatabaseUrl(): Promise<AuditFinding> {
   });
 }
 
-async function checkMonnifyIpWhitelist(): Promise<AuditFinding> {
-  return runCheck("Monnify IP whitelist enabled in production", "high", "config", async () => {
+async function checkWebhookSignatureVerification(): Promise<AuditFinding> {
+  // Replaces the old Monnify IP-allowlist check. Flutterwave publishes no stable
+  // egress IP range, so signature verification — not IP pinning — is the control
+  // that must be present in production.
+  return runCheck("Flutterwave webhook signature verification configured", "high", "config", async () => {
     const isProd = process.env.NODE_ENV === "production";
-    const enabled = process.env.MONNIFY_IP_WHITELIST_ENABLED === "true";
-    const passed = !isProd || enabled;
+    const flwConfigured = !!process.env.FLW_SECRET_KEY;
+    const hashSet = !!process.env.FLW_SECRET_HASH;
+    // Only a concern when Flutterwave is actually enabled in production.
+    const passed = !isProd || !flwConfigured || hashSet;
     return {
       passed,
       details: passed
-        ? enabled ? "MONNIFY_IP_WHITELIST_ENABLED=true — webhook IP allowlist is active." : "Not in production — IP whitelist not required."
-        : "MONNIFY_IP_WHITELIST_ENABLED is not 'true' in production — webhook endpoint is open to all IPs.",
+        ? !flwConfigured
+          ? "Flutterwave not configured — no webhook to verify."
+          : hashSet
+            ? "FLW_SECRET_HASH is set — inbound webhooks are authenticated."
+            : "Not in production — webhook verification not enforced."
+        : "FLW_SECRET_HASH is not set while Flutterwave is enabled in production — webhooks will be REJECTED and card funding will never settle.",
     };
   });
 }
@@ -440,7 +449,7 @@ export async function runAuditSuite(): Promise<AuditReport> {
     // Config
     checkSessionSecretStrength(),
     checkDatabaseUrl(),
-    checkMonnifyIpWhitelist(),
+    checkWebhookSignatureVerification(),
     checkAdminEmailSet(),
     checkKycEncryptionKey(),
     checkResendApiKey(),

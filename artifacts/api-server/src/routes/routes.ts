@@ -17,16 +17,16 @@ import { askAssistant, geminiEnabled } from "../gemini";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "../chat";
-import * as monnify from "../monnify";
 import * as transfers from "../transfers";
-import * as monnifyBills from "../bills";
+import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
+import * as flutterwave from "../flutterwave";
 import { registerChatRoutes } from "../integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "../controls";
 import { applyTransferFee, previewTransferFee, getPricingTiers } from "../pricing";
-import { computeInboundFee, monnifyDisbursementCost, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
+import { computeInboundFee, psbDisbursementCost, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { checkAndProcessMilestone } from "../referral";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
@@ -46,7 +46,7 @@ import {
   checkDuplicateInternalTransfer,
   DUPLICATE_RESPONSE,
   verifyAllaweeSignature,
-  monnifyIpAllowlist,
+  webhookIpAllowlist,
   adminAuthLimiter,
   adminOtpLimiter,
   adminIpBlockCheck,
@@ -93,7 +93,7 @@ import {
   kycUpload,
   KYC_UPLOAD_DIR,
   KYC_TIERS,
-  verifyNinWithPaystack,
+  verifyNinWith9Psb,
 } from "../kyc";
 
 // Helper: fetch user email+name for notifications (non-blocking)
@@ -526,9 +526,9 @@ export async function registerRoutes(
         `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
         "airtime",
       );
-      // ── Deliver via provider (Monnify Bills) with auto-refund on failure ──
+      // ── Deliver via provider (9PSB VAS → Flutterwave fallback) with auto-refund ──
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      const delivery = await monnifyBills.deliverBill({
+      const delivery = await bills.deliverBill({
         kind: "airtime",
         transactionId: transaction.id,
         productKey: input.network,
@@ -582,7 +582,7 @@ export async function registerRoutes(
         "data",
       );
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      const delivery = await monnifyBills.deliverBill({
+      const delivery = await bills.deliverBill({
         kind: "data",
         transactionId: transaction.id,
         productKey: `${input.network}:${input.planId}`,
@@ -636,7 +636,7 @@ export async function registerRoutes(
       const elecTotal = parseFloat((amount + elecConvFee).toFixed(2));
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, elecTotal, desc, "electricity");
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      const delivery = await monnifyBills.deliverBill({
+      const delivery = await bills.deliverBill({
         kind: "electricity",
         transactionId: transaction.id,
         productKey: `${input.disco}:${input.type}`,
@@ -1123,7 +1123,7 @@ export async function registerRoutes(
       const cableTotal = parseFloat((amount + cableConvFee).toFixed(2));
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, cableTotal, desc, "cable");
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      const delivery = await monnifyBills.deliverBill({
+      const delivery = await bills.deliverBill({
         kind: "cable",
         transactionId: transaction.id,
         productKey: `${input.provider}:${input.planName}`,
@@ -1401,9 +1401,12 @@ export async function registerRoutes(
         return res.json({ outcome: t.status, message: `Transfer is already ${t.status}.` });
       }
 
-      if (monnify.monnifyEnabled) {
+      // Gate on the ACTIVE transfer provider, not on a hardcoded one. This used
+      // to check monnify.monnifyEnabled, which meant the requery silently
+      // no-op'd whenever the active provider wasn't Monnify.
+      if (transfers.transferProviderEnabled) {
         // Deterministic reference lets us requery even if the response was lost on dispatch.
-        const providerRef = t.monnifyReference || `PP-XFER-${t.id}`;
+        const providerRef = t.gatewayReference || `PP-XFER-${t.id}`;
         let providerStatus: string | null = "PENDING";
         let providerReachable = true;
         try {
@@ -1989,36 +1992,51 @@ export async function registerRoutes(
       let verificationPassed = false;
       let verificationMessage = "";
 
-      if (monnify.monnifyEnabled && !monnify.monnifyIsSandbox) {
-        // ── PRODUCTION ONLY: strict NIBSS BVN match check ─────────────────────
-        // In sandbox mode we intentionally skip this call — Monnify sandbox does
-        // not support the BVN lookup endpoint, and strict matching would block
-        // all test accounts. Strict rules activate ONLY when MONNIFY_BASE_URL
-        // is explicitly set to https://api.monnify.com (production).
+      if (psbWaas.psbWaasEnabled) {
+        // ── BVN verification via 9PSB identity API ───────────────────────────
+        // PaymentService → PsbAdapter → POST /api/v1/identity/initiate.
+        //
+        // 9PSB's OTP flow returns PENDING: the BVN was accepted and an OTP was
+        // dispatched to the BVN-linked phone, but identity is NOT yet proven.
+        // We treat PENDING as NOT verified and tell the user to confirm the OTP.
+        // Silently upgrading on PENDING would be a KYC control failure.
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const result = await monnify.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
-          verificationPassed = ["FULL_MATCH", "PARTIAL_MATCH"].includes(result.matchStatus);
-          if (!verificationPassed) {
-            return res.status(400).json({ message: `BVN verification failed: ${result.matchStatus}. Ensure name and date of birth match your BVN record.` });
+          const result = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
+
+          if (result.status === "PENDING") {
+            return res.status(202).json({
+              message:
+                "An OTP has been sent to the phone number linked to your BVN. " +
+                "Confirm it to finish verification.",
+              status: "PENDING_OTP",
+              transactionRef: (result.meta as any)?.transactionRef,
+              maskedPhone: (result.meta as any)?.maskedPhone,
+            });
           }
-          verificationMessage = "BVN verified successfully via NIBSS.";
+
+          // `verified` is optional on the DTO (not every provider sets it), so
+          // default to false — an absent verdict must never read as verified.
+          verificationPassed = result.verified === true;
+          if (!verificationPassed) {
+            return res.status(400).json({
+              message:
+                result.message ||
+                "BVN verification failed. Ensure your name and date of birth match your BVN record.",
+            });
+          }
+          verificationMessage = "BVN verified successfully via 9PSB.";
         } catch (e: any) {
-          console.error("[KYC] Monnify BVN verify error:", e.message);
+          console.error("[KYC] 9PSB BVN verify error:", e.message);
           return res.status(400).json({ message: e.message || "BVN verification failed" });
         }
-      } else if (monnify.monnifyEnabled && monnify.monnifyIsSandbox) {
-        // ── SANDBOX MODE: accept any valid 11-digit BVN without API call ──────
-        // Monnify sandbox environment does not support BVN lookup.
-        // Auto-approve so developers can generate test virtual accounts.
-        console.warn("[KYC] Sandbox mode — BVN validation bypassed, auto-approving (any 11-digit number accepted)");
-        verificationPassed = true;
-        verificationMessage = "BVN verified (sandbox — any 11-digit number accepted).";
       } else {
-        // Dev mode: Monnify not configured at all
-        console.warn("[KYC] Dev mode — auto-approving BVN verification (Monnify not configured)");
+        // Dev mode: 9PSB not configured. Auto-approve so local development works.
+        // This branch can never run in production because psbWaasEnabled is true
+        // whenever the four PSB_WAAS_* credentials are present.
+        console.warn("[KYC] Dev mode — auto-approving BVN verification (9PSB not configured)");
         verificationPassed = true;
-        verificationMessage = "BVN verified (dev mode — Monnify not configured).";
+        verificationMessage = "BVN verified (dev mode — 9PSB not configured).";
       }
 
       // Module 2: KYC lookup cost — 0 when the platform absorbs it (the default).
@@ -2079,7 +2097,7 @@ export async function registerRoutes(
       kycTier: users.kycTier,
       bvnVerified: users.bvnVerified,
       ninVerified: users.ninVerified,
-      monnifyStatus: users.monnifyStatus,
+      identityStatus: users.identityStatus,
       allaweeStatus: users.allaweeStatus,
       kycRejectionReason: users.kycRejectionReason,
       kycStatus: users.kycStatus,
@@ -2104,7 +2122,7 @@ export async function registerRoutes(
     res.json(user);
   });
 
-  // POST /api/kyc/tier1 — BVN verify → Monnify account → fire-and-forget Allawee customer creation
+  // POST /api/kyc/tier1 — BVN verify (9PSB) → 9PSB wallet/NUBAN → fire-and-forget Allawee customer
   app.post("/api/kyc/tier1", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -2117,46 +2135,56 @@ export async function registerRoutes(
       if (!dateOfBirth) return res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" });
       if (!phone) return res.status(400).json({ message: "Phone number is required" });
 
-      // Step 1: Verify BVN via Monnify
-      // PRODUCTION ONLY: strict NIBSS match. Sandbox: auto-approve any 11-digit BVN.
-      // Strict rules activate ONLY when MONNIFY_BASE_URL = https://api.monnify.com
-      let monnifyVerified = false;
-      if (monnify.monnifyEnabled && !monnify.monnifyIsSandbox) {
+      // Step 1: Verify BVN via 9PSB identity API.
+      // A PENDING result means an OTP was dispatched — identity is NOT yet
+      // proven, so we must NOT upgrade the tier. Return 202 and let the client
+      // complete the OTP step.
+      if (psbWaas.psbWaasEnabled) {
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const result = await monnify.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
-          monnifyVerified = ["FULL_MATCH", "PARTIAL_MATCH"].includes(result.matchStatus);
-          if (!monnifyVerified) {
-            return res.status(400).json({ message: `BVN mismatch: ${result.matchStatus}. Ensure name and date of birth match your BVN record.` });
+          const result = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
+
+          if (result.status === "PENDING") {
+            return res.status(202).json({
+              message:
+                "An OTP has been sent to the phone number linked to your BVN. " +
+                "Confirm it to finish verification.",
+              status: "PENDING_OTP",
+              transactionRef: (result.meta as any)?.transactionRef,
+              maskedPhone: (result.meta as any)?.maskedPhone,
+            });
+          }
+
+          if (!result.verified) {
+            return res.status(400).json({
+              message:
+                result.message ||
+                "BVN mismatch. Ensure your name and date of birth match your BVN record.",
+            });
           }
         } catch (e: any) {
-          console.error("[KYC Tier1] Monnify BVN verify error:", e.message);
+          console.error("[KYC Tier1] 9PSB BVN verify error:", e.message);
           return res.status(400).json({ message: e.message || "BVN verification failed" });
         }
-      } else if (monnify.monnifyEnabled && monnify.monnifyIsSandbox) {
-        // Sandbox: accept any valid 11-digit BVN — Monnify sandbox does not support BVN lookup
-        console.warn("[KYC Tier1] Sandbox mode — BVN bypass active (any 11-digit number accepted)");
-        monnifyVerified = true;
       } else {
-        console.warn("[KYC Tier1] Dev mode — auto-approving BVN (Monnify not configured)");
-        monnifyVerified = true;
+        console.warn("[KYC Tier1] Dev mode — auto-approving BVN (9PSB not configured)");
       }
 
-      // Step 2: Set monnify_status = VERIFIED and kycTier = 1 (encrypt BVN)
+      // Step 2: Set identity_status = VERIFIED and kycTier = 1 (encrypt BVN)
       await db.update(users).set({
         bvnVerified: true,
         bvnEncrypted: encryptPii(bvn),
         kycTier: 1,
-        monnifyStatus: "VERIFIED",
+        identityStatus: "VERIFIED",
         dateOfBirth,
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
-      // Step 3a: Create Monnify virtual account immediately (fire-and-forget, background)
+      // Step 3a: Provision the 9PSB wallet/NUBAN (fire-and-forget, background)
       // Account name format: PP / SURNAME FIRSTNAME MIDDLENAME (CBN standard with PulsePay prefix)
       setImmediate(async () => {
         try {
-          if (monnify.monnifyEnabled) {
+          if (psbWaas.psbWaasEnabled) {
             const existingVa = await storage.getVirtualAccount(userId);
             if (!existingVa) {
               const surnamePart  = (user as any).lastName  || "";
@@ -2165,29 +2193,46 @@ export async function registerRoutes(
               const fullName     = [surnamePart, firstPart, middlePart].filter(Boolean).join(" ").trim();
               const accountName  = fullName ? `PP / ${fullName}` : `PP / ${user.email?.split("@")[0] || "USER"}`;
               const accountRef   = `PP-${userId.slice(0, 8)}-${Date.now()}`;
-              const result = await monnify.createVirtualAccount({
+
+              // 9PSB open_wallet needs the BVN plus DOB/phone — pass them through
+              // rather than letting the adapter substitute empty strings.
+              const result = await PaymentService.createVirtualAccount({
                 accountReference: accountRef,
                 accountName,
                 customerEmail: user.email || `${userId}@pulsepay.app`,
                 customerName: accountName,
                 bvn,
-              });
-              const accounts   = result.accounts ?? [];
-              const primaryAcct = accounts.find((a: any) => a.bankCode === "035" || a.bankName?.toLowerCase().includes("wema")) ?? accounts[0];
-              if (primaryAcct) {
+                dateOfBirth,
+                phoneNo: phone,
+                lastName: surnamePart,
+                otherNames: [firstPart, middlePart].filter(Boolean).join(" "),
+              } as any);
+
+              if (result?.accountNumber) {
                 await storage.createVirtualAccount({
-                  userId, accountReference: accountRef, accountName,
-                  accountNumber: primaryAcct.accountNumber, bankName: primaryAcct.bankName,
-                  bankCode: primaryAcct.bankCode, allAccounts: JSON.stringify(accounts),
-                  contractCode: result.contractCode,
+                  userId,
+                  accountReference: accountRef,
+                  accountName,
+                  accountNumber: result.accountNumber,
+                  bankName: result.bankName,
+                  bankCode: result.bankCode,
+                  allAccounts: JSON.stringify([
+                    {
+                      accountNumber: result.accountNumber,
+                      bankName: result.bankName,
+                      bankCode: result.bankCode,
+                      accountName: result.accountName,
+                    },
+                  ]),
+                  contractCode: undefined,
                 });
-                await db.update(users).set({ monnifyAccountReference: accountRef, updatedAt: new Date() }).where(eq(users.id, userId));
-                console.log(`[KYC Tier1] Monnify virtual account created: ${primaryAcct.accountNumber} for user ${userId}`);
+                await db.update(users).set({ walletAccountReference: accountRef, updatedAt: new Date() }).where(eq(users.id, userId));
+                console.log(`[KYC Tier1] 9PSB wallet created: ${result.accountNumber} for user ${userId}`);
               }
             }
           }
         } catch (err: any) {
-          console.warn(`[KYC Tier1] Monnify VA auto-create failed for ${userId} (user can trigger manually):`, err.message);
+          console.warn(`[KYC Tier1] 9PSB wallet auto-create failed for ${userId} (user can trigger manually):`, err.message);
         }
 
         // Step 3b: Pre-register Allawee customer simultaneously (card readiness)
@@ -2268,9 +2313,9 @@ export async function registerRoutes(
 
   // ── KYC Tier 2: NIN Verification ─────────────────────────────────────────
 
-  // POST /api/kyc/nin — Verify NIN via Paystack (upgrades user to Tier 2)
-  // Requires Tier 1 (BVN verified). Needs PAYSTACK_SECRET_KEY env secret in production.
-  // In dev mode (no key set), auto-approves with a console warning.
+  // POST /api/kyc/nin — Verify NIN via 9PSB identity API (upgrades user to Tier 2)
+  // Requires Tier 1 (BVN verified) and the PSB_WAAS_* credentials in production.
+  // 9PSB requires the customer's phone number for a NIN lookup.
   app.post("/api/kyc/nin", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -2284,7 +2329,40 @@ export async function registerRoutes(
         return res.status(400).json({ message: "NIN must be exactly 11 digits" });
       }
 
-      const result = await verifyNinWithPaystack(nin.trim());
+      // 9PSB needs a phone number. Prefer an explicit body value, else the
+      // number already on the user record. Never fabricate one.
+      const ninPhone = (req.body?.phone ?? (user as any).phone ?? (user as any).phoneNumber ?? "").toString().trim();
+      if (!ninPhone) {
+        return res.status(400).json({
+          message: "A phone number is required for NIN verification.",
+        });
+      }
+
+      if (!psbWaas.psbWaasEnabled) {
+        console.warn("[KYC NIN] Dev mode — 9PSB not configured; NIN verification cannot be performed");
+        return res.status(503).json({
+          message: "Identity verification is temporarily unavailable. Please try again later.",
+        });
+      }
+
+      const result = await verifyNinWith9Psb(nin.trim(), {
+        phoneNo: ninPhone,
+        transactionRef: `PP-NIN-${userId.slice(0, 8)}-${Date.now()}`,
+      });
+
+      // PENDING means an OTP was dispatched — identity is NOT proven yet, so we
+      // must not upgrade the tier.
+      if (result.status === "PENDING") {
+        return res.status(202).json({
+          message:
+            "An OTP has been sent to the phone number linked to your NIN. " +
+            "Confirm it to finish verification.",
+          status: "PENDING_OTP",
+          transactionRef: (result.meta as any)?.transactionRef,
+          maskedPhone: (result.meta as any)?.maskedPhone,
+        });
+      }
+
       if (!result.verified) return res.status(400).json({ message: result.message || "NIN verification failed" });
 
       // Module 2: KYC lookup cost — 0 when the platform absorbs it (the default).
@@ -2642,7 +2720,7 @@ export async function registerRoutes(
     }
   });
 
-  // ── Virtual Account Routes (Monnify) ────────────────────────────────────────
+  // ── Virtual Account Routes (9PSB open_wallet) ───────────────────────────────
 
   app.get("/api/virtual-account", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
@@ -2687,49 +2765,71 @@ export async function registerRoutes(
       const accountName = fullName ? `PP / ${fullName}` : "PP User";
       const customerEmail = user.email || `${userId}@pulsepay.app`;
 
-      if (monnify.monnifyEnabled) {
-        const result = await monnify.createVirtualAccount({
+      if (psbWaas.psbWaasEnabled) {
+        // 9PSB open_wallet requires the BVN plus DOB/phone. Tier 1 is already
+        // enforced above, so the BVN exists — decrypt it rather than asking again.
+        const storedBvn = (user as any).bvnEncrypted ? decryptPii((user as any).bvnEncrypted) : "";
+        if (!storedBvn) {
+          return res.status(400).json({
+            message: "Your BVN is not on file. Please complete Tier 1 verification again.",
+            code: "BVN_MISSING",
+          });
+        }
+
+        const result = await PaymentService.createVirtualAccount({
           accountReference,
           accountName,
           customerEmail,
           customerName: accountName,
-        });
+          bvn: storedBvn,
+          dateOfBirth: (user as any).dateOfBirth ?? "",
+          phoneNo: (user as any).phone ?? (user as any).phoneNumber ?? "",
+          lastName: surnamePart,
+          otherNames: [firstPart, middlePart].filter(Boolean).join(" "),
+        } as any);
 
-        // Store primary account + all accounts — prefer Wema Bank (035) as primary
-        const accounts = result.accounts ?? [];
-        const primaryAcct = accounts.find((a: any) => a.bankCode === "035" || a.bankName?.toLowerCase().includes("wema")) ?? accounts[0];
-        if (!primaryAcct) return res.status(500).json({ message: "Monnify returned no accounts" });
+        if (!result?.accountNumber) {
+          return res.status(502).json({ message: "9PSB did not return a wallet account number" });
+        }
 
         const va = await storage.createVirtualAccount({
           userId,
           accountReference,
           accountName,
-          accountNumber: primaryAcct.accountNumber,
-          bankName: primaryAcct.bankName,
-          bankCode: primaryAcct.bankCode,
-          allAccounts: JSON.stringify(result.accounts),
-          contractCode: result.contractCode,
+          accountNumber: result.accountNumber,
+          bankName: result.bankName,
+          bankCode: result.bankCode,
+          allAccounts: JSON.stringify([
+            {
+              accountNumber: result.accountNumber,
+              bankName: result.bankName,
+              bankCode: result.bankCode,
+              accountName: result.accountName,
+            },
+          ]),
+          contractCode: undefined,
         });
 
         // Save reference to user
-        await db.update(users).set({ monnifyAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
+        await db.update(users).set({ walletAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
         return res.json(va);
       }
 
       // Dev mode: create a fake account
-      console.warn("[VirtualAccount] Dev mode — creating mock virtual account");
+      console.warn("[VirtualAccount] Dev mode — creating mock virtual account (9PSB not configured)");
+      const mockAccountNumber = `909${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`;
       const va = await storage.createVirtualAccount({
         userId,
         accountReference,
         accountName,
-        accountNumber: `909${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`,
-        bankName: "Wema Bank (Dev)",
+        accountNumber: mockAccountNumber,
+        bankName: "9PSB (Dev)",
+        bankCode: "120001",
         allAccounts: JSON.stringify([
-          { bankName: "Wema Bank (Dev)", bankCode: "035", accountNumber: `909${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`, accountName },
-          { bankName: "GTBank (Dev)", bankCode: "058", accountNumber: `057${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`, accountName },
+          { bankName: "9PSB (Dev)", bankCode: "120001", accountNumber: mockAccountNumber, accountName },
         ]),
       });
-      await db.update(users).set({ monnifyAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
+      await db.update(users).set({ walletAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
       res.json(va);
     } catch (e: any) {
       console.error("[VirtualAccount] Error:", e);
@@ -2737,31 +2837,59 @@ export async function registerRoutes(
     }
   });
 
-  // Monnify webhook — credit wallet on successful transfer
-  // GET /api/webhooks/monnify/ping — connectivity test (no auth needed)
-  // Use this to confirm Monnify's simulator can reach the server before sending
-  // a real simulation. If this 200s, the URL is correct.
-  app.get("/api/webhooks/monnify/ping", (_req, res) => {
+  // ══════════════════════════════════════════════════════════════════════════
+  // INBOUND FUNDING WEBHOOKS
+  // ══════════════════════════════════════════════════════════════════════════
+  //
+  // The Monnify webhook that used to live here was removed with Monnify
+  // (2026-08-12). Two inbound funding paths replace it:
+  //
+  //   1. CARD / ATM funding  → Flutterwave `charge.completed` (implemented below)
+  //   2. BANK TRANSFER to a user's 9PSB NUBAN → NOT YET IMPLEMENTED.
+  //
+  // ⚠ OPEN GAP — 9PSB inbound bank-transfer notifications
+  // ─────────────────────────────────────────────────────────────────────────
+  // 9PSB's inbound credit-notification contract (payload shape, authentication
+  // mechanism, status enum) has not been supplied yet, and this codebase's rule
+  // is to never invent provider endpoints or field names. So there is no 9PSB
+  // webhook route here on purpose.
+  //
+  // Until that contract is provided, bank-transfer funding must be settled by
+  // polling 9PSB rather than by push. The building blocks already exist in
+  // psb-waas.ts (`notificationRequery`, `walletRequery`, `walletTransactions`)
+  // but are NOT yet wired to a reconciliation job. Do not paper over this with
+  // a guessed payload — request the 9PSB notification spec first.
+
+  // GET /api/webhooks/flutterwave/ping — connectivity test (no auth needed).
+  // Use this to confirm Flutterwave can reach the server before going live.
+  app.get("/api/webhooks/flutterwave/ping", (_req, res) => {
     res.json({ ok: true, server: "pulsepay", timestamp: new Date().toISOString() });
   });
 
-  app.post("/api/webhooks/monnify", monnifyIpAllowlist, async (req: any, res) => {
-    // ── Receipt log (fires before EVERYTHING, even HMAC) ──────────────────────
-    // Lets us distinguish "webhook never arrived" from "webhook arrived but
-    // was rejected". Visible in both console and the webhook_logs table.
-    const receiptIp   = (req.headers["x-forwarded-for"] as string | undefined)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
-    const receiptEvt  = req.body?.eventType ?? "unknown";
-    const receiptRef  = req.body?.eventData?.transactionReference ?? req.body?.eventData?.paymentReference ?? "none";
-    const hasSig      = !!req.headers["monnify-signature"];
-    console.log(`[Monnify Webhook] ⬇ Received — event=${receiptEvt} ref=${receiptRef} ip=${receiptIp} sig=${hasSig}`);
+  // POST /api/webhooks/flutterwave — card funding settlement notifications.
+  //
+  // Zero-trust pipeline:
+  //   1. Authenticate the request (`verif-hash`). Fails CLOSED.
+  //   2. Idempotency mutex on our own tx_ref (UNIQUE(provider, event_ref)).
+  //   3. Acknowledge 200 immediately (avoid provider retry storms).
+  //   4. Asynchronously re-verify server-to-server. A valid signature proves
+  //      authenticity, NOT settlement — only the verify call may authorize a credit.
+  //   5. Compare the settled amount in integer kobo (never float equality).
+  //   6. Credit exactly once, under the wallet lock, with the KYC cap enforced.
+  app.post("/api/webhooks/flutterwave", webhookIpAllowlist, async (req: any, res) => {
+    // ── Receipt log (fires before EVERYTHING, even signature checks) ──────────
+    // Lets us distinguish "webhook never arrived" from "arrived but rejected".
+    const receiptIp  = (req.headers["x-forwarded-for"] as string | undefined)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
+    const receiptEvt = req.body?.event ?? "unknown";
+    const receiptRef = req.body?.data?.tx_ref ?? req.body?.data?.id ?? "none";
+    const hasSig     = !!req.headers["verif-hash"];
+    console.log(`[FLW Webhook] ⬇ Received — event=${receiptEvt} ref=${receiptRef} ip=${receiptIp} sig=${hasSig}`);
 
-    // Insert a provisional "received" row so we can see the hit even if HMAC fails.
-    // The row is updated to "rejected" or "pending" below.
     let receiptLogId: number | null = null;
     if (receiptRef !== "none") {
       try {
         const [row] = await db.insert(webhookLogs).values({
-          provider: "monnify",
+          provider: "flutterwave",
           eventRef: `receipt_${receiptRef}`,
           eventType: receiptEvt,
           status: "received",
@@ -2776,123 +2904,56 @@ export async function registerRoutes(
     };
 
     try {
-      // ── Step 1: HMAC-SHA512 signature verification ───────────────────────────
-      // Must happen synchronously before we acknowledge — rejecting forged
-      // requests is the one case where Monnify SHOULD retry (it won't, because
-      // we return 401, but we still want to reject early).
-      const monnifySecret = process.env.MONNIFY_SECRET_KEY;
-      if (monnify.monnifyEnabled && monnifySecret) {
-        const signature = req.headers["monnify-signature"] as string | undefined;
-        if (!signature || !req.rawBody) {
-          console.warn("[Monnify Webhook] Rejected — missing signature or raw body");
-          await markReceipt("rejected_no_sig");
-          return res.status(401).json({ success: false, message: "Missing webhook signature" });
-        }
-        const crypto = await import("crypto");
-        const computed = crypto
-          .createHmac("sha512", monnifySecret)
-          .update(req.rawBody as Buffer)
-          .digest("hex");
-        let valid = false;
-        try {
-          valid = crypto.timingSafeEqual(Buffer.from(computed, "hex"), Buffer.from(signature, "hex"));
-        } catch { valid = false; }
-        if (!valid) {
-          console.warn("[Monnify Webhook] Signature mismatch — request rejected");
-          await markReceipt("rejected_bad_sig");
-          logSecurityEvent("webhook_signature_fail", { ipAddress: getClientIp(req), endpoint: "/api/webhooks/monnify", details: "Monnify HMAC-SHA512 mismatch" });
-          return res.status(401).json({ success: false, message: "Invalid webhook signature" });
-        }
+      // ── Step 1: authenticate ────────────────────────────────────────────────
+      // Flutterwave does NOT HMAC the body; it echoes the dashboard-configured
+      // secret hash in `verif-hash`. verifyWebhookSignature does a constant-time
+      // compare and fails closed when FLW_SECRET_HASH is unset.
+      const signature = req.headers["verif-hash"] as string | undefined;
+      if (!flutterwave.verifyWebhookSignature(signature)) {
+        console.warn("[FLW Webhook] Rejected — invalid or missing verif-hash");
+        await markReceipt("rejected_bad_sig");
+        logSecurityEvent("webhook_signature_fail", {
+          ipAddress: getClientIp(req),
+          endpoint: "/api/webhooks/flutterwave",
+          details: "Flutterwave verif-hash mismatch or FLW_SECRET_HASH not configured",
+        });
+        return res.status(401).json({ success: false, message: "Invalid webhook signature" });
       }
       await markReceipt("sig_ok");
 
-      const { eventType, eventData } = req.body;
-      const monnifyTxRef = (eventData?.transactionReference ?? eventData?.paymentReference ?? "") as string;
+      const evt = flutterwave.parseWebhookEvent(req.body ?? {});
+      const txRef = evt.txRef ?? "";
 
-      // ── Step 2: Pre-flight KYC balance cap check ──────────────────────────────
-      // Runs BEFORE the 200 ack. A non-2xx response here causes Monnify to reverse
-      // the payment and surface "Beneficiary account limit exceeded" on the sender's
-      // banking app — exactly how a real bank enforces account receiving limits.
-      // Tier 3 cap is unlimited (Number.MAX_SAFE_INTEGER → skip check).
-      if (eventType === "SUCCESSFUL_TRANSACTION") {
-        const paymentMethod: string = eventData?.paymentMethod ?? "";
-        const productType: string  = eventData?.product?.type ?? "";
-        const isInboundTransfer = paymentMethod === "ACCOUNT_TRANSFER" || productType === "RESERVED_ACCOUNT";
-
-        if (isInboundTransfer) {
-          const acctRef       = (eventData?.product?.reference ?? eventData?.accountReference ?? "") as string;
-          const incomingAmount = parseFloat(eventData?.amountPaid ?? eventData?.settledAmount ?? "0");
-
-          if (acctRef && incomingAmount > 0) {
-            const [va] = await db.select().from(virtualAccounts).where(eq(virtualAccounts.accountReference, acctRef));
-            if (va) {
-              const wallet    = await storage.getWallet(va.userId);
-              const [userRec] = await db
-                .select({ kycTier: users.kycTier })
-                .from(users)
-                .where(eq(users.id, va.userId));
-              const kycTier  = userRec?.kycTier ?? 0;
-              const CAPS: Record<number, number> = {
-                0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER,
-              };
-              const cap        = CAPS[kycTier] ?? 20_000;
-              const currentBal = Number(wallet?.balance ?? 0);
-              // Compare against the NET amount that will actually hit the balance
-              // (gross − inbound fee). Fee is 0 by default, so this is a no-op
-              // unless the inbound fee engine is enabled.
-              const netIncoming = incomingAmount - (await computeInboundFee(incomingAmount));
-
-              if (cap !== Number.MAX_SAFE_INTEGER && currentBal + netIncoming > cap) {
-                console.log(
-                  `[Monnify Webhook] REJECTED — Tier ${kycTier} cap ₦${cap.toLocaleString()} exceeded. ` +
-                  `Balance: ₦${currentBal.toLocaleString()}, Incoming: ₦${incomingAmount.toLocaleString()}.`,
-                );
-                // Non-2xx → Monnify reverses the payment → sender sees "Beneficiary account limit exceeded"
-                return res.status(422).json({
-                  success: false,
-                  message: "Beneficiary account limit exceeded. Recipient must upgrade KYC tier to receive this amount.",
-                });
-              }
-            }
-          }
-        }
-      }
-
-      // ── Step 3: Idempotency guard ─────────────────────────────────────────────
-      // INSERT with status='pending' using the UNIQUE(provider, event_ref)
-      // constraint as a DB-level mutex. Duplicate events are caught here
-      // and acknowledged immediately without any wallet mutation.
+      // ── Step 2: idempotency guard ───────────────────────────────────────────
+      // UNIQUE(provider, event_ref) acts as a DB-level mutex. Duplicates are
+      // acknowledged without any wallet mutation.
       let webhookLogId: number | null = null;
-
-      if (monnifyTxRef) {
+      if (txRef) {
         try {
           const [logRow] = await db.insert(webhookLogs).values({
-            provider: "monnify",
-            eventRef: monnifyTxRef,
-            eventType: eventType ?? null,
+            provider: "flutterwave",
+            eventRef: txRef,
+            eventType: evt.event ?? null,
             status: "pending",
           }).returning({ id: webhookLogs.id });
           webhookLogId = logRow?.id ?? null;
         } catch {
-          console.log(`[Monnify Webhook] Duplicate event — already processed ref: ${monnifyTxRef}`);
+          console.log(`[FLW Webhook] Duplicate event — already processed ref: ${txRef}`);
           return res.status(200).json({ success: true, duplicate: true });
         }
       }
 
-      // ── Step 3: Queue webhook payload for durable processing (Item 13) ────────
-      // Store the raw payload in webhook_queue immediately so we can retry on failure.
-      // This is the high-availability failsafe — even if the DB write below fails,
-      // the payload is recorded in the queue table for manual or automated recovery.
+      // Durable payload queue so a failed inline run can be replayed.
       let queueItemId: number | null = null;
       try {
         const [qRow] = await db.insert(webhookQueue).values({
-          provider: "monnify",
+          provider: "flutterwave",
           payload: JSON.stringify(req.body),
-          headers: JSON.stringify({ "monnify-signature": req.headers["monnify-signature"] }),
+          headers: JSON.stringify({ "verif-hash": "[redacted]" }),
           status: "processing",
         }).returning({ id: webhookQueue.id });
         queueItemId = qRow?.id ?? null;
-      } catch { /* queue insert failed — continue with inline processing */ }
+      } catch { /* queue insert failed — continue inline */ }
 
       const markQueueDone = async (status: "done" | "failed", error?: string) => {
         if (!queueItemId) return;
@@ -2904,13 +2965,10 @@ export async function registerRoutes(
         }).where(eq(webhookQueue.id, queueItemId)).catch(() => {});
       };
 
-      // ── Acknowledge immediately ──────────────────────────────────────────────
-      // Send 200 to Monnify right now. This prevents their 30-second timeout
-      // from triggering retry storms. All wallet mutations happen asynchronously
-      // below via setImmediate (next event-loop tick, after HTTP response is flushed).
+      // ── Step 3: acknowledge immediately ─────────────────────────────────────
       res.status(200).json({ success: true });
 
-      // ── Step 4: Async wallet processing ──────────────────────────────────────
+      // ── Step 4: async settlement processing ─────────────────────────────────
       setImmediate(async () => {
         const markLog = async (status: "processed" | "failed" | "skipped") => {
           if (!webhookLogId) return;
@@ -2918,186 +2976,196 @@ export async function registerRoutes(
         };
 
         try {
-          if (eventType !== "SUCCESSFUL_TRANSACTION") {
+          // Only completed charges move money. Everything else is informational.
+          if (evt.event !== "charge.completed") {
+            await markLog("skipped");
+            return;
+          }
+          if (!txRef) {
             await markLog("skipped");
             return;
           }
 
-          const paymentMethod: string = eventData?.paymentMethod ?? "";
-          const productType: string = eventData?.product?.type ?? "";
-          const isReservedAccountCredit =
-            paymentMethod === "ACCOUNT_TRANSFER" || productType === "RESERVED_ACCOUNT";
-
-          if (!isReservedAccountCredit) {
-            await markLog("skipped");
+          // ── 4a: authoritative server-to-server verification ────────────────
+          // Prefer Flutterwave's own transaction id; fall back to our reference.
+          let verified: Awaited<ReturnType<typeof flutterwave.verifyTransactionById>>;
+          try {
+            verified = evt.providerTxId
+              ? await flutterwave.verifyTransactionById(evt.providerTxId)
+              : await flutterwave.verifyTransactionByReference(txRef);
+          } catch (verifyErr: any) {
+            // Provider unreachable — do NOT credit. Leave the log 'failed' for
+            // an admin/reconciler to resolve. Never credit on an unverified event.
+            console.error(
+              `[FLW Webhook] Verification FAILED for ref ${txRef} — wallet NOT credited. ` +
+              `Manual reconciliation required.\n${verifyErr?.stack ?? verifyErr?.message}`,
+            );
+            await markLog("failed");
+            await markQueueDone("failed", verifyErr?.message);
             return;
           }
 
-          // ── Step 4a: Server-to-server verification ──────────────────────────
-          // Even with a valid HMAC, we call Monnify's own transactions/query
-          // endpoint to independently confirm the transaction is PAID.
-          // This is the final defence against compromised signing keys or
-          // internal Monnify errors sending incorrect payloads.
-          let verifiedStatus: monnify.MonnifyTransactionStatus | null = null;
-          if (monnify.monnifyEnabled && monnifyTxRef) {
-            let verified = false;
-            try {
-              const txStatus = await transfers.queryTransaction(monnifyTxRef);
-              verified = txStatus.paymentStatus === "PAID";
-              if (!verified) {
-                console.warn(
-                  `[Monnify Webhook] Server verification returned status '${txStatus.paymentStatus}' ` +
-                  `for ref ${monnifyTxRef} — wallet NOT credited.`,
-                );
-                await markLog("skipped");
-                return;
-              }
-              verifiedStatus = txStatus;
-              console.log(`[Monnify Webhook] Server-verified PAID for ref ${monnifyTxRef}`);
-            } catch (verifyErr: any) {
-              // Monnify verification API is down or unreachable — log but do NOT
-              // credit the wallet, to be safe. The webhook_log stays as 'failed'
-              // and an admin can manually reconcile.
-              console.error(
-                `[Monnify Webhook] Server verification FAILED for ref ${monnifyTxRef} — ` +
-                `wallet NOT credited. Manual reconciliation required.\n` +
-                (verifyErr?.stack ?? verifyErr?.message),
-              );
-              await markLog("failed");
-              return;
-            }
-          }
-
-          // ── Step 4b: Credit wallet with KYC cap enforcement ────────────────
-          const accountReference: string =
-            eventData?.product?.reference ?? eventData?.accountReference ?? "";
-          // Zero-trust amount: prefer the server-verified amount from Monnify's
-          // transaction-query endpoint over the (spoofable) webhook payload.
-          const webhookAmount: number =
-            parseFloat(eventData?.amountPaid ?? eventData?.settledAmount ?? "0");
-          const verifiedAmount: number | null =
-            verifiedStatus != null ? Number(verifiedStatus.amountPaid) : null;
-          const amountPaid: number = verifiedAmount != null ? verifiedAmount : webhookAmount;
-          if (verifiedAmount != null && Math.abs(verifiedAmount - webhookAmount) > 0.01) {
+          if (verified.status !== "SUCCESSFUL") {
             console.warn(
-              `[Monnify Webhook] ⚠ AMOUNT MISMATCH ref=${monnifyTxRef} ` +
-              `webhook=₦${webhookAmount} verified=₦${verifiedAmount} — crediting VERIFIED amount.`,
+              `[FLW Webhook] Verification returned '${verified.rawStatus}' for ref ${txRef} — wallet NOT credited.`,
+            );
+            await markLog("skipped");
+            await markQueueDone("done");
+            return;
+          }
+
+          // ── 4b: exact amount check in integer kobo (no float equality) ─────
+          if (evt.amount !== undefined && !flutterwave.amountMatches(verified.amount, evt.amount)) {
+            console.warn(
+              `[FLW Webhook] ⚠ AMOUNT MISMATCH ref=${txRef} ` +
+              `webhook=₦${evt.amount} verified=₦${verified.amount} — crediting VERIFIED amount.`,
             );
           }
-          const customerName: string =
-            eventData?.customer?.name ??
-            eventData?.paymentSourceInformation?.[0]?.accountName ??
-            "transfer";
-
-          // ── Audit trail: log payment source + settlement for AI/audit tracking ──
-          const src: any = eventData?.paymentSourceInformation?.[0] ?? {};
-          console.log(
-            `[Monnify Audit] ref=${monnifyTxRef} acctRef=${accountReference} ` +
-            `senderName=${src.accountName ?? "?"} senderAcct=${src.accountNumber ?? "?"} ` +
-            `senderBank=${src.bankCode ?? src.bankName ?? "?"} ` +
-            `settlement=₦${verifiedStatus?.settledAmount ?? eventData?.settledAmount ?? "?"} ` +
-            `amountCredited=₦${amountPaid}`,
-          );
-
-          console.log(`[Monnify Webhook] Processing | ref=${accountReference} | amount=₦${amountPaid}`);
-
-          if (!accountReference || amountPaid <= 0) {
+          if (String(verified.currency).toUpperCase() !== "NGN") {
+            console.warn(
+              `[FLW Webhook] Unexpected currency ${verified.currency} for ref ${txRef} — NOT credited.`,
+            );
             await markLog("skipped");
+            await markQueueDone("done");
             return;
           }
 
-          const [va] = await db
-            .select()
-            .from(virtualAccounts)
-            .where(eq(virtualAccounts.accountReference, accountReference));
-
-          if (!va) {
-            console.warn(`[Monnify Webhook] No virtual account for reference: ${accountReference}`);
+          const amountPaid = Number(verified.amount);
+          if (!(amountPaid > 0)) {
             await markLog("skipped");
+            await markQueueDone("done");
             return;
           }
 
-          const wallet = await storage.getWallet(va.userId);
-          if (!wallet) {
-            console.warn(`[Monnify Webhook] No wallet for user: ${va.userId}`);
+          // ── 4c: resolve the owning user from our own metadata ──────────────
+          const ownerUserId = (verified.meta as any)?.userId as string | undefined;
+          if (!ownerUserId) {
+            console.error(
+              `[FLW Webhook] No userId in metadata for ref ${txRef} — cannot attribute credit. ` +
+              `Manual reconciliation required.`,
+            );
             await markLog("failed");
+            await markQueueDone("failed", "missing userId metadata");
             return;
           }
 
-          // Module 1: inbound funding fee — disabled by default (returns 0, no-op).
+          const wallet = await getOrCreateWallet(ownerUserId);
+          if (!wallet) {
+            console.warn(`[FLW Webhook] No wallet for user: ${ownerUserId}`);
+            await markLog("failed");
+            await markQueueDone("failed", "wallet not found");
+            return;
+          }
+
+          // Second idempotency layer: the shared card-funding note tag, so a
+          // credit already applied by the redirect-callback path is not repeated.
+          const noteTag = `card_ref:${txRef}`;
+          const already = await db
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(eq(transactions.note, noteTag))
+            .limit(1);
+          if (already.length) {
+            console.log(`[FLW Webhook] Already credited via callback path — ref ${txRef}`);
+            await markLog("processed");
+            await markQueueDone("done");
+            return;
+          }
+
+          // Module 1: inbound funding fee — disabled by default (returns 0).
           const inboundFee = await computeInboundFee(amountPaid);
           const netCredit = parseFloat((amountPaid - inboundFee).toFixed(2));
 
-          // Authoritative KYC cap enforcement using the SERVER-VERIFIED net amount.
-          // The cap check + credit run in ONE locked wallet transaction inside
-          // creditWallet (capLimit) — no TOCTOU: a concurrent credit cannot slip
-          // the balance over the cap. On breach we cannot HTTP-reverse post-ack,
-          // so we skip crediting and flag the queue item for manual reconciliation.
-          const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, va.userId));
+          // KYC receiving cap, enforced atomically inside creditWallet under the
+          // wallet row lock — no TOCTOU window.
+          const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, ownerUserId));
           const CAPS_VERIFY: Record<number, number> = { 0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER };
           const capLimit = CAPS_VERIFY[capUser?.kycTier ?? 0] ?? 20_000;
 
-          const note = `Bank transfer received from ${customerName}`;
+          const cardLabel = verified.cardIssuer
+            ? `${verified.cardIssuer}${verified.cardLast4 ? ` ••${verified.cardLast4}` : ""}`
+            : "card payment";
+          const note = noteTag;
+
           let updatedWallet;
           try {
-            updatedWallet = await storage.creditWallet(wallet.id, netCredit, note, "funding", { monnifyReference: monnifyTxRef, capLimit });
+            updatedWallet = await storage.creditWallet(
+              wallet.id,
+              netCredit,
+              note,
+              "card_funding",
+              { gatewayReference: txRef, capLimit },
+            );
           } catch (creditErr: any) {
             if (creditErr?.message === "CAP_EXCEEDED") {
               console.error(
-                `[Monnify Webhook] ⛔ POST-VERIFY CAP BREACH ref=${monnifyTxRef} user=${va.userId} ` +
+                `[FLW Webhook] ⛔ CAP BREACH ref=${txRef} user=${ownerUserId} ` +
                 `tierCap=₦${capLimit} netCredit=₦${netCredit} — NOT credited, manual reconciliation required.`,
               );
               await markLog("failed");
+              await markQueueDone("failed", "CAP_EXCEEDED");
               return;
             }
             throw creditErr;
           }
+
           if (inboundFee > 0) {
-            await storage.recordRevenue("inbound_fee", inboundFee, monnifyTxRef, `Inbound funding fee on ₦${amountPaid} (net credited ₦${netCredit})`);
+            await storage.recordRevenue(
+              "inbound_fee",
+              inboundFee,
+              txRef,
+              `Inbound card funding fee on ₦${amountPaid} (net credited ₦${netCredit})`,
+            );
           }
 
-          console.log(`[Monnify Webhook] ✅ Credited ₦${amountPaid} to user ${va.userId}`);
+          // Payment-source telemetry for reconciliation (Module 4 §4).
+          console.log(
+            `[FLW Audit] ref=${txRef} flwRef=${verified.flwRef ?? "?"} user=${ownerUserId} ` +
+            `card=${cardLabel} settled=₦${verified.amountSettled ?? "?"} credited=₦${netCredit}`,
+          );
+          console.log(`[FLW Webhook] ✅ Credited ₦${netCredit} to user ${ownerUserId}`);
+
           await markLog("processed");
           await markQueueDone("done");
 
-          // Trigger referral milestone check (non-blocking — wallet funding = condition 2)
-          checkAndProcessMilestone(va.userId).catch(() => {});
+          // Referral milestone (non-blocking — wallet funding = condition 2)
+          checkAndProcessMilestone(ownerUserId).catch(() => {});
 
-          // Send deposit received email (Item 19, non-blocking)
-          const [userRec2] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, va.userId)).catch(() => []);
+          // Notifications (non-blocking)
+          const [userRec2] = await db
+            .select({ email: users.email, firstName: users.firstName, phone: users.phone })
+            .from(users)
+            .where(eq(users.id, ownerUserId))
+            .catch(() => []);
           if (userRec2?.email) {
-            const fmtAmt = `₦${amountPaid.toLocaleString("en-NG")}`;
-            const walletBal = (updatedWallet as any)?.balance ?? "0";
+            const fmtAmt = `₦${netCredit.toLocaleString("en-NG")}`;
+            const walletBal = (updatedWallet as any)?.wallet?.balance ?? (updatedWallet as any)?.balance ?? "0";
             const fmtBal = `₦${parseFloat(walletBal).toLocaleString("en-NG")}`;
             sendEmail({
               to: userRec2.email,
               subject: `${fmtAmt} received in your PulsePay wallet`,
               html: depositReceivedEmailHtml({
                 firstName: userRec2.firstName || "there",
-                amount: amountPaid,
-                bankName: customerName,
-                accountNumber: va.accountNumber,
-                reference: monnifyTxRef,
+                amount: netCredit,
+                bankName: cardLabel,
+                accountNumber: verified.cardLast4 ? `••${verified.cardLast4}` : "card",
+                reference: txRef,
                 newBalance: parseFloat(walletBal),
               }),
             }).catch(() => {});
-            // Also send SMS credit alert to user's phone
-            const [userPhoneRec] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, va.userId)).catch(() => [{}] as any);
-            if (userPhoneRec?.phone) {
-              sendSms(userPhoneRec.phone, smsCreditAlert(fmtAmt, customerName || "Bank Deposit", fmtBal)).catch(() => {});
+            if (userRec2.phone) {
+              sendSms(userRec2.phone, smsCreditAlert(fmtAmt, cardLabel, fmtBal)).catch(() => {});
             }
           }
-
         } catch (e: any) {
-          console.error("[Monnify Webhook] Async processing error:", e?.stack ?? e?.message);
+          console.error("[FLW Webhook] Async processing error:", e?.stack ?? e?.message);
           await markLog("failed");
           await markQueueDone("failed", e?.message);
         }
       });
-
     } catch (e: any) {
-      console.error("[Monnify Webhook] Sync error:", e?.stack ?? e?.message);
-      // Always 200 at the outer level — Monnify must not retry
+      console.error("[FLW Webhook] Sync error:", e?.stack ?? e?.message);
+      // Always 200 at the outer level so the provider does not retry-storm.
       if (!res.headersSent) res.status(200).json({ success: true });
     }
   });
@@ -3239,11 +3307,11 @@ export async function registerRoutes(
       if (!transfers.transferProviderEnabled) {
         return res.status(503).json({ message: "Bank list unavailable — payment provider not configured." });
       }
-      // Live, dynamic list from Monnify GET /api/v1/banks (cached 24h server-side)
+      // Live, dynamic list from 9PSB GET /api/v1/get_banks (cached 24h server-side)
       const banks = await transfers.getBanks();
       res.json(banks);
     } catch (e: any) {
-      console.error("[Banks] Failed to fetch from Monnify:", e.message);
+      console.error("[Banks] Failed to fetch from 9PSB:", e.message);
       res.status(502).json({ message: "Could not load bank list from provider. Please try again." });
     }
   });
@@ -3373,7 +3441,7 @@ export async function registerRoutes(
         // Record fee as platform revenue (0 when token_fee = 0, that's fine).
         // Module 1: log the wholesale margin split (fee charged − provider cost).
         if (TRANSFER_FEE > 0) {
-          const wholesaleCost = monnifyDisbursementCost(parsed);
+          const wholesaleCost = psbDisbursementCost(parsed);
           const netMargin = parseFloat((TRANSFER_FEE - wholesaleCost).toFixed(2));
           await tx.insert(platformRevenue).values({
             type: "transfer_margin",
@@ -3385,21 +3453,21 @@ export async function registerRoutes(
         return t;
       });
 
-      // Attempt to send via the active transfer provider (Monnify by default; see transfers.ts)
+      // Attempt to send via the active transfer provider (9PSB; see transfers.ts)
       let capturedExternalRef: string | null = null;
       if (transfers.transferProviderEnabled) {
         try {
-          // Monnify's disbursement source is the user's Monnify virtual account.
-          // 9PSB's would be a 9PSB WAAS wallet accountNumber (confirmed NIBSS/NIP-
-          // routable by 9PSB 2026-08-04) — production wallet-provisioning for real
-          // users isn't wired up here yet, so this stays undefined on that path and
-          // psb-transfers.sendMoney() safely throws rather than guessing.
-          let sourceAccount: string | undefined;
-          if (transfers.activeTransferProvider === "monnify") {
-            const vaRef = user?.monnifyAccountReference;
-            const va = vaRef ? await storage.getVirtualAccount(userId) : null;
-            sourceAccount = va?.accountNumber;
-          }
+          // 9PSB's disbursement source is the user's provisioned 9PSB WAAS
+          // wallet accountNumber (confirmed NIBSS/NIP-routable by 9PSB
+          // 2026-08-04). It is stored on the virtual_accounts row created by
+          // open_wallet during KYC Tier 1.
+          //
+          // If the user has no provisioned wallet, sourceAccount stays undefined
+          // and psb-transfers.sendMoney() throws rather than guessing an account
+          // — the transfer then stays `pending` for manual processing, which is
+          // the safe outcome.
+          const va = await storage.getVirtualAccount(userId);
+          const sourceAccount: string | undefined = va?.accountNumber;
 
           if (sourceAccount) {
             const result = await transfers.sendMoney({
@@ -3739,11 +3807,12 @@ export async function registerRoutes(
     }
   });
 
-  // ── Paystack card funding ──────────────────────────────────────────────────
-  // Routes below are routed through PaymentService (→ PaystackAdapter) so the
-  // business logic here never imports Paystack SDK or hardcodes fetch calls.
+  // ── Card / ATM wallet funding (Flutterwave) ────────────────────────────────
+  // Routed through PaymentService (→ FlutterwaveAdapter). No provider SDK and no
+  // raw fetch calls here. The client only opens the returned hosted-checkout URL,
+  // so no gateway SDK is embedded in the mobile/web app either.
 
-  app.post("/api/paystack/initialize", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
+  app.post("/api/flutterwave/initialize", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { amount } = req.body;
@@ -3755,7 +3824,7 @@ export async function registerRoutes(
       const reference = `ppay_${userId.slice(0, 8)}_${Date.now()}`;
       const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
       const host = (req.headers["x-forwarded-host"] as string) || req.get("host") || "";
-      const callbackUrl = `${proto}://${host}/api/paystack/callback`;
+      const callbackUrl = `${proto}://${host}/api/flutterwave/callback`;
 
       const init = await PaymentService.initializeCardPayment({
         email: user.email,
@@ -3771,7 +3840,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/paystack/callback", async (req: any, res) => {
+  app.get("/api/flutterwave/callback", async (req: any, res) => {
     try {
       const ref = (req.query.reference || req.query.trxref) as string;
       if (!ref) return res.redirect("/add-funds?error=missing_reference");
@@ -3814,7 +3883,7 @@ export async function registerRoutes(
       storage.createNotification({ userId, title: "Wallet Funded ✓", body: `₦${amountNgn.toLocaleString("en-NG")} added to your wallet via card payment.`, type: "success" }).catch(() => {});
       res.redirect("/add-funds?success=card&amount=" + amountNgn);
     } catch (e: any) {
-      console.error("[Paystack callback]", e);
+      console.error("[Flutterwave callback]", e);
       res.redirect("/add-funds?error=server_error");
     }
   });
@@ -4551,9 +4620,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   // Live health snapshot of every third-party integration.
   // Useful during sandbox testing to confirm each provider is wired up correctly.
   app.get("/api/admin/integrations/status", isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    const ipWhitelistEnabled = process.env.MONNIFY_IP_WHITELIST_ENABLED === "true";
-    const monnifyBaseUrl = process.env.MONNIFY_BASE_URL || "https://sandbox.monnify.com";
-    const isSandbox = !monnifyBaseUrl.includes("api.monnify.com");
+    const ipWhitelistEnabled = process.env.WEBHOOK_IP_ALLOWLIST_ENABLED === "true";
 
     // Non-blocking live ping to Allawee — confirms key is valid and API is reachable
     let allaweeReachable: boolean | null = null;
@@ -4577,15 +4644,26 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
 
     res.json({
-      monnify: {
-        enabled: monnify.monnifyEnabled,
-        mode: isSandbox ? "sandbox" : "production",
-        baseUrl: monnifyBaseUrl,
-        webhookPath: "/api/webhooks/monnify",
-        ipWhitelistEnabled,
-        ipWhitelistNote: ipWhitelistEnabled
-          ? "Enforced — only Monnify IPs allowed"
-          : "OPEN — all IPs accepted (dev/sandbox mode)",
+      psb: {
+        enabled: psbWaas.psbWaasEnabled,
+        role: "primary — wallets, identity, disbursements, transaction verification",
+        baseUrl: process.env.PSB_BASE_URL || "(default sandbox host)",
+        inboundWebhook: "NOT IMPLEMENTED — awaiting 9PSB notification contract",
+      },
+      flutterwave: {
+        enabled: flutterwave.flutterwaveEnabled,
+        role: "fallback — card/ATM wallet funding + bill payments",
+        mode: flutterwave.flutterwaveIsLive ? "production" : "test",
+        webhookPath: "/api/webhooks/flutterwave",
+        webhookAuth: process.env.FLW_SECRET_HASH
+          ? "verif-hash configured"
+          : "⚠ FLW_SECRET_HASH missing — webhooks will be REJECTED",
+      },
+      webhookIpAllowlist: {
+        enabled: ipWhitelistEnabled,
+        note: ipWhitelistEnabled
+          ? "Enforced — only WEBHOOK_ALLOWED_IPS accepted"
+          : "OPEN — all IPs accepted (signature verification is the control)",
       },
       allawee: {
         enabled: allawee.allaweeEnabled,
@@ -5481,13 +5559,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
-  // ── Monnify IP Whitelist enforcement (HIGH security fix) ──────────────────
-  app.post("/api/admin/monnify/enable-ip-whitelist", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  // ── Webhook source-IP allowlist enforcement ───────────────────────────────
+  // Generic replacement for the old Monnify-specific toggle. Only meaningful for
+  // providers that publish fixed egress IPs — Flutterwave does not, so its
+  // webhooks are authenticated by `verif-hash` instead (see security.ts).
+  app.post("/api/admin/webhooks/enable-ip-allowlist", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
     try {
-      // Set the env flag — Railway must also have MONNIFY_IP_WHITELIST_ENABLED=true
-      process.env.MONNIFY_IP_WHITELIST_ENABLED = "true";
-      await logAdminAction(req, { action: "ENABLE_MONNIFY_IP_WHITELIST", category: "SECURITY" });
-      return res.json({ success: true, message: "Monnify IP whitelist enabled. Set MONNIFY_IP_WHITELIST_ENABLED=true in Railway." });
+      const ips = (process.env.WEBHOOK_ALLOWED_IPS ?? "").split(",").map((i) => i.trim()).filter(Boolean);
+      if (ips.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "Set WEBHOOK_ALLOWED_IPS to a comma-separated list of provider IPs before enabling the allowlist. " +
+            "Enabling it with an empty list would block every inbound webhook.",
+        });
+      }
+      process.env.WEBHOOK_IP_ALLOWLIST_ENABLED = "true";
+      await logAdminAction(req, { action: "ENABLE_WEBHOOK_IP_ALLOWLIST", category: "SECURITY" });
+      return res.json({
+        success: true,
+        message: `Webhook IP allowlist enabled for ${ips.length} IP(s). Also set WEBHOOK_IP_ALLOWLIST_ENABLED=true in Railway to persist across restarts.`,
+      });
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
@@ -5969,13 +6061,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
-  // ── Admin: Monnify Inflow Tracking ────────────────────────────────────────────
-  app.get("/api/admin/monnify/inflows", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  // ── Admin: Gateway Inflow Tracking ────────────────────────────────────────────
+  app.get("/api/admin/gateway/inflows", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const days = parseInt(String(req.query.days ?? "30"));
       const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
-      // Inflows are funding transactions with monnify/virtual-account as provider
+      // Inflows are funding transactions credited from a gateway/virtual account
       const inflows = await db.select({
         id: transactions.id,
         amount: transactions.amount,
@@ -6002,29 +6094,29 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   // ── Admin: Velocity Limits (read + update) ────────────────────────────────────
   // Piggybacks on the bank_controls table — keys: max_daily_transfer_ngn, max_single_transfer_ngn
-  // ── Bills Payment (Monnify VAS) admin config ──────────────────────────────
-  // Discover Monnify's biller/product codes, then map them to our networks/discos/packages.
+  // ── Bills Payment (VAS) admin config ──────────────────────────────────────
+  // Discover the provider's biller/product codes, then map them to our networks/discos/packages.
   app.get("/api/admin/bills/catalog", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { categoryCode, billerCode } = req.query;
-      if (billerCode) return res.json(await monnifyBills.getBillerProducts(String(billerCode)));
-      if (categoryCode) return res.json(await monnifyBills.listBillers(String(categoryCode)));
-      return res.json(await monnifyBills.getBillerCategories());
+      if (billerCode) return res.json(await bills.getBillerProducts(String(billerCode)));
+      if (categoryCode) return res.json(await bills.listBillers(String(categoryCode)));
+      return res.json(await bills.getBillerCategories());
     } catch (err: any) {
-      res.status(502).json({ message: err.message || "Failed to load Monnify bills catalog. Ensure Bills Payment is activated on your Monnify account (email integration-support@monnify.com)." });
+      res.status(502).json({ message: err.message || "Failed to load the bills catalog. Ensure VAS/Bills Payment is activated for your 9PSB (or Flutterwave) account." });
     }
   });
 
   app.get("/api/admin/bills/mapping", isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    try { res.json(await monnifyBills.getProductMap()); }
+    try { res.json(await bills.getProductMap()); }
     catch (err: any) { res.status(500).json({ message: err.message || "Failed to load bills mapping" }); }
   });
 
   app.put("/api/admin/bills/mapping", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const map = req.body && typeof req.body === "object" ? req.body : {};
-      await monnifyBills.setProductMap(map);
-      res.json({ success: true, map: await monnifyBills.getProductMap() });
+      await bills.setProductMap(map);
+      res.json({ success: true, map: await bills.getProductMap() });
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Failed to save bills mapping" });
     }
@@ -6146,7 +6238,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       try {
         // Webhook events processed today
         const todayWebhooks = await db.select().from(webhookLogs)
-          .where(and(eq(webhookLogs.provider, "monnify"), eq(webhookLogs.status, "processed"), gte(webhookLogs.processedAt, periodStart)));
+          .where(and(eq(webhookLogs.provider, "flutterwave"), eq(webhookLogs.status, "processed"), gte(webhookLogs.processedAt, periodStart)));
 
         // Funding transactions in DB for today
         const todayFunding = await db.select({ amount: transactions.amount, note: transactions.note, createdAt: transactions.createdAt })
@@ -6168,7 +6260,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           webhookCount,
           txCount,
           difference: webhookCount - txCount,
-          note: "Count mismatch between processed Monnify webhooks and funding transactions",
+          note: "Count mismatch between processed gateway webhooks and funding transactions",
         }]) : null;
 
         await db.insert(reconciliationReports).values({
@@ -6262,7 +6354,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // ── Pending Transfer Reconciliation ─────────────────────────────────────────
   // A bank transfer must never sit "pending" forever. Every few minutes we look at
   // transfers stuck pending and settle them the safe, bank-standard way:
-  //   • Ask the provider (Monnify) for the real outcome via the stored reference.
+  //   • Ask the provider (9PSB) for the real outcome via the stored reference.
   //     - SUCCESS  → mark completed.
   //     - FAILED   → mark failed AND return the money (amount + fee) to the wallet.
   //   • If the provider never received a dispatch (no reference captured) and the
@@ -6272,9 +6364,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // Bills reconciliation — finalize `processing` bill transactions (delivered → complete,
   // failed → auto-refund exactly-once). Handles the uncertain-outcome case durably.
   (function startBillReconciliation() {
-    monnifyBills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Boot run failed:", e?.message));
+    bills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Boot run failed:", e?.message));
     setInterval(() => {
-      monnifyBills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Interval run failed:", e?.message));
+      bills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Interval run failed:", e?.message));
     }, 1000 * 60 * 10); // every 10 minutes
   })();
 
@@ -6298,7 +6390,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
               // transfer was created, we can still requery it. We ONLY refund when the
               // provider explicitly says FAILED/REVERSED — never on a guess — because the
               // money may still be settling.
-              const providerRef = t.monnifyReference || `PP-XFER-${t.id}`;
+              const providerRef = t.gatewayReference || `PP-XFER-${t.id}`;
               let providerStatus = "PENDING";
               try {
                 const result = await transfers.getDisbursementStatus(providerRef);
@@ -6477,9 +6569,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
-  // ── Card Funding via Paystack ─────────────────────────────────────────────
-  // Step 1: Initialize — returns testMode ref or real Paystack authorization_url
-  // Routed through PaymentService → PaystackAdapter (no raw fetch calls here).
+  // ── Card / ATM Funding via Flutterwave ────────────────────────────────────
+  // Step 1: Initialize — returns a testMode ref, or a real hosted-checkout URL.
+  // Routed through PaymentService → FlutterwaveAdapter (no raw fetch calls here).
   app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -6496,7 +6588,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         email: u.email,
         amountNgn: numAmount,
         reference,
-        callbackUrl: `${(req.headers["x-forwarded-proto"] as string) || req.protocol || "https"}://${(req.headers["x-forwarded-host"] as string) || req.get("host") || ""}/api/paystack/callback`,
+        callbackUrl: `${(req.headers["x-forwarded-proto"] as string) || req.protocol || "https"}://${(req.headers["x-forwarded-host"] as string) || req.get("host") || ""}/api/flutterwave/callback`,
         metadata: { userId, fundingType: "card" },
       });
 
@@ -6518,8 +6610,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!reference) return res.status(400).json({ message: "Reference required" });
       if (!String(reference).startsWith("PP-CARD-")) return res.status(400).json({ message: "Invalid reference format" });
 
-      const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
-      const isTestMode = !paystackSecret;
+      const isTestMode = !flutterwave.flutterwaveEnabled;
       let creditAmount = parseFloat(amount || "0");
 
       if (isTestMode) {
@@ -6530,7 +6621,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) return res.status(400).json({ message: "Invalid amount" });
         if (creditAmount > 1_000_000) return res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" });
       } else {
-        // Real mode — verify via PaymentService → PaystackAdapter (authoritative amount, never trust client)
+        // Real mode — verify via PaymentService → FlutterwaveAdapter.
+        // Authoritative amount comes from the provider; the client value is never trusted.
         const verified = await PaymentService.verifyCardPayment(reference);
         if (verified.status !== "success") {
           return res.status(400).json({ message: "Payment not confirmed. Please complete payment first." });
@@ -6657,7 +6749,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
-  // ── Statement API (JSON, paginated) — mirrors Monnify statement structure ────
+  // ── Statement API (JSON, paginated) — mirrors 9PSB statement structure ──────
   // GET /api/transactions/statement?startDate=&endDate=&limit=&page=
   app.get("/api/transactions/statement", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
@@ -6683,7 +6775,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       const records = data.map((t) => ({
         walletTransactionReference: t.walletTransactionReference,
-        monnifyTransactionReference: t.monnifyTransactionReference,
+        gatewayTransactionReference: t.gatewayTransactionReference,
         amount: parseFloat(String(t.amount)),
         transactionType: t.direction ?? (t.toWalletId === wallet.id ? "CREDIT" : "DEBIT"),
         category: t.type,
@@ -6794,7 +6886,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const userRows = await db.execute(sql`
         SELECT
           u.id, u.email, u.first_name, u.last_name,
-          u.monnify_status, u.allawee_status,
+          u.identity_status, u.allawee_status,
           u.bvn_verified, u.nin_verified,
           u.bvn_encrypted,
           u.kyc_tier, u.risk_rating, u.failed_verification_count,
@@ -6813,7 +6905,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         email: u.email,
         firstName: u.first_name,
         lastName: u.last_name,
-        monnifyStatus: u.monnify_status,
+        identityStatus: u.identity_status,
         allaweeStatus: u.allawee_status,
         bvnVerified: u.bvn_verified,
         ninVerified: u.nin_verified,

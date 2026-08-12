@@ -9,7 +9,7 @@
  *   verifyTransaction      → POST /api/v1/wallet_requery
  *   checkProviderHealth    → POST /api/v1/authenticate (token check)
  *
- * Wallet lifecycle (new — replaces Monnify VA for 9PSB-native users):
+ * Wallet lifecycle (sole virtual-account provider since Monnify's removal):
  *   createVirtualAccount   → POST /api/v1/open_wallet
  *   getVirtualAccount      → POST /api/v1/wallet_enquiry
  *
@@ -20,7 +20,7 @@
  */
 
 import * as psb from "../../psb-waas.js";
-import { classifyProviderError, UnsupportedOperationError } from "../types/errors.js";
+import { classifyProviderError, UnsupportedOperationError, ValidationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
 import type {
   VirtualAccountDTO,
@@ -174,8 +174,49 @@ export class PsbAdapter implements IPaymentProvider {
     }
   }
 
-  async verifyNin(): Promise<NinVerificationDTO> {
-    throw new UnsupportedOperationError(PROVIDER, "verifyNin");
+  /**
+   * NIN verification — POST /api/v1/identity/initiate with the `nin` field.
+   *
+   * The 9PSB identity endpoint takes { transactionRef, phoneNo, type, nin }.
+   * With type="OTP" a successful initiate returns PENDING plus a transactionRef
+   * and masked phone; the caller completes it via identityVerifyOtp. We surface
+   * that state honestly rather than pretending the NIN is already verified.
+   */
+  async verifyNin(
+    nin: string,
+    opts?: { phoneNo?: string; transactionRef?: string },
+  ): Promise<NinVerificationDTO> {
+    if (!opts?.phoneNo) {
+      // Fail loudly instead of guessing a phone number — 9PSB requires it.
+      throw new ValidationError(
+        PROVIDER,
+        "9PSB NIN verification requires the customer's phone number (opts.phoneNo)",
+      );
+    }
+
+    const ref = opts.transactionRef ?? `PP-NIN-${Date.now()}`;
+    try {
+      const r = await psb.identityInitiate({
+        transactionRef: ref,
+        nin,
+        phoneNo: opts.phoneNo,
+        type: "OTP",
+      });
+
+      const d = r.identityData;
+      return {
+        verified: r.status === "SUCCESS",
+        message: r.message,
+        firstName: d?.firstName,
+        lastName: d?.lastName,
+        dateOfBirth: d?.dateOfBirth,
+        phoneNumber: d?.phoneNumber ?? opts.phoneNo,
+        status: r.status,
+        meta: { transactionRef: r.transactionRef ?? ref, maskedPhone: r.maskedPhone },
+      };
+    } catch (err) {
+      throw classifyProviderError(PROVIDER, err, "verifyNin");
+    }
   }
 
   // ── Banks ─────────────────────────────────────────────────────────────────

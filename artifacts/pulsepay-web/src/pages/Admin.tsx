@@ -186,23 +186,23 @@ function AdminProfilePanel({ user }: { user: any }) {
   );
 }
 
-// ── Monnify Inflow Tracking Panel ────────────────────────────────────────────
-function MonnifyInflowPanel() {
+// ── Gateway Inflow Tracking Panel ────────────────────────────────────────────
+function GatewayInflowPanel() {
   const [days, setDays] = useState(30);
   const { data, isLoading, refetch } = useQuery<any>({
-    queryKey: ["/api/admin/monnify/inflows", days],
+    queryKey: ["/api/admin/gateway/inflows", days],
     queryFn: async () => {
-      const r = await fetch(`${API_BASE}/api/admin/monnify/inflows?days=${days}`, { credentials: "include" });
+      const r = await fetch(`${API_BASE}/api/admin/gateway/inflows?days=${days}`, { credentials: "include" });
       if (!r.ok) throw new Error("Failed to load");
       return r.json();
     },
   });
 
   return (
-    <div className="bg-card border border-border/60 rounded-2xl overflow-hidden" data-testid="monnify-inflow-panel">
+    <div className="bg-card border border-border/60 rounded-2xl overflow-hidden" data-testid="gateway-inflow-panel">
       <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3 flex-wrap">
         <ArrowDownLeft className="w-4 h-4 text-green-500" />
-        <h3 className="font-bold text-sm">Monnify Inflow Tracking</h3>
+        <h3 className="font-bold text-sm">Gateway Inflow Tracking</h3>
         <div className="flex gap-1.5 ml-auto">
           {[7, 30, 90].map(d => (
             <button key={d} onClick={() => { setDays(d); setTimeout(refetch, 50); }}
@@ -409,7 +409,7 @@ function ReconciliationPanel() {
             ))}
           </div>
         )}
-        <p className="text-[10px] text-muted-foreground mt-3 text-center">Compares Monnify webhook events vs wallet transactions · daily cron at 23:59</p>
+        <p className="text-[10px] text-muted-foreground mt-3 text-center">Compares gateway webhook events vs wallet transactions · daily cron at 23:59</p>
       </div>
     </div>
   );
@@ -4057,8 +4057,8 @@ export default function Admin() {
               </>
             ) : null}
 
-            {/* ── Monnify Inflow Tracking ── */}
-            <MonnifyInflowPanel />
+            {/* ── Gateway Inflow Tracking ── */}
+            <GatewayInflowPanel />
 
             {/* ── Provider Float Monitor ── */}
             {isSuperAdmin && <FloatMonitorPanel />}

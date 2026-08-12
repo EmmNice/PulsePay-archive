@@ -1,35 +1,31 @@
 /**
- * Bank transfer provider dispatcher — single switch point between Monnify and
- * 9PSB WAAS for outbound bank transfers.
+ * Bank transfer provider — 9PSB WAAS.
  *
- * DEFAULT: "monnify" — matches current production behavior exactly. Nothing
- * changes for live traffic until TRANSFER_PROVIDER=9psb is explicitly set on
- * Railway AND real users have 9PSB wallets provisioned (open_wallet's
- * accountNumber is confirmed NIBSS/NIP-routable as of 2026-08-04 — see
- * psb-transfers.ts). Note: 9PSB sandbox can only simulate 9PSB-to-9PSB
- * transfers; other-bank transfers require production credentials.
+ * This module used to be a Monnify/9PSB dispatcher. Monnify was removed
+ * entirely on 2026-08-12, so 9PSB is now the sole outbound-transfer provider
+ * and this file is a thin, stable re-export seam.
  *
- * routes.ts imports this module (not monnify.ts / psb-transfers.ts directly)
- * so the whole app switches providers from one env var, with no per-call-site
- * changes needed.
+ * Why keep the seam? routes.ts imports `transfers` rather than psb-transfers
+ * directly, so if a second disbursement provider is ever authorized it can be
+ * introduced here without touching any call site.
+ *
+ * IMPORTANT — Flutterwave is NOT a fallback for transfers. Its authorized scope
+ * is card/ATM wallet funding and bill payments only. Outbound bank transfers
+ * must never be routed to it.
+ *
+ * Production prerequisites (unchanged):
+ *   • 9PSB requires IP whitelisting of the deployment's egress address.
+ *   • The sender must have a provisioned 9PSB wallet — psb-transfers.sendMoney
+ *     throws when `sourceAccountNumber` is absent rather than guessing.
  */
-import * as monnify from "./monnify";
 import * as psb from "./psb-transfers";
 
-const ACTIVE = (process.env.TRANSFER_PROVIDER || "monnify").trim().toLowerCase();
+console.log("[Transfers] Active bank transfer provider: 9PSB WAAS");
 
-const provider = ACTIVE === "9psb" ? psb : monnify;
-
-if (ACTIVE === "9psb") {
-  console.log("[Transfers] Active bank transfer provider: 9PSB WAAS");
-} else {
-  console.log("[Transfers] Active bank transfer provider: Monnify (default)");
-}
-
-export const getBanks = provider.getBanks;
-export const verifyBankAccount = provider.verifyBankAccount;
-export const sendMoney = provider.sendMoney;
-export const getDisbursementStatus = provider.getDisbursementStatus;
-export const queryTransaction = provider.queryTransaction;
-export const activeTransferProvider = ACTIVE === "9psb" ? "9psb" : "monnify";
-export const transferProviderEnabled = provider.transferProviderEnabled;
+export const getBanks = psb.getBanks;
+export const verifyBankAccount = psb.verifyBankAccount;
+export const sendMoney = psb.sendMoney;
+export const getDisbursementStatus = psb.getDisbursementStatus;
+export const queryTransaction = psb.queryTransaction;
+export const activeTransferProvider = "9psb" as const;
+export const transferProviderEnabled = psb.transferProviderEnabled;

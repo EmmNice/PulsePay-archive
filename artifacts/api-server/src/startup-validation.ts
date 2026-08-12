@@ -53,16 +53,16 @@ function check(): void {
 
     // ── Production warnings ──────────────────────────────────────────────────
     {
-      name: "MONNIFY_SECRET_KEY",
-      valid: () => !!process.env.MONNIFY_SECRET_KEY,
-      message: "MONNIFY_SECRET_KEY not set — payment webhooks will be unverified (mock mode).",
+      name: "FLW_SECRET_KEY",
+      valid: () => !!process.env.FLW_SECRET_KEY,
+      message: "FLW_SECRET_KEY not set — card/ATM wallet funding and the bill-payment fallback will be disabled.",
       severity: "warn",
       prodOnly: true,
     },
     {
-      name: "MONNIFY_CONTRACT_CODE",
-      valid: () => !!process.env.MONNIFY_CONTRACT_CODE,
-      message: "MONNIFY_CONTRACT_CODE not set — virtual account creation will be disabled.",
+      name: "FLW_SECRET_HASH",
+      valid: () => !!process.env.FLW_SECRET_HASH,
+      message: "FLW_SECRET_HASH not set — Flutterwave webhooks CANNOT be authenticated and will be rejected, so card funding will never settle.",
       severity: "warn",
       prodOnly: true,
     },
@@ -98,13 +98,6 @@ function check(): void {
       name: "KYC_ENCRYPTION_KEY",
       valid: () => !!process.env.KYC_ENCRYPTION_KEY && process.env.KYC_ENCRYPTION_KEY.length >= 32,
       message: "KYC_ENCRYPTION_KEY not set or too short — PII encryption will use an insecure fallback key.",
-      severity: "warn",
-      prodOnly: true,
-    },
-    {
-      name: "MONNIFY_IP_WHITELIST_ENABLED",
-      valid: () => process.env.MONNIFY_IP_WHITELIST_ENABLED === "true",
-      message: "MONNIFY_IP_WHITELIST_ENABLED is not 'true' — webhook IP allowlist is disabled in production.",
       severity: "warn",
       prodOnly: true,
     },

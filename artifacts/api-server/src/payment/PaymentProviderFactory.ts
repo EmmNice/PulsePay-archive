@@ -10,10 +10,9 @@
  */
 
 import type { IPaymentProvider, ProviderName } from "./types/IPaymentProvider.js";
-import { MonnifyAdapter } from "./adapters/MonnifyAdapter.js";
-import { PaystackAdapter } from "./adapters/PaystackAdapter.js";
 import { AllaweeAdapter } from "./adapters/AllaweeAdapter.js";
 import { PsbAdapter } from "./adapters/PsbAdapter.js";
+import { FlutterwaveAdapter } from "./adapters/FlutterwaveAdapter.js";
 
 type AdapterConstructor = new () => IPaymentProvider;
 
@@ -25,19 +24,20 @@ class PaymentProviderFactoryImpl {
   private readonly instances = new Map<ProviderName, IPaymentProvider>();
 
   constructor() {
-    // Register all built-in providers
-    this.register("monnify", MonnifyAdapter);
-    this.register("paystack", PaystackAdapter);
-    this.register("allawee", AllaweeAdapter);
+    // Register all built-in providers.
+    // 9PSB is the primary banking provider; Allawee owns virtual cards;
+    // Flutterwave is the fallback for card funding + bills only.
     this.register("psb", PsbAdapter);
+    this.register("allawee", AllaweeAdapter);
+    this.register("flutterwave", FlutterwaveAdapter);
   }
 
   /**
    * Register a new provider adapter.
    * Call this from your integration module before calling `getProvider`.
    *
-   * Example — adding Flutterwave:
-   *   PaymentProviderFactory.register("flutterwave", FlutterwaveAdapter);
+   * Example:
+   *   PaymentProviderFactory.register("mock", MockPaymentProvider);
    */
   register(name: ProviderName, AdapterClass: AdapterConstructor): void {
     this.registry.set(name, AdapterClass);

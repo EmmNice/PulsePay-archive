@@ -73,7 +73,7 @@ export default function FundWallet() {
       if (data.testMode) {
         setCardStep("confirm");
       } else if (data.authorizationUrl) {
-        // Open Paystack checkout in new tab; user returns and clicks "I've paid"
+        // Open the hosted Flutterwave checkout in a new tab; user returns and clicks "I've paid"
         window.open(data.authorizationUrl, "_blank");
         setCardStep("confirm");
       }
@@ -302,7 +302,7 @@ export default function FundWallet() {
             </div>
           )}
 
-          {/* Step: Confirm (test mode or after Paystack redirect) */}
+          {/* Step: Confirm (test mode or after Flutterwave redirect) */}
           {cardStep === "confirm" && pendingRef && (
             <div className="space-y-5 pt-1">
               {pendingRef.testMode ? (
@@ -318,7 +318,7 @@ export default function FundWallet() {
                   </div>
                   <div className="rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-700/40 px-4 py-3 text-xs text-blue-700 dark:text-blue-300">
                     <p className="font-semibold">Test Mode Active</p>
-                    <p>Paystack API keys not yet configured. This is a simulated payment — no real card is charged.</p>
+                    <p>Flutterwave API keys not yet configured. This is a simulated payment — no real card is charged.</p>
                   </div>
                 </div>
               ) : (
@@ -329,7 +329,7 @@ export default function FundWallet() {
                   <div>
                     <p className="font-bold text-base">Payment Page Opened</p>
                     <p className="text-sm text-muted-foreground mt-1">
-                      Complete your ₦{pendingRef.amount.toLocaleString()} payment in the Paystack window, then click below.
+                      Complete your ₦{pendingRef.amount.toLocaleString()} payment in the Flutterwave window, then click below.
                     </p>
                   </div>
                 </div>

@@ -20,8 +20,11 @@ export const transactions = pgTable("transactions", {
   id: serial("id").primaryKey(),
   // Immutable public reference for every ledger row (audit + reconciliation).
   walletTransactionReference: uuid("wallet_transaction_reference").defaultRandom().notNull().unique(),
-  // Provider-side reference (Monnify transactionReference / disbursement ref) when applicable.
-  monnifyTransactionReference: text("monnify_transaction_reference"),
+  // Provider-side reference, whichever gateway handled the movement
+  // (9PSB transactionId / Flutterwave flw_ref / internal REFUND-<id>).
+  // Provider-neutral by design — renamed from monnify_transaction_reference
+  // when Monnify was removed (2026-08-12).
+  gatewayTransactionReference: text("gateway_transaction_reference"),
   fromWalletId: integer("from_wallet_id").references(() => wallets.id),
   toWalletId: integer("to_wallet_id").references(() => wallets.id),
   amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
@@ -51,13 +54,13 @@ export const subscriptions = pgTable("subscriptions", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
-// ── Virtual Accounts (Monnify dedicated NUBAN per user) ─────────────────────
+// ── Virtual Accounts (dedicated NUBAN per user — provisioned via 9PSB) ──────
 export const virtualAccounts = pgTable("virtual_accounts", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull().references(() => users.id),
   accountReference: text("account_reference").notNull().unique(),
   accountName: text("account_name").notNull(),
-  // Monnify can return multiple bank accounts; store primary one
+  // The provider may return multiple bank accounts; store the primary one
   accountNumber: text("account_number").notNull(),
   bankName: text("bank_name").notNull(),
   bankCode: text("bank_code"),
@@ -69,7 +72,7 @@ export const virtualAccounts = pgTable("virtual_accounts", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
-// ── Bank Transfers (external Monnify disbursements) ─────────────────────────
+// ── Bank Transfers (external disbursements via 9PSB) ───────────────────────
 export const bankTransfers = pgTable("bank_transfers", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull().references(() => users.id),
@@ -82,7 +85,7 @@ export const bankTransfers = pgTable("bank_transfers", {
   recipientAccountName: text("recipient_account_name").notNull(),
   narration: text("narration"),
   status: text("status").default("pending").notNull(), // pending | completed | failed
-  monnifyReference: text("monnify_reference"),
+  gatewayReference: text("gateway_reference"),
   // Refund approval workflow: money is NEVER auto-credited. A failed transfer is
   // flagged REQUESTED and an admin must approve before the wallet is credited.
   refundStatus: text("refund_status"), // null | REQUESTED | REFUNDED | REJECTED
@@ -314,7 +317,7 @@ export const insertAppBannerSchema = createInsertSchema(appBanners).omit({ id: t
 export const insertAuditTrailSchema = createInsertSchema(adminAuditTrails).omit({ id: true, createdAt: true });
 
 // ── Webhook Processing Queue (high-availability failsafe) ────────────────────
-// Monnify webhook handler stores raw payload here instantly, returns 200 OK,
+// Webhook handlers store the raw payload here instantly, return 200 OK,
 // then background worker processes each item asynchronously with retries.
 export const webhookQueue = pgTable("webhook_queue", {
   id: serial("id").primaryKey(),
@@ -330,7 +333,7 @@ export const webhookQueue = pgTable("webhook_queue", {
 export type WebhookQueueItem = typeof webhookQueue.$inferSelect;
 
 // ── Daily Reconciliation Reports ──────────────────────────────────────────────
-// Generated every night at 23:59 by comparing Monnify webhook_logs vs
+// Generated every night at 23:59 by comparing gateway webhook_logs vs
 // wallet transactions to surface any ledger discrepancies.
 export const reconciliationReports = pgTable("reconciliation_reports", {
   id: serial("id").primaryKey(),
@@ -356,7 +359,7 @@ export type ReconciliationReport = typeof reconciliationReports.$inferSelect;
 // that prevents replay attacks from double-crediting wallets.
 export const webhookLogs = pgTable("webhook_logs", {
   id: serial("id").primaryKey(),
-  provider: text("provider").notNull(),    // "monnify" | "allawee"
+  provider: text("provider").notNull(),    // "psb" | "flutterwave" | "allawee"
   eventRef: text("event_ref").notNull(),   // Provider's unique transaction/event ID
   eventType: text("event_type"),           // e.g. "SUCCESSFUL_TRANSACTION"
   status: text("status").notNull().default("processed"), // "processed" | "failed" | "skipped"
@@ -603,7 +606,7 @@ export const complianceAuditLogs = pgTable("compliance_audit_logs", {
   timestamp: timestamp("timestamp").defaultNow().notNull(),
   actorId: text("actor_id").notNull(),           // userId, adminId, or 'SYSTEM'
   actionType: text("action_type").notNull(),      // WEBHOOK_RECEIVED | MANUAL_OVERRIDE | LIMIT_TRIGGER | AUTO_BLOCK_TRIGGERED | VERIFICATION_FAILURE
-  provider: text("provider").notNull(),           // MONNIFY | CARD_PROVIDER | SYSTEM
+  provider: text("provider").notNull(),           // PSB | FLUTTERWAVE | CARD_PROVIDER | SYSTEM
   payload: text("payload").notNull(),             // JSON string (full event context)
   severity: text("severity").notNull().default("INFO"), // INFO | WARNING | CRITICAL
 });
