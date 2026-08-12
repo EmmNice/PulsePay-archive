@@ -43,6 +43,8 @@ import type {
   VirtualAccountDTO,
   BvnVerificationDTO,
   NinVerificationDTO,
+  WalletTierUpgradeDTO,
+  WalletTierUpgradeDocuments,
   BankDTO,
   BankAccountDTO,
   DisbursementDTO,
@@ -167,7 +169,13 @@ export const PaymentService = Object.freeze({
 
   // ── Identity Verification (→ 9PSB identity endpoints) ─────────────────────
 
-  /** BVN verification — 9PSB POST /api/v1/identity/initiate */
+  /**
+   * BVN pre-check — 9PSB POST /api/v1/get_wallet (§16).
+   *
+   * Reports whether a wallet already exists for the BVN; it is NOT a standalone
+   * identity verification (9PSB has no such endpoint). Authoritative BVN
+   * validation happens inside createVirtualAccount/open_wallet.
+   */
   verifyBvn(params: {
     bvn: string;
     name: string;
@@ -179,10 +187,38 @@ export const PaymentService = Object.freeze({
     );
   },
 
-  /** NIN verification — 9PSB POST /api/v1/identity/initiate (nin field) */
+  /**
+   * NIN verification.
+   *
+   * NOTE: 9PSB WAAS has no standalone NIN-verification endpoint, so this
+   * currently throws UnsupportedOperationError. A NIN is validated by the
+   * provider as part of wallet creation (open_wallet) or a tier upgrade
+   * (upgradeWalletTier). Kept on the interface so a future provider that DOES
+   * offer a lookup can be dropped in without touching call sites.
+   */
   verifyNin(nin: string, opts?: { phoneNo?: string; transactionRef?: string }): Promise<NinVerificationDTO> {
     return callWithRetry("psb", "verifyNin", () =>
       PaymentProviderFactory.getProvider("psb").verifyNin(nin, opts),
+    );
+  },
+
+  /**
+   * Request a KYC tier upgrade (→ 9PSB wallet_upgrade).
+   * Only a SUCCESS result may raise a user's tier; PENDING means "under review,
+   * outcome arrives by webhook".
+   */
+  upgradeWalletTier(params: {
+    accountNumber: string;
+    bvn: string;
+    nin: string;
+    accountName: string;
+    phoneNumber: string;
+    tier: "2" | "3";
+    email: string;
+    documents?: WalletTierUpgradeDocuments;
+  }): Promise<WalletTierUpgradeDTO> {
+    return callWithRetry("psb", "upgradeWalletTier", () =>
+      PaymentProviderFactory.getProvider("psb").upgradeWalletTier(params),
     );
   },
 

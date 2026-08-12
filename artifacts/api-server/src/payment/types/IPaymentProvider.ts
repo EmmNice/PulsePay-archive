@@ -15,6 +15,8 @@ import type {
   VirtualAccountDTO,
   BvnVerificationDTO,
   NinVerificationDTO,
+  WalletTierUpgradeDTO,
+  WalletTierUpgradeDocuments,
   BankDTO,
   BankAccountDTO,
   DisbursementDTO,
@@ -78,6 +80,24 @@ export interface IPaymentProvider {
     nin: string,
     opts?: { phoneNo?: string; transactionRef?: string },
   ): Promise<NinVerificationDTO>;
+
+  /**
+   * Request a KYC tier upgrade on a provisioned wallet.
+   *
+   * Only the PROVIDER may grant a tier — never infer it locally from the fact
+   * that a form was submitted. A PENDING result means the upgrade is under
+   * review and the outcome will arrive by webhook.
+   */
+  upgradeWalletTier(params: {
+    accountNumber: string;
+    bvn: string;
+    nin: string;
+    accountName: string;
+    phoneNumber: string;
+    tier: "2" | "3";
+    email: string;
+    documents?: WalletTierUpgradeDocuments;
+  }): Promise<WalletTierUpgradeDTO>;
 
   // ── Banks ──────────────────────────────────────────────────────────────────
   getBanks(forceRefresh?: boolean): Promise<BankDTO[]>;

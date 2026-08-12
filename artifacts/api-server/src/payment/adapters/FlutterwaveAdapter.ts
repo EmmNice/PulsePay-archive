@@ -27,6 +27,7 @@ import type {
   VirtualAccountDTO,
   BvnVerificationDTO,
   NinVerificationDTO,
+  WalletTierUpgradeDTO,
   BankDTO,
   BankAccountDTO,
   DisbursementDTO,
@@ -183,6 +184,11 @@ export class FlutterwaveAdapter implements IPaymentProvider {
   }
   async verifyNin(): Promise<NinVerificationDTO> {
     throw new UnsupportedOperationError(PROVIDER, "verifyNin");
+  }
+
+  /** Tier upgrades are a banking-provider concern (9PSB owns them). */
+  async upgradeWalletTier(): Promise<WalletTierUpgradeDTO> {
+    throw new UnsupportedOperationError(PROVIDER, "upgradeWalletTier");
   }
   async getBanks(): Promise<BankDTO[]> {
     throw new UnsupportedOperationError(PROVIDER, "getBanks");

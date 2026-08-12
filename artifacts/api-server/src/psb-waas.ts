@@ -148,8 +148,8 @@ export async function testConnection(): Promise<{ ok: boolean; message: string }
 
 export interface OpenWalletParams {
   bvn:                    string;
-  dateOfBirth:            string; // "DD/MM/YYYY"
-  gender:                 number; // 1 = Male, 2 = Female
+  dateOfBirth:            string; // "dd/MM/yyyy" — per WAAS doc §3 (NOT ISO/YYYY-MM-DD)
+  gender:                 number; // 0 = Male, 1 = Female — per WAAS doc §3 exactly as documented
   lastName:               string;
   otherNames:             string;
   phoneNo:                string;
@@ -610,127 +610,20 @@ export async function changeWalletStatus(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 22. IDENTITY INITIATE  POST /api/v1/identity/initiate
-//    type: "OTP" | "FACIAL"
-//    For FACIAL: returns SUCCESS immediately with verified identity data.
-//    For OTP: returns PENDING with masked phone; caller must call identityVerifyOtp.
+// NOTE — "identity/initiate" / "identity/verify-otp" REMOVED (2026-08-12)
 // ─────────────────────────────────────────────────────────────────────────────
-
-export interface IdentityInitiateParams {
-  transactionRef: string;
-  bvn?:           string;
-  nin?:           string;
-  phoneNo:        string;
-  type:           "OTP" | "FACIAL";
-  image?:         string; // base64 — required for FACIAL
-}
-
-export interface IdentityData {
-  validated:    boolean;
-  identityNo:   string;
-  type:         "BVN" | "NIN";
-  firstName:    string;
-  lastName:     string;
-  middleName?:  string;
-  dateOfBirth:  string;
-  gender:       string;
-  phoneNumber?: string;
-  email?:       string;
-  address?:     string;
-}
-
-export interface IdentityInitiateResult {
-  status:         "SUCCESS" | "PENDING" | "FAILED";
-  responseCode:   string;
-  message:        string;
-  transactionRef?: string; // returned on OTP path
-  maskedPhone?:   string;  // returned on OTP path
-  identityData?:  IdentityData; // returned on FACIAL success
-}
-
-export async function identityInitiate(p: IdentityInitiateParams): Promise<IdentityInitiateResult> {
-  const body: any = {
-    transactionRef: p.transactionRef,
-    phoneNo:        p.phoneNo,
-    type:           p.type,
-  };
-  if (p.bvn) body.bvn  = p.bvn;
-  if (p.nin) body.nin  = p.nin;
-  if (p.image) body.image = p.image;
-
-  const res = await waasRequest("POST", "/api/v1/identity/initiate", body);
-  const d = res.data ?? {};
-
-  if (res.status === "SUCCESS") {
-    return {
-      status:       "SUCCESS",
-      responseCode: res.responseCode ?? d.responseCode ?? "00",
-      message:      res.message,
-      identityData: {
-        validated:   d.validated    ?? true,
-        identityNo:  d.identityNo   ?? "",
-        type:        d.type         ?? (p.bvn ? "BVN" : "NIN"),
-        firstName:   d.firstName    ?? "",
-        lastName:    d.lastName     ?? "",
-        middleName:  d.middleName,
-        dateOfBirth: d.dateOfBirth  ?? "",
-        gender:      d.gender       ?? "",
-        phoneNumber: d.phoneNumber,
-        email:       d.email,
-        address:     d.address,
-      },
-    };
-  }
-
-  // PENDING — OTP sent
-  return {
-    status:         "PENDING",
-    responseCode:   res.responseCode ?? d.responseCode ?? "01",
-    message:        res.message,
-    transactionRef: d.transactionRef,
-    maskedPhone:    d.maskedPhone,
-  };
-}
+// A prior session invented these two endpoints; they do NOT appear anywhere
+// in the official "WALLET AS A SERVICE (Version 3)" API doc. The real WAAS API
+// has no standalone identity-verification endpoint. BVN/NIN are validated
+// implicitly as part of §3 OPEN WALLET (an invalid BVN/NIN simply makes
+// open_wallet fail), and §6 WALLET UPGRADE is the real path for
+// tier-2/tier-3 upgrades (requires the full KYC document bundle: selfie,
+// ID card images, address, signature, utility bill — see WalletUpgradeParams
+// below). Do not resurrect identity/initiate without a doc/Postman citation.
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 23. IDENTITY VERIFY OTP  POST /api/v1/identity/verify-otp
-// ─────────────────────────────────────────────────────────────────────────────
-
-export interface IdentityVerifyOtpResult {
-  status:        "SUCCESS" | "FAILED";
-  responseCode:  string;
-  message:       string;
-  identityData?: IdentityData;
-}
-
-export async function identityVerifyOtp(
-  transactionRef: string,
-  otp:            string,
-): Promise<IdentityVerifyOtpResult> {
-  const res = await waasRequest("POST", "/api/v1/identity/verify-otp", { transactionRef, otp });
-  const d = res.data ?? {};
-  return {
-    status:       res.status === "SUCCESS" ? "SUCCESS" : "FAILED",
-    responseCode: res.responseCode ?? d.responseCode ?? "",
-    message:      res.message,
-    identityData: res.status === "SUCCESS" ? {
-      validated:   d.validated   ?? true,
-      identityNo:  d.identityNo  ?? "",
-      type:        d.type        ?? "BVN",
-      firstName:   d.firstName   ?? "",
-      lastName:    d.lastName    ?? "",
-      middleName:  d.middleName,
-      dateOfBirth: d.dateOfBirth ?? "",
-      gender:      d.gender      ?? "",
-      phoneNumber: d.phoneNumber,
-      email:       d.email,
-      address:     d.address,
-    } : undefined,
-  };
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Response-code helpers (WAAS doc §1 table)
+// 22. NOTIFICATION REQUERY response-status normalization + response-code helpers
+//     (WAAS doc §1 table)
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function mapDisbursementStatus(

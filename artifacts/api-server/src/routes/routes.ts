@@ -23,6 +23,13 @@ import * as psbWaas from "../psb-waas";
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import * as flutterwave from "../flutterwave";
+import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
+import {
+  getInboundWebhookProvider,
+  listInboundWebhookProviders,
+  activeBankCreditProvider,
+  logInboundWebhookStatus,
+} from "../webhooks/registry";
 import { registerChatRoutes } from "../integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "../controls";
 import { applyTransferFee, previewTransferFee, getPricingTiers } from "../pricing";
@@ -93,7 +100,7 @@ import {
   kycUpload,
   KYC_UPLOAD_DIR,
   KYC_TIERS,
-  verifyNinWith9Psb,
+
 } from "../kyc";
 
 // Helper: fetch user email+name for notifications (non-blocking)
@@ -1993,41 +2000,78 @@ export async function registerRoutes(
       let verificationMessage = "";
 
       if (psbWaas.psbWaasEnabled) {
-        // ── BVN verification via 9PSB identity API ───────────────────────────
-        // PaymentService → PsbAdapter → POST /api/v1/identity/initiate.
-        //
-        // 9PSB's OTP flow returns PENDING: the BVN was accepted and an OTP was
-        // dispatched to the BVN-linked phone, but identity is NOT yet proven.
-        // We treat PENDING as NOT verified and tell the user to confirm the OTP.
-        // Silently upgrading on PENDING would be a KYC control failure.
+        // ── BVN validation via 9PSB ──────────────────────────────────────────
+        // There is NO standalone BVN-verification endpoint in the WAAS API.
+        // The authoritative validation is §3 open_wallet: 9PSB rejects the call
+        // when the BVN doesn't validate ("BVN Validation Not Successful",
+        // doc §1 message #15). So:
+        //   1. §16 get_wallet — cheap pre-check. A wallet already existing is
+        //      itself proof 9PSB holds a validated record for this BVN, and
+        //      also prevents a duplicate-wallet attempt (response code 94).
+        //   2. Otherwise, provision the wallet — success IS the verification.
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const result = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
+          const precheck = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
 
-          if (result.status === "PENDING") {
-            { res.status(202).json({
-              message:
-                "An OTP has been sent to the phone number linked to your BVN. " +
-                "Confirm it to finish verification.",
-              status: "PENDING_OTP",
-              transactionRef: (result.meta as any)?.transactionRef,
-              maskedPhone: (result.meta as any)?.maskedPhone,
-            }); return; }
-          }
+          if (precheck.verified === true) {
+            // Wallet already exists for this BVN — nothing more to prove.
+            verificationPassed = true;
+            verificationMessage = "BVN confirmed against your existing 9PSB wallet.";
+          } else {
+            // No wallet yet. Provisioning it is what actually validates the BVN.
+            const provisionRef = `PP-${userId.slice(0, 8)}-${Date.now()}`;
+            const surname = (user as any).lastName || "";
+            const first = user.firstName || "";
+            const middle = (user as any).middleName || "";
+            const fullName = [surname, first, middle].filter(Boolean).join(" ").trim();
+            const acctName = fullName ? `PP / ${fullName}` : `PP / ${user.email?.split("@")[0] || "USER"}`;
 
-          // `verified` is optional on the DTO (not every provider sets it), so
-          // default to false — an absent verdict must never read as verified.
-          verificationPassed = result.verified === true;
-          if (!verificationPassed) {
-            { res.status(400).json({
-              message:
-                result.message ||
-                "BVN verification failed. Ensure your name and date of birth match your BVN record.",
-            }); return; }
+            const created = await PaymentService.createVirtualAccount({
+              accountReference: provisionRef,
+              accountName: acctName,
+              customerEmail: user.email || `${userId}@pulsepay.app`,
+              customerName: acctName,
+              bvn,
+              dateOfBirth,
+              phoneNo: phone,
+              genderLabel: (user as any).gender ?? undefined,
+              lastName: surname,
+              otherNames: [first, middle].filter(Boolean).join(" "),
+              address: (user as any).address ?? "",
+            } as any);
+
+            if (!created?.accountNumber) {
+              { res.status(502).json({ message: "9PSB did not return a wallet account number" }); return; }
+            }
+
+            const existingVa = await storage.getVirtualAccount(userId);
+            if (!existingVa) {
+              await storage.createVirtualAccount({
+                userId,
+                accountReference: provisionRef,
+                accountName: acctName,
+                accountNumber: created.accountNumber,
+                bankName: created.bankName,
+                bankCode: created.bankCode,
+                allAccounts: JSON.stringify([{
+                  accountNumber: created.accountNumber,
+                  bankName: created.bankName,
+                  bankCode: created.bankCode,
+                  accountName: created.accountName,
+                }]),
+                contractCode: undefined,
+              });
+              await db.update(users)
+                .set({ walletAccountReference: provisionRef, updatedAt: new Date() })
+                .where(eq(users.id, userId));
+            }
+
+            verificationPassed = true;
+            verificationMessage = "BVN verified and your 9PSB account number has been created.";
           }
-          verificationMessage = "BVN verified successfully via 9PSB.";
         } catch (e: any) {
-          console.error("[KYC] 9PSB BVN verify error:", e.message);
+          // A 9PSB rejection here IS the BVN failing validation — surface its message.
+          console.error("[KYC] 9PSB BVN/open_wallet error:", e.message);
           { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
         }
       } else {
@@ -2135,39 +2179,27 @@ export async function registerRoutes(
       if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" }); return; }
       if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
 
-      // Step 1: Verify BVN via 9PSB identity API.
-      // A PENDING result means an OTP was dispatched — identity is NOT yet
-      // proven, so we must NOT upgrade the tier. Return 202 and let the client
-      // complete the OTP step.
+      // Step 1: BVN pre-check only.
+      //
+      // There is no standalone BVN-verification endpoint in the WAAS API — the
+      // real validation is §3 open_wallet, which Step 3a performs below. This
+      // pre-check (§16 get_wallet) exists purely to fail fast and to avoid a
+      // duplicate-wallet attempt (doc §1 response code 94). A "no wallet yet"
+      // result is the NORMAL case for a new user and must not block them.
       if (psbWaas.psbWaasEnabled) {
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const result = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
-
-          if (result.status === "PENDING") {
-            { res.status(202).json({
-              message:
-                "An OTP has been sent to the phone number linked to your BVN. " +
-                "Confirm it to finish verification.",
-              status: "PENDING_OTP",
-              transactionRef: (result.meta as any)?.transactionRef,
-              maskedPhone: (result.meta as any)?.maskedPhone,
-            }); return; }
-          }
-
-          if (!result.verified) {
-            { res.status(400).json({
-              message:
-                result.message ||
-                "BVN mismatch. Ensure your name and date of birth match your BVN record.",
-            }); return; }
+          const precheck = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
+          if (precheck.verified === true) {
+            console.log(`[KYC Tier1] Existing 9PSB wallet found for user ${userId} — reusing it.`);
           }
         } catch (e: any) {
-          console.error("[KYC Tier1] 9PSB BVN verify error:", e.message);
-          { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
+          // Pre-check failure is not authoritative (the wallet may simply not
+          // exist). Log and continue — open_wallet in Step 3a is the real gate.
+          console.warn(`[KYC Tier1] BVN pre-check inconclusive for ${userId}: ${e.message}`);
         }
       } else {
-        console.warn("[KYC Tier1] Dev mode — auto-approving BVN (9PSB not configured)");
+        console.warn("[KYC Tier1] Dev mode — 9PSB not configured; skipping BVN pre-check");
       }
 
       // Step 2: Set identity_status = VERIFIED and kycTier = 1 (encrypt BVN)
@@ -2311,11 +2343,12 @@ export async function registerRoutes(
     }
   });
 
-  // ── KYC Tier 2: NIN Verification ─────────────────────────────────────────
+  // ── KYC Tier 2: NIN + wallet tier upgrade ────────────────────────────────
 
-  // POST /api/kyc/nin — Verify NIN via 9PSB identity API (upgrades user to Tier 2)
-  // Requires Tier 1 (BVN verified) and the PSB_WAAS_* credentials in production.
-  // 9PSB requires the customer's phone number for a NIN lookup.
+  // POST /api/kyc/nin — submits a Tier 2 upgrade to the provider (9PSB §6a
+  // wallet_upgrade). Requires Tier 1, a provisioned wallet, and the document
+  // bundle in `body.documents`. Tier is raised ONLY when the provider returns
+  // SUCCESS; a PENDING review is resolved later by the §9b upgrade webhook.
   app.post("/api/kyc/nin", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -2329,41 +2362,83 @@ export async function registerRoutes(
         { res.status(400).json({ message: "NIN must be exactly 11 digits" }); return; }
       }
 
-      // 9PSB needs a phone number. Prefer an explicit body value, else the
-      // number already on the user record. Never fabricate one.
       const ninPhone = (req.body?.phone ?? (user as any).phone ?? (user as any).phoneNumber ?? "").toString().trim();
       if (!ninPhone) {
-        { res.status(400).json({
-          message: "A phone number is required for NIN verification.",
-        }); return; }
+        { res.status(400).json({ message: "A phone number is required for a tier upgrade." }); return; }
       }
 
       if (!psbWaas.psbWaasEnabled) {
-        console.warn("[KYC NIN] Dev mode — 9PSB not configured; NIN verification cannot be performed");
+        console.warn("[KYC NIN] 9PSB not configured — tier upgrade cannot be performed");
         { res.status(503).json({
           message: "Identity verification is temporarily unavailable. Please try again later.",
         }); return; }
       }
 
-      const result = await verifyNinWith9Psb(nin.trim(), {
-        phoneNo: ninPhone,
-        transactionRef: `PP-NIN-${userId.slice(0, 8)}-${Date.now()}`,
-      });
-
-      // PENDING means an OTP was dispatched — identity is NOT proven yet, so we
-      // must not upgrade the tier.
-      if (result.status === "PENDING") {
-        { res.status(202).json({
+      // ── Tier 2 goes through the REAL provider upgrade endpoint ─────────────
+      // 9PSB WAAS has no standalone NIN-verification endpoint (a prior build
+      // called an invented one). Per doc §6a, tier 2 is granted by
+      // wallet_upgrade, which needs the provisioned wallet plus a document
+      // bundle. Only the provider may raise a tier — we never infer it from a
+      // form submission.
+      const upgradeVa = await storage.getVirtualAccount(userId);
+      if (!upgradeVa?.accountNumber) {
+        { res.status(409).json({
           message:
-            "An OTP has been sent to the phone number linked to your NIN. " +
-            "Confirm it to finish verification.",
-          status: "PENDING_OTP",
-          transactionRef: (result.meta as any)?.transactionRef,
-          maskedPhone: (result.meta as any)?.maskedPhone,
+            "Your 9PSB wallet is not provisioned yet. Complete Tier 1 so your account number is created, then try again.",
+          code: "WALLET_NOT_PROVISIONED",
         }); return; }
       }
 
-      if (!result.verified) { res.status(400).json({ message: result.message || "NIN verification failed" }); return; }
+      const upgradeBvn = (user as any).bvnEncrypted ? decryptPii((user as any).bvnEncrypted) : "";
+      if (!upgradeBvn) {
+        { res.status(400).json({
+          message: "Your BVN is not on file. Please complete Tier 1 verification again.",
+          code: "BVN_MISSING",
+        }); return; }
+      }
+
+      const upgradeResult = await PaymentService.upgradeWalletTier({
+        accountNumber: upgradeVa.accountNumber,
+        bvn: upgradeBvn,
+        nin: nin.trim(),
+        accountName: upgradeVa.accountName ?? `${user.firstName ?? ""} ${(user as any).lastName ?? ""}`.trim(),
+        phoneNumber: ninPhone,
+        tier: "2",
+        email: user.email ?? "",
+        documents: req.body?.documents,
+      });
+
+      // Store the NIN regardless of outcome so a retry doesn't re-ask for it,
+      // but do NOT mark it verified or raise the tier unless 9PSB approved.
+      await db.update(users).set({
+        ninEncrypted: encryptPii(nin.trim()),
+        updatedAt: new Date(),
+      }).where(eq(users.id, userId));
+
+      if (upgradeResult.status === "FAILED") {
+        { res.status(400).json({
+          message: upgradeResult.message || "Tier 2 upgrade was declined.",
+          missing: (upgradeResult.meta as any)?.missing,
+        }); return; }
+      }
+
+      // PENDING — accepted for review. The outcome arrives via the 9PSB
+      // account-upgrade webhook (§9b). Tier stays where it is until then.
+      if (upgradeResult.status !== "SUCCESS") {
+        await db.update(users).set({
+          identityStatus: "PENDING",
+          updatedAt: new Date(),
+        }).where(eq(users.id, userId));
+        { res.status(202).json({
+          message:
+            upgradeResult.message ||
+            "Your Tier 2 upgrade is under review. We'll notify you as soon as it's approved.",
+          status: "PENDING_REVIEW",
+          kycTier: user.kycTier,
+        }); return; }
+      }
+
+      const result = { message: upgradeResult.message || "NIN verified" };
 
       // Module 2: KYC lookup cost — 0 when the platform absorbs it (the default).
       // Charge (if enabled) and upgrade the tier ATOMICALLY in one transaction.
@@ -2838,336 +2913,57 @@ export async function registerRoutes(
   });
 
   // ══════════════════════════════════════════════════════════════════════════
-  // INBOUND FUNDING WEBHOOKS
+  // INBOUND FUNDING WEBHOOKS — provider-agnostic
   // ══════════════════════════════════════════════════════════════════════════
   //
-  // The Monnify webhook that used to live here was removed with Monnify
-  // (2026-08-12). Two inbound funding paths replace it:
+  // ONE route serves EVERY provider. The dangerous part (authenticate → dedupe →
+  // ack → server-to-server re-confirm → exact-kobo amount check → credit once
+  // under the wallet lock with the KYC cap) lives in handleInboundWebhook and is
+  // written exactly once. Providers only supply auth + payload parsing + the
+  // confirmation call, via the InboundWebhookProvider interface.
   //
-  //   1. CARD / ATM funding  → Flutterwave `charge.completed` (implemented below)
-  //   2. BANK TRANSFER to a user's 9PSB NUBAN → NOT YET IMPLEMENTED.
+  // TO SWAP OR ADD A PROVIDER: implement InboundWebhookProvider and register it
+  // in webhooks/registry.ts. It is then reachable here automatically — no route
+  // changes, no changes to any crediting logic.
   //
-  // ⚠ OPEN GAP — 9PSB inbound bank-transfer notifications
-  // ─────────────────────────────────────────────────────────────────────────
-  // 9PSB's inbound credit-notification contract (payload shape, authentication
-  // mechanism, status enum) has not been supplied yet, and this codebase's rule
-  // is to never invent provider endpoints or field names. So there is no 9PSB
-  // webhook route here on purpose.
+  // To change which provider owns bank-transfer inflows:
+  //   INBOUND_CREDIT_PROVIDER=psb    (env var, no code change)
   //
-  // Until that contract is provided, bank-transfer funding must be settled by
-  // polling 9PSB rather than by push. The building blocks already exist in
-  // psb-waas.ts (`notificationRequery`, `walletRequery`, `walletTransactions`)
-  // but are NOT yet wired to a reconciliation job. Do not paper over this with
-  // a guessed payload — request the 9PSB notification spec first.
+  // Live endpoints (derived from the registry, not hardcoded):
+  //   POST /api/webhooks/psb?event=transfer          — 9PSB inflow  (doc §9a)
+  //   POST /api/webhooks/psb?event=account-upgrade   — 9PSB upgrade (doc §9b)
+  //   POST /api/webhooks/flutterwave                 — card funding settlement
 
-  // GET /api/webhooks/flutterwave/ping — connectivity test (no auth needed).
-  // Use this to confirm Flutterwave can reach the server before going live.
-  app.get("/api/webhooks/flutterwave/ping", (_req, res) => {
-    res.json({ ok: true, server: "pulsepay", timestamp: new Date().toISOString() });
-  });
-
-  // POST /api/webhooks/flutterwave — card funding settlement notifications.
-  //
-  // Zero-trust pipeline:
-  //   1. Authenticate the request (`verif-hash`). Fails CLOSED.
-  //   2. Idempotency mutex on our own tx_ref (UNIQUE(provider, event_ref)).
-  //   3. Acknowledge 200 immediately (avoid provider retry storms).
-  //   4. Asynchronously re-verify server-to-server. A valid signature proves
-  //      authenticity, NOT settlement — only the verify call may authorize a credit.
-  //   5. Compare the settled amount in integer kobo (never float equality).
-  //   6. Credit exactly once, under the wallet lock, with the KYC cap enforced.
-  app.post("/api/webhooks/flutterwave", webhookIpAllowlist, async (req: any, res) => {
-    // ── Receipt log (fires before EVERYTHING, even signature checks) ──────────
-    // Lets us distinguish "webhook never arrived" from "arrived but rejected".
-    const receiptIp  = (req.headers["x-forwarded-for"] as string | undefined)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
-    const receiptEvt = req.body?.event ?? "unknown";
-    const receiptRef = req.body?.data?.tx_ref ?? req.body?.data?.id ?? "none";
-    const hasSig     = !!req.headers["verif-hash"];
-    console.log(`[FLW Webhook] ⬇ Received — event=${receiptEvt} ref=${receiptRef} ip=${receiptIp} sig=${hasSig}`);
-
-    let receiptLogId: number | null = null;
-    if (receiptRef !== "none") {
-      try {
-        const [row] = await db.insert(webhookLogs).values({
-          provider: "flutterwave",
-          eventRef: `receipt_${receiptRef}`,
-          eventType: receiptEvt,
-          status: "received",
-        }).returning({ id: webhookLogs.id });
-        receiptLogId = row?.id ?? null;
-      } catch { /* duplicate receipt — already logged */ }
-    }
-
-    const markReceipt = async (status: string) => {
-      if (!receiptLogId) return;
-      await db.update(webhookLogs).set({ status }).where(eq(webhookLogs.id, receiptLogId)).catch(() => {});
-    };
-
-    try {
-      // ── Step 1: authenticate ────────────────────────────────────────────────
-      // Flutterwave does NOT HMAC the body; it echoes the dashboard-configured
-      // secret hash in `verif-hash`. verifyWebhookSignature does a constant-time
-      // compare and fails closed when FLW_SECRET_HASH is unset.
-      const signature = req.headers["verif-hash"] as string | undefined;
-      if (!flutterwave.verifyWebhookSignature(signature)) {
-        console.warn("[FLW Webhook] Rejected — invalid or missing verif-hash");
-        await markReceipt("rejected_bad_sig");
-        logSecurityEvent("webhook_signature_fail", {
-          ipAddress: getClientIp(req),
-          endpoint: "/api/webhooks/flutterwave",
-          details: "Flutterwave verif-hash mismatch or FLW_SECRET_HASH not configured",
-        });
-        { res.status(401).json({ success: false, message: "Invalid webhook signature" }); return; }
-      }
-      await markReceipt("sig_ok");
-
-      const evt = flutterwave.parseWebhookEvent(req.body ?? {});
-      const txRef = evt.txRef ?? "";
-
-      // ── Step 2: idempotency guard ───────────────────────────────────────────
-      // UNIQUE(provider, event_ref) acts as a DB-level mutex. Duplicates are
-      // acknowledged without any wallet mutation.
-      let webhookLogId: number | null = null;
-      if (txRef) {
-        try {
-          const [logRow] = await db.insert(webhookLogs).values({
-            provider: "flutterwave",
-            eventRef: txRef,
-            eventType: evt.event ?? null,
-            status: "pending",
-          }).returning({ id: webhookLogs.id });
-          webhookLogId = logRow?.id ?? null;
-        } catch {
-          console.log(`[FLW Webhook] Duplicate event — already processed ref: ${txRef}`);
-          { res.status(200).json({ success: true, duplicate: true }); return; }
-        }
-      }
-
-      // Durable payload queue so a failed inline run can be replayed.
-      let queueItemId: number | null = null;
-      try {
-        const [qRow] = await db.insert(webhookQueue).values({
-          provider: "flutterwave",
-          payload: JSON.stringify(req.body),
-          headers: JSON.stringify({ "verif-hash": "[redacted]" }),
-          status: "processing",
-        }).returning({ id: webhookQueue.id });
-        queueItemId = qRow?.id ?? null;
-      } catch { /* queue insert failed — continue inline */ }
-
-      const markQueueDone = async (status: "done" | "failed", error?: string) => {
-        if (!queueItemId) return;
-        await db.update(webhookQueue).set({
-          status,
-          processedAt: status === "done" ? new Date() : undefined,
-          lastError: error ?? null,
-          attempts: sql`${webhookQueue.attempts} + 1`,
-        }).where(eq(webhookQueue.id, queueItemId)).catch(() => {});
-      };
-
-      // ── Step 3: acknowledge immediately ─────────────────────────────────────
-      res.status(200).json({ success: true });
-
-      // ── Step 4: async settlement processing ─────────────────────────────────
-      setImmediate(async () => {
-        const markLog = async (status: "processed" | "failed" | "skipped") => {
-          if (!webhookLogId) return;
-          await db.update(webhookLogs).set({ status }).where(eq(webhookLogs.id, webhookLogId)).catch(() => {});
-        };
-
-        try {
-          // Only completed charges move money. Everything else is informational.
-          if (evt.event !== "charge.completed") {
-            await markLog("skipped");
-            return;
-          }
-          if (!txRef) {
-            await markLog("skipped");
-            return;
-          }
-
-          // ── 4a: authoritative server-to-server verification ────────────────
-          // Prefer Flutterwave's own transaction id; fall back to our reference.
-          let verified: Awaited<ReturnType<typeof flutterwave.verifyTransactionById>>;
-          try {
-            verified = evt.providerTxId
-              ? await flutterwave.verifyTransactionById(evt.providerTxId)
-              : await flutterwave.verifyTransactionByReference(txRef);
-          } catch (verifyErr: any) {
-            // Provider unreachable — do NOT credit. Leave the log 'failed' for
-            // an admin/reconciler to resolve. Never credit on an unverified event.
-            console.error(
-              `[FLW Webhook] Verification FAILED for ref ${txRef} — wallet NOT credited. ` +
-              `Manual reconciliation required.\n${verifyErr?.stack ?? verifyErr?.message}`,
-            );
-            await markLog("failed");
-            await markQueueDone("failed", verifyErr?.message);
-            return;
-          }
-
-          if (verified.status !== "SUCCESSFUL") {
-            console.warn(
-              `[FLW Webhook] Verification returned '${verified.rawStatus}' for ref ${txRef} — wallet NOT credited.`,
-            );
-            await markLog("skipped");
-            await markQueueDone("done");
-            return;
-          }
-
-          // ── 4b: exact amount check in integer kobo (no float equality) ─────
-          if (evt.amount !== undefined && !flutterwave.amountMatches(verified.amount, evt.amount)) {
-            console.warn(
-              `[FLW Webhook] ⚠ AMOUNT MISMATCH ref=${txRef} ` +
-              `webhook=₦${evt.amount} verified=₦${verified.amount} — crediting VERIFIED amount.`,
-            );
-          }
-          if (String(verified.currency).toUpperCase() !== "NGN") {
-            console.warn(
-              `[FLW Webhook] Unexpected currency ${verified.currency} for ref ${txRef} — NOT credited.`,
-            );
-            await markLog("skipped");
-            await markQueueDone("done");
-            return;
-          }
-
-          const amountPaid = Number(verified.amount);
-          if (!(amountPaid > 0)) {
-            await markLog("skipped");
-            await markQueueDone("done");
-            return;
-          }
-
-          // ── 4c: resolve the owning user from our own metadata ──────────────
-          const ownerUserId = (verified.meta as any)?.userId as string | undefined;
-          if (!ownerUserId) {
-            console.error(
-              `[FLW Webhook] No userId in metadata for ref ${txRef} — cannot attribute credit. ` +
-              `Manual reconciliation required.`,
-            );
-            await markLog("failed");
-            await markQueueDone("failed", "missing userId metadata");
-            return;
-          }
-
-          const wallet = await getOrCreateWallet(ownerUserId);
-          if (!wallet) {
-            console.warn(`[FLW Webhook] No wallet for user: ${ownerUserId}`);
-            await markLog("failed");
-            await markQueueDone("failed", "wallet not found");
-            return;
-          }
-
-          // Second idempotency layer: the shared card-funding note tag, so a
-          // credit already applied by the redirect-callback path is not repeated.
-          const noteTag = `card_ref:${txRef}`;
-          const already = await db
-            .select({ id: transactions.id })
-            .from(transactions)
-            .where(eq(transactions.note, noteTag))
-            .limit(1);
-          if (already.length) {
-            console.log(`[FLW Webhook] Already credited via callback path — ref ${txRef}`);
-            await markLog("processed");
-            await markQueueDone("done");
-            return;
-          }
-
-          // Module 1: inbound funding fee — disabled by default (returns 0).
-          const inboundFee = await computeInboundFee(amountPaid);
-          const netCredit = parseFloat((amountPaid - inboundFee).toFixed(2));
-
-          // KYC receiving cap, enforced atomically inside creditWallet under the
-          // wallet row lock — no TOCTOU window.
-          const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, ownerUserId));
-          const CAPS_VERIFY: Record<number, number> = { 0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER };
-          const capLimit = CAPS_VERIFY[capUser?.kycTier ?? 0] ?? 20_000;
-
-          const cardLabel = verified.cardIssuer
-            ? `${verified.cardIssuer}${verified.cardLast4 ? ` ••${verified.cardLast4}` : ""}`
-            : "card payment";
-          const note = noteTag;
-
-          let updatedWallet;
-          try {
-            updatedWallet = await storage.creditWallet(
-              wallet.id,
-              netCredit,
-              note,
-              "card_funding",
-              { gatewayReference: txRef, capLimit },
-            );
-          } catch (creditErr: any) {
-            if (creditErr?.message === "CAP_EXCEEDED") {
-              console.error(
-                `[FLW Webhook] ⛔ CAP BREACH ref=${txRef} user=${ownerUserId} ` +
-                `tierCap=₦${capLimit} netCredit=₦${netCredit} — NOT credited, manual reconciliation required.`,
-              );
-              await markLog("failed");
-              await markQueueDone("failed", "CAP_EXCEEDED");
-              return;
-            }
-            throw creditErr;
-          }
-
-          if (inboundFee > 0) {
-            await storage.recordRevenue(
-              "inbound_fee",
-              inboundFee,
-              txRef,
-              `Inbound card funding fee on ₦${amountPaid} (net credited ₦${netCredit})`,
-            );
-          }
-
-          // Payment-source telemetry for reconciliation (Module 4 §4).
-          console.log(
-            `[FLW Audit] ref=${txRef} flwRef=${verified.flwRef ?? "?"} user=${ownerUserId} ` +
-            `card=${cardLabel} settled=₦${verified.amountSettled ?? "?"} credited=₦${netCredit}`,
-          );
-          console.log(`[FLW Webhook] ✅ Credited ₦${netCredit} to user ${ownerUserId}`);
-
-          await markLog("processed");
-          await markQueueDone("done");
-
-          // Referral milestone (non-blocking — wallet funding = condition 2)
-          checkAndProcessMilestone(ownerUserId).catch(() => {});
-
-          // Notifications (non-blocking)
-          const [userRec2] = await db
-            .select({ email: users.email, firstName: users.firstName, phone: users.phone })
-            .from(users)
-            .where(eq(users.id, ownerUserId))
-            .catch(() => []);
-          if (userRec2?.email) {
-            const fmtAmt = `₦${netCredit.toLocaleString("en-NG")}`;
-            const walletBal = (updatedWallet as any)?.wallet?.balance ?? (updatedWallet as any)?.balance ?? "0";
-            const fmtBal = `₦${parseFloat(walletBal).toLocaleString("en-NG")}`;
-            sendEmail({
-              to: userRec2.email,
-              subject: `${fmtAmt} received in your PulsePay wallet`,
-              html: depositReceivedEmailHtml({
-                firstName: userRec2.firstName || "there",
-                amount: netCredit,
-                bankName: cardLabel,
-                accountNumber: verified.cardLast4 ? `••${verified.cardLast4}` : "card",
-                reference: txRef,
-                newBalance: parseFloat(walletBal),
-              }),
-            }).catch(() => {});
-            if (userRec2.phone) {
-              sendSms(userRec2.phone, smsCreditAlert(fmtAmt, cardLabel, fmtBal)).catch(() => {});
-            }
-          }
-        } catch (e: any) {
-          console.error("[FLW Webhook] Async processing error:", e?.stack ?? e?.message);
-          await markLog("failed");
-          await markQueueDone("failed", e?.message);
-        }
+  // Connectivity probes — one per registered provider, no auth required.
+  for (const wp of listInboundWebhookProviders()) {
+    app.get(`/api/webhooks/${wp.name}/ping`, (_req, res) => {
+      res.json({
+        ok: true,
+        provider: wp.name,
+        configured: wp.enabled,
+        server: "pulsepay",
+        timestamp: new Date().toISOString(),
       });
-    } catch (e: any) {
-      console.error("[FLW Webhook] Sync error:", e?.stack ?? e?.message);
-      // Always 200 at the outer level so the provider does not retry-storm.
-      if (!res.headersSent) res.status(200).json({ success: true });
+    });
+  }
+
+  // The single generic inbound webhook route.
+  app.post("/api/webhooks/:provider", webhookIpAllowlist, async (req: any, res) => {
+    const slug = String(req.params.provider ?? "").toLowerCase();
+    const provider = getInboundWebhookProvider(slug);
+
+    if (!provider) {
+      // Unknown provider slug — do not leak which providers exist.
+      res.status(404).json({ success: false, message: "Unknown webhook provider" });
+      return;
     }
+    if (!provider.enabled) {
+      console.warn(`[${slug} Webhook] Rejected — provider not configured`);
+      res.status(503).json({ success: false, message: "Webhook provider not configured" });
+      return;
+    }
+
+    await handleInboundWebhook(provider, req, res);
   });
 
   // ── Transfer Routes ─────────────────────────────────────────────────────────

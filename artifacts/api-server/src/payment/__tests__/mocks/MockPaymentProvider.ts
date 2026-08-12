@@ -20,6 +20,7 @@ import type {
   VirtualAccountDTO,
   BvnVerificationDTO,
   NinVerificationDTO,
+  WalletTierUpgradeDTO,
   BankDTO,
   BankAccountDTO,
   DisbursementDTO,
@@ -101,6 +102,10 @@ export class MockPaymentProvider implements IPaymentProvider {
   }
   verifyNin(...args: unknown[]): Promise<NinVerificationDTO> {
     return this.handle("verifyNin", args);
+  }
+
+  upgradeWalletTier(...args: unknown[]): Promise<WalletTierUpgradeDTO> {
+    return this.handle("upgradeWalletTier", args);
   }
   getBanks(...args: unknown[]): Promise<BankDTO[]> {
     return this.handle("getBanks", args);

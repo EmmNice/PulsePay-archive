@@ -7,7 +7,6 @@
  *  - enforceKycLimits — Express middleware applied to all outbound payment routes
  *  - generateDocToken / verifyDocToken — 60-second HMAC-signed doc access tokens
  *  - kycUpload — multer instance for proof-of-address file uploads
- *  - verifyNinWith9Psb — 9PSB identity API wrapper
  */
 
 import crypto from "crypto";
@@ -263,50 +262,14 @@ export const kycUpload = multer({
   },
 });
 
-// ── NIN Verification via 9PSB ────────────────────────────────────────────────
-// Routed through PaymentService → PsbAdapter → POST /api/v1/identity/initiate.
+// ── NIN handling note ────────────────────────────────────────────────────────
+// There is deliberately NO verifyNin helper here.
 //
-// 9PSB requires the customer's phone number for a NIN lookup, so callers MUST
-// pass it. We do not fabricate one — a missing phone is a hard error, surfaced
-// as `verified: false` with an explanatory message rather than a silent pass.
-//
-// The OTP flow returns status "PENDING": the NIN was accepted and an OTP was
-// dispatched, but identity is NOT yet proven. Callers must treat PENDING as
-// "not verified" and complete the flow via the OTP confirmation endpoint.
-export async function verifyNinWith9Psb(
-  nin: string,
-  opts: { phoneNo: string; transactionRef?: string },
-): Promise<{
-  verified: boolean;
-  message: string;
-  status?: "SUCCESS" | "PENDING" | "FAILED";
-  firstName?: string;
-  lastName?: string;
-  dateOfBirth?: string;
-  meta?: Record<string, unknown>;
-}> {
-  if (!opts?.phoneNo) {
-    return {
-      verified: false,
-      message: "A phone number is required for NIN verification.",
-      status: "FAILED",
-    };
-  }
-
-  // Lazy import avoids circular dependency (kyc.ts ← routes.ts ← payment/)
-  const { PaymentService } = await import("./payment/index.js");
-  const r = await PaymentService.verifyNin(nin, {
-    phoneNo: opts.phoneNo,
-    transactionRef: opts.transactionRef,
-  });
-
-  return {
-    verified: r.verified,
-    message: r.message,
-    status: r.status,
-    firstName: r.firstName,
-    lastName: r.lastName,
-    dateOfBirth: r.dateOfBirth,
-    meta: r.meta,
-  };
-}
+// 9PSB WAAS has no standalone NIN-verification endpoint. A prior build called an
+// invented `/api/v1/identity/initiate`, which does not exist in the official
+// "WALLET AS A SERVICE (Version 3)" documentation. A NIN is validated by the
+// provider as part of:
+//   • §3  open_wallet    — nationalIdentityNo + ninUserId at wallet creation
+//   • §6a wallet_upgrade — nin, for a tier 2/3 upgrade
+// Use PaymentService.upgradeWalletTier() for tier upgrades. Never grant a tier
+// locally from a form submission — only the provider may raise it.
