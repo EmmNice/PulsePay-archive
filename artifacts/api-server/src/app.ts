@@ -61,7 +61,7 @@ app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,X-User-ID,X-Admin-Token");
     res.setHeader("Vary", "Origin");
   }
-  if (req.method === "OPTIONS") return res.status(204).end();
+  if (req.method === "OPTIONS") { res.status(204).end(); return; }
   next();
 });
 

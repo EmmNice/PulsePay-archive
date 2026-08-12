@@ -53,10 +53,14 @@ function renameColumnSql(table: string, from: string, to: string): string {
   `;
 }
 
-export async function runProviderRenameMigrations(): Promise<void> {
-  const client = await pool.connect();
-  try {
-    const cmds = [
+/**
+ * The ordered SQL statements this migration applies.
+ *
+ * Exported separately from the runner so the exact statements can be executed
+ * against a throwaway Postgres in tests without needing the app's pool.
+ */
+export function providerRenameCommands(): string[] {
+  return [
       // NOTE: the literal old column names below are load-bearing. Do not
       // "clean up" these strings — they are what we are migrating FROM.
       renameColumnSql("transactions", "monnify" + "_transaction_reference", "gateway_transaction_reference"),
@@ -71,15 +75,18 @@ export async function runProviderRenameMigrations(): Promise<void> {
       // index. It was originally created against the old column name, so the
       // rename carries it along — but recreate defensively for fresh databases.
       // Without it, concurrent refund paths could double-credit a wallet.
-      `CREATE UNIQUE INDEX IF NOT EXISTS uniq_bill_refund_ref
+    `CREATE UNIQUE INDEX IF NOT EXISTS uniq_bill_refund_ref
          ON transactions (gateway_transaction_reference)
          WHERE gateway_transaction_reference LIKE 'REFUND-%'`,
-    ];
+  ];
+}
 
-    for (const cmd of cmds) {
+export async function runProviderRenameMigrations(): Promise<void> {
+  const client = await pool.connect();
+  try {
+    for (const cmd of providerRenameCommands()) {
       await client.query(cmd);
     }
-
     console.log("[Migrate] Provider-neutral column renames applied");
   } finally {
     client.release();

@@ -127,19 +127,39 @@ export interface DisbursementDTO {
   destinationAccountNumber: string;
   currency: string;
   createdAt: string;
+  /** Raw provider correlation data (response codes, raw envelope) for audit. */
+  meta?: Record<string, unknown>;
 }
 
 // ── Transaction Status ────────────────────────────────────────────────────────
 
-export type TransactionStatus = "PAID" | "PENDING" | "FAILED" | "OVERPAID" | "PARTIALLY_PAID";
+/**
+ * Normalized transaction-verification verdict.
+ *
+ * These values mirror 9PSB's requery (TSQ) outcomes, which is the only
+ * transaction-verification source now that Monnify is gone:
+ *   SUCCESS    — settled. The only value that may authorize giving value.
+ *   PROCESSING — accepted, outcome not yet final (9PSB responseCode 09).
+ *   PENDING    — ambiguous, requires another requery (96/97/98/99/68).
+ *   FAILED     — rejected.
+ *
+ * NOTE: `PROCESSING` and `PENDING` must never be treated as success.
+ */
+export type TransactionStatus = "SUCCESS" | "PENDING" | "PROCESSING" | "FAILED";
 
 export interface TransactionStatusDTO {
   transactionReference: string;
-  paymentReference: string;
   status: TransactionStatus;
-  amountPaid: number;
-  settledAmount: number;
-  productReference: string;
+  amount: number;
+  currency: string;
+  paymentMethod?: string;
+  paidAt?: string;
+  /** Provider-side reference, when distinct from ours. */
+  paymentReference?: string;
+  settledAmount?: number;
+  productReference?: string;
+  /** Raw provider correlation data (response codes, raw envelope) for audit. */
+  meta?: Record<string, unknown>;
 }
 
 // ── Card Payments (Flutterwave — ATM / Debit Card funding) ────────────────────

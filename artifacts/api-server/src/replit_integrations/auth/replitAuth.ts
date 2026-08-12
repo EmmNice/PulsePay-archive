@@ -65,7 +65,7 @@ async function upsertUser(claims: any) {
 
 async function checkUserSuspension(userId: string) {
   const { db } = await import("../../db");
-  const { users } = await import("@shared/models/auth");
+  const { users } = await import("@workspace/db");
   const { eq } = await import("drizzle-orm");
   const [user] = await db.select().from(users).where(eq(users.id, userId));
   return user?.isSuspended || false;

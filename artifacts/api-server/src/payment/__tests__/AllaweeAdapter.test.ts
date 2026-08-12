@@ -5,7 +5,7 @@
  * error classification, and merchant token management.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { AllaweeAdapter } from "../adapters/AllaweeAdapter.js";
 import { UnsupportedOperationError } from "../types/errors.js";
 

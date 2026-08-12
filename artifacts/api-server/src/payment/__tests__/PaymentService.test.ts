@@ -219,9 +219,9 @@ describe("PaymentService.disburseFunds", () => {
 describe("PaymentService.verifyTransaction", () => {
   it("routes to 9PSB and returns TransactionStatusDTO", async () => {
     psbMock.setResponse("verifyTransaction", fixture_transactionStatus);
-    const result = await PaymentService.verifyTransaction("MNFY-TRX-001");
+    const result = await PaymentService.verifyTransaction("PP-XFER-1001");
     expect(result.status).toBe("PAID");
-    expect(result.amountPaid).toBe(10000);
+    expect(result.amount).toBe(10000);
   });
 });
 
@@ -355,7 +355,7 @@ describe("Cross-provider isolation", () => {
 
     await PaymentService.getBanks();
     await PaymentService.verifyBankAccount("0123456789", "058");
-    await PaymentService.verifyTransaction("MNFY-TRX-001");
+    await PaymentService.verifyTransaction("PP-XFER-1001");
 
     expect(flwMock.calls("getBanks")).toHaveLength(0);
     expect(allaweeMock.calls("getBanks")).toHaveLength(0);

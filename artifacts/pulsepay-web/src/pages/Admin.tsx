@@ -664,7 +664,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
 
         <Button
           onClick={() => {
-            if (!newBanner.imageUrl) return toast({ title: "Upload an image first.", variant: "destructive" });
+            if (!newBanner.imageUrl) { toast({ title: "Upload an image first.", variant: "destructive" }); return; }
             createBannerMutation.mutate({ imageUrl: newBanner.imageUrl, ctaText: newBanner.ctaText, ctaUrl: newBanner.ctaUrl });
           }}
           disabled={!newBanner.previewUrl || createBannerMutation.isPending || compressing}
@@ -4495,8 +4495,8 @@ export default function Admin() {
 
               <Button
                 onClick={() => {
-                  if (!notifTitle.trim() || !notifBody.trim()) return toast({ title: "Title and message are required.", variant: "destructive" });
-                  if (notifTarget === "user" && !notifUserId) return toast({ title: "Select a user first.", variant: "destructive" });
+                  if (!notifTitle.trim() || !notifBody.trim()) { toast({ title: "Title and message are required.", variant: "destructive" }); return; }
+                  if (notifTarget === "user" && !notifUserId) { toast({ title: "Select a user first.", variant: "destructive" }); return; }
                   sendNotifMutation.mutate({ target: notifTarget, userId: notifTarget === "user" ? notifUserId : undefined, title: notifTitle.trim(), body: notifBody.trim(), type: notifType });
                 }}
                 disabled={sendNotifMutation.isPending}

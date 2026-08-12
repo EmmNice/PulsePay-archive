@@ -38,11 +38,11 @@ export function registerChatRoutes(app: Express): void {
   app.post("/api/ai/assistant", async (req: Request, res: Response) => {
     try {
       if (!ai) {
-        return res.status(503).json({ error: "AI assistant not configured." });
+        { res.status(503).json({ error: "AI assistant not configured." }); return; }
       }
 
       const { message, roomId } = req.body;
-      if (!message) return res.status(400).json({ error: "Message is required" });
+      if (!message) { res.status(400).json({ error: "Message is required" }); return; }
 
       // Build multi-turn context from chat history if roomId provided
       let contents: any[] = [];
@@ -101,7 +101,7 @@ export function registerChatRoutes(app: Express): void {
   app.post("/api/ai/generate-title", async (req: Request, res: Response) => {
     try {
       const { roomId, firstMessage } = req.body;
-      if (!roomId || !firstMessage) return res.status(400).json({ error: "roomId and firstMessage required" });
+      if (!roomId || !firstMessage) { res.status(400).json({ error: "roomId and firstMessage required" }); return; }
       const title = await generateRoomTitle(firstMessage);
       if (title) {
         await db.update(chatRooms).set({ title }).where(eq(chatRooms.id, roomId));

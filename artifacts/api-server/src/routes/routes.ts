@@ -302,7 +302,7 @@ export async function registerRoutes(
 
       if (!wallet.accountNumber) {
         result.error = "open_wallet did not return an accountNumber";
-        return res.json(result);
+        { res.json(result); return; }
       }
 
       // Run 2 confirmed the wallet_other_banks call format is correct, but the
@@ -423,7 +423,7 @@ export async function registerRoutes(
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
 
       // ── Auto-correct KYC tier mismatch ──────────────────────────────────────
       // Keeps the tier shown everywhere (profile sheet, limits) in sync with the
@@ -445,7 +445,7 @@ export async function registerRoutes(
             if (err) console.error("Session destroy error:", err);
           });
         }
-        return res.status(401).json({ message: "Your account has been suspended. Please contact support." });
+        { res.status(401).json({ message: "Your account has been suspended. Please contact support." }); return; }
       }
       
       const { passwordHash: _, transferPinHash: __, ...safeUser } = user as any;
@@ -485,7 +485,7 @@ export async function registerRoutes(
   app.get(api.wallet.searchUsers.path, isAuthenticated, checkSuspension, async (req, res) => {
     try {
       const { q } = req.query;
-      if (typeof q !== 'string' || !q) return res.json([]);
+      if (typeof q !== 'string' || !q) { res.json([]); return; }
       const usersResult = await storage.searchUsers(q);
       res.json(usersResult);
     } catch (err: any) {
@@ -518,7 +518,7 @@ export async function registerRoutes(
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical phone + amount within 120 s
       if (await checkDuplicateUtilityTx(wallet.id, discountedAmount, input.phoneNumber, "airtime")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
@@ -542,7 +542,7 @@ export async function registerRoutes(
         phoneNumber: input.phoneNumber,
       });
       if (delivery.status === "refunded") {
-        return res.status(502).json({ message: delivery.message || "Airtime could not be delivered. You have been refunded.", refunded: true });
+        { res.status(502).json({ message: delivery.message || "Airtime could not be delivered. You have been refunded.", refunded: true }); return; }
       }
       // Not refunded → money committed. Record commission (the discount margin) + notify.
       const airtimeCommission = parseFloat((amount - discountedAmount).toFixed(2));
@@ -573,7 +573,7 @@ export async function registerRoutes(
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical phone + amount within 120 s
       if (await checkDuplicateUtilityTx(wallet.id, amount, input.phoneNumber, "data")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
@@ -596,7 +596,7 @@ export async function registerRoutes(
         phoneNumber: input.phoneNumber,
       });
       if (delivery.status === "refunded") {
-        return res.status(502).json({ message: delivery.message || "Data bundle could not be delivered. You have been refunded.", refunded: true });
+        { res.status(502).json({ message: delivery.message || "Data bundle could not be delivered. You have been refunded.", refunded: true }); return; }
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
       if (u?.email) {
@@ -627,7 +627,7 @@ export async function registerRoutes(
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical meter + amount within 120 s
       if (await checkDuplicateUtilityTx(wallet.id, amount, input.meterNumber, "electricity")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
       const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`;
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
@@ -649,7 +649,7 @@ export async function registerRoutes(
         emailAddress: u?.email || undefined,
       });
       if (delivery.status === "refunded") {
-        return res.status(502).json({ message: delivery.message || "Electricity payment could not be completed. You have been refunded.", refunded: true });
+        { res.status(502).json({ message: delivery.message || "Electricity payment could not be completed. You have been refunded.", refunded: true }); return; }
       }
       if (elecConvFee > 0) {
         await storage.recordRevenue("vas_convenience_fee", elecConvFee, String(transaction.id), `Electricity convenience fee (₦${elecConvFee}) included; base ₦${amount} for user ${userId}`);
@@ -703,12 +703,12 @@ export async function registerRoutes(
         input = api.subscriptions.create.input.parse(req.body);
       } catch (e: any) {
         console.error("Zod validation failed for subscription create:", e.errors);
-        return res.status(400).json({ message: "Validation failed", errors: e.errors });
+        { res.status(400).json({ message: "Validation failed", errors: e.errors }); return; }
       }
 
       const nextPaymentDate = new Date(input.nextPaymentDate);
       if (isNaN(nextPaymentDate.getTime())) {
-        return res.status(400).json({ message: "Invalid date format" });
+        { res.status(400).json({ message: "Invalid date format" }); return; }
       }
 
       const amountNum = parseFloat(input.amount);
@@ -762,13 +762,13 @@ export async function registerRoutes(
   });
 
   app.delete(api.subscriptions.cancel.path, isAuthenticated, checkSuspension, async (req, res) => {
-    const id = parseInt(req.params.id);
+    const id = parseInt(String(req.params.id), 10);
     const userId = getUserId(req);
     const wallet = await storage.getWallet(userId);
-    if (!wallet) return res.status(404).json({ message: "Subscription not found" });
+    if (!wallet) { res.status(404).json({ message: "Subscription not found" }); return; }
     // Ownership-scoped: a user can only cancel subscriptions on their OWN wallet (prevents IDOR)
     const ok = await storage.cancelSubscription(id, wallet.id);
-    if (!ok) return res.status(404).json({ message: "Subscription not found" });
+    if (!ok) { res.status(404).json({ message: "Subscription not found" }); return; }
     res.status(200).send();
   });
 
@@ -936,15 +936,15 @@ export async function registerRoutes(
   app.post("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { email, role } = req.body;
-      if (!email || !role) return res.status(400).json({ message: "Email and role are required" });
-      if (!["admin", "super_admin", "finance_admin", "support_admin"].includes(role)) return res.status(400).json({ message: "Invalid role" });
+      if (!email || !role) { res.status(400).json({ message: "Email and role are required" }); return; }
+      if (!["admin", "super_admin", "finance_admin", "support_admin"].includes(role)) { res.status(400).json({ message: "Invalid role" }); return; }
       const invitedBy = getUserId(req);
       const inviterRecord = await storage.getUserById(invitedBy);
       const inviterName = `${inviterRecord?.firstName || ""} ${inviterRecord?.lastName || ""}`.trim() || "The Admin Team";
       const normalizedEmail = email.toLowerCase().trim();
       const [existingAdmin] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.email, normalizedEmail));
       if (existingAdmin?.isAdmin || existingAdmin?.isSuperAdmin) {
-        return res.status(409).json({ message: "This user already has admin access." });
+        { res.status(409).json({ message: "This user already has admin access." }); return; }
       }
       await db.update(adminInvites).set({ usedAt: new Date() }).where(and(eq(adminInvites.email, normalizedEmail), isNull(adminInvites.usedAt)));
       const token = randomBytes(32).toString("hex");
@@ -976,8 +976,8 @@ export async function registerRoutes(
   app.get("/api/admin/invites/verify/:token", async (req: any, res) => {
     try {
       const [invite] = await db.select().from(adminInvites).where(and(eq(adminInvites.token, req.params.token), gt(adminInvites.expiresAt, new Date())));
-      if (!invite) return res.status(404).json({ message: "This invitation link is invalid or has expired." });
-      if (invite.usedAt) return res.status(410).json({ message: "This invitation has already been used." });
+      if (!invite) { res.status(404).json({ message: "This invitation link is invalid or has expired." }); return; }
+      if (invite.usedAt) { res.status(410).json({ message: "This invitation has already been used." }); return; }
       res.json({ valid: true, email: invite.email, role: invite.role });
     } catch (e: any) { res.status(500).json({ message: e.message || "Failed to verify invitation" }); }
   });
@@ -986,15 +986,15 @@ export async function registerRoutes(
   app.post("/api/admin/invites/accept", async (req: any, res) => {
     try {
       const { token, password, firstName, lastName } = req.body;
-      if (!token || !password) return res.status(400).json({ message: "Token and password are required" });
-      if (!firstName || !String(firstName).trim()) return res.status(400).json({ message: "First name is required to complete profile setup." });
-      if (!lastName || !String(lastName).trim()) return res.status(400).json({ message: "Last name is required to complete profile setup." });
-      if (password.length < 8) return res.status(400).json({ message: "Password must be at least 8 characters" });
+      if (!token || !password) { res.status(400).json({ message: "Token and password are required" }); return; }
+      if (!firstName || !String(firstName).trim()) { res.status(400).json({ message: "First name is required to complete profile setup." }); return; }
+      if (!lastName || !String(lastName).trim()) { res.status(400).json({ message: "Last name is required to complete profile setup." }); return; }
+      if (password.length < 8) { res.status(400).json({ message: "Password must be at least 8 characters" }); return; }
       const cleanFirst = String(firstName).trim();
       const cleanLast = String(lastName).trim();
       const [invite] = await db.select().from(adminInvites).where(and(eq(adminInvites.token, token), gt(adminInvites.expiresAt, new Date())));
-      if (!invite) return res.status(404).json({ message: "Invalid or expired invitation link." });
-      if (invite.usedAt) return res.status(410).json({ message: "This invitation has already been used." });
+      if (!invite) { res.status(404).json({ message: "Invalid or expired invitation link." }); return; }
+      if (invite.usedAt) { res.status(410).json({ message: "This invitation has already been used." }); return; }
       const passwordHash = await bcrypt.hash(password, 12);
       const isNewSuperAdmin = invite.role === "super_admin";
       const isFinanceAdminRole = invite.role === "finance_admin";
@@ -1065,7 +1065,7 @@ export async function registerRoutes(
       const id = parseInt(req.params.id);
       const { status } = req.body;
       if (!["open", "resolved"].includes(status)) {
-        return res.status(400).json({ message: "Invalid status" });
+        { res.status(400).json({ message: "Invalid status" }); return; }
       }
       const msg = await storage.updateSupportMessageStatus(id, status);
       res.json(msg);
@@ -1082,8 +1082,8 @@ export async function registerRoutes(
       
       // Prevent changing super admin
       const targetUser = await storage.getUserById(id);
-      if (!targetUser) return res.status(404).json({ message: "User not found" });
-      if (targetUser.isSuperAdmin) return res.status(400).json({ message: "Cannot change super admin role" });
+      if (!targetUser) { res.status(404).json({ message: "User not found" }); return; }
+      if (targetUser.isSuperAdmin) { res.status(400).json({ message: "Cannot change super admin role" }); return; }
       
       // Prevent removing all admins (ensure at least one super admin exists)
       if (!makeAdmin) {
@@ -1091,7 +1091,7 @@ export async function registerRoutes(
         const allUsers = await storage.getAllUsers();
         const otherAdmins = allUsers.filter(u => u.isSuperAdmin || (u.isAdmin && u.id !== id));
         if (otherAdmins.length === 0) {
-          return res.status(400).json({ message: "Cannot remove the last admin" });
+          { res.status(400).json({ message: "Cannot remove the last admin" }); return; }
         }
       }
       
@@ -1114,7 +1114,7 @@ export async function registerRoutes(
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical smartcard + amount within 120 s
       if (await checkDuplicateUtilityTx(wallet.id, amount, input.smartcardNumber, "cable")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
       const desc = `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`;
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
@@ -1136,7 +1136,7 @@ export async function registerRoutes(
         emailAddress: u?.email || undefined,
       });
       if (delivery.status === "refunded") {
-        return res.status(502).json({ message: delivery.message || "Cable TV payment could not be completed. You have been refunded.", refunded: true });
+        { res.status(502).json({ message: delivery.message || "Cable TV payment could not be completed. You have been refunded.", refunded: true }); return; }
       }
       if (cableConvFee > 0) {
         await storage.recordRevenue("vas_convenience_fee", cableConvFee, String(transaction.id), `Cable convenience fee (₦${cableConvFee}) included; base ₦${amount} for user ${userId}`);
@@ -1162,14 +1162,14 @@ export async function registerRoutes(
       const { userId } = req.params;
       const { kycTier } = req.body;
       if (typeof kycTier !== "number" || kycTier < 0 || kycTier > 3) {
-        return res.status(400).json({ message: "kycTier must be 0–3" });
+        { res.status(400).json({ message: "kycTier must be 0–3" }); return; }
       }
       const [updated] = await db
         .update(users)
         .set({ kycTier, updatedAt: new Date() })
         .where(eq(users.id, userId))
         .returning({ id: users.id, kycTier: users.kycTier });
-      if (!updated) return res.status(404).json({ message: "User not found" });
+      if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       await auditLog(req, "ADMIN_KYC_OVERRIDE", "user", userId, { kycTier });
       res.json({ success: true, kycTier: updated.kycTier });
     } catch (e: any) {
@@ -1183,13 +1183,13 @@ export async function registerRoutes(
       const { suspend, reason } = req.body;
       const adminId = getUserId(req);
       const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot suspend super admin" });
+      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot suspend super admin" }); return; }
       const [updated] = await db
         .update(users)
         .set({ isSuspended: !!suspend, suspendedReason: suspend ? (reason || null) : null, updatedAt: new Date() })
         .where(eq(users.id, userId))
         .returning();
-      if (!updated) return res.status(404).json({ message: "User not found" });
+      if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       
       await auditLog(req, suspend ? "SUSPEND_USER" : "UNSUSPEND_USER", "user", userId, { reason: reason || null });
       const { passwordHash: _, ...safeUser } = updated as any;
@@ -1205,10 +1205,10 @@ export async function registerRoutes(
       const { userId } = req.params;
       const adminId = getUserId(req);
       const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot clear device binding for super admin" });
+      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot clear device binding for super admin" }); return; }
 
       const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
-      if (!existing) return res.status(404).json({ message: "User not found" });
+      if (!existing) { res.status(404).json({ message: "User not found" }); return; }
 
       await adminClearDeviceBinding(userId, adminId, req);
       await auditLog(req, "CLEAR_DEVICE_BINDING", "user", userId, { note: "Admin override — user must complete enhanced MFA on next login" });
@@ -1225,7 +1225,7 @@ export async function registerRoutes(
       const { userId } = req.params;
       const { canBuyAirtime, canBuyData, canPayElectricity, canPayCableTV, canFundWallet, canUseWallet, restrictionReason } = req.body;
       const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot restrict super admin" });
+      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot restrict super admin" }); return; }
 
       const updateData: any = { updatedAt: new Date() };
       if (typeof canBuyAirtime === "boolean") updateData.canBuyAirtime = canBuyAirtime;
@@ -1242,7 +1242,7 @@ export async function registerRoutes(
         .where(eq(users.id, userId))
         .returning();
 
-      if (!updated) return res.status(404).json({ message: "User not found" });
+      if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       const { passwordHash: _, ...safeUser } = updated as any;
       await auditLog(req, "UPDATE_PERMISSIONS", "user", userId, req.body);
       res.json(safeUser);
@@ -1259,14 +1259,14 @@ export async function registerRoutes(
       // Atomic: claim + wallet credit + mark-refunded all happen in one DB transaction.
       const result = await storage.refundTransaction(txId);
       if (result === null) {
-        return res.status(409).json({ message: "This transaction has already been refunded or is not refundable." });
+        { res.status(409).json({ message: "This transaction has already been refunded or is not refundable." }); return; }
       }
       await auditLog(req, "REFUND_TRANSACTION", "transaction", String(txId), { amount: result.amount });
       res.json({ refundTransaction: result.refundTransaction });
     } catch (e: any) {
       const msg = e.message || "Failed to process refund";
       if (msg === "BANK_TRANSFER_REFUND_BLOCKED") {
-        return res.status(409).json({ message: "This is a bank transfer. Resolve it under Transactions → Refund approvals so it is verified and refunded exactly once." });
+        { res.status(409).json({ message: "This is a bank transfer. Resolve it under Transactions → Refund approvals so it is verified and refunded exactly once." }); return; }
       }
       const status = msg === "Transaction not found" ? 404 : msg === "No wallet to refund to" ? 400 : 500;
       res.status(status).json({ message: msg });
@@ -1278,7 +1278,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const [userRow] = await db.select().from(users).where(eq(users.id, userId));
-      if (!userRow) return res.status(404).json({ message: "User not found" });
+      if (!userRow) { res.status(404).json({ message: "User not found" }); return; }
       const { passwordHash: _, ...safeUser } = userRow as any;
 
       const wallet = await storage.getWallet(userId);
@@ -1300,8 +1300,8 @@ export async function registerRoutes(
       const parsed = parseFloat(amount);
       
       // Validate: amount must be number, not zero
-      if (isNaN(parsed) || parsed === 0) return res.status(400).json({ message: "Invalid amount: must be a non-zero number" });
-      if (Math.abs(parsed) > 999999999) return res.status(400).json({ message: "Amount exceeds maximum allowed" });
+      if (isNaN(parsed) || parsed === 0) { res.status(400).json({ message: "Invalid amount: must be a non-zero number" }); return; }
+      if (Math.abs(parsed) > 999999999) { res.status(400).json({ message: "Amount exceeds maximum allowed" }); return; }
 
       let wallet = await storage.getWallet(userId);
       if (!wallet) wallet = await storage.createWallet(userId);
@@ -1317,10 +1317,10 @@ export async function registerRoutes(
         const currentBalance = Number(wallet.balance);
         if (currentBalance + parsed > balanceCap) {
           const maxCredit = Math.max(0, balanceCap - currentBalance);
-          return res.status(400).json({
+          { res.status(400).json({
             message: `Credit would exceed user's KYC Tier ${kycTier} balance limit of ₦${balanceCap.toLocaleString("en-NG")}. ` +
               `Current balance: ₦${currentBalance.toLocaleString("en-NG")}. Maximum credit allowed: ₦${maxCredit.toLocaleString("en-NG")}.`,
-          });
+          }); return; }
         }
 
         // Credit: add funds atomically
@@ -1332,7 +1332,7 @@ export async function registerRoutes(
           "credit",
         );
         await auditLog(req, "BALANCE_CREDIT", "user", userId, { amount: parsed, note: txNarrative });
-        return res.json({ wallet: updated, transaction: tx });
+        { res.json({ wallet: updated, transaction: tx }); return; }
       } else {
         // Debit: remove funds atomically — throws "Insufficient balance" if not enough
         const debitNarrative = note?.trim() || "System Adjustment";
@@ -1343,7 +1343,7 @@ export async function registerRoutes(
           "debit",
         );
         await auditLog(req, "BALANCE_DEBIT", "user", userId, { amount: Math.abs(parsed), note: debitNarrative });
-        return res.json({ wallet: updated, transaction: tx });
+        { res.json({ wallet: updated, transaction: tx }); return; }
       }
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
@@ -1356,14 +1356,14 @@ export async function registerRoutes(
     try {
       const { status } = req.body;
       if (!["pending", "completed", "failed"].includes(status)) {
-        return res.status(400).json({ message: "Invalid status" });
+        { res.status(400).json({ message: "Invalid status" }); return; }
       }
       const [tx] = await db
         .update(transactions)
         .set({ status })
         .where(eq(transactions.id, Number(req.params.txId)))
         .returning();
-      if (!tx) return res.status(404).json({ message: "Transaction not found" });
+      if (!tx) { res.status(404).json({ message: "Transaction not found" }); return; }
       res.json(tx);
     } catch (e: any) {
       if (e instanceof TerminalStateError) {
@@ -1373,7 +1373,7 @@ export async function registerRoutes(
           endpoint: req.path,
           details: e.message,
         }).catch(() => {});
-        return res.status(409).json({ message: e.message, code: "TERMINAL_STATE" });
+        { res.status(409).json({ message: e.message, code: "TERMINAL_STATE" }); return; }
       }
       res.status(500).json({ message: e.message || "Failed to update transaction" });
     }
@@ -1396,9 +1396,9 @@ export async function registerRoutes(
     try {
       const id = Number(req.params.id);
       const [t] = await db.select().from(bankTransfers).where(eq(bankTransfers.id, id));
-      if (!t) return res.status(404).json({ message: "Transfer not found" });
+      if (!t) { res.status(404).json({ message: "Transfer not found" }); return; }
       if (t.status !== "pending") {
-        return res.json({ outcome: t.status, message: `Transfer is already ${t.status}.` });
+        { res.json({ outcome: t.status, message: `Transfer is already ${t.status}.` }); return; }
       }
 
       // Gate on the ACTIVE transfer provider, not on a hardcoded one. This used
@@ -1419,32 +1419,32 @@ export async function registerRoutes(
         if (providerReachable && providerStatus === "SUCCESS") {
           await storage.updateBankTransferStatus(id, "completed", providerRef);
           await auditLog(req, "TRANSFER_REQUERY_COMPLETE", "transfer", String(id), {});
-          return res.json({ outcome: "completed", message: "Provider confirmed success — marked completed." });
+          { res.json({ outcome: "completed", message: "Provider confirmed success — marked completed." }); return; }
         }
         if (providerReachable && (providerStatus === "FAILED" || providerStatus === "REVERSED")) {
           const r = await storage.flagTransferForRefund(id, "Provider reported failure (confirmed by admin requery).");
           await auditLog(req, "TRANSFER_REQUERY_FLAG_REFUND", "transfer", String(id), {});
-          return res.json({ outcome: "refund_requested", message: r ? "Provider reported failure — flagged for refund approval." : "Already resolved." });
+          { res.json({ outcome: "refund_requested", message: r ? "Provider reported failure — flagged for refund approval." : "Already resolved." }); return; }
         }
         if (providerReachable) {
-          return res.json({ outcome: "pending", message: "Provider still reports this transfer as pending. Do not refund yet — funds may be in flight." });
+          { res.json({ outcome: "pending", message: "Provider still reports this transfer as pending. Do not refund yet — funds may be in flight." }); return; }
         }
         // Not reachable / no provider record. Only an explicit admin override may flag a refund.
         if (req.body?.forceReverse === true) {
           const r = await storage.flagTransferForRefund(id, "Flagged by admin — provider had no record of the payout.");
           await auditLog(req, "TRANSFER_MANUAL_FLAG_REFUND", "transfer", String(id), {});
-          return res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." });
+          { res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." }); return; }
         }
-        return res.json({ outcome: "pending", message: "Provider could not confirm this transfer's status. Verify the payout did NOT leave, then send { forceReverse: true } to flag it for refund approval." });
+        { res.json({ outcome: "pending", message: "Provider could not confirm this transfer's status. Verify the payout did NOT leave, then send { forceReverse: true } to flag it for refund approval." }); return; }
       }
 
       // Provider disabled (dev/manual mode): flag for approval on request. Still no auto-credit.
       if (req.body?.forceReverse === true) {
         const r = await storage.flagTransferForRefund(id, "Flagged by admin (provider disabled).");
         await auditLog(req, "TRANSFER_MANUAL_FLAG_REFUND", "transfer", String(id), {});
-        return res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." });
+        { res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." }); return; }
       }
-      return res.json({ outcome: "pending", message: "Provider is disabled. Send { forceReverse: true } to flag this transfer for refund approval." });
+      { res.json({ outcome: "pending", message: "Provider is disabled. Send { forceReverse: true } to flag this transfer for refund approval." }); return; }
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to requery transfer" });
     }
@@ -1466,7 +1466,7 @@ export async function registerRoutes(
       const id = Number(req.params.id);
       const adminId = getUserId(req);
       const r = await storage.approveTransferRefund(id, adminId);
-      if (!r) return res.status(409).json({ message: "This refund is not awaiting approval (already actioned or not flagged)." });
+      if (!r) { res.status(409).json({ message: "This refund is not awaiting approval (already actioned or not flagged)." }); return; }
       await auditLog(req, "TRANSFER_REFUND_APPROVED", "transfer", String(id), { refunded: r.refunded });
       res.json({ success: true, refunded: r.refunded, message: `Refund of ₦${r.refunded.toLocaleString("en-NG")} credited to the customer.` });
     } catch (e: any) {
@@ -1480,7 +1480,7 @@ export async function registerRoutes(
       const id = Number(req.params.id);
       const adminId = getUserId(req);
       const r = await storage.rejectTransferRefund(id, adminId);
-      if (!r) return res.status(409).json({ message: "This refund is not awaiting approval." });
+      if (!r) { res.status(409).json({ message: "This refund is not awaiting approval." }); return; }
       await auditLog(req, "TRANSFER_REFUND_REJECTED", "transfer", String(id), {});
       res.json({ success: true, message: "Refund request rejected. No money was moved." });
     } catch (e: any) {
@@ -1499,7 +1499,7 @@ export async function registerRoutes(
 
       // Fetch current user to check allowNameEdit flag and admin status
       const [currentUser] = await db.select().from(users).where(eq(users.id, userId));
-      if (!currentUser) return res.status(404).json({ message: "User not found" });
+      if (!currentUser) { res.status(404).json({ message: "User not found" }); return; }
 
       const callerIsAdmin = !!(currentUser.isAdmin);
       const nameEditAllowed = callerIsAdmin || currentUser.allowNameEdit;
@@ -1520,7 +1520,7 @@ export async function registerRoutes(
       if (typeof phone === "string") updateData.phone = phone.trim();
 
       if (Object.keys(updateData).length === 0) {
-        return res.status(400).json({ message: "No valid fields to update" });
+        { res.status(400).json({ message: "No valid fields to update" }); return; }
       }
 
       const [updated] = await db
@@ -1567,11 +1567,11 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { avatarUrl } = req.body;
       if (!avatarUrl || typeof avatarUrl !== "string") {
-        return res.status(400).json({ message: "avatarUrl is required" });
+        { res.status(400).json({ message: "avatarUrl is required" }); return; }
       }
       // Only allow DiceBear URLs or data URLs for safety
       const allowed = avatarUrl.startsWith("https://api.dicebear.com/") || avatarUrl.startsWith("data:");
-      if (!allowed) return res.status(400).json({ message: "Invalid avatar URL" });
+      if (!allowed) { res.status(400).json({ message: "Invalid avatar URL" }); return; }
       const [updated] = await db
         .update(users)
         .set({ profileImageUrl: avatarUrl, updatedAt: new Date() } as any)
@@ -1593,7 +1593,7 @@ export async function registerRoutes(
         .set({ allowNameEdit: !!allow, updatedAt: new Date() })
         .where(eq(users.id, targetId))
         .returning({ id: users.id, allowNameEdit: users.allowNameEdit });
-      if (!updated) return res.status(404).json({ message: "User not found" });
+      if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       res.json(updated);
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Failed to update permission" });
@@ -1607,20 +1607,20 @@ export async function registerRoutes(
       const { currentPassword, newPassword } = req.body;
 
       if (!currentPassword || !newPassword) {
-        return res.status(400).json({ message: "Current and new password are required" });
+        { res.status(400).json({ message: "Current and new password are required" }); return; }
       }
       if (newPassword.length < 8) {
-        return res.status(400).json({ message: "New password must be at least 8 characters" });
+        { res.status(400).json({ message: "New password must be at least 8 characters" }); return; }
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user || !user.passwordHash) {
-        return res.status(400).json({ message: "Password change is not available for this account type" });
+        { res.status(400).json({ message: "Password change is not available for this account type" }); return; }
       }
 
       const valid = await bcrypt.compare(currentPassword, user.passwordHash);
       if (!valid) {
-        return res.status(400).json({ message: "Current password is incorrect" });
+        { res.status(400).json({ message: "Current password is incorrect" }); return; }
       }
 
       const hashed = await bcrypt.hash(newPassword, 10);
@@ -1665,7 +1665,7 @@ export async function registerRoutes(
       res.status(201).json(message);
     } catch (error) {
       if (error instanceof z.ZodError) {
-        res.status(400).json({ message: error.errors[0].message });
+        res.status(400).json({ message: error.issues[0].message });
       } else {
         res.status(500).json({ message: "Internal server error" });
       }
@@ -1678,10 +1678,10 @@ export async function registerRoutes(
       const { email, type, title, message } = req.body;
 
       if (!email || !title || !message) {
-        return res.status(400).json({ message: "Email, title, and message are required." });
+        { res.status(400).json({ message: "Email, title, and message are required." }); return; }
       }
       if (!z.string().email().safeParse(email).success) {
-        return res.status(400).json({ message: "A valid email address is required." });
+        { res.status(400).json({ message: "A valid email address is required." }); return; }
       }
       const allowedTypes = ["info", "success", "warning", "alert"];
       const ticketType = allowedTypes.includes(type) ? type : "info";
@@ -1739,14 +1739,14 @@ export async function registerRoutes(
     try {
       const { status } = req.body;
       if (!["open", "pending", "resolved", "reopened"].includes(status)) {
-        return res.status(400).json({ message: "Invalid status. Use: open, pending, resolved, reopened" });
+        { res.status(400).json({ message: "Invalid status. Use: open, pending, resolved, reopened" }); return; }
       }
       const [updated] = await db
         .update(chatRooms)
         .set({ status, updatedAt: new Date() })
         .where(eq(chatRooms.id, Number(req.params.roomId)))
         .returning();
-      if (!updated) return res.status(404).json({ message: "Chat room not found" });
+      if (!updated) { res.status(404).json({ message: "Chat room not found" }); return; }
       res.json(updated);
     } catch (e) {
       res.status(500).json({ message: "Failed to update ticket status" });
@@ -1794,7 +1794,7 @@ export async function registerRoutes(
       const roomId = parseInt(req.params.id);
       const [room] = await db.select().from(chatRooms)
         .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) return res.status(403).json({ message: "Not found" });
+      if (!room) { res.status(403).json({ message: "Not found" }); return; }
       const msgs = await db.select().from(chatMessages)
         .where(eq(chatMessages.roomId, roomId))
         .orderBy(chatMessages.createdAt)
@@ -1812,8 +1812,8 @@ export async function registerRoutes(
       const roomId = parseInt(req.params.id);
       const [room] = await db.select().from(chatRooms)
         .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) return res.status(403).json({ message: "Not found" });
-      if (room.status !== "resolved") return res.status(400).json({ message: "Ticket is not resolved" });
+      if (!room) { res.status(403).json({ message: "Not found" }); return; }
+      if (room.status !== "resolved") { res.status(400).json({ message: "Ticket is not resolved" }); return; }
       const [updated] = await db.update(chatRooms)
         .set({ status: "reopened", updatedAt: new Date() })
         .where(eq(chatRooms.id, roomId))
@@ -1839,12 +1839,12 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const roomId = parseInt(req.params.id);
       const { message } = req.body;
-      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
 
       const [room] = await db.select().from(chatRooms)
         .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) return res.status(403).json({ message: "Not found" });
-      if (room.status === "resolved") return res.status(400).json({ message: "Ticket is resolved" });
+      if (!room) { res.status(403).json({ message: "Not found" }); return; }
+      if (room.status === "resolved") { res.status(400).json({ message: "Ticket is resolved" }); return; }
 
       const [u] = await db.select({ firstName: users.firstName, lastName: users.lastName, email: users.email, kycTier: users.kycTier })
         .from(users).where(eq(users.id, userId));
@@ -1880,11 +1880,11 @@ export async function registerRoutes(
             message: "🤝 You've been connected to a live PulsePay support agent. Our team will respond shortly — typical wait is under 10 minutes.",
           });
         }
-        return res.json({ userMessage: userMsg, aiMessage: aiMsg, handover: aiWantsHandover, mode: aiWantsHandover ? "human" : "ai" });
+        { res.json({ userMessage: userMsg, aiMessage: aiMsg, handover: aiWantsHandover, mode: aiWantsHandover ? "human" : "ai" }); return; }
       }
 
       // Human mode — message saved, WS server will broadcast
-      return res.json({ userMessage: userMsg, mode: "human" });
+      { res.json({ userMessage: userMsg, mode: "human" }); return; }
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to send message" });
     }
@@ -1897,8 +1897,8 @@ export async function registerRoutes(
       const roomId = parseInt(req.params.id);
       const [room] = await db.select().from(chatRooms)
         .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) return res.status(403).json({ message: "Not found" });
-      if (room.mode === "human") return res.json({ mode: "human" });
+      if (!room) { res.status(403).json({ message: "Not found" }); return; }
+      if (room.mode === "human") { res.json({ mode: "human" }); return; }
 
       await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
       await db.insert(chatMessages).values({
@@ -1920,7 +1920,7 @@ export async function registerRoutes(
         .orderBy(desc(chatRooms.updatedAt))
         .limit(1);
       const active = existing.find(r => ["open", "pending", "reopened"].includes(r.status));
-      if (active) return res.json(active);
+      if (active) { res.json(active); return; }
       const [room] = await db.insert(chatRooms).values({ userId, status: "open" }).returning();
       res.json(room);
     } catch (e) {
@@ -1975,19 +1975,19 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
-      if (user.bvnVerified) return res.status(400).json({ message: "BVN already verified" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (user.bvnVerified) { res.status(400).json({ message: "BVN already verified" }); return; }
 
       // Trusted internal email: bypass BVN check entirely
       if (user.email === "info@pulsepay.com.ng") {
         await db.update(users).set({ bvnVerified: true, kycTier: 1, updatedAt: new Date() }).where(eq(users.id, userId));
-        return res.json({ success: true, kycTier: 1, message: "BVN verified." });
+        { res.json({ success: true, kycTier: 1, message: "BVN verified." }); return; }
       }
 
       const { bvn, dateOfBirth, phone } = req.body;
-      if (!bvn || bvn.length !== 11) return res.status(400).json({ message: "BVN must be 11 digits" });
-      if (!dateOfBirth) return res.status(400).json({ message: "Date of birth is required" });
-      if (!phone) return res.status(400).json({ message: "Phone number is required" });
+      if (!bvn || bvn.length !== 11) { res.status(400).json({ message: "BVN must be 11 digits" }); return; }
+      if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required" }); return; }
+      if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
 
       let verificationPassed = false;
       let verificationMessage = "";
@@ -2005,30 +2005,30 @@ export async function registerRoutes(
           const result = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
 
           if (result.status === "PENDING") {
-            return res.status(202).json({
+            { res.status(202).json({
               message:
                 "An OTP has been sent to the phone number linked to your BVN. " +
                 "Confirm it to finish verification.",
               status: "PENDING_OTP",
               transactionRef: (result.meta as any)?.transactionRef,
               maskedPhone: (result.meta as any)?.maskedPhone,
-            });
+            }); return; }
           }
 
           // `verified` is optional on the DTO (not every provider sets it), so
           // default to false — an absent verdict must never read as verified.
           verificationPassed = result.verified === true;
           if (!verificationPassed) {
-            return res.status(400).json({
+            { res.status(400).json({
               message:
                 result.message ||
                 "BVN verification failed. Ensure your name and date of birth match your BVN record.",
-            });
+            }); return; }
           }
           verificationMessage = "BVN verified successfully via 9PSB.";
         } catch (e: any) {
           console.error("[KYC] 9PSB BVN verify error:", e.message);
-          return res.status(400).json({ message: e.message || "BVN verification failed" });
+          { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
         }
       } else {
         // Dev mode: 9PSB not configured. Auto-approve so local development works.
@@ -2071,7 +2071,7 @@ export async function registerRoutes(
         });
       } catch (feeErr: any) {
         if (feeErr?.message === "INSUFFICIENT_KYC_FEE") {
-          return res.status(402).json({ message: `Insufficient balance for the ₦${bvnKycFee} verification fee.` });
+          { res.status(402).json({ message: `Insufficient balance for the ₦${bvnKycFee} verification fee.` }); return; }
         }
         throw feeErr;
       }
@@ -2104,7 +2104,7 @@ export async function registerRoutes(
       kycDocPath: users.kycDocPath,
     }).from(users).where(eq(users.id, userId));
 
-    if (!user) return res.json({ kycTier: 0, bvnVerified: false, ninVerified: false });
+    if (!user) { res.json({ kycTier: 0, bvnVerified: false, ninVerified: false }); return; }
 
     // ── Auto-correct tier mismatch ──────────────────────────────────────────
     // If user has completed BVN (Tier 1) but kycTier is still 0, fix it
@@ -2127,13 +2127,13 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
-      if (user.kycTier >= 1) return res.status(400).json({ message: "Already at Tier 1 or higher" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (user.kycTier >= 1) { res.status(400).json({ message: "Already at Tier 1 or higher" }); return; }
 
       const { bvn, dateOfBirth, phone } = req.body;
-      if (!bvn || bvn.length !== 11) return res.status(400).json({ message: "BVN must be 11 digits" });
-      if (!dateOfBirth) return res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" });
-      if (!phone) return res.status(400).json({ message: "Phone number is required" });
+      if (!bvn || bvn.length !== 11) { res.status(400).json({ message: "BVN must be 11 digits" }); return; }
+      if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" }); return; }
+      if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
 
       // Step 1: Verify BVN via 9PSB identity API.
       // A PENDING result means an OTP was dispatched — identity is NOT yet
@@ -2145,26 +2145,26 @@ export async function registerRoutes(
           const result = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
 
           if (result.status === "PENDING") {
-            return res.status(202).json({
+            { res.status(202).json({
               message:
                 "An OTP has been sent to the phone number linked to your BVN. " +
                 "Confirm it to finish verification.",
               status: "PENDING_OTP",
               transactionRef: (result.meta as any)?.transactionRef,
               maskedPhone: (result.meta as any)?.maskedPhone,
-            });
+            }); return; }
           }
 
           if (!result.verified) {
-            return res.status(400).json({
+            { res.status(400).json({
               message:
                 result.message ||
                 "BVN mismatch. Ensure your name and date of birth match your BVN record.",
-            });
+            }); return; }
           }
         } catch (e: any) {
           console.error("[KYC Tier1] 9PSB BVN verify error:", e.message);
-          return res.status(400).json({ message: e.message || "BVN verification failed" });
+          { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
         }
       } else {
         console.warn("[KYC Tier1] Dev mode — auto-approving BVN (9PSB not configured)");
@@ -2270,12 +2270,12 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
-      if (user.kycTier < 2) return res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" });
-      if (user.kycTier >= 3) return res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (user.kycTier < 2) { res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" }); return; }
+      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" }); return; }
 
       const { address, city, state, documentType, documentUrl } = req.body;
-      if (!address || !city || !state) return res.status(400).json({ message: "Address, city and state are required" });
+      if (!address || !city || !state) { res.status(400).json({ message: "Address, city and state are required" }); return; }
 
       // ── Tier 3 always requires admin review (sandbox AND production) ──────────
       // We intentionally removed the sandbox auto-approve here so that the full
@@ -2320,29 +2320,29 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
-      if (user.kycTier < 1) return res.status(400).json({ message: "Complete Tier 1 (BVN verification) first" });
-      if (user.kycTier >= 2) return res.status(400).json({ message: "Already at Tier 2 or higher" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (user.kycTier < 1) { res.status(400).json({ message: "Complete Tier 1 (BVN verification) first" }); return; }
+      if (user.kycTier >= 2) { res.status(400).json({ message: "Already at Tier 2 or higher" }); return; }
 
       const { nin } = req.body;
       if (!nin || typeof nin !== "string" || !/^\d{11}$/.test(nin.trim())) {
-        return res.status(400).json({ message: "NIN must be exactly 11 digits" });
+        { res.status(400).json({ message: "NIN must be exactly 11 digits" }); return; }
       }
 
       // 9PSB needs a phone number. Prefer an explicit body value, else the
       // number already on the user record. Never fabricate one.
       const ninPhone = (req.body?.phone ?? (user as any).phone ?? (user as any).phoneNumber ?? "").toString().trim();
       if (!ninPhone) {
-        return res.status(400).json({
+        { res.status(400).json({
           message: "A phone number is required for NIN verification.",
-        });
+        }); return; }
       }
 
       if (!psbWaas.psbWaasEnabled) {
         console.warn("[KYC NIN] Dev mode — 9PSB not configured; NIN verification cannot be performed");
-        return res.status(503).json({
+        { res.status(503).json({
           message: "Identity verification is temporarily unavailable. Please try again later.",
-        });
+        }); return; }
       }
 
       const result = await verifyNinWith9Psb(nin.trim(), {
@@ -2353,17 +2353,17 @@ export async function registerRoutes(
       // PENDING means an OTP was dispatched — identity is NOT proven yet, so we
       // must not upgrade the tier.
       if (result.status === "PENDING") {
-        return res.status(202).json({
+        { res.status(202).json({
           message:
             "An OTP has been sent to the phone number linked to your NIN. " +
             "Confirm it to finish verification.",
           status: "PENDING_OTP",
           transactionRef: (result.meta as any)?.transactionRef,
           maskedPhone: (result.meta as any)?.maskedPhone,
-        });
+        }); return; }
       }
 
-      if (!result.verified) return res.status(400).json({ message: result.message || "NIN verification failed" });
+      if (!result.verified) { res.status(400).json({ message: result.message || "NIN verification failed" }); return; }
 
       // Module 2: KYC lookup cost — 0 when the platform absorbs it (the default).
       // Charge (if enabled) and upgrade the tier ATOMICALLY in one transaction.
@@ -2395,7 +2395,7 @@ export async function registerRoutes(
         });
       } catch (feeErr: any) {
         if (feeErr?.message === "INSUFFICIENT_KYC_FEE") {
-          return res.status(402).json({ message: `Insufficient balance for the ₦${ninKycFee} verification fee.` });
+          { res.status(402).json({ message: `Insufficient balance for the ₦${ninKycFee} verification fee.` }); return; }
         }
         throw feeErr;
       }
@@ -2456,13 +2456,13 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
-      if (user.kycTier < 2) return res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" });
-      if (user.kycTier >= 3) return res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (user.kycTier < 2) { res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" }); return; }
+      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" }); return; }
       if (user.kycStatus === "PENDING_REVIEW") {
-        return res.status(400).json({ message: "Address document already submitted — awaiting admin review" });
+        { res.status(400).json({ message: "Address document already submitted — awaiting admin review" }); return; }
       }
-      if (!req.file) return res.status(400).json({ message: "No document file uploaded" });
+      if (!req.file) { res.status(400).json({ message: "No document file uploaded" }); return; }
 
       await db.update(users).set({
         kycStatus: "PENDING_REVIEW",
@@ -2484,9 +2484,9 @@ export async function registerRoutes(
   app.get("/api/kyc/docs/:token", async (req: any, res) => {
     try {
       const claim = verifyDocToken(req.params.token);
-      if (!claim) return res.status(401).json({ message: "Invalid or expired document token" });
+      if (!claim) { res.status(401).json({ message: "Invalid or expired document token" }); return; }
       const docFile = path.join(KYC_UPLOAD_DIR, path.basename(claim.docPath));
-      if (!fs.existsSync(docFile)) return res.status(404).json({ message: "Document not found" });
+      if (!fs.existsSync(docFile)) { res.status(404).json({ message: "Document not found" }); return; }
       res.sendFile(docFile);
     } catch (e: any) {
       res.status(500).json({ message: "Failed to serve document" });
@@ -2520,7 +2520,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const [user] = await db.select({ kycDocPath: users.kycDocPath }).from(users).where(eq(users.id, userId));
-      if (!user?.kycDocPath) return res.status(404).json({ message: "No document on file for this user" });
+      if (!user?.kycDocPath) { res.status(404).json({ message: "No document on file for this user" }); return; }
       const token = generateDocToken(userId, user.kycDocPath);
       res.json({ token, url: `/api/kyc/docs/${token}`, expiresInSeconds: 60 });
     } catch (e: any) {
@@ -2534,15 +2534,15 @@ export async function registerRoutes(
     try {
       const adminId = getUserId(req);
       const { userId, action, reason } = req.body;
-      if (!userId || !action) return res.status(400).json({ message: "userId and action are required" });
+      if (!userId || !action) { res.status(400).json({ message: "userId and action are required" }); return; }
       if (!["APPROVE", "REJECT"].includes(action)) {
-        return res.status(400).json({ message: "action must be APPROVE or REJECT" });
+        { res.status(400).json({ message: "action must be APPROVE or REJECT" }); return; }
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
       if (user.kycStatus !== "PENDING_REVIEW") {
-        return res.status(400).json({ message: "User has no pending KYC review" });
+        { res.status(400).json({ message: "User has no pending KYC review" }); return; }
       }
 
       if (action === "APPROVE") {
@@ -2565,7 +2565,7 @@ export async function registerRoutes(
         }
         res.json({ success: true, message: "KYC approved — user upgraded to Tier 3", kycTier: 3 });
       } else {
-        if (!reason) return res.status(400).json({ message: "Rejection reason is required" });
+        if (!reason) { res.status(400).json({ message: "Rejection reason is required" }); return; }
         await db.update(users).set({
           kycStatus: "REJECTED",
           kycRejectionReason: reason,
@@ -2594,7 +2594,7 @@ export async function registerRoutes(
       const sigHeader = (req.headers["x-allawee-signature"] ?? req.headers["x-webhook-signature"]) as string | undefined;
       if (!sigHeader || !verifyAllaweeSignature(req.rawBody as Buffer, sigHeader)) {
         console.warn("[Allawee Webhook] Rejected — missing or invalid signature");
-        return res.status(401).json({ message: "Invalid webhook signature" });
+        { res.status(401).json({ message: "Invalid webhook signature" }); return; }
       }
 
       const { event, data } = req.body;
@@ -2602,10 +2602,10 @@ export async function registerRoutes(
 
       if (event === "customer.kyc.approved" || event === "customer.approved") {
         const customerId = data?.customerId || data?.id;
-        if (!customerId) return res.json({ ok: true });
+        if (!customerId) { res.json({ ok: true }); return; }
 
         const [user] = await db.select().from(users).where(eq(users.allaweeCustomerId, customerId));
-        if (!user) return res.json({ ok: true });
+        if (!user) { res.json({ ok: true }); return; }
 
         await db.update(users).set({
           kycTier: 2,
@@ -2624,10 +2624,10 @@ export async function registerRoutes(
       if (event === "customer.kyc.rejected" || event === "customer.rejected") {
         const customerId = data?.customerId || data?.id;
         const reason = data?.reason || data?.rejectionReason || "Verification could not be completed";
-        if (!customerId) return res.json({ ok: true });
+        if (!customerId) { res.json({ ok: true }); return; }
 
         const [user] = await db.select().from(users).where(eq(users.allaweeCustomerId, customerId));
-        if (!user) return res.json({ ok: true });
+        if (!user) { res.json({ ok: true }); return; }
 
         await db.update(users).set({
           allaweeStatus: "FAILED",
@@ -2648,10 +2648,10 @@ export async function registerRoutes(
         const currency = (data?.currency || "USD").toUpperCase();
         const description = data?.description || data?.narration || data?.merchant || "Card purchase";
 
-        if (!cardIdFromEvent || rawAmount <= 0) return res.json({ ok: true });
+        if (!cardIdFromEvent || rawAmount <= 0) { res.json({ ok: true }); return; }
 
         const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardIdFromEvent));
-        if (!card) return res.json({ ok: true });
+        if (!card) { res.json({ ok: true }); return; }
 
         // Update card balance (deduct spend)
         const currentBalance = parseFloat(card.balance);
@@ -2726,7 +2726,7 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const va = await storage.getVirtualAccount(userId);
-      if (!va) return res.status(404).json({ message: "No virtual account found" });
+      if (!va) { res.status(404).json({ message: "No virtual account found" }); return; }
       res.json(va);
     } catch (e: any) {
       res.status(500).json({ message: e.message });
@@ -2737,10 +2737,10 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const existing = await storage.getVirtualAccount(userId);
-      if (existing) return res.json(existing);
+      if (existing) { res.json(existing); return; }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
 
       // KYC Bypass Protection (Item 16): BVN verification required before generating account numbers
       if ((user.kycTier ?? 0) < 1) {
@@ -2750,10 +2750,10 @@ export async function registerRoutes(
           severity: "medium",
           details: "Attempted virtual account creation without BVN verification (kycTier < 1)",
         });
-        return res.status(403).json({
+        { res.status(403).json({
           message: "BVN verification required before generating your account numbers. Please complete Tier 1 verification.",
           code: "KYC_TIER_REQUIRED",
-        });
+        }); return; }
       }
 
       const accountReference = `PP-${userId.slice(0, 8)}-${Date.now()}`;
@@ -2770,10 +2770,10 @@ export async function registerRoutes(
         // enforced above, so the BVN exists — decrypt it rather than asking again.
         const storedBvn = (user as any).bvnEncrypted ? decryptPii((user as any).bvnEncrypted) : "";
         if (!storedBvn) {
-          return res.status(400).json({
+          { res.status(400).json({
             message: "Your BVN is not on file. Please complete Tier 1 verification again.",
             code: "BVN_MISSING",
-          });
+          }); return; }
         }
 
         const result = await PaymentService.createVirtualAccount({
@@ -2789,7 +2789,7 @@ export async function registerRoutes(
         } as any);
 
         if (!result?.accountNumber) {
-          return res.status(502).json({ message: "9PSB did not return a wallet account number" });
+          { res.status(502).json({ message: "9PSB did not return a wallet account number" }); return; }
         }
 
         const va = await storage.createVirtualAccount({
@@ -2812,7 +2812,7 @@ export async function registerRoutes(
 
         // Save reference to user
         await db.update(users).set({ walletAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
-        return res.json(va);
+        { res.json(va); return; }
       }
 
       // Dev mode: create a fake account
@@ -2917,7 +2917,7 @@ export async function registerRoutes(
           endpoint: "/api/webhooks/flutterwave",
           details: "Flutterwave verif-hash mismatch or FLW_SECRET_HASH not configured",
         });
-        return res.status(401).json({ success: false, message: "Invalid webhook signature" });
+        { res.status(401).json({ success: false, message: "Invalid webhook signature" }); return; }
       }
       await markReceipt("sig_ok");
 
@@ -2939,7 +2939,7 @@ export async function registerRoutes(
           webhookLogId = logRow?.id ?? null;
         } catch {
           console.log(`[FLW Webhook] Duplicate event — already processed ref: ${txRef}`);
-          return res.status(200).json({ success: true, duplicate: true });
+          { res.status(200).json({ success: true, duplicate: true }); return; }
         }
       }
 
@@ -3200,33 +3200,33 @@ export async function registerRoutes(
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
 
-      if (!toUserId || !amount) return res.status(400).json({ message: "Recipient and amount required" });
-      if (senderId === toUserId) return res.status(400).json({ message: "Cannot transfer to yourself" });
+      if (!toUserId || !amount) { res.status(400).json({ message: "Recipient and amount required" }); return; }
+      if (senderId === toUserId) { res.status(400).json({ message: "Cannot transfer to yourself" }); return; }
 
       const parsed = parseFloat(amount);
-      if (isNaN(parsed) || parsed <= 0) return res.status(400).json({ message: "Invalid amount" });
-      if (parsed < 10) return res.status(400).json({ message: "Minimum transfer is ₦10" });
+      if (isNaN(parsed) || parsed <= 0) { res.status(400).json({ message: "Invalid amount" }); return; }
+      if (parsed < 10) { res.status(400).json({ message: "Minimum transfer is ₦10" }); return; }
 
       // Transfer PIN verification & lockout check
       const { pin: transferPin } = req.body;
       if (!transferPin) {
         const lockout = await checkLockout(senderId);
-        if (lockout.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked });
+        if (lockout.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked }); return; }
         const [pinRec] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, senderId));
-        if (pinRec?.transferPinHash) return res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." });
+        if (pinRec?.transferPinHash) { res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." }); return; }
       } else {
         const pinResult = await verifyTransferPin(senderId, transferPin);
-        if (pinResult.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult.lockedUntil });
-        if (!pinResult.valid && !pinResult.noPinSet) return res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult.attemptsLeft ?? 0} attempt${pinResult.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult.attemptsLeft });
+        if (pinResult.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult.lockedUntil }); return; }
+        if (!pinResult.valid && !pinResult.noPinSet) { res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult.attemptsLeft ?? 0} attempt${pinResult.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult.attemptsLeft }); return; }
       }
 
       const senderWallet = await getOrCreateWallet(senderId);
       const recipientWallet = await storage.getWallet(toUserId);
-      if (!recipientWallet) return res.status(404).json({ message: "Recipient wallet not found" });
+      if (!recipientWallet) { res.status(404).json({ message: "Recipient wallet not found" }); return; }
 
       // Duplicate guard: same sender → same recipient, same amount within 120 s
       if (await checkDuplicateInternalTransfer(senderWallet.id, recipientWallet.id, parsed)) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
 
       // Atomic: debit sender, credit recipient
@@ -3305,7 +3305,7 @@ export async function registerRoutes(
   app.get("/api/transfers/banks", isAuthenticated, async (_req, res) => {
     try {
       if (!transfers.transferProviderEnabled) {
-        return res.status(503).json({ message: "Bank list unavailable — payment provider not configured." });
+        { res.status(503).json({ message: "Bank list unavailable — payment provider not configured." }); return; }
       }
       // Live, dynamic list from 9PSB GET /api/v1/get_banks (cached 24h server-side)
       const banks = await transfers.getBanks();
@@ -3320,11 +3320,11 @@ export async function registerRoutes(
   app.post("/api/transfers/verify-account", isAuthenticated, async (req, res) => {
     try {
       const { accountNumber, bankCode } = req.body;
-      if (!accountNumber || !bankCode) return res.status(400).json({ message: "Account number and bank code required" });
+      if (!accountNumber || !bankCode) { res.status(400).json({ message: "Account number and bank code required" }); return; }
 
       if (transfers.transferProviderEnabled) {
         const result = await transfers.verifyBankAccount(accountNumber, bankCode);
-        return res.json({ accountName: result.accountName, accountNumber: result.accountNumber });
+        { res.json({ accountName: result.accountName, accountNumber: result.accountNumber }); return; }
       }
 
       // Dev mode: return a mock name
@@ -3361,24 +3361,24 @@ export async function registerRoutes(
       // tier backfill is momentarily stale, to avoid blocking verified users).
       const kycTier = user?.kycTier ?? 0;
       if (kycTier < 1 && !user?.bvnVerified) {
-        return res.status(403).json({ code: "KYC_REQUIRED", message: "Please complete BVN verification (KYC Tier 1) before making bank transfers." });
+        { res.status(403).json({ code: "KYC_REQUIRED", message: "Please complete BVN verification (KYC Tier 1) before making bank transfers." }); return; }
       }
 
       const { bankCode, accountNumber, accountName, amount, narration } = req.body;
       if (!bankCode || !accountNumber || !accountName || !amount) {
-        return res.status(400).json({ message: "Bank code, account number, account name, and amount are required" });
+        { res.status(400).json({ message: "Bank code, account number, account name, and amount are required" }); return; }
       }
 
       const parsed = parseFloat(amount);
-      if (isNaN(parsed) || parsed < 100) return res.status(400).json({ message: "Minimum transfer amount is ₦100" });
+      if (isNaN(parsed) || parsed < 100) { res.status(400).json({ message: "Minimum transfer amount is ₦100" }); return; }
 
       // Transfer PIN verification & lockout check
       const { pin: extPin } = req.body;
       if (!extPin) {
         const lockout = await checkLockout(userId);
-        if (lockout.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked });
+        if (lockout.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked }); return; }
         const [pinRec2] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, userId));
-        if (pinRec2?.transferPinHash) return res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." });
+        if (pinRec2?.transferPinHash) { res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." }); return; }
       } else {
         const pinResult2 = await verifyTransferPin(userId, extPin);
         if (pinResult2.locked) // Send account locked email alert
@@ -3389,15 +3389,15 @@ export async function registerRoutes(
             sendEmail({ to: lockedUser.email, subject: "Your PulsePay Account Has Been Locked", html: accountLockedEmailHtml(lockedUser.firstName || "there", "Too many incorrect PIN attempts.", time) }).catch(() => {});
           }
         } catch {}
-        return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult2.lockedUntil });
-        if (!pinResult2.valid && !pinResult2.noPinSet) return res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult2.attemptsLeft ?? 0} attempt${pinResult2.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult2.attemptsLeft });
+        { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult2.lockedUntil }); return; }
+        if (!pinResult2.valid && !pinResult2.noPinSet) { res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult2.attemptsLeft ?? 0} attempt${pinResult2.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult2.attemptsLeft }); return; }
       }
 
       const wallet = await getOrCreateWallet(userId);
 
       // Duplicate guard: same account number + amount within 120 s
       if (await checkDuplicateExternalTransfer(userId, parsed, accountNumber)) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
 
       // Daily limit now enforced by enforceKycLimits middleware upstream
@@ -3482,7 +3482,7 @@ export async function registerRoutes(
               idempotencyKey: `PP-XFER-${transfer.id}`, // Stable: prevents double-debit on retries
             });
             capturedExternalRef = result.transactionReference || null;
-            await storage.updateBankTransferStatus(transfer.id, result.status === "SUCCESS" ? "completed" : "pending", result.transactionReference);
+            await storage.updateBankTransferStatus(transfer.id, result.status === "SUCCESS" ? "completed" : "pending", result.transactionReference ?? undefined);
           }
         } catch (mErr: any) {
           console.error("[Transfer] Disbursement error:", mErr.message);
@@ -3577,8 +3577,8 @@ export async function registerRoutes(
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards)
         .where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
-      if (card.status === "terminated") return res.status(403).json({ message: "Card is terminated" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+      if (card.status === "terminated") { res.status(403).json({ message: "Card is terminated" }); return; }
 
       let fullNum = card.fullCardNumber;
       let cvvVal  = card.cardCvv;
@@ -3619,16 +3619,16 @@ export async function registerRoutes(
           severity: "medium",
           details: `Attempted card creation with kycTier=${user?.kycTier ?? 0} (minimum Tier 2 required)`,
         });
-        return res.status(403).json({
+        { res.status(403).json({
           message: "Tier 2 verification (NIN) is required before creating a virtual card. Complete your KYC from Profile → KYC Verification.",
           code: "KYC_TIER_REQUIRED",
-        });
+        }); return; }
       }
 
       // Check global card system toggle
       const [cardToggle] = await db.select().from(cardSettings).where(eq(cardSettings.key, "is_card_system_enabled"));
       if (cardToggle && cardToggle.value === "false") {
-        return res.status(503).json({ message: "Card system is temporarily unavailable. Please try again later." });
+        { res.status(503).json({ message: "Card system is temporarily unavailable. Please try again later." }); return; }
       }
 
       const { currency = "USD" } = req.body;
@@ -3650,7 +3650,7 @@ export async function registerRoutes(
           console.log(`[Cards] Allawee customer created on-demand before card: ${customer.id}`);
         } catch (err: any) {
           console.error(`[Cards] Allawee customer creation failed — cannot create card:`, err.message);
-          return res.status(503).json({ message: "Card service pre-registration failed. Please try again in a moment." });
+          { res.status(503).json({ message: "Card service pre-registration failed. Please try again in a moment." }); return; }
         }
       }
 
@@ -3680,7 +3680,7 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
       await cardAdapter.freezeCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "frozen" });
@@ -3695,7 +3695,7 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
       await cardAdapter.unfreezeCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "active" });
@@ -3710,7 +3710,7 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
       await cardAdapter.terminateCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "terminated" });
@@ -3726,7 +3726,7 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
       const next = !card.alertsEnabled;
       const updated = await storage.updateVirtualCard(cardId, { alertsEnabled: next });
       res.json({ alertsEnabled: updated?.alertsEnabled ?? next });
@@ -3740,12 +3740,12 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { cardId } = req.params;
       const { amountNgn } = req.body;
-      if (!amountNgn || parseFloat(amountNgn) <= 0) return res.status(400).json({ message: "Valid amount required" });
+      if (!amountNgn || parseFloat(amountNgn) <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
-      if (card.status === "terminated") return res.status(400).json({ message: "Card is terminated" });
-      if (card.status === "frozen") return res.status(400).json({ message: "Card is frozen. Unfreeze it first." });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+      if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated" }); return; }
+      if (card.status === "frozen") { res.status(400).json({ message: "Card is frozen. Unfreeze it first." }); return; }
 
       const wallet = await getOrCreateWallet(userId);
 
@@ -3755,7 +3755,7 @@ export async function registerRoutes(
         await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
         const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + credited).toFixed(2) as any });
         await db.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
-        return res.json(updated);
+        { res.json(updated); return; }
       }
 
       // USD card: read FX settings from DB
@@ -3782,12 +3782,12 @@ export async function registerRoutes(
       const { cardId } = req.params;
       // Accept either amountUsd (USD cards) or amountNgn (NGN cards) or generic amount
       const rawAmount = req.body.amountUsd ?? req.body.amountNgn ?? req.body.amount;
-      if (!rawAmount || parseFloat(rawAmount) <= 0) return res.status(400).json({ message: "Valid amount required" });
+      if (!rawAmount || parseFloat(rawAmount) <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const amount = parseFloat(rawAmount);
 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
-      if (parseFloat(card.balance) < amount) return res.status(400).json({ message: "Insufficient card balance" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+      if (parseFloat(card.balance) < amount) { res.status(400).json({ message: "Insufficient card balance" }); return; }
 
       const fxRows = await db.select().from(cardSettings).where(sql`key = 'fx_base_rate'`);
       const fxBase = parseFloat(fxRows[0]?.value || process.env.NGN_USD_RATE || "1650");
@@ -3816,10 +3816,10 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const { amount } = req.body;
-      if (!amount || parseFloat(amount) < 100) return res.status(400).json({ message: "Minimum amount is ₦100" });
+      if (!amount || parseFloat(amount) < 100) { res.status(400).json({ message: "Minimum amount is ₦100" }); return; }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user?.email) return res.status(400).json({ message: "Email required for card payment" });
+      if (!user?.email) { res.status(400).json({ message: "Email required for card payment" }); return; }
 
       const reference = `ppay_${userId.slice(0, 8)}_${Date.now()}`;
       const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
@@ -3898,7 +3898,7 @@ export async function registerRoutes(
     try {
       const { key } = req.params;
       const { value } = req.body;
-      if (!value) return res.status(400).json({ message: "Value required" });
+      if (!value) { res.status(400).json({ message: "Value required" }); return; }
       await db.update(cardSettings).set({ value: String(value), updatedAt: new Date(), updatedBy: getUserId(req) }).where(eq(cardSettings.key, key));
       const [updated] = await db.select().from(cardSettings).where(eq(cardSettings.key, key));
       res.json(updated);
@@ -3928,20 +3928,20 @@ export async function registerRoutes(
       const { pin, transferPin } = req.body;
 
       if (!pin || !/^\d{4}$/.test(pin)) {
-        return res.status(400).json({ message: "Card PIN must be exactly 4 digits." });
+        { res.status(400).json({ message: "Card PIN must be exactly 4 digits." }); return; }
       }
 
       // Fetch card and verify ownership
       const [card] = await db.select().from(virtualCards).where(
         and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId))
       );
-      if (!card) return res.status(404).json({ message: "Card not found." });
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
 
       // Require transfer PIN to authorise card PIN change (security gate)
       if (transferPin) {
         const pinResult = await verifyTransferPin(userId, transferPin);
         if (!pinResult.valid && !pinResult.noPinSet) {
-          return res.status(401).json({ code: "WRONG_PIN", message: "Incorrect transfer PIN.", attemptsLeft: pinResult.attemptsLeft });
+          { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect transfer PIN.", attemptsLeft: pinResult.attemptsLeft }); return; }
         }
       }
 
@@ -3965,7 +3965,7 @@ export async function registerRoutes(
       const { pin } = req.body;
 
       if (!pin || !/^\d{4}$/.test(pin)) {
-        return res.status(400).json({ message: "Card PIN must be 4 digits." });
+        { res.status(400).json({ message: "Card PIN must be 4 digits." }); return; }
       }
 
       const [card] = await db.select({
@@ -3977,26 +3977,26 @@ export async function registerRoutes(
         and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId))
       );
 
-      if (!card) return res.status(404).json({ message: "Card not found." });
-      if (card.status === "frozen") return res.status(403).json({ message: "Card is frozen." });
-      if (!card.cardPinHash) return res.status(400).json({ noPinSet: true, message: "No card PIN set. Please set a PIN first." });
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
+      if (card.status === "frozen") { res.status(403).json({ message: "Card is frozen." }); return; }
+      if (!card.cardPinHash) { res.status(400).json({ noPinSet: true, message: "No card PIN set. Please set a PIN first." }); return; }
 
       // Check lockout (3 wrong attempts → freeze card)
       if ((card.cardPinAttempts ?? 0) >= 3) {
         await db.update(virtualCards).set({ status: "frozen" }).where(eq(virtualCards.cardId, cardId));
-        return res.status(403).json({ message: "Card frozen due to too many wrong PIN attempts. Contact support." });
+        { res.status(403).json({ message: "Card frozen due to too many wrong PIN attempts. Contact support." }); return; }
       }
 
       const match = await bcrypt.compare(pin, card.cardPinHash);
       if (match) {
         await db.update(virtualCards).set({ cardPinAttempts: 0 }).where(eq(virtualCards.cardId, cardId));
-        return res.json({ valid: true });
+        { res.json({ valid: true }); return; }
       }
 
       const newAttempts = (card.cardPinAttempts ?? 0) + 1;
       if (newAttempts >= 3) {
         await db.update(virtualCards).set({ cardPinAttempts: newAttempts, status: "frozen" }).where(eq(virtualCards.cardId, cardId));
-        return res.status(403).json({ valid: false, message: "Card frozen: 3 wrong PIN attempts.", attemptsLeft: 0 });
+        { res.status(403).json({ valid: false, message: "Card frozen: 3 wrong PIN attempts.", attemptsLeft: 0 }); return; }
       }
 
       await db.update(virtualCards).set({ cardPinAttempts: newAttempts }).where(eq(virtualCards.cardId, cardId));
@@ -4016,7 +4016,7 @@ export async function registerRoutes(
       const [card] = await db.select({ id: virtualCards.id }).from(virtualCards).where(
         and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId))
       );
-      if (!card) return res.status(404).json({ message: "Card not found." });
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
 
       const updates: any = {};
       if (typeof onlinePaymentsEnabled === "boolean") updates.onlinePaymentsEnabled = onlinePaymentsEnabled;
@@ -4037,8 +4037,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const { cardId } = req.params;
       // Ownership check — card must belong to the requesting user
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found." });
-      if (card.status === "terminated") return res.status(400).json({ message: "Card is terminated." });
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
+      if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
 
       const tokens = await cardAdapter.getMerchantTokens(cardId);
       res.json(tokens);
@@ -4054,9 +4054,9 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
       // Ownership check
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found." });
-      if (card.status === "terminated") return res.status(400).json({ message: "Card is terminated." });
-      if (card.status === "frozen") return res.status(400).json({ message: "Unfreeze your card before revoking merchant access." });
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
+      if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
+      if (card.status === "frozen") { res.status(400).json({ message: "Unfreeze your card before revoking merchant access." }); return; }
 
       const result = await cardAdapter.revokeMerchantToken(cardId, tokenId);
 
@@ -4082,10 +4082,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const adminId = getUserId(req);
       const { cardId, tokenId } = req.params;
       const { targetUserId } = req.body;
-      if (!targetUserId) return res.status(400).json({ message: "targetUserId is required for admin override." });
+      if (!targetUserId) { res.status(400).json({ message: "targetUserId is required for admin override." }); return; }
 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, targetUserId)));
-      if (!card) return res.status(404).json({ message: "Card not found for this user." });
+      if (!card) { res.status(404).json({ message: "Card not found for this user." }); return; }
 
       const result = await cardAdapter.revokeMerchantToken(cardId, tokenId);
 
@@ -4158,7 +4158,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   app.get("/api/admin/card-support/search", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const { q, type } = req.query as { q: string; type: string };
-      if (!q || q.trim().length < 3) return res.status(400).json({ message: "Query must be at least 3 characters." });
+      if (!q || q.trim().length < 3) { res.status(400).json({ message: "Query must be at least 3 characters." }); return; }
 
       let txs: any[] = [];
       let cards: any[] = [];
@@ -4186,7 +4186,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           await logCardAdminView(req, txs[0].userId, `card support search by RRN=${q.trim()}`);
         }
       } else {
-        return res.status(400).json({ message: "Invalid search type. Use: userId | txId | rrn" });
+        { res.status(400).json({ message: "Invalid search type. Use: userId | txId | rrn" }); return; }
       }
 
       // Apply PCI DSS masking to all card objects
@@ -4222,7 +4222,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       const adminId = getUserId(req);
       const { userId, cardId, txId, rrn, providerRef, reason } = req.body;
-      if (!userId || !cardId || !reason) return res.status(400).json({ message: "userId, cardId, and reason are required." });
+      if (!userId || !cardId || !reason) { res.status(400).json({ message: "userId, cardId, and reason are required." }); return; }
 
       // Security log: admin initiated a dispute on behalf of a user
       await logCardAdminView(req, userId, `chargeback initiated — reason: ${reason.slice(0, 100)}`);
@@ -4254,12 +4254,12 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const { id } = req.params;
       const { status, notes } = req.body;
       const validStatuses = ["OPEN", "INVESTIGATING", "RESOLVED", "REJECTED"];
-      if (status && !validStatuses.includes(status)) return res.status(400).json({ message: "Invalid status." });
+      if (status && !validStatuses.includes(status)) { res.status(400).json({ message: "Invalid status." }); return; }
 
       const updates: any = {};
       if (status) { updates.status = status; if (status === "RESOLVED" || status === "REJECTED") updates.resolvedAt = new Date(); }
       if (notes !== undefined) updates.notes = notes;
-      if (Object.keys(updates).length === 0) return res.status(400).json({ message: "Nothing to update." });
+      if (Object.keys(updates).length === 0) { res.status(400).json({ message: "Nothing to update." }); return; }
 
       const [updated] = await db.update(cardChargebacks).set(updates).where(eq(cardChargebacks.id, parseInt(id))).returning();
       await auditLog(req, "CHARGEBACK_UPDATED", "card_chargeback", id, { updates });
@@ -4273,15 +4273,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       const { id } = req.params;
       const { reason } = req.body;
-      if (!reason) return res.status(400).json({ message: "Reversal reason is required." });
+      if (!reason) { res.status(400).json({ message: "Reversal reason is required." }); return; }
       const adminId = getUserId(req);
 
       const [tx] = await db.select().from(cardTransactions).where(eq(cardTransactions.id, parseInt(id)));
-      if (!tx) return res.status(404).json({ message: "Card transaction not found." });
-      if (tx.type === "REVERSAL") return res.status(400).json({ message: "This transaction is already a reversal." });
+      if (!tx) { res.status(404).json({ message: "Card transaction not found." }); return; }
+      if (tx.type === "REVERSAL") { res.status(400).json({ message: "This transaction is already a reversal." }); return; }
 
       // Only reverse DEBIT transactions
-      if (tx.type !== "DEBIT" && tx.type !== "FEE") return res.status(400).json({ message: "Only DEBIT or FEE transactions can be reversed." });
+      if (tx.type !== "DEBIT" && tx.type !== "FEE") { res.status(400).json({ message: "Only DEBIT or FEE transactions can be reversed." }); return; }
 
       const amountNgn = tx.currency === "USD"
         ? parseFloat(tx.amount) * 1650  // Use approximate rate for reversals; production should pull live FX
@@ -4327,7 +4327,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       const userId = getUserId(req);
       const { name, targetAmount, lockDays } = req.body;
-      if (!name || !targetAmount) return res.status(400).json({ message: "Name and target amount required" });
+      if (!name || !targetAmount) { res.status(400).json({ message: "Name and target amount required" }); return; }
 
       const wallet = await getOrCreateWallet(userId);
       const lockUntil = lockDays > 0 ? new Date(Date.now() + lockDays * 86400000) : undefined;
@@ -4352,7 +4352,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const vaultId = parseInt(req.params.id);
       const { amount } = req.body;
       const parsed = parseFloat(amount);
-      if (!parsed || parsed <= 0) return res.status(400).json({ message: "Valid amount required" });
+      if (!parsed || parsed <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
 
       // Atomic: wallet debit + vault credit in ONE transaction — prevents partial failures
       const updated = await db.transaction(async (tx) => {
@@ -4513,7 +4513,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       const { key } = req.params;
       const { value, description } = req.body;
-      if (value === undefined || value === null) return res.status(400).json({ message: "value is required" });
+      if (value === undefined || value === null) { res.status(400).json({ message: "value is required" }); return; }
       const adminId = getUserId(req);
       const updated = await storage.upsertControl(key, String(value), description, adminId);
       await auditLog(req, "CONTROL_UPDATE", "control", key, { key, value, description });
@@ -4555,7 +4555,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   app.post("/api/admin/banners", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl } = req.body;
-      if (!imageUrl && !title) return res.status(400).json({ message: "Either an image or a title is required." });
+      if (!imageUrl && !title) { res.status(400).json({ message: "Either an image or a title is required." }); return; }
       const adminId = getUserId(req);
       const banner = await storage.createBanner({
         title: title || "",
@@ -4745,7 +4745,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const maintenance = await getControlBool("maintenance_mode" as any);
       if (maintenance) {
         const [msgRow] = await db.select({ value: bankControls.value }).from(bankControls).where(eq(bankControls.key, "maintenance_message"));
-        return res.json({ maintenance: true, message: msgRow?.value ?? "PulsePay is under maintenance." });
+        { res.json({ maintenance: true, message: msgRow?.value ?? "PulsePay is under maintenance." }); return; }
       }
       res.json({ maintenance: false });
     } catch {
@@ -4758,14 +4758,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       const { accountNumber } = req.query;
       if (!accountNumber || String(accountNumber).length < 10) {
-        return res.status(400).json({ message: "Account number must be at least 10 digits" });
+        { res.status(400).json({ message: "Account number must be at least 10 digits" }); return; }
       }
       const result = await storage.getVirtualAccountByNumber(String(accountNumber));
-      if (!result) return res.status(404).json({ message: "No PulsePay user found with that account number" });
+      if (!result) { res.status(404).json({ message: "No PulsePay user found with that account number" }); return; }
       // Don't expose caller's own account
       const callerId = getUserId(req);
       if (result.user.id === callerId) {
-        return res.status(400).json({ message: "You cannot transfer to yourself" });
+        { res.status(400).json({ message: "You cannot transfer to yourself" }); return; }
       }
       res.json({
         userId: result.user.id,
@@ -4988,15 +4988,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // Accept userId from session OR request body (cross-origin fallback)
       // This is safe because we verify the user is an admin via DB lookup below.
       const userId = getUserId(req) || req.body?.userId || req.headers["x-user-id"];
-      if (!userId) return res.status(401).json({ message: "Not authenticated" });
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ message: "Admin only" });
-      if (!user.email) return res.status(400).json({ message: "No email on admin account" });
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
+      if (!user.email) { res.status(400).json({ message: "No email on admin account" }); return; }
 
       // Rate-limit: don't send more than one OTP per 60s
       const existing = adminOtpStore.get(userId);
       if (existing && existing.expiresAt.getTime() - Date.now() > 4 * 60 * 1000) {
-        return res.status(429).json({ message: "An OTP was already sent recently. Please wait before requesting another." });
+        { res.status(429).json({ message: "An OTP was already sent recently. Please wait before requesting another." }); return; }
       }
 
       const code = Math.floor(100000 + Math.random() * 900000).toString();
@@ -5022,12 +5022,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       if (process.env.RESEND_API_KEY) {
         await sendEmail({ to: user.email, subject: "PulsePay Admin OTP — " + code, html: otpHtml });
-        return res.json({ sent: true });
+        { res.json({ sent: true }); return; }
       }
 
       // Dev mode — no email, return code directly
       console.log(`[ADMIN 2FA DEV] OTP for ${user.email}: ${code}`);
-      return res.json({ sent: true, dev_code: code });
+      { res.json({ sent: true, dev_code: code }); return; }
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -5038,12 +5038,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // Accept userId from session OR request body (cross-origin fallback)
       // Safe because we verify the user is an admin via DB lookup before proceeding.
       const userId = getUserId(req) || req.body?.userId || req.headers["x-user-id"];
-      if (!userId) return res.status(401).json({ message: "Not authenticated" });
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ message: "Admin only" });
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
 
       const { code } = req.body;
-      if (!code) return res.status(400).json({ message: "OTP code required" });
+      if (!code) { res.status(400).json({ message: "OTP code required" }); return; }
 
       let stored = adminOtpStore.get(userId);
       // DB fallback — in case in-memory store was wiped by a container restart
@@ -5056,22 +5056,22 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           adminOtpStore.set(userId, stored);
         }
       }
-      if (!stored) return res.status(400).json({ message: "No OTP found. Please request a new one." });
+      if (!stored) { res.status(400).json({ message: "No OTP found. Please request a new one." }); return; }
       if (stored.expiresAt < new Date()) {
         adminOtpStore.delete(userId);
-        return res.status(400).json({ message: "OTP has expired. Please request a new one." });
+        { res.status(400).json({ message: "OTP has expired. Please request a new one." }); return; }
       }
 
       stored.attempts += 1;
       if (stored.attempts > 5) {
         adminOtpStore.delete(userId);
-        return res.status(429).json({ message: "Too many attempts. Please request a new OTP." });
+        { res.status(429).json({ message: "Too many attempts. Please request a new OTP." }); return; }
       }
 
       if (stored.code !== code.trim()) {
         const adminIp = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
         recordAdminFailedAttempt(adminIp);
-        return res.status(400).json({ message: `Invalid code. ${5 - stored.attempts} attempt${5 - stored.attempts === 1 ? "" : "s"} remaining.` });
+        { res.status(400).json({ message: `Invalid code. ${5 - stored.attempts} attempt${5 - stored.attempts === 1 ? "" : "s"} remaining.` }); return; }
       }
 
       // Verified — mark session and SAVE synchronously before responding
@@ -5105,9 +5105,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // cookie carries the userId. When cross-origin (Vercel→Railway), the frontend
       // passes userId as a query param and we verify via the in-memory adminVerifiedMap.
       const userId = getUserId(req) || (req.query?.userId as string | undefined);
-      if (!userId) return res.status(401).json({ ok: false, reason: "not_logged_in" });
+      if (!userId) { res.status(401).json({ ok: false, reason: "not_logged_in" }); return; }
       const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
-      if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ ok: false, reason: "not_admin" });
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ ok: false, reason: "not_admin" }); return; }
       // Fetch full user record first, then derive isSuperAdmin from DB
       const [fullUser] = await db.select().from(users).where(eq(users.id, userId));
       // Use DB field — most reliable (not env var comparison)
@@ -5128,7 +5128,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         (req.session as any).adminLastActivity = Date.now();
         if (!mapVerified) adminVerifiedMap.set(userId, Date.now() + 8 * 60 * 60 * 1000);
       }
-      return res.json({ ok: otpVerified, isSuperAdmin, userId });
+      { res.json({ ok: otpVerified, isSuperAdmin, userId }); return; }
     } catch (e: any) {
       res.status(500).json({ ok: false, reason: e.message });
     }
@@ -5138,7 +5138,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/ai/chat", isAuthenticated, async (req: any, res) => {
     try {
       const { message, history } = req.body;
-      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
       const userId = getUserId(req);
       const [u] = await db.select({
         firstName: users.firstName,
@@ -5147,7 +5147,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         ninVerified: users.ninVerified,
       }).from(users).where(eq(users.id, userId));
 
-      if (!u) return res.status(404).json({ reply: "Account not found." });
+      if (!u) { res.status(404).json({ reply: "Account not found." }); return; }
 
       // Build rich context for PulseAssist
       const tierNames: Record<number, string> = { 0: "Unverified", 1: "Tier 1 (BVN verified)", 2: "Tier 2 (Full KYC)", 3: "Tier 3 (Premium)" };
@@ -5174,7 +5174,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/ai/chat/public", async (req, res) => {
     try {
       const { message } = req.body;
-      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
       const reply = await askAssistant(message, undefined, false);
       res.json({ reply });
     } catch (e: any) {
@@ -5189,7 +5189,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const userId = getUserId(req);
       const { pin, oldPin } = req.body;
       if (!pin || typeof pin !== "string" || !/^\d{4}$/.test(pin)) {
-        return res.status(400).json({ message: "PIN must be exactly 4 digits." });
+        { res.status(400).json({ message: "PIN must be exactly 4 digits." }); return; }
       }
       const [u] = await db.select({
         transferPinHash: users.transferPinHash,
@@ -5203,10 +5203,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // 1. User actually has a PIN set in the DB, AND
       // 2. This is NOT a forced reset (admin-triggered or device-cleared reset)
       if (hasExistingPin && !isPinReset) {
-        if (!oldPin) return res.status(400).json({ code: "OLD_PIN_REQUIRED", message: "Your current PIN is required to change it." });
+        if (!oldPin) { res.status(400).json({ code: "OLD_PIN_REQUIRED", message: "Your current PIN is required to change it." }); return; }
         const result = await verifyTransferPin(userId, oldPin);
-        if (result.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Account locked. Too many failed attempts.", lockedUntil: result.lockedUntil });
-        if (!result.valid) return res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft });
+        if (result.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Account locked. Too many failed attempts.", lockedUntil: result.lockedUntil }); return; }
+        if (!result.valid) { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft }); return; }
       }
 
       await setTransferPin(userId, pin);
@@ -5222,7 +5222,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      if (!u?.email) return res.status(404).json({ message: "User not found." });
+      if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
       const code = Math.floor(100000 + Math.random() * 900000).toString();
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
       await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
@@ -5246,13 +5246,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const userId = getUserId(req);
       const { otp, newPin } = req.body;
       if (!otp || !newPin || !/^\d{4}$/.test(newPin)) {
-        return res.status(400).json({ message: "Valid 6-digit OTP and 4-digit PIN are required." });
+        { res.status(400).json({ message: "Valid 6-digit OTP and 4-digit PIN are required." }); return; }
       }
       const [u] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
-      if (!u?.email) return res.status(404).json({ message: "User not found." });
+      if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
       const [record] = await db.select().from(otpVerifications).where(eq(otpVerifications.email, u.email));
       if (!record || record.code !== otp.trim() || new Date() > record.expiresAt) {
-        return res.status(400).json({ message: "Invalid or expired reset code. Please request a new one." });
+        { res.status(400).json({ message: "Invalid or expired reset code. Please request a new one." }); return; }
       }
       await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
       await setTransferPin(userId, newPin);
@@ -5367,16 +5367,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         if (u) userId = u.id;
       }
       if (!userId) {
-        return res.json({ valid: false, error: "Session expired. Please log in again." });
+        { res.json({ valid: false, error: "Session expired. Please log in again." }); return; }
       }
       const { pin } = req.body;
-      if (!pin) return res.json({ valid: false, error: "PIN is required" });
+      if (!pin) { res.json({ valid: false, error: "PIN is required" }); return; }
       const result = await verifyTransferPin(userId, pin);
       // Always return 200 so the frontend receives the body (apiRequest throws on non-2xx)
-      if (result.noPinSet) return res.json({ valid: false, noPinSet: true });
-      if (result.locked) return res.json({ valid: false, locked: true, lockedUntil: result.lockedUntil });
-      if (!result.valid) return res.json({ valid: false, attemptsLeft: result.attemptsLeft });
-      return res.json({ valid: true });
+      if (result.noPinSet) { res.json({ valid: false, noPinSet: true }); return; }
+      if (result.locked) { res.json({ valid: false, locked: true, lockedUntil: result.lockedUntil }); return; }
+      if (!result.valid) { res.json({ valid: false, attemptsLeft: result.attemptsLeft }); return; }
+      { res.json({ valid: true }); return; }
     } catch (e: any) {
       console.error("[PIN verify] Error:", e.message);
       res.json({ valid: false, error: "Verification failed. Please try again." });
@@ -5390,7 +5390,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .select()
         .from(activeSessions)
         .where(and(eq(activeSessions.id, parseInt(req.params.id)), eq(activeSessions.userId, userId)));
-      if (!row) return res.status(404).json({ message: "Session not found" });
+      if (!row) { res.status(404).json({ message: "Session not found" }); return; }
       await db.delete(activeSessions).where(eq(activeSessions.id, row.id));
       // Also remove from the express sessions store (parameterized — no injection risk)
       await db.execute(sql`DELETE FROM sessions WHERE sid = ${row.sessionToken}`);
@@ -5428,14 +5428,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const adminId = getUserId(req);
 
       const [target] = await db.select().from(users).where(eq(users.id, userId));
-      if (!target) return res.status(404).json({ message: "User not found" });
-      if (target.isSuperAdmin) return res.status(400).json({ message: "Cannot modify super-admin RBAC flags." });
+      if (!target) { res.status(404).json({ message: "User not found" }); return; }
+      if (target.isSuperAdmin) { res.status(400).json({ message: "Cannot modify super-admin RBAC flags." }); return; }
 
       const updates: Record<string, boolean> = {};
       if (typeof isFinanceAdmin === "boolean") updates.isFinanceAdmin = isFinanceAdmin;
       if (typeof isSupportAdmin === "boolean") updates.isSupportAdmin = isSupportAdmin;
       if (typeof isCardAdmin === "boolean") updates.isCardAdmin = isCardAdmin;
-      if (Object.keys(updates).length === 0) return res.status(400).json({ message: "No valid RBAC flags provided." });
+      if (Object.keys(updates).length === 0) { res.status(400).json({ message: "No valid RBAC flags provided." }); return; }
 
       await db.update(users).set(updates).where(eq(users.id, userId));
       await auditLog(req, "RBAC_UPDATE", "user", userId, { updates, updatedBy: adminId });
@@ -5636,7 +5636,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const adminId = getUserId(req);
       const { label, minAmount, maxAmount, standardFee, tokenFee, sortOrder, isActive } = req.body;
       if (!label || minAmount == null || standardFee == null || tokenFee == null) {
-        return res.status(400).json({ message: "label, minAmount, standardFee and tokenFee are required" });
+        { res.status(400).json({ message: "label, minAmount, standardFee and tokenFee are required" }); return; }
       }
       const [tier] = await db.insert(adminPricingTiers).values({
         label,
@@ -5668,7 +5668,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (sortOrder != null) updates.sortOrder = sortOrder;
       if (isActive != null) updates.isActive = isActive;
       const [updated] = await db.update(adminPricingTiers).set(updates).where(eq(adminPricingTiers.id, tierId)).returning();
-      if (!updated) return res.status(404).json({ message: "Tier not found" });
+      if (!updated) { res.status(404).json({ message: "Tier not found" }); return; }
       await auditLog(req, "PRICING_TIER_UPDATE", "control", String(tierId), updates);
       res.json(updated);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5693,7 +5693,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const [userRow] = await db
         .select({ referralCode: users.referralCode, freeTransferTokens: users.freeTransferTokens })
         .from(users).where(eq(users.id, userId));
-      if (!userRow) return res.status(404).json({ message: "User not found" });
+      if (!userRow) { res.status(404).json({ message: "User not found" }); return; }
 
       const userReferrals = await db.select().from(referrals).where(eq(referrals.referrerId, userId));
       const pending = userReferrals.filter(r => r.status === "pending").length;
@@ -5714,7 +5714,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const amount = parseFloat(String(req.query.amount || "0"));
-      if (isNaN(amount) || amount <= 0) return res.status(400).json({ message: "Valid amount required" });
+      if (isNaN(amount) || amount <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const result = await previewTransferFee(userId, amount);
       res.json(result);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5751,12 +5751,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const adminId = getUserId(req);
       const { id: targetUserId } = req.params;
       const { delta, reason } = req.body;
-      if (typeof delta !== "number") return res.status(400).json({ message: "delta (number) is required" });
+      if (typeof delta !== "number") { res.status(400).json({ message: "delta (number) is required" }); return; }
       const [updated] = await db.update(users)
         .set({ freeTransferTokens: sql`GREATEST(0, ${users.freeTransferTokens} + ${delta})` })
         .where(eq(users.id, targetUserId))
         .returning({ freeTransferTokens: users.freeTransferTokens });
-      if (!updated) return res.status(404).json({ message: "User not found" });
+      if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       await auditLog(req, "TOKEN_ADJUST", "user", targetUserId, { adminId, delta, reason: reason || "Manual adjustment", newBalance: updated.freeTransferTokens });
       res.json({ success: true, freeTransferTokens: updated.freeTransferTokens });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5765,7 +5765,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.get("/api/notifications", isAuthenticated, async (req, res) => {
     try {
       const userId = getUserId(req);
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       const items = await storage.getNotifications(userId);
       res.json(items);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5774,7 +5774,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.patch("/api/notifications/read-all", isAuthenticated, async (req, res) => {
     try {
       const userId = getUserId(req);
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       await storage.markAllNotificationsRead(userId);
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5783,9 +5783,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.patch("/api/notifications/:id/read", isAuthenticated, async (req, res) => {
     try {
       const userId = getUserId(req);
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       const id = parseInt(req.params.id);
-      if (isNaN(id)) return res.status(400).json({ message: "Invalid id" });
+      if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
       await storage.markNotificationRead(id, userId);
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5795,9 +5795,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.delete("/api/notifications/:id", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       const id = parseInt(req.params.id);
-      if (isNaN(id)) return res.status(400).json({ message: "Invalid notification id" });
+      if (isNaN(id)) { res.status(400).json({ message: "Invalid notification id" }); return; }
       await storage.deleteNotification(userId, id);
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message || "Failed to delete notification" }); }
@@ -5807,7 +5807,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.delete("/api/notifications", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       await storage.deleteAllNotifications(userId);
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message || "Failed to delete notifications" }); }
@@ -5825,7 +5825,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const data = schema.parse(req.body);
       const pushPayload = { title: data.title, body: data.body, url: "/" };
       if (data.target === "user") {
-        if (!data.userId) return res.status(400).json({ message: "userId required for target=user" });
+        if (!data.userId) { res.status(400).json({ message: "userId required for target=user" }); return; }
         await storage.createNotification({ userId: data.userId, title: data.title, body: data.body, type: data.type });
         const subs = await storage.getPushSubscriptions(data.userId);
         // allSettled: one bad push subscription must not reject the whole batch
@@ -5880,11 +5880,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.delete("/api/admin/notifications/:id", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const id = parseInt(req.params.id);
-      if (isNaN(id)) return res.status(400).json({ message: "Invalid id" });
+      if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
       // Get the notification to find its title+body (so we can delete all copies)
       const [target] = await db.select({ title: notifications.title, body: notifications.body })
         .from(notifications).where(eq(notifications.id, id));
-      if (!target) return res.status(404).json({ message: "Notification not found" });
+      if (!target) { res.status(404).json({ message: "Notification not found" }); return; }
       // Delete ALL notifications with the same title+body (the full broadcast)
       await db.delete(notifications).where(
         and(eq(notifications.title, target.title), eq(notifications.body, target.body))
@@ -5902,10 +5902,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/disputes", isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.session?.userId;
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
 
       const parsed = insertDisputeSchema.safeParse({ ...req.body, userId });
-      if (!parsed.success) return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+      if (!parsed.success) { res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() }); return; }
 
       const [dispute] = await db.insert(disputes).values(parsed.data).returning();
 
@@ -5925,7 +5925,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.get("/api/disputes/my", isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.session?.userId;
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       const myDisputes = await db.select().from(disputes)
         .where(eq(disputes.userId, userId))
         .orderBy(desc(disputes.createdAt));
@@ -5974,7 +5974,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .where(eq(disputes.id, id))
         .returning();
 
-      if (!updated) return res.status(404).json({ message: "Dispute not found" });
+      if (!updated) { res.status(404).json({ message: "Dispute not found" }); return; }
 
       // Send notification to user when status changes to INVESTIGATING or RESOLVED
       if (status === "INVESTIGATING" || status === "RESOLVED") {
@@ -6032,7 +6032,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const { endpoint, keys } = req.body;
-      if (!endpoint || !keys?.p256dh || !keys?.auth) return res.status(400).json({ message: "Invalid subscription" });
+      if (!endpoint || !keys?.p256dh || !keys?.auth) { res.status(400).json({ message: "Invalid subscription" }); return; }
       await storage.savePushSubscription(userId, { endpoint, p256dh: keys.p256dh, auth: keys.auth });
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -6042,7 +6042,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const { endpoint } = req.body;
-      if (!endpoint) return res.status(400).json({ message: "endpoint required" });
+      if (!endpoint) { res.status(400).json({ message: "endpoint required" }); return; }
       await storage.deletePushSubscription(userId, endpoint);
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -6053,9 +6053,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const cardId = parseInt(req.params.cardId);
-      if (isNaN(cardId)) return res.status(400).json({ message: "Invalid cardId" });
+      if (isNaN(cardId)) { res.status(400).json({ message: "Invalid cardId" }); return; }
       const [card] = await db.select({ id: virtualCards.id, userId: virtualCards.userId, allaweeCardId: virtualCards.cardId }).from(virtualCards).where(eq(virtualCards.id, cardId));
-      if (!card || card.userId !== userId) return res.status(403).json({ message: "Card not found" });
+      if (!card || card.userId !== userId) { res.status(403).json({ message: "Card not found" }); return; }
       const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.allaweeCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
       res.json(txs);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -6099,9 +6099,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.get("/api/admin/bills/catalog", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { categoryCode, billerCode } = req.query;
-      if (billerCode) return res.json(await bills.getBillerProducts(String(billerCode)));
-      if (categoryCode) return res.json(await bills.listBillers(String(categoryCode)));
-      return res.json(await bills.getBillerCategories());
+      if (billerCode) { res.json(await bills.getBillerProducts(String(billerCode))); return; }
+      if (categoryCode) { res.json(await bills.listBillers(String(categoryCode))); return; }
+      { res.json(await bills.getBillerCategories()); return; }
     } catch (err: any) {
       res.status(502).json({ message: err.message || "Failed to load the bills catalog. Ensure VAS/Bills Payment is activated for your 9PSB (or Flutterwave) account." });
     }
@@ -6134,8 +6134,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const { key, value } = z.object({ key: z.string(), value: z.string() }).parse(req.body);
       const velKeys = ["max_daily_transfer_ngn", "max_single_transfer_ngn", "min_transfer_ngn", "max_add_funds_daily_ngn"];
-      if (!velKeys.includes(key)) return res.status(400).json({ message: "Not a velocity-limit key" });
-      if (isNaN(parseFloat(value)) || parseFloat(value) <= 0) return res.status(400).json({ message: "Value must be a positive number" });
+      if (!velKeys.includes(key)) { res.status(400).json({ message: "Not a velocity-limit key" }); return; }
+      if (isNaN(parseFloat(value)) || parseFloat(value) <= 0) { res.status(400).json({ message: "Value must be a positive number" }); return; }
       await db.update(bankControls).set({ value, updatedAt: new Date() }).where(eq(bankControls.key, key));
       await auditLog(req, "VELOCITY_UPDATE", "system", key, { value });
       res.json({ success: true, key, value });
@@ -6467,7 +6467,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const { threshold } = req.body;
       const val = parseFloat(threshold);
-      if (isNaN(val) || val < 0) return res.status(400).json({ message: "threshold must be a non-negative number" });
+      if (isNaN(val) || val < 0) { res.status(400).json({ message: "threshold must be a non-negative number" }); return; }
       await db.insert(bankControls).values({ key: "float_alert_threshold_usd", value: String(val), description: "Alert when card provider float drops below this USD amount" })
         .onConflictDoUpdate({ target: bankControls.key, set: { value: String(val), updatedAt: new Date() } });
       await auditLog(req, "FLOAT_THRESHOLD_UPDATE", "system", "float_alert_threshold_usd", { threshold: val });
@@ -6502,7 +6502,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         csvRows = ["ID,Type,Amount (NGN),Source,Description,Created At",
           ...rows.map((r: any) => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.sourceId ?? "", r.description ?? "", r.createdAt?.toISOString() ?? ""].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","))];
       } else {
-        return res.status(400).json({ message: "type must be users, transactions, or revenue" });
+        { res.status(400).json({ message: "type must be users, transactions, or revenue" }); return; }
       }
 
       const csv = csvRows.join("\n");
@@ -6517,7 +6517,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/admin/invites/generate", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { recipientName, hours = 4 } = req.body;
-      if (!recipientName?.trim()) return res.status(400).json({ message: "recipientName is required" });
+      if (!recipientName?.trim()) { res.status(400).json({ message: "recipientName is required" }); return; }
       const h = Math.min(Math.max(parseInt(String(hours), 10) || 4, 1), 72);
       const token = randomBytes(32).toString("hex");
       const expiresAt = new Date(Date.now() + h * 3600 * 1000);
@@ -6549,16 +6549,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/invites/validate", async (req, res) => {
     try {
       const { token, fingerprint } = req.body as { token?: string; fingerprint?: string };
-      if (!token) return res.status(400).json({ code: "MISSING_TOKEN", message: "Token is required." });
+      if (!token) { res.status(400).json({ code: "MISSING_TOKEN", message: "Token is required." }); return; }
 
       const [invite] = await db.select().from(temporaryInvites).where(eq(temporaryInvites.token, token)).limit(1);
-      if (!invite) return res.status(403).json({ code: "INVALID", message: "This link is invalid or does not exist." });
-      if (new Date() > new Date(invite.expiresAt)) return res.status(403).json({ code: "EXPIRED", message: "This invite link has expired." });
+      if (!invite) { res.status(403).json({ code: "INVALID", message: "This link is invalid or does not exist." }); return; }
+      if (new Date() > new Date(invite.expiresAt)) { res.status(403).json({ code: "EXPIRED", message: "This invite link has expired." }); return; }
 
       // Device fingerprint locking — locks to the first browser that redeems it
       if (invite.deviceFingerprint) {
         if (fingerprint && invite.deviceFingerprint !== fingerprint) {
-          return res.status(403).json({ code: "DEVICE_MISMATCH", message: "This link has already been opened on a different device and cannot be shared." });
+          { res.status(403).json({ code: "DEVICE_MISMATCH", message: "This link has already been opened on a different device and cannot be shared." }); return; }
         }
       } else if (fingerprint) {
         // First use — stamp this device's fingerprint
@@ -6576,13 +6576,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const numAmount = parseFloat(req.body.amount);
-      if (!numAmount || isNaN(numAmount) || numAmount < 100) return res.status(400).json({ message: "Minimum card funding is ₦100" });
-      if (numAmount > 1_000_000) return res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" });
+      if (!numAmount || isNaN(numAmount) || numAmount < 100) { res.status(400).json({ message: "Minimum card funding is ₦100" }); return; }
+      if (numAmount > 1_000_000) { res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" }); return; }
 
       const reference = `PP-CARD-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
 
       const [u] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
-      if (!u?.email) return res.status(400).json({ message: "User email not found" });
+      if (!u?.email) { res.status(400).json({ message: "User email not found" }); return; }
 
       const init = await PaymentService.initializeCardPayment({
         email: u.email,
@@ -6592,13 +6592,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         metadata: { userId, fundingType: "card" },
       });
 
-      return res.json({
+      { res.json({
         testMode: init.testMode,
         reference: init.reference,
         authorizationUrl: init.authorizationUrl,
         publicKey: init.publicKey,
         amount: numAmount,
-      });
+      }); return; }
     } catch (e: any) { res.status(503).json({ message: e.message }); }
   });
 
@@ -6607,35 +6607,35 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const { reference, amount } = req.body;
-      if (!reference) return res.status(400).json({ message: "Reference required" });
-      if (!String(reference).startsWith("PP-CARD-")) return res.status(400).json({ message: "Invalid reference format" });
+      if (!reference) { res.status(400).json({ message: "Reference required" }); return; }
+      if (!String(reference).startsWith("PP-CARD-")) { res.status(400).json({ message: "Invalid reference format" }); return; }
 
       const isTestMode = !flutterwave.flutterwaveEnabled;
       let creditAmount = parseFloat(amount || "0");
 
       if (isTestMode) {
         if (process.env.ALLOW_TEST_MODE !== "true") {
-          return res.status(503).json({ message: "Card funding is not available. Payment provider not configured." });
+          { res.status(503).json({ message: "Card funding is not available. Payment provider not configured." }); return; }
         }
         // Test mode — cap at ₦1,000,000 and validate amount
-        if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) return res.status(400).json({ message: "Invalid amount" });
-        if (creditAmount > 1_000_000) return res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" });
+        if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) { res.status(400).json({ message: "Invalid amount" }); return; }
+        if (creditAmount > 1_000_000) { res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" }); return; }
       } else {
         // Real mode — verify via PaymentService → FlutterwaveAdapter.
         // Authoritative amount comes from the provider; the client value is never trusted.
         const verified = await PaymentService.verifyCardPayment(reference);
         if (verified.status !== "success") {
-          return res.status(400).json({ message: "Payment not confirmed. Please complete payment first." });
+          { res.status(400).json({ message: "Payment not confirmed. Please complete payment first." }); return; }
         }
         // Ownership check: the reference must have been initialized by this user
         const ownerUserId = verified.metadata?.userId as string | undefined;
         if (ownerUserId && ownerUserId !== userId) {
-          return res.status(403).json({ message: "Reference does not belong to this account." });
+          { res.status(403).json({ message: "Reference does not belong to this account." }); return; }
         }
         creditAmount = verified.amount; // already converted from kobo → NGN inside adapter
       }
 
-      if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) return res.status(400).json({ message: "Invalid amount" });
+      if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) { res.status(400).json({ message: "Invalid amount" }); return; }
 
       // Atomic idempotency check + credit to prevent race conditions
       const noteTag = `card_ref:${reference}`;
@@ -6665,7 +6665,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         return { duplicate: false, transaction: txRecord, wallet: updated } as const;
       });
 
-      if (result.duplicate) return res.status(409).json({ message: "This payment has already been credited." });
+      if (result.duplicate) { res.status(409).json({ message: "This payment has already been credited." }); return; }
 
       // Email notification
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
@@ -6678,7 +6678,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transactionId: result.transaction?.id });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { { res.status(500).json({ message: e.message }); return; } }
   });
 
   // ── Bank Statement Request ────────────────────────────────────────────────
@@ -6743,7 +6743,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         </div>
       </body></html>`;
       // Send email
-      const { sendEmail } = await import("./email");
+      const { sendEmail } = await import("../email");
       await sendEmail({ to: email, subject: `PulsePay Statement — ${monthName} ${year}`, html });
       return res.json({ ok: true, count: txns.length });
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
@@ -6940,10 +6940,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const { riskRating, reason } = req.body;
       const validRatings = ["LOW", "MEDIUM", "HIGH", "BLOCKED"];
       if (!validRatings.includes(riskRating)) {
-        return res.status(400).json({ message: "Invalid riskRating. Must be LOW|MEDIUM|HIGH|BLOCKED" });
+        { res.status(400).json({ message: "Invalid riskRating. Must be LOW|MEDIUM|HIGH|BLOCKED" }); return; }
       }
       if (!reason?.trim()) {
-        return res.status(400).json({ message: "Reason is required for manual override" });
+        { res.status(400).json({ message: "Reason is required for manual override" }); return; }
       }
 
       const adminId = getUserId(req) ?? "unknown";
@@ -7154,7 +7154,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         const csv = [header, ...csvRows].join("\n");
         res.setHeader("Content-Type", "text/csv");
         res.setHeader("Content-Disposition", `attachment; filename=pulsepay_str_${new Date().toISOString().split("T")[0]}.csv`);
-        return res.send(csv);
+        { res.send(csv); return; }
       }
 
       // JSON export: always return the full records (preview=1 is only for UI table preview)
@@ -7190,9 +7190,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { title, category, version, fileUrl, notes } = req.body;
-      if (!title?.trim()) return res.status(400).json({ message: "title required" });
+      if (!title?.trim()) { res.status(400).json({ message: "title required" }); return; }
       const validCats = ["AML_CFT", "PRIVACY", "KYC_PROCEDURES", "STR", "OTHER"];
-      if (!validCats.includes(category)) return res.status(400).json({ message: "Invalid category" });
+      if (!validCats.includes(category)) { res.status(400).json({ message: "Invalid category" }); return; }
 
       const adminId = getUserId(req) ?? "SYSTEM";
       const adminUser = await storage.getUserById(adminId);

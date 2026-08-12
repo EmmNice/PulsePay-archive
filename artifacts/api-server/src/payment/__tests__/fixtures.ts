@@ -93,7 +93,7 @@ export const fixture_bankAccount: BankAccountDTO = {
 
 export const fixture_disbursement: DisbursementDTO = {
   reference: "PP-WD-1700000000-abcd1234",
-  paymentReference: "MNFY-PAY-001",
+  paymentReference: "PP-PAY-001",
   status: "SUCCESS",
   amount: 50000,
   fee: 25,
@@ -111,13 +111,16 @@ export const fixture_disbursementPending: DisbursementDTO = {
 
 // ── Transaction Status ────────────────────────────────────────────────────────
 
+// Shaped like a 9PSB wallet_requery (TSQ) result — responseCode "00" => SUCCESS.
 export const fixture_transactionStatus: TransactionStatusDTO = {
-  transactionReference: "MNFY-TRX-001",
-  paymentReference: "PP-USER-abc123-MNFY-TRX-001",
-  status: "PAID",
-  amountPaid: 10000,
-  settledAmount: 9965,
-  productReference: "PP-USER-abc123",
+  transactionReference: "PP-XFER-1001",
+  paymentReference: "A220301204023",
+  status: "SUCCESS",
+  amount: 10000,
+  currency: "NGN",
+  paymentMethod: "WALLET_TRANSFER",
+  paidAt: "2024-01-15T10:30:00.000Z",
+  meta: { responseCode: "00" },
 };
 
 // ── Card Payments ─────────────────────────────────────────────────────────────
