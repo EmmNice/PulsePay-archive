@@ -1909,6 +1909,182 @@ export async function registerRoutes(
 
   // ── KYC Routes ─────────────────────────────────────────────────────────────
 
+  /**
+   * In-flight identity checks awaiting their OTP, keyed by 9PSB transactionRef.
+   *
+   * Holds only what the OTP step needs to finish (BVN/DOB/phone) so the client
+   * doesn't have to resend them — and so a caller can't swap in a *different*
+   * BVN between initiate and verify, which would let someone verify one BVN and
+   * open a wallet with another.
+   *
+   * Deliberately in-memory and short-lived: this is transient auth state, not a
+   * record. A process restart just means the user restarts verification. Entries
+   * are pruned on every access, so the map can't grow unbounded.
+   */
+  const IDENTITY_OTP_TTL_MS = 15 * 60 * 1000;
+  const pendingIdentityChecks = new Map<string, {
+    userId: string; bvn: string; dateOfBirth: string; phone: string; createdAt: number;
+  }>();
+
+  function prunePendingIdentityChecks(): void {
+    const cutoff = Date.now() - IDENTITY_OTP_TTL_MS;
+    for (const [ref, v] of pendingIdentityChecks) {
+      if (v.createdAt < cutoff) pendingIdentityChecks.delete(ref);
+    }
+  }
+
+  /**
+   * Provision the user's 9PSB wallet (open_wallet) once identity is PROVEN.
+   * Idempotent — returns the existing virtual account if one is already stored.
+   */
+  async function provisionPsbWallet(opts: {
+    userId: string;
+    user: any;
+    bvn: string;
+    dateOfBirth: string;
+    phone: string;
+  }): Promise<{ accountNumber: string; bankName: string; bankCode: string } | null> {
+    const existing = await storage.getVirtualAccount(opts.userId);
+    if (existing?.accountNumber) {
+      return {
+        accountNumber: existing.accountNumber,
+        bankName: existing.bankName ?? "9PSB",
+        bankCode: existing.bankCode ?? "120001",
+      };
+    }
+
+    const provisionRef = `PP-${opts.userId.slice(0, 8)}-${Date.now()}`;
+    const surname = opts.user?.lastName || "";
+    const first = opts.user?.firstName || "";
+    const middle = opts.user?.middleName || "";
+    const fullName = [surname, first, middle].filter(Boolean).join(" ").trim();
+    const acctName = fullName
+      ? `PP / ${fullName}`
+      : `PP / ${opts.user?.email?.split("@")[0] || "USER"}`;
+
+    const created = await PaymentService.createVirtualAccount({
+      accountReference: provisionRef,
+      accountName: acctName,
+      customerEmail: opts.user?.email || `${opts.userId}@pulsepay.app`,
+      customerName: acctName,
+      bvn: opts.bvn,
+      dateOfBirth: opts.dateOfBirth,
+      phoneNo: opts.phone,
+      genderLabel: opts.user?.gender ?? undefined,
+      lastName: surname,
+      otherNames: [first, middle].filter(Boolean).join(" "),
+      address: opts.user?.address ?? "",
+    } as any);
+
+    if (!created?.accountNumber) return null;
+
+    await storage.createVirtualAccount({
+      userId: opts.userId,
+      accountReference: provisionRef,
+      accountName: acctName,
+      accountNumber: created.accountNumber,
+      bankName: created.bankName,
+      bankCode: created.bankCode,
+      allAccounts: JSON.stringify([{
+        accountNumber: created.accountNumber,
+        bankName: created.bankName,
+        bankCode: created.bankCode,
+        accountName: created.accountName,
+      }]),
+      contractCode: undefined,
+    });
+    await db.update(users)
+      .set({ walletAccountReference: provisionRef, updatedAt: new Date() })
+      .where(eq(users.id, opts.userId));
+
+    return {
+      accountNumber: created.accountNumber,
+      bankName: created.bankName,
+      bankCode: created.bankCode,
+    };
+  }
+
+  // POST /api/kyc/verify-otp — completes a PENDING identity check.
+  //
+  // 9PSB's identity/initiate returns PENDING after dispatching an OTP; only
+  // identity/verify-otp proves identity. On success we mark the user verified
+  // (Tier 1) and provision their wallet in the same request.
+  app.post("/api/kyc/verify-otp", isAuthenticated, checkSuspension, otpLimiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { transactionRef, otp } = req.body ?? {};
+      if (!transactionRef || !otp) {
+        { res.status(400).json({ message: "transactionRef and otp are required" }); return; }
+      }
+
+      prunePendingIdentityChecks();
+      const pending = pendingIdentityChecks.get(String(transactionRef));
+      if (!pending) {
+        { res.status(410).json({
+          message: "This verification session has expired. Please start again.",
+          code: "OTP_SESSION_EXPIRED",
+        }); return; }
+      }
+      // Bind the session to its owner — a ref issued to one user must not be
+      // completable by another.
+      if (pending.userId !== userId) {
+        logSecurityEvent("idor_attempt", {
+          userId,
+          endpoint: "/api/kyc/verify-otp",
+          details: "Attempted to complete an identity OTP session belonging to another user",
+        });
+        { res.status(403).json({ message: "Forbidden" }); return; }
+      }
+
+      const result = await PaymentService.completeIdentityOtp(String(transactionRef), String(otp));
+      if (!result.verified) {
+        // 9PSB returns responseCode 41 for an invalid/expired OTP.
+        { res.status(400).json({ message: result.message || "Invalid or expired OTP." }); return; }
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+
+      // Identity proven → mark Tier 1 and store the encrypted BVN.
+      await db.update(users).set({
+        bvnVerified: true,
+        bvnEncrypted: encryptPii(pending.bvn),
+        kycTier: Math.max(user.kycTier ?? 0, 1),
+        identityStatus: "VERIFIED",
+        dateOfBirth: pending.dateOfBirth,
+        updatedAt: new Date(),
+      }).where(eq(users.id, userId));
+
+      pendingIdentityChecks.delete(String(transactionRef));
+
+      // Provision the wallet. A failure here must not undo the verification —
+      // the user is verified either way and can retry provisioning.
+      let account: { accountNumber: string; bankName: string; bankCode: string } | null = null;
+      try {
+        account = await provisionPsbWallet({
+          userId, user, bvn: pending.bvn,
+          dateOfBirth: pending.dateOfBirth, phone: pending.phone,
+        });
+      } catch (provErr: any) {
+        console.warn(`[KYC OTP] Wallet provisioning failed for ${userId} (retryable): ${provErr?.message}`);
+      }
+
+      checkAndProcessMilestone(userId).catch(() => {});
+
+      { res.json({
+        success: true,
+        kycTier: Math.max(user.kycTier ?? 0, 1),
+        message: account
+          ? "Identity verified and your account number is ready."
+          : "Identity verified. Your account number is being created — check back shortly.",
+        account,
+      }); return; }
+    } catch (e: any) {
+      console.error("[KYC OTP] error:", e?.message);
+      { res.status(500).json({ message: e?.message || "OTP verification failed" }); return; }
+    }
+  });
+
   app.post("/api/kyc/verify-bvn", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -1931,78 +2107,51 @@ export async function registerRoutes(
       let verificationMessage = "";
 
       if (psbWaas.psbWaasEnabled) {
-        // ── BVN validation via 9PSB ──────────────────────────────────────────
-        // There is NO standalone BVN-verification endpoint in the WAAS API.
-        // The authoritative validation is §3 open_wallet: 9PSB rejects the call
-        // when the BVN doesn't validate ("BVN Validation Not Successful",
-        // doc §1 message #15). So:
-        //   1. §16 get_wallet — cheap pre-check. A wallet already existing is
-        //      itself proof 9PSB holds a validated record for this BVN, and
-        //      also prevents a duplicate-wallet attempt (response code 94).
-        //   2. Otherwise, provision the wallet — success IS the verification.
+        // ── BVN verification via 9PSB identity/initiate ──────────────────────
+        // Verified against the official Postman collection's saved responses:
+        //   OTP    → { status:"PENDING", data:{ transactionRef, maskedPhone } }
+        //   FACIAL → { status:"SUCCESS", data:{ ...identity... } }  (needs a selfie)
+        //
+        // PENDING means an OTP was sent and identity is NOT proven yet, so we
+        // must NOT grant the tier. The client completes it at
+        // POST /api/kyc/verify-otp, which provisions the wallet on success.
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const precheck = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
+          const idRef = `PP-BVN-${userId.slice(0, 8)}-${Date.now()}`;
+          const result = await PaymentService.verifyBvn({
+            bvn, name, dateOfBirth, mobileNo: phone,
+            transactionRef: idRef,
+            image: req.body?.image, // optional selfie → synchronous FACIAL path
+          });
 
-          if (precheck.verified === true) {
-            // Wallet already exists for this BVN — nothing more to prove.
-            verificationPassed = true;
-            verificationMessage = "BVN confirmed against your existing 9PSB wallet.";
-          } else {
-            // No wallet yet. Provisioning it is what actually validates the BVN.
-            const provisionRef = `PP-${userId.slice(0, 8)}-${Date.now()}`;
-            const surname = (user as any).lastName || "";
-            const first = user.firstName || "";
-            const middle = (user as any).middleName || "";
-            const fullName = [surname, first, middle].filter(Boolean).join(" ").trim();
-            const acctName = fullName ? `PP / ${fullName}` : `PP / ${user.email?.split("@")[0] || "USER"}`;
-
-            const created = await PaymentService.createVirtualAccount({
-              accountReference: provisionRef,
-              accountName: acctName,
-              customerEmail: user.email || `${userId}@pulsepay.app`,
-              customerName: acctName,
-              bvn,
-              dateOfBirth,
-              phoneNo: phone,
-              genderLabel: (user as any).gender ?? undefined,
-              lastName: surname,
-              otherNames: [first, middle].filter(Boolean).join(" "),
-              address: (user as any).address ?? "",
-            } as any);
-
-            if (!created?.accountNumber) {
-              { res.status(502).json({ message: "9PSB did not return a wallet account number" }); return; }
-            }
-
-            const existingVa = await storage.getVirtualAccount(userId);
-            if (!existingVa) {
-              await storage.createVirtualAccount({
-                userId,
-                accountReference: provisionRef,
-                accountName: acctName,
-                accountNumber: created.accountNumber,
-                bankName: created.bankName,
-                bankCode: created.bankCode,
-                allAccounts: JSON.stringify([{
-                  accountNumber: created.accountNumber,
-                  bankName: created.bankName,
-                  bankCode: created.bankCode,
-                  accountName: created.accountName,
-                }]),
-                contractCode: undefined,
-              });
-              await db.update(users)
-                .set({ walletAccountReference: provisionRef, updatedAt: new Date() })
-                .where(eq(users.id, userId));
-            }
-
-            verificationPassed = true;
-            verificationMessage = "BVN verified and your 9PSB account number has been created.";
+          if (result.status === "PENDING") {
+            // Stash the BVN + DOB against the identity ref so the OTP step can
+            // finish the job without asking for them again.
+            pendingIdentityChecks.set((result.meta as any)?.transactionRef ?? idRef, {
+              userId, bvn, dateOfBirth, phone, createdAt: Date.now(),
+            });
+            { res.status(202).json({
+              message:
+                result.message ||
+                "An OTP has been sent to the phone number registered on your BVN. " +
+                "Enter it to finish verification.",
+              status: "PENDING_OTP",
+              transactionRef: (result.meta as any)?.transactionRef ?? idRef,
+              maskedPhone: (result.meta as any)?.maskedPhone,
+            }); return; }
           }
+
+          if (result.verified !== true) {
+            { res.status(400).json({
+              message: result.message || "BVN verification failed. Please check your details.",
+            }); return; }
+          }
+
+          // FACIAL succeeded — identity proven synchronously.
+          verificationPassed = true;
+          verificationMessage = result.message || "BVN verified successfully.";
         } catch (e: any) {
-          // A 9PSB rejection here IS the BVN failing validation — surface its message.
-          console.error("[KYC] 9PSB BVN/open_wallet error:", e.message);
+          console.error("[KYC] 9PSB identity/initiate error:", e.message);
           { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
         }
       } else {
@@ -2110,27 +2259,47 @@ export async function registerRoutes(
       if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" }); return; }
       if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
 
-      // Step 1: BVN pre-check only.
+      // Step 1: verify identity via 9PSB identity/initiate.
       //
-      // There is no standalone BVN-verification endpoint in the WAAS API — the
-      // real validation is §3 open_wallet, which Step 3a performs below. This
-      // pre-check (§16 get_wallet) exists purely to fail fast and to avoid a
-      // duplicate-wallet attempt (doc §1 response code 94). A "no wallet yet"
-      // result is the NORMAL case for a new user and must not block them.
+      // An OTP result is PENDING — identity is NOT proven, so we must not grant
+      // Tier 1 here. Return 202 and let the client finish at
+      // POST /api/kyc/verify-otp, which also provisions the wallet.
       if (psbWaas.psbWaasEnabled) {
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const precheck = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
-          if (precheck.verified === true) {
-            console.log(`[KYC Tier1] Existing 9PSB wallet found for user ${userId} — reusing it.`);
+          const idRef = `PP-BVN-${userId.slice(0, 8)}-${Date.now()}`;
+          const result = await PaymentService.verifyBvn({
+            bvn, name, dateOfBirth, mobileNo: phone,
+            transactionRef: idRef,
+            image: req.body?.image,
+          });
+
+          if (result.status === "PENDING") {
+            pendingIdentityChecks.set((result.meta as any)?.transactionRef ?? idRef, {
+              userId, bvn, dateOfBirth, phone, createdAt: Date.now(),
+            });
+            { res.status(202).json({
+              message:
+                result.message ||
+                "An OTP has been sent to the phone number registered on your BVN. " +
+                "Enter it to finish verification.",
+              status: "PENDING_OTP",
+              transactionRef: (result.meta as any)?.transactionRef ?? idRef,
+              maskedPhone: (result.meta as any)?.maskedPhone,
+            }); return; }
+          }
+
+          if (result.verified !== true) {
+            { res.status(400).json({
+              message: result.message || "BVN verification failed. Please check your details.",
+            }); return; }
           }
         } catch (e: any) {
-          // Pre-check failure is not authoritative (the wallet may simply not
-          // exist). Log and continue — open_wallet in Step 3a is the real gate.
-          console.warn(`[KYC Tier1] BVN pre-check inconclusive for ${userId}: ${e.message}`);
+          console.error("[KYC Tier1] 9PSB identity/initiate error:", e.message);
+          { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
         }
       } else {
-        console.warn("[KYC Tier1] Dev mode — 9PSB not configured; skipping BVN pre-check");
+        console.warn("[KYC Tier1] Dev mode — 9PSB not configured; skipping identity verification");
       }
 
       // Step 2: Set identity_status = VERIFIED and kycTier = 1 (encrypt BVN)

@@ -436,6 +436,11 @@ export class AllaweeAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "verifyNin");
   }
 
+  /** Identity verification is a banking-provider concern (9PSB owns it). */
+  async completeIdentityOtp(): Promise<{ verified: boolean; message: string }> {
+    throw new UnsupportedOperationError(PROVIDER, "completeIdentityOtp");
+  }
+
   /** Tier upgrades are a banking-provider concern (9PSB owns them). */
   async upgradeWalletTier(): Promise<WalletTierUpgradeDTO> {
     throw new UnsupportedOperationError(PROVIDER, "upgradeWalletTier");

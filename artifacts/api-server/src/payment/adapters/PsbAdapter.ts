@@ -158,49 +158,53 @@ export class PsbAdapter implements IPaymentProvider {
     }
   }
 
-  // ── Identity — BVN pre-check via §16 GET WALLET BY BVN ───────────────────
+  // ── Identity — POST /api/v1/identity/initiate ────────────────────────────
   //
-  // IMPORTANT: 9PSB WAAS has NO standalone identity-verification endpoint.
-  // A prior session invented `/api/v1/identity/initiate` + `/verify-otp`;
-  // neither exists in the official "WALLET AS A SERVICE (Version 3)" doc.
+  // RESTORED 2026-08-12. These endpoints are real (confirmed in the official
+  // Postman collection with 8 + 4 saved responses); an earlier audit wrongly
+  // deleted them because they're absent from the v3.0 PDF's numbered sections.
   //
-  // What the real API actually gives us:
-  //   §3  open_wallet   — validates the BVN/NIN implicitly. An invalid BVN
-  //                       fails the call ("BVN Validation Not Successful",
-  //                       doc §1 response-message #15). This is the REAL
-  //                       verification step.
-  //   §16 get_wallet    — looks up an existing wallet by BVN.
-  //
-  // So this method is a *pre-check*, not a verification: it reports whether a
-  // 9PSB wallet already exists for the BVN. That prevents a duplicate-wallet
-  // attempt (doc §1 response code 94 "Invalid Wallet Operation — trying to
-  // open a wallet for a customer who already exists"). Authoritative BVN
-  // validation happens in createVirtualAccount/open_wallet.
+  // OTP mode returns PENDING with a maskedPhone — identity is NOT yet proven.
+  // Callers MUST treat PENDING as unverified and complete the flow via
+  // completeIdentityOtp(). Auto-upgrading on PENDING is a KYC control failure.
   async verifyBvn(params: {
     bvn:         string;
     name:        string;
     dateOfBirth: string;
     mobileNo:    string;
+    /** Base64 selfie. When supplied we use FACIAL, which resolves synchronously. */
+    image?:      string;
+    transactionRef?: string;
   }): Promise<BvnVerificationDTO> {
     try {
-      const res = await psb.getWalletByBvn(params.bvn);
-      const d: any = res?.data ?? {};
-      const existingAccount = d.accountNumber ?? d.nuban ?? d.number ?? "";
+      const ref = params.transactionRef ?? `PP-BVN-${Date.now()}`;
+      const r = await psb.identityInitiate({
+        transactionRef: ref,
+        bvn:            params.bvn,
+        phoneNo:        params.mobileNo,
+        // FACIAL needs a selfie; without one, OTP is the only usable mode.
+        type:           params.image ? "FACIAL" : "OTP",
+        image:          params.image,
+      });
 
+      const d = r.identityData;
       return {
         bvn:         params.bvn,
-        firstName:   d.firstName ?? "",
-        lastName:    d.lastName ?? "",
-        dateOfBirth: d.dateOfBirth ?? "",
-        phoneNumber: d.phoneNo ?? d.phoneNumber ?? params.mobileNo,
-        // A wallet already existing proves 9PSB holds a validated record for
-        // this BVN. Anything else is NOT a verification verdict.
-        verified:    !!existingAccount,
-        status:      existingAccount ? "SUCCESS" : "PENDING",
-        message:     existingAccount
-          ? "An existing 9PSB wallet was found for this BVN."
-          : "No existing wallet. The BVN will be validated by 9PSB when the wallet is created.",
-        meta: { existingAccountNumber: existingAccount || undefined, walletExists: !!existingAccount },
+        firstName:   d?.firstName ?? "",
+        lastName:    d?.lastName ?? "",
+        dateOfBirth: d?.dateOfBirth ?? "",
+        phoneNumber: d?.phoneNumber ?? params.mobileNo,
+        verified:    r.status === "SUCCESS" && (d?.validated ?? true),
+        status:      r.status,
+        message:     r.message,
+        meta: {
+          transactionRef: r.transactionRef ?? ref,
+          maskedPhone:    r.maskedPhone,
+          responseCode:   r.responseCode,
+          identityType:   d?.type,
+          gender:         d?.gender,
+          address:        d?.address,
+        },
       };
     } catch (err) {
       throw classifyProviderError(PROVIDER, err, "verifyBvn");
@@ -208,18 +212,69 @@ export class PsbAdapter implements IPaymentProvider {
   }
 
   /**
-   * NIN verification — NOT SUPPORTED as a standalone operation by 9PSB WAAS.
-   *
-   * Per the official doc, a NIN is supplied as part of §3 open_wallet
-   * (`nationalIdentityNo` + `ninUserId`) or §6 wallet_upgrade (`nin`), and is
-   * validated by 9PSB as part of THAT call. There is no lookup-only endpoint.
-   *
-   * Throwing here is deliberate: silently returning `verified: true` would be
-   * a KYC control failure, and inventing an endpoint is what caused the bug
-   * this replaces. Tier-2 upgrades must go through upgradeWalletTier().
+   * NIN verification — same endpoint, `nin` instead of `bvn`.
+   * 9PSB requires the customer's phone number, so it is demanded rather than
+   * fabricated.
    */
-  async verifyNin(): Promise<NinVerificationDTO> {
-    throw new UnsupportedOperationError(PROVIDER, "verifyNin");
+  async verifyNin(
+    nin: string,
+    opts?: { phoneNo?: string; transactionRef?: string; image?: string },
+  ): Promise<NinVerificationDTO> {
+    if (!opts?.phoneNo) {
+      throw new ValidationError(
+        PROVIDER,
+        "9PSB NIN verification requires the customer's phone number (opts.phoneNo)",
+      );
+    }
+    const ref = opts.transactionRef ?? `PP-NIN-${Date.now()}`;
+    try {
+      const r = await psb.identityInitiate({
+        transactionRef: ref,
+        nin,
+        phoneNo: opts.phoneNo,
+        type: opts.image ? "FACIAL" : "OTP",
+        image: opts.image,
+      });
+
+      const d = r.identityData;
+      return {
+        verified: r.status === "SUCCESS" && (d?.validated ?? true),
+        message: r.message,
+        firstName: d?.firstName,
+        lastName: d?.lastName,
+        dateOfBirth: d?.dateOfBirth,
+        phoneNumber: d?.phoneNumber ?? opts.phoneNo,
+        status: r.status,
+        meta: {
+          transactionRef: r.transactionRef ?? ref,
+          maskedPhone: r.maskedPhone,
+          responseCode: r.responseCode,
+          identityType: d?.type,
+        },
+      };
+    } catch (err) {
+      throw classifyProviderError(PROVIDER, err, "verifyNin");
+    }
+  }
+
+  /**
+   * Complete the OTP leg of an identity verification.
+   * POST /api/v1/identity/verify-otp — only a SUCCESS here proves identity.
+   */
+  async completeIdentityOtp(
+    transactionRef: string,
+    otp: string,
+  ): Promise<{ verified: boolean; message: string; identity?: psb.IdentityData }> {
+    try {
+      const r = await psb.identityVerifyOtp(transactionRef, otp);
+      return {
+        verified: r.status === "SUCCESS" && (r.identityData?.validated ?? true),
+        message: r.message,
+        identity: r.identityData,
+      };
+    } catch (err) {
+      throw classifyProviderError(PROVIDER, err, "completeIdentityOtp");
+    }
   }
 
   /**
@@ -393,28 +448,28 @@ export class PsbAdapter implements IPaymentProvider {
    * Build the §8 TSQ body. All five fields are mandatory per the doc, so a
    * missing one is a hard error here rather than an opaque 9PSB rejection.
    */
+  /**
+   * Build the TSQ body.
+   *
+   * `transactionId` alone is a valid request (proven by the official Postman
+   * collection), so this never rejects a caller that only holds a reference.
+   * The PDF's additional §8 fields are attached opportunistically when the
+   * caller supplied them.
+   */
   private buildRequeryParams(
     reference: string,
     ctx: TransactionQueryContext | undefined,
-    operation: string,
   ): psb.WalletRequeryParams {
-    const accountNo = ctx?.accountNumber;
-    const amount = ctx?.amount;
-    if (!accountNo || amount === undefined || amount === null) {
-      throw new ValidationError(
-        PROVIDER,
-        `${operation} requires ctx.accountNumber and ctx.amount — 9PSB §8 marks ` +
-          `accountNo, amount, transactionType and transactionDate mandatory for a ` +
-          `transaction status query (a reference alone is not a valid request).`,
-      );
+    const params: psb.WalletRequeryParams = { transactionId: reference };
+    if (ctx?.amount !== undefined && ctx.amount !== null) params.amount = ctx.amount;
+    if (ctx?.accountNumber) params.accountNo = ctx.accountNumber;
+    if (ctx?.transactionDate) params.transactionDate = psb.toPsbApiDate(ctx.transactionDate);
+    // Only claim a transaction type when we actually know one.
+    if (ctx?.transactionType) params.transactionType = ctx.transactionType;
+    else if (ctx?.accountNumber || ctx?.amount !== undefined) {
+      params.transactionType = psb.PSB_TXN_TYPE_OTHER_BANKS;
     }
-    return {
-      transactionId: reference,
-      amount,
-      transactionType: ctx?.transactionType ?? psb.PSB_TXN_TYPE_OTHER_BANKS,
-      transactionDate: psb.toPsbApiDate(ctx?.transactionDate ?? new Date()),
-      accountNo,
-    };
+    return params;
   }
 
   async getDisbursementStatus(
@@ -423,7 +478,7 @@ export class PsbAdapter implements IPaymentProvider {
   ): Promise<DisbursementDTO> {
     try {
       const r = await psb.walletRequery(
-        this.buildRequeryParams(reference, ctx, "getDisbursementStatus"),
+        this.buildRequeryParams(reference, ctx),
       );
       return {
         reference,
@@ -451,7 +506,7 @@ export class PsbAdapter implements IPaymentProvider {
   ): Promise<TransactionStatusDTO> {
     try {
       const r = await psb.walletRequery(
-        this.buildRequeryParams(transactionReference, ctx, "verifyTransaction"),
+        this.buildRequeryParams(transactionReference, ctx),
       );
       return {
         transactionReference,

@@ -87,41 +87,34 @@ export async function sendMoney(params: {
 }
 
 /**
- * Resolve a transfer's real outcome via §8 TSQ.
+ * Resolve a transfer's real outcome via TSQ.
  *
- * Two bugs fixed here:
+ * Fixed here: the result mapping used to collapse everything that wasn't
+ * SUCCESS into PENDING, so a CONFIRMED FAILURE was indistinguishable from
+ * "still processing". Failed transfers were therefore never flagged for refund
+ * and sat in `pending` forever with the user's money debited. It now honours the
+ * full §1 response-code table via mapDisbursementStatus:
+ *   00                 → SUCCESS
+ *   09                 → PROCESSING (requery later)
+ *   96, 97, 98, 99, 68 → PENDING    (ambiguous, requery later)
+ *   everything else    → FAILED     (reversal expected)
  *
- * 1. The request was missing four mandatory §8 fields (amount,
- *    transactionType, transactionDate, accountNo) — it only sent the
- *    reference, so every TSQ was malformed.
- *
- * 2. The result mapping collapsed everything that wasn't SUCCESS into PENDING,
- *    so a CONFIRMED FAILURE was indistinguishable from "still processing".
- *    That meant genuinely failed transfers were never flagged for refund and
- *    sat in `pending` forever, with the user's money debited. Now the full §1
- *    response-code table is honoured via mapDisbursementStatus:
- *      00                     → SUCCESS
- *      09                     → PROCESSING (TSQ again later)
- *      96, 97, 98, 99, 68     → PENDING    (ambiguous, TSQ again later)
- *      everything else        → FAILED     (reversal expected)
+ * `ctx` is optional: the Postman collection proves a bare transactionId is a
+ * valid TSQ, so callers holding only a reference still work. When ctx IS
+ * supplied we pass the PDF's extra §8 fields along.
  */
 export async function getDisbursementStatus(
   reference: string,
   ctx?: { amount?: number; accountNumber?: string; transactionDate?: Date | string },
 ): Promise<DisbursementResult> {
-  if (!ctx?.accountNumber || ctx.amount === undefined || ctx.amount === null) {
-    throw new Error(
-      "9PSB TSQ requires the source accountNumber and the original amount " +
-        "(§8 marks accountNo, amount, transactionType and transactionDate mandatory).",
-    );
-  }
-
   const result = await waas.walletRequery({
     transactionId: reference,
-    amount: ctx.amount,
-    transactionType: waas.PSB_TXN_TYPE_OTHER_BANKS,
-    transactionDate: waas.toPsbApiDate(ctx.transactionDate ?? new Date()),
-    accountNo: ctx.accountNumber,
+    ...(ctx?.amount !== undefined && ctx.amount !== null ? { amount: ctx.amount } : {}),
+    ...(ctx?.accountNumber ? { accountNo: ctx.accountNumber } : {}),
+    ...(ctx?.transactionDate ? { transactionDate: waas.toPsbApiDate(ctx.transactionDate) } : {}),
+    ...(ctx?.accountNumber || ctx?.amount !== undefined
+      ? { transactionType: waas.PSB_TXN_TYPE_OTHER_BANKS }
+      : {}),
   });
 
   return {

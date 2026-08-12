@@ -351,32 +351,37 @@ export interface WalletRequeryResult {
 }
 
 /**
- * §8 TRANSACTION STATUS request body. ALL FIVE fields are marked Mandatory in
- * the doc's request table — a previous build sent only `transactionId`, which
- * means every TSQ was malformed.
+ * §8 TRANSACTION STATUS (TSQ) request body.
  *
- * Why that mattered: TSQ is the ONLY way to resolve the ambiguous
- * wallet-to-other-bank response codes (09, 96, 97, 98, 99, 68). The doc's own
- * "Action / Treatment" column says for each of them: "TSQ required which can
- * return 00, if not reversal can only happen by settlement after
- * reconciliation." So a broken TSQ leaves every ambiguous transfer permanently
- * unresolvable — funds stranded in `pending` with no way to confirm or reverse.
+ * ⚠ THE PDF AND THE POSTMAN COLLECTION DISAGREE HERE — READ BEFORE CHANGING.
+ *
+ *   • The v3.0 PDF's §8 request table marks FIVE fields Mandatory:
+ *     transactionId, amount, transactionType, transactionDate, accountNo.
+ *   • The official Postman collection's working "wallet Requery" example sends
+ *     ONLY `{ "transactionId": "20240825124530001" }`.
+ *
+ * The collection is executable and is what 9PSB's own team runs, so
+ * `transactionId` alone is proven sufficient. We therefore send the extra
+ * PDF-mandated fields when the caller has them (harmless if ignored, correct if
+ * the PDF is right) but NEVER require them — requiring them would break TSQ for
+ * every caller that only holds a reference.
+ *
+ * This matters because TSQ is the ONLY way to resolve the ambiguous
+ * wallet-to-other-bank codes (09, 96, 97, 98, 99, 68). The PDF's own
+ * "Action / Treatment" column says for each: "TSQ required which can return 00,
+ * if not reversal can only happen by settlement after reconciliation." A TSQ
+ * that refuses to run leaves those transfers permanently unresolvable, with the
+ * user already debited.
  */
 export interface WalletRequeryParams {
-  /** Our transaction reference (the same value sent as transaction.reference). */
-  transactionId:   string;
-  /** §8: Mandatory, typed Integer in the doc. */
-  amount:          number;
-  /** §8: Mandatory. Use OTHER_BANKS for disbursements, matching §10. */
-  transactionType: string;
-  /**
-   * §8: Mandatory. The doc does not state a format for this field; we send
-   * `yyyy-MM-dd`, consistent with §7 wallet_transactions' fromDate/toDate,
-   * which is the only dated request format the doc does pin down.
-   */
-  transactionDate: string;
-  /** §8: Mandatory. The wallet the transaction was performed on. */
-  accountNo:       string;
+  /** Our transaction reference (same value sent as transaction.reference). */
+  transactionId:    string;
+  /** Optional extras — sent only when supplied. See the note above. */
+  amount?:          number;
+  transactionType?: string;
+  /** `yyyy-MM-dd`, matching §7's fromDate/toDate, the only dated format the PDF pins down. */
+  transactionDate?: string;
+  accountNo?:       string;
 }
 
 export const PSB_TXN_TYPE_OTHER_BANKS = "OTHER_BANKS";
@@ -390,30 +395,32 @@ export function toPsbApiDate(value: Date | string): string {
   return d.toISOString().slice(0, 10);
 }
 
-export async function walletRequery(p: WalletRequeryParams): Promise<WalletRequeryResult> {
-  // Fail loudly rather than firing a request the doc says is invalid.
-  const missing = (["transactionId", "transactionType", "transactionDate", "accountNo"] as const)
-    .filter((k) => !p[k]);
-  if (missing.length || p.amount === undefined || p.amount === null) {
-    throw new Error(
-      `9PSB wallet_requery (§8) requires transactionId, amount, transactionType, ` +
-        `transactionDate and accountNo — missing: ${[...missing, ...(p.amount == null ? ["amount"] : [])].join(", ")}`,
-    );
+export async function walletRequery(
+  p: WalletRequeryParams | string,
+): Promise<WalletRequeryResult> {
+  // Accept a bare reference too — that's exactly what the Postman collection
+  // sends, and several call sites legitimately only hold a reference.
+  const params: WalletRequeryParams = typeof p === "string" ? { transactionId: p } : p;
+
+  if (!params.transactionId) {
+    throw new Error("9PSB wallet_requery requires a transactionId");
   }
 
-  const res = await waasRequest("POST", "/api/v1/wallet_requery", {
-    transactionId:   p.transactionId,
-    amount:          p.amount,
-    transactionType: p.transactionType,
-    transactionDate: p.transactionDate,
-    accountNo:       p.accountNo,
-  });
+  // Build the body with transactionId always present, and the PDF's additional
+  // fields included only when the caller supplied them.
+  const body: Record<string, unknown> = { transactionId: params.transactionId };
+  if (params.amount !== undefined && params.amount !== null) body.amount = params.amount;
+  if (params.transactionType) body.transactionType = params.transactionType;
+  if (params.transactionDate) body.transactionDate = params.transactionDate;
+  if (params.accountNo) body.accountNo = params.accountNo;
+
+  const res = await waasRequest("POST", "/api/v1/wallet_requery", body);
   const d = res.data ?? {};
   return {
     isSuccessful:    d.isSuccessful    ?? (d.responseCode === "00"),
     responseCode:    d.responseCode    ?? res.responseCode ?? "",
     responseMessage: d.responseMessage ?? res.message ?? "",
-    reference:       d.reference       ?? p.transactionId,
+    reference:       d.reference       ?? params.transactionId,
     status:          d.status          ?? res.status ?? "",
     raw:             res,
   };
@@ -692,20 +699,163 @@ export async function changeWalletStatus(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// NOTE — "identity/initiate" / "identity/verify-otp" REMOVED (2026-08-12)
+// 22/23. IDENTITY VERIFICATION
 // ─────────────────────────────────────────────────────────────────────────────
-// A prior session invented these two endpoints; they do NOT appear anywhere
-// in the official "WALLET AS A SERVICE (Version 3)" API doc. The real WAAS API
-// has no standalone identity-verification endpoint. BVN/NIN are validated
-// implicitly as part of §3 OPEN WALLET (an invalid BVN/NIN simply makes
-// open_wallet fail), and §6 WALLET UPGRADE is the real path for
-// tier-2/tier-3 upgrades (requires the full KYC document bundle: selfie,
-// ID card images, address, signature, utility bill — see WalletUpgradeParams
-// below). Do not resurrect identity/initiate without a doc/Postman citation.
+// RESTORED 2026-08-12 after being wrongly deleted.
+//
+// These endpoints ARE real. They are absent from the v3.0 PDF's numbered
+// sections, which led to the incorrect conclusion that they were fabricated —
+// but they are present in the official Postman collection
+// ("WALLET AS A SERVICE - BUEZ Final", folder WALLET) with 8 and 4 saved
+// example responses respectively. The PDF repeatedly defers to that collection
+// ("See POSTMAN collection for more details"), so the collection is the
+// authoritative contract where the two disagree.
+//
+//   POST /api/v1/identity/initiate    — type: "OTP" | "FACIAL"
+//   POST /api/v1/identity/verify-otp  — completes the OTP path
+//
+// Verified flow, from the collection's own saved responses:
+//   FACIAL (needs `image`) → 200 { status:"SUCCESS", responseCode:"00",
+//     data:{ validated, identityNo, type, firstName, lastName, middleName,
+//            dateOfBirth, gender, phoneNumber, email, address } }
+//   OTP                    → 200 { status:"PENDING", responseCode:"01",
+//     message:"OTP sent to phone number registered on BVN/NIN record...",
+//     data:{ transactionRef, maskedPhone } }
+//   verify-otp success     → 200 { status:"SUCCESS", responseCode:"00",
+//     data:{ ...same identity payload... } }
+//   Failure examples: responseCode "96" (invalid BVN / image required),
+//     "41" (invalid or expired OTP), "02" (account opening fee not configured).
+//
+// PENDING therefore genuinely means "OTP dispatched, identity NOT yet proven".
+
+export interface IdentityInitiateParams {
+  transactionRef: string;
+  bvn?:           string;
+  nin?:           string;
+  phoneNo:        string;
+  type:           "OTP" | "FACIAL";
+  image?:         string; // base64 — mandatory for FACIAL ("Image is required for FACIAL verification")
+}
+
+export interface IdentityData {
+  validated:    boolean;
+  identityNo:   string;
+  type:         "BVN" | "NIN";
+  firstName:    string;
+  lastName:     string;
+  middleName?:  string;
+  /** Collection shows both "1997-05-05" (BVN) and "09-04-1989" (NIN) — do not assume one format. */
+  dateOfBirth:  string;
+  /** Collection shows both "Male" (BVN) and "m" (NIN) — normalise before use. */
+  gender:       string;
+  phoneNumber?: string;
+  email?:       string;
+  address?:     string;
+  /** Provider's own per-identity message, e.g. "Successful validation and match found". */
+  message?:     string;
+}
+
+export interface IdentityInitiateResult {
+  status:          "SUCCESS" | "PENDING" | "FAILED";
+  responseCode:    string;
+  message:         string;
+  transactionRef?: string; // OTP path
+  maskedPhone?:    string; // OTP path
+  identityData?:   IdentityData; // FACIAL success
+}
+
+export async function identityInitiate(p: IdentityInitiateParams): Promise<IdentityInitiateResult> {
+  if (p.type === "FACIAL" && !p.image) {
+    throw new Error("9PSB identity/initiate: `image` is mandatory when type is FACIAL");
+  }
+  if (!p.bvn && !p.nin) {
+    throw new Error("9PSB identity/initiate: supply either a bvn or a nin");
+  }
+
+  const body: Record<string, unknown> = {
+    transactionRef: p.transactionRef,
+    phoneNo:        p.phoneNo,
+    type:           p.type,
+  };
+  if (p.bvn)   body.bvn   = p.bvn;
+  if (p.nin)   body.nin   = p.nin;
+  if (p.image) body.image = p.image;
+
+  const res = await waasRequest("POST", "/api/v1/identity/initiate", body);
+  const d = res.data ?? {};
+  const status = String(res.status ?? "").toUpperCase();
+
+  if (status === "SUCCESS") {
+    return {
+      status:       "SUCCESS",
+      responseCode: res.responseCode ?? d.responseCode ?? "00",
+      message:      res.message,
+      identityData: mapIdentityData(d, p),
+    };
+  }
+
+  // Anything that isn't SUCCESS and isn't an explicit failure is the OTP path.
+  // waasRequest already throws on hard failures, so reaching here with a
+  // non-SUCCESS status means PENDING (OTP dispatched).
+  if (status === "FAILED") {
+    return {
+      status:       "FAILED",
+      responseCode: res.responseCode ?? d.responseCode ?? "96",
+      message:      res.message,
+    };
+  }
+
+  return {
+    status:         "PENDING",
+    responseCode:   res.responseCode ?? d.responseCode ?? "01",
+    message:        res.message,
+    // Collection returns the ref inside data; fall back to what we sent.
+    transactionRef: d.transactionRef ?? p.transactionRef,
+    maskedPhone:    d.maskedPhone,
+  };
+}
+
+export interface IdentityVerifyOtpResult {
+  status:        "SUCCESS" | "FAILED";
+  responseCode:  string;
+  message:       string;
+  identityData?: IdentityData;
+}
+
+export async function identityVerifyOtp(
+  transactionRef: string,
+  otp:            string,
+): Promise<IdentityVerifyOtpResult> {
+  const res = await waasRequest("POST", "/api/v1/identity/verify-otp", { transactionRef, otp });
+  const d = res.data ?? {};
+  const ok = String(res.status ?? "").toUpperCase() === "SUCCESS";
+  return {
+    status:       ok ? "SUCCESS" : "FAILED",
+    responseCode: res.responseCode ?? d.responseCode ?? "",
+    message:      res.message,
+    identityData: ok ? mapIdentityData(d) : undefined,
+  };
+}
+
+function mapIdentityData(d: any, p?: IdentityInitiateParams): IdentityData {
+  return {
+    validated:   d.validated   ?? true,
+    identityNo:  d.identityNo  ?? "",
+    type:        d.type        ?? (p?.bvn ? "BVN" : "NIN"),
+    firstName:   d.firstName   ?? "",
+    lastName:    d.lastName    ?? "",
+    middleName:  d.middleName,
+    dateOfBirth: d.dateOfBirth ?? "",
+    gender:      d.gender      ?? "",
+    phoneNumber: d.phoneNumber,
+    email:       d.email,
+    address:     d.address,
+    message:     d.message,
+  };
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 22. NOTIFICATION REQUERY response-status normalization + response-code helpers
-//     (WAAS doc §1 table)
+// Response-code helpers (WAAS doc §1 table)
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function mapDisbursementStatus(
