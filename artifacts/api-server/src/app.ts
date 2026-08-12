@@ -12,6 +12,7 @@ import {
   adminPortalKeyGuard,
 } from "./security";
 import { runMigrations } from "./migrate_security";
+import { runProviderRenameMigrations } from "./migrate_provider_rename";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -60,7 +61,7 @@ app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,X-User-ID,X-Admin-Token");
     res.setHeader("Vary", "Origin");
   }
-  if (req.method === "OPTIONS") return res.status(204).end();
+  if (req.method === "OPTIONS") { res.status(204).end(); return; }
   next();
 });
 
@@ -90,6 +91,14 @@ app.use("/api/", generalApiLimiter);
 
 // Boot: run migrations + register all routes + serve frontend in production
 (async () => {
+  // Provider-neutral column renames MUST run before anything else touches the
+  // schema — see migrate_provider_rename.ts for why. Failing here is loud
+  // because continuing would leave the ledger reading a non-existent column.
+  try {
+    await runProviderRenameMigrations();
+  } catch (e) {
+    logger.error({ err: e }, "Provider rename migration FAILED — ledger columns may be inconsistent");
+  }
   try {
     await runMigrations();
   } catch (e) {

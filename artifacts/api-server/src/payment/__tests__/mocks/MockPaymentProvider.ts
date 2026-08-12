@@ -3,12 +3,12 @@
  *
  * Usage in tests:
  *   const mock = new MockPaymentProvider();
- *   PaymentProviderFactory.override("monnify", mock);
+ *   PaymentProviderFactory.override("psb", mock);
  *
  *   // Program the response
  *   mock.setResponse("verifyBvn", { bvn: "****1234", ... });
  *   // Or program an error
- *   mock.setError("verifyBvn", new ProviderUnavailableError("monnify", "down"));
+ *   mock.setError("verifyBvn", new ProviderUnavailableError("psb", "down"));
  *
  *   // Inspect calls
  *   expect(mock.calls("verifyBvn")).toHaveLength(1);

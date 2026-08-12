@@ -20,13 +20,29 @@ export interface BankAccountEntryDTO {
   accountName: string;
 }
 
+/**
+ * A provisioned virtual account / wallet NUBAN.
+ *
+ * Shape note: this used to carry a `banks[]` array because Monnify could return
+ * several collection accounts for one reference. With Monnify removed (2026-08-12),
+ * 9PSB is the sole provisioner and returns exactly ONE wallet account, so the
+ * DTO is flat. `banks` is retained as an optional convenience for any consumer
+ * that still wants to iterate a list.
+ */
 export interface VirtualAccountDTO {
   accountReference: string;
+  accountNumber: string;
+  bankCode: string;
+  bankName: string;
   accountName: string;
-  currency: string;
-  customerEmail: string;
   customerName: string;
-  banks: BankAccountEntryDTO[];
+  customerEmail: string;
+  currency?: string;
+  status?: string;
+  createdAt?: string;
+  meta?: Record<string, unknown>;
+  /** Optional multi-account view; single-element for 9PSB. */
+  banks?: BankAccountEntryDTO[];
 }
 
 // ── Identity Verification ─────────────────────────────────────────────────────
@@ -35,16 +51,49 @@ export type BvnMatchStatus = "FULL_MATCH" | "PARTIAL_MATCH" | "NO_MATCH";
 
 export interface BvnVerificationDTO {
   bvn: string;           // Masked: "****1234"
-  name: string;
-  mobile: string;        // Masked: "0803***1234"
-  dateOfBirth: string;
-  matchStatus: BvnMatchStatus;
-  isMatch: boolean;      // true when FULL_MATCH or PARTIAL_MATCH
+  /** Provider-reported identity fields, when the lookup resolved synchronously. */
+  firstName?: string;
+  lastName?: string;
+  name?: string;
+  mobile?: string;       // Masked: "0803***1234"
+  phoneNumber?: string;
+  dateOfBirth?: string;
+  /**
+   * Name-match verdict. Only produced by providers that perform a name match;
+   * 9PSB's identity API returns resolved identity data instead, so this is
+   * optional rather than assumed.
+   */
+  matchStatus?: BvnMatchStatus;
+  isMatch?: boolean;     // true when FULL_MATCH or PARTIAL_MATCH
+  /** True only when identity is fully proven. PENDING must never set this. */
+  verified?: boolean;
+  /**
+   * SUCCESS — identity proven.
+   * PENDING — provider requires a second factor (OTP); NOT yet verified.
+   * FAILED  — rejected.
+   */
+  status?: "SUCCESS" | "PENDING" | "FAILED";
+  message?: string;
+  /** Provider correlation data (e.g. transactionRef / maskedPhone for OTP). */
+  meta?: Record<string, unknown>;
 }
 
 export interface NinVerificationDTO {
   verified: boolean;
   message: string;
+  /** Provider-reported identity data, when the lookup resolved synchronously. */
+  firstName?: string;
+  lastName?: string;
+  dateOfBirth?: string;
+  phoneNumber?: string;
+  /**
+   * SUCCESS  — identity resolved, `verified` is authoritative.
+   * PENDING  — provider requires a second factor (e.g. OTP) to complete.
+   * FAILED   — lookup rejected.
+   */
+  status?: "SUCCESS" | "PENDING" | "FAILED";
+  /** Provider correlation data (e.g. transactionRef/maskedPhone for OTP). */
+  meta?: Record<string, unknown>;
 }
 
 // ── Banks & Account Name Lookup ───────────────────────────────────────────────
@@ -78,22 +127,42 @@ export interface DisbursementDTO {
   destinationAccountNumber: string;
   currency: string;
   createdAt: string;
+  /** Raw provider correlation data (response codes, raw envelope) for audit. */
+  meta?: Record<string, unknown>;
 }
 
 // ── Transaction Status ────────────────────────────────────────────────────────
 
-export type TransactionStatus = "PAID" | "PENDING" | "FAILED" | "OVERPAID" | "PARTIALLY_PAID";
+/**
+ * Normalized transaction-verification verdict.
+ *
+ * These values mirror 9PSB's requery (TSQ) outcomes, which is the only
+ * transaction-verification source now that Monnify is gone:
+ *   SUCCESS    — settled. The only value that may authorize giving value.
+ *   PROCESSING — accepted, outcome not yet final (9PSB responseCode 09).
+ *   PENDING    — ambiguous, requires another requery (96/97/98/99/68).
+ *   FAILED     — rejected.
+ *
+ * NOTE: `PROCESSING` and `PENDING` must never be treated as success.
+ */
+export type TransactionStatus = "SUCCESS" | "PENDING" | "PROCESSING" | "FAILED";
 
 export interface TransactionStatusDTO {
   transactionReference: string;
-  paymentReference: string;
   status: TransactionStatus;
-  amountPaid: number;
-  settledAmount: number;
-  productReference: string;
+  amount: number;
+  currency: string;
+  paymentMethod?: string;
+  paidAt?: string;
+  /** Provider-side reference, when distinct from ours. */
+  paymentReference?: string;
+  settledAmount?: number;
+  productReference?: string;
+  /** Raw provider correlation data (response codes, raw envelope) for audit. */
+  meta?: Record<string, unknown>;
 }
 
-// ── Card Payments (Paystack / ATM / Debit Card) ───────────────────────────────
+// ── Card Payments (Flutterwave — ATM / Debit Card funding) ────────────────────
 
 export interface CardPaymentInitDTO {
   reference: string;

@@ -8,11 +8,11 @@ export function registerImageRoutes(app: Express): void {
       const { prompt } = req.body;
 
       if (!prompt) {
-        return res.status(400).json({ error: "Prompt is required" });
+        { res.status(400).json({ error: "Prompt is required" }); return; }
       }
 
       if (!ai) {
-        return res.status(503).json({ error: "Image generation is not configured (GEMINI_API_KEY missing)" });
+        { res.status(503).json({ error: "Image generation is not configured (GEMINI_API_KEY missing)" }); return; }
       }
 
       const response = await ai.models.generateContent({
@@ -27,7 +27,7 @@ export function registerImageRoutes(app: Express): void {
       const imagePart = candidate?.content?.parts?.find((part: any) => part.inlineData);
 
       if (!imagePart?.inlineData?.data) {
-        return res.status(500).json({ error: "No image data in response" });
+        { res.status(500).json({ error: "No image data in response" }); return; }
       }
 
       const mimeType = imagePart.inlineData.mimeType || "image/png";

@@ -43,7 +43,7 @@ export const pool = new Pool({
 // ── Pool-level error handler ──────────────────────────────────────────────────
 // Without this, an unhandled 'error' event on the pool crashes the Node process.
 // Log the error and let the pool's built-in reconnect logic handle recovery.
-pool.on("error", (err) => {
+pool.on("error", (err: Error) => {
   console.error("[DB Pool] Idle client error — pool will reconnect automatically:", err.message);
 });
 

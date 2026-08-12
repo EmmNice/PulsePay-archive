@@ -9,7 +9,7 @@
  *
  * For advanced use (overriding a provider in tests):
  *   import { PaymentProviderFactory } from "./payment/index.js";
- *   PaymentProviderFactory.override("monnify", myMockAdapter);
+ *   PaymentProviderFactory.override("psb", myMockAdapter);
  */
 
 // ── Core service & factory ────────────────────────────────────────────────────
@@ -65,6 +65,6 @@ export type {
 export type { IPaymentProvider, ProviderName } from "./types/IPaymentProvider.js";
 
 // ── Adapter classes (needed only for custom provider registration) ─────────────
-export { MonnifyAdapter } from "./adapters/MonnifyAdapter.js";
-export { PaystackAdapter } from "./adapters/PaystackAdapter.js";
+export { PsbAdapter } from "./adapters/PsbAdapter.js";
 export { AllaweeAdapter } from "./adapters/AllaweeAdapter.js";
+export { FlutterwaveAdapter } from "./adapters/FlutterwaveAdapter.js";

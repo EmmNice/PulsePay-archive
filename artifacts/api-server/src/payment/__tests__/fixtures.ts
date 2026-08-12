@@ -23,15 +23,20 @@ import type {
 
 // ── Virtual Accounts ──────────────────────────────────────────────────────────
 
+// 9PSB provisions exactly ONE wallet account per reference, so the fixture is a
+// single flat account rather than the Monnify-era multi-bank list.
 export const fixture_virtualAccount: VirtualAccountDTO = {
   accountReference: "PP-USER-abc123",
+  accountNumber: "1100033670",
+  bankCode: "120001",
+  bankName: "9PSB",
   accountName: "PP / Jane Doe",
   currency: "NGN",
   customerEmail: "jane@example.com",
   customerName: "Jane Doe",
+  status: "ACTIVE",
   banks: [
-    { bankCode: "035", bankName: "Wema Bank", accountNumber: "9900000001", accountName: "PP / Jane Doe" },
-    { bankCode: "058", bankName: "Guaranty Trust Bank", accountNumber: "0200000001", accountName: "PP / Jane Doe" },
+    { bankCode: "120001", bankName: "9PSB", accountNumber: "1100033670", accountName: "PP / Jane Doe" },
   ],
 };
 
@@ -88,7 +93,7 @@ export const fixture_bankAccount: BankAccountDTO = {
 
 export const fixture_disbursement: DisbursementDTO = {
   reference: "PP-WD-1700000000-abcd1234",
-  paymentReference: "MNFY-PAY-001",
+  paymentReference: "PP-PAY-001",
   status: "SUCCESS",
   amount: 50000,
   fee: 25,
@@ -106,20 +111,23 @@ export const fixture_disbursementPending: DisbursementDTO = {
 
 // ── Transaction Status ────────────────────────────────────────────────────────
 
+// Shaped like a 9PSB wallet_requery (TSQ) result — responseCode "00" => SUCCESS.
 export const fixture_transactionStatus: TransactionStatusDTO = {
-  transactionReference: "MNFY-TRX-001",
-  paymentReference: "PP-USER-abc123-MNFY-TRX-001",
-  status: "PAID",
-  amountPaid: 10000,
-  settledAmount: 9965,
-  productReference: "PP-USER-abc123",
+  transactionReference: "PP-XFER-1001",
+  paymentReference: "A220301204023",
+  status: "SUCCESS",
+  amount: 10000,
+  currency: "NGN",
+  paymentMethod: "WALLET_TRANSFER",
+  paidAt: "2024-01-15T10:30:00.000Z",
+  meta: { responseCode: "00" },
 };
 
 // ── Card Payments ─────────────────────────────────────────────────────────────
 
 export const fixture_cardPaymentInit: CardPaymentInitDTO = {
   reference: "PP-CARD-1700000000-abc12345-abcd1234",
-  authorizationUrl: "https://checkout.paystack.com/test123",
+  authorizationUrl: "https://checkout.flutterwave.com/v3/hosted/pay/flwlnk-test123",
   publicKey: "pk_test_abc123",
   testMode: false,
   amount: 5000,
@@ -215,47 +223,62 @@ export const fixture_merchantTokens: MerchantTokenDTO[] = [
 
 // ── Webhooks ──────────────────────────────────────────────────────────────────
 
-export const fixture_monnifyWebhookPayload = {
-  eventType: "SUCCESSFUL_TRANSACTION",
-  eventData: {
-    product: { reference: "PP-USER-abc123", type: "RESERVED_ACCOUNT" },
-    transactionReference: "MNFY-TRX-001",
-    paymentReference: "PP-USER-abc123-MNFY-TRX-001",
-    amountPaid: "10000.00",
-    totalPayable: "10000.00",
-    settlementAmount: "9965.00",
-    paidOn: "2024-01-15T10:30:00.000+0000",
-    paymentStatus: "PAID",
-    paymentDescription: "wallet funding",
-    transactionHash: "abc123def456",
+// Real Flutterwave `charge.completed` payload shape.
+// Source: https://developer.flutterwave.com/v3.0/docs/webhooks
+export const fixture_flutterwaveWebhookPayload = {
+  event: "charge.completed",
+  data: {
+    id: 285959875,
+    tx_ref: "PP-CARD-1700000000000-abc12345-deadbeef",
+    flw_ref: "FLW-MOCK-9c1e0a1b2c3d4e5f",
+    amount: 10000,
     currency: "NGN",
-    paymentMethod: "ACCOUNT_TRANSFER",
-    customer: { email: "jane@example.com", name: "Jane Doe" },
-    metaData: {},
+    charged_amount: 10000,
+    app_fee: 140,
+    merchant_fee: 0,
+    processor_response: "Approved by Financial Institution",
+    auth_model: "PIN",
+    status: "successful",
+    payment_type: "card",
+    created_at: "2024-01-15T10:30:00.000Z",
+    amount_settled: 9860,
+    customer: { id: 1, name: "Jane Doe", email: "jane@example.com" },
+    card: {
+      first_6digits: "553188",
+      last_4digits: "2950",
+      issuer: "MASTERCARD GUARANTY TRUST BANK",
+      country: "NG",
+      type: "MASTERCARD",
+      expiry: "09/32",
+    },
+    meta: { userId: "user_abc123", fundingType: "card" },
   },
 };
 
-export const fixture_monnifyWebhookEvent: WebhookEventDTO = {
-  provider: "monnify",
-  eventType: "SUCCESSFUL_TRANSACTION",
-  reference: "PP-USER-abc123",
+export const fixture_flutterwaveWebhookEvent: WebhookEventDTO = {
+  provider: "flutterwave",
+  eventType: "charge.completed",
+  reference: "PP-CARD-1700000000000-abc12345-deadbeef",
   amount: 10000,
   currency: "NGN",
-  status: "PAID",
-  metadata: { eventData: fixture_monnifyWebhookPayload.eventData },
-  rawPayload: fixture_monnifyWebhookPayload,
+  status: "successful",
+  metadata: {
+    providerTxId: "285959875",
+    flwRef: "FLW-MOCK-9c1e0a1b2c3d4e5f",
+  },
+  rawPayload: fixture_flutterwaveWebhookPayload,
 };
 
 // ── Health ────────────────────────────────────────────────────────────────────
 
 export const fixture_healthHealthy: HealthCheckDTO = {
-  provider: "monnify",
+  provider: "psb",
   healthy: true,
   latencyMs: 150,
 };
 
 export const fixture_healthUnhealthy: HealthCheckDTO = {
-  provider: "monnify",
+  provider: "psb",
   healthy: false,
   latencyMs: 30000,
   message: "Connection timed out",

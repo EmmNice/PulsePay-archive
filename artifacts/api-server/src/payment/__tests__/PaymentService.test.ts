@@ -40,17 +40,17 @@ import {
 
 // ── Test setup ────────────────────────────────────────────────────────────────
 
-let monnifyMock: MockPaymentProvider;
-let paystackMock: MockPaymentProvider;
+let psbMock: MockPaymentProvider;
+let flwMock: MockPaymentProvider;
 let allaweeMock: MockPaymentProvider;
 
 beforeEach(() => {
-  monnifyMock = new MockPaymentProvider("monnify");
-  paystackMock = new MockPaymentProvider("paystack");
+  psbMock = new MockPaymentProvider("psb");
+  flwMock = new MockPaymentProvider("flutterwave");
   allaweeMock = new MockPaymentProvider("allawee");
 
-  PaymentProviderFactory.override("monnify", monnifyMock);
-  PaymentProviderFactory.override("paystack", paystackMock);
+  PaymentProviderFactory.override("psb", psbMock);
+  PaymentProviderFactory.override("flutterwave", flwMock);
   PaymentProviderFactory.override("allawee", allaweeMock);
 });
 
@@ -58,11 +58,11 @@ afterEach(() => {
   PaymentProviderFactory.reset();
 });
 
-// ── Virtual Account Routing (→ Monnify) ────────────────────────────────────────
+// ── Virtual Account Routing (→ 9PSB) ────────────────────────────────────────
 
 describe("PaymentService.createVirtualAccount", () => {
-  it("routes to Monnify and returns a VirtualAccountDTO", async () => {
-    monnifyMock.setResponse("createVirtualAccount", fixture_virtualAccount);
+  it("routes to 9PSB and returns a VirtualAccountDTO", async () => {
+    psbMock.setResponse("createVirtualAccount", fixture_virtualAccount);
     const result = await PaymentService.createVirtualAccount({
       accountReference: "PP-USER-abc123",
       accountName: "PP / Jane Doe",
@@ -70,21 +70,21 @@ describe("PaymentService.createVirtualAccount", () => {
       customerName: "Jane Doe",
     });
     expect(result).toEqual(fixture_virtualAccount);
-    expect(monnifyMock.calls("createVirtualAccount")).toHaveLength(1);
-    expect(paystackMock.calls("createVirtualAccount")).toHaveLength(0);
+    expect(psbMock.calls("createVirtualAccount")).toHaveLength(1);
+    expect(flwMock.calls("createVirtualAccount")).toHaveLength(0);
     expect(allaweeMock.calls("createVirtualAccount")).toHaveLength(0);
   });
 
   it("retries on ProviderUnavailableError and eventually succeeds", async () => {
     let callCount = 0;
-    monnifyMock.setResponse("createVirtualAccount", undefined);
+    psbMock.setResponse("createVirtualAccount", undefined);
 
     // First two calls fail, third succeeds
-    const originalHandle = (monnifyMock as any).handle.bind(monnifyMock);
-    vi.spyOn(monnifyMock as any, "handle").mockImplementation(
+    const originalHandle = (psbMock as any).handle.bind(psbMock);
+    vi.spyOn(psbMock as any, "handle").mockImplementation(
       async (method: string, args: unknown[]) => {
         if (method === "createVirtualAccount" && callCount++ < 2) {
-          throw new ProviderUnavailableError("monnify", "upstream 503");
+          throw new ProviderUnavailableError("psb", "upstream 503");
         }
         return fixture_virtualAccount;
       },
@@ -103,9 +103,9 @@ describe("PaymentService.createVirtualAccount", () => {
 
   it("does NOT retry on ValidationError — bails immediately", async () => {
     let callCount = 0;
-    vi.spyOn(monnifyMock as any, "handle").mockImplementation(async () => {
+    vi.spyOn(psbMock as any, "handle").mockImplementation(async () => {
       callCount++;
-      throw new ValidationError("monnify", "Invalid account reference");
+      throw new ValidationError("psb", "Invalid account reference");
     });
 
     await expect(
@@ -121,11 +121,11 @@ describe("PaymentService.createVirtualAccount", () => {
   });
 });
 
-// ── BVN Routing (→ Monnify) ───────────────────────────────────────────────────
+// ── BVN Routing (→ 9PSB) ───────────────────────────────────────────────────
 
 describe("PaymentService.verifyBvn", () => {
-  it("routes to Monnify and returns BvnVerificationDTO", async () => {
-    monnifyMock.setResponse("verifyBvn", fixture_bvnVerification);
+  it("routes to 9PSB and returns BvnVerificationDTO", async () => {
+    psbMock.setResponse("verifyBvn", fixture_bvnVerification);
     const result = await PaymentService.verifyBvn({
       bvn: "12345678901",
       name: "Jane Doe",
@@ -140,24 +140,27 @@ describe("PaymentService.verifyBvn", () => {
   });
 });
 
-// ── NIN Routing (→ Paystack) ───────────────────────────────────────────────────
+// ── NIN Routing (→ 9PSB) ──────────────────────────────────────────────────────
+// NIN moved from Paystack to 9PSB's identity API when Paystack was removed.
+// Flutterwave must NEVER receive identity traffic — its authorized scope is
+// card funding and bills only.
 
 describe("PaymentService.verifyNin", () => {
-  it("routes to Paystack, not Monnify or Allawee", async () => {
-    paystackMock.setResponse("verifyNin", fixture_ninVerified);
-    const result = await PaymentService.verifyNin("12345678901");
+  it("routes to 9PSB, not Flutterwave or Allawee", async () => {
+    psbMock.setResponse("verifyNin", fixture_ninVerified);
+    const result = await PaymentService.verifyNin("12345678901", { phoneNo: "08030000000" });
     expect(result.verified).toBe(true);
-    expect(paystackMock.calls("verifyNin")).toHaveLength(1);
-    expect(monnifyMock.calls("verifyNin")).toHaveLength(0);
+    expect(psbMock.calls("verifyNin")).toHaveLength(1);
+    expect(flwMock.calls("verifyNin")).toHaveLength(0);
     expect(allaweeMock.calls("verifyNin")).toHaveLength(0);
   });
 });
 
-// ── Banks (→ Monnify) ─────────────────────────────────────────────────────────
+// ── Banks (→ 9PSB) ─────────────────────────────────────────────────────────
 
 describe("PaymentService.getBanks", () => {
-  it("routes to Monnify and returns a BankDTO array", async () => {
-    monnifyMock.setResponse("getBanks", fixture_banks);
+  it("routes to 9PSB and returns a BankDTO array", async () => {
+    psbMock.setResponse("getBanks", fixture_banks);
     const result = await PaymentService.getBanks();
     expect(result).toHaveLength(3);
     expect(result[0]).toMatchObject({ name: expect.any(String), code: expect.any(String) });
@@ -165,18 +168,18 @@ describe("PaymentService.getBanks", () => {
 });
 
 describe("PaymentService.verifyBankAccount", () => {
-  it("routes to Monnify and returns BankAccountDTO", async () => {
-    monnifyMock.setResponse("verifyBankAccount", fixture_bankAccount);
+  it("routes to 9PSB and returns BankAccountDTO", async () => {
+    psbMock.setResponse("verifyBankAccount", fixture_bankAccount);
     const result = await PaymentService.verifyBankAccount("0123456789", "058");
     expect(result.accountName).toBe("JOHN A DOE");
   });
 });
 
-// ── Disbursements (→ Monnify) ─────────────────────────────────────────────────
+// ── Disbursements (→ 9PSB) ─────────────────────────────────────────────────
 
 describe("PaymentService.disburseFunds", () => {
-  it("routes to Monnify and returns DisbursementDTO", async () => {
-    monnifyMock.setResponse("disburseFunds", fixture_disbursement);
+  it("routes to 9PSB and returns DisbursementDTO", async () => {
+    psbMock.setResponse("disburseFunds", fixture_disbursement);
     const result = await PaymentService.disburseFunds({
       amount: 50000,
       reference: "PP-WD-001",
@@ -191,9 +194,9 @@ describe("PaymentService.disburseFunds", () => {
 
   it("does NOT retry DuplicateTransactionError", async () => {
     let callCount = 0;
-    vi.spyOn(monnifyMock as any, "handle").mockImplementation(async () => {
+    vi.spyOn(psbMock as any, "handle").mockImplementation(async () => {
       callCount++;
-      throw new DuplicateTransactionError("monnify", "Reference already used");
+      throw new DuplicateTransactionError("psb", "Reference already used");
     });
 
     await expect(
@@ -211,42 +214,42 @@ describe("PaymentService.disburseFunds", () => {
   });
 });
 
-// ── Transaction Verification (→ Monnify) ──────────────────────────────────────
+// ── Transaction Verification (→ 9PSB) ──────────────────────────────────────
 
 describe("PaymentService.verifyTransaction", () => {
-  it("routes to Monnify and returns TransactionStatusDTO", async () => {
-    monnifyMock.setResponse("verifyTransaction", fixture_transactionStatus);
-    const result = await PaymentService.verifyTransaction("MNFY-TRX-001");
+  it("routes to 9PSB and returns TransactionStatusDTO", async () => {
+    psbMock.setResponse("verifyTransaction", fixture_transactionStatus);
+    const result = await PaymentService.verifyTransaction("PP-XFER-1001");
     expect(result.status).toBe("PAID");
-    expect(result.amountPaid).toBe(10000);
+    expect(result.amount).toBe(10000);
   });
 });
 
-// ── Card Payments (→ Paystack) ────────────────────────────────────────────────
+// ── Card Payments (→ Flutterwave) ────────────────────────────────────────────────
 
 describe("PaymentService.initializeCardPayment", () => {
-  it("routes to Paystack and returns CardPaymentInitDTO", async () => {
-    paystackMock.setResponse("initializeCardPayment", fixture_cardPaymentInit);
+  it("routes to Flutterwave and returns CardPaymentInitDTO", async () => {
+    flwMock.setResponse("initializeCardPayment", fixture_cardPaymentInit);
     const result = await PaymentService.initializeCardPayment({
       email: "jane@example.com",
       amountNgn: 5000,
       reference: "PP-CARD-001",
-      callbackUrl: "https://pulsepay.ng/api/paystack/callback",
+      callbackUrl: "https://pulsepay.ng/api/flutterwave/callback",
     });
     expect(result.testMode).toBe(false);
     expect(result.authorizationUrl).toBeDefined();
-    expect(paystackMock.calls("initializeCardPayment")).toHaveLength(1);
+    expect(flwMock.calls("initializeCardPayment")).toHaveLength(1);
   });
 });
 
 describe("PaymentService.verifyCardPayment", () => {
-  it("routes to Paystack and returns CardPaymentVerifyDTO", async () => {
-    paystackMock.setResponse("verifyCardPayment", fixture_cardPaymentVerify);
+  it("routes to Flutterwave and returns CardPaymentVerifyDTO", async () => {
+    flwMock.setResponse("verifyCardPayment", fixture_cardPaymentVerify);
     const result = await PaymentService.verifyCardPayment("PP-CARD-001");
     expect(result.status).toBe("success");
     expect(result.amount).toBe(5000);
-    expect(paystackMock.calls("verifyCardPayment")).toHaveLength(1);
-    expect(monnifyMock.calls("verifyCardPayment")).toHaveLength(0);
+    expect(flwMock.calls("verifyCardPayment")).toHaveLength(1);
+    expect(psbMock.calls("verifyCardPayment")).toHaveLength(0);
   });
 });
 
@@ -262,8 +265,8 @@ describe("PaymentService.createVirtualCard", () => {
     });
     expect(result.currency).toBe("USD");
     expect(allaweeMock.calls("createVirtualCard")).toHaveLength(1);
-    expect(monnifyMock.calls("createVirtualCard")).toHaveLength(0);
-    expect(paystackMock.calls("createVirtualCard")).toHaveLength(0);
+    expect(psbMock.calls("createVirtualCard")).toHaveLength(0);
+    expect(flwMock.calls("createVirtualCard")).toHaveLength(0);
   });
 });
 
@@ -316,51 +319,51 @@ describe("PaymentService.listMerchantTokens", () => {
 
 describe("PaymentService.checkAllProviders", () => {
   it("aggregates health from all registered providers", async () => {
-    monnifyMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "monnify" });
-    paystackMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "paystack" });
+    psbMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "psb" });
+    flwMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "flutterwave" });
     allaweeMock.setResponse("checkProviderHealth", { ...fixture_healthUnhealthy, provider: "allawee" });
 
     const results = await PaymentService.checkAllProviders();
     expect(results).toHaveLength(3);
 
-    const monnifyHealth = results.find((r) => r.provider === "monnify");
+    const psbHealth = results.find((r) => r.provider === "psb");
     const allaweeHealth = results.find((r) => r.provider === "allawee");
-    expect(monnifyHealth?.healthy).toBe(true);
+    expect(psbHealth?.healthy).toBe(true);
     expect(allaweeHealth?.healthy).toBe(false);
   });
 
   it("returns unhealthy entry for a provider that throws during health check", async () => {
-    monnifyMock.setError("checkProviderHealth", new Error("Connection refused"));
-    paystackMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "paystack" });
+    psbMock.setError("checkProviderHealth", new Error("Connection refused"));
+    flwMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "flutterwave" });
     allaweeMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "allawee" });
 
     // Should not throw — each failure is caught and returned as unhealthy
     const results = await PaymentService.checkAllProviders();
-    const monnifyHealth = results.find((r) => r.provider === "monnify");
-    expect(monnifyHealth?.healthy).toBe(false);
-    expect(monnifyHealth?.message).toContain("Connection refused");
+    const psbHealth = results.find((r) => r.provider === "psb");
+    expect(psbHealth?.healthy).toBe(false);
+    expect(psbHealth?.message).toContain("Connection refused");
   });
 });
 
 // ── Provider isolation ────────────────────────────────────────────────────────
 
 describe("Cross-provider isolation", () => {
-  it("Monnify operations never touch Paystack or Allawee adapters", async () => {
-    monnifyMock.setResponse("getBanks", fixture_banks);
-    monnifyMock.setResponse("verifyBankAccount", fixture_bankAccount);
-    monnifyMock.setResponse("verifyTransaction", fixture_transactionStatus);
+  it("9PSB operations never touch Flutterwave or Allawee adapters", async () => {
+    psbMock.setResponse("getBanks", fixture_banks);
+    psbMock.setResponse("verifyBankAccount", fixture_bankAccount);
+    psbMock.setResponse("verifyTransaction", fixture_transactionStatus);
 
     await PaymentService.getBanks();
     await PaymentService.verifyBankAccount("0123456789", "058");
-    await PaymentService.verifyTransaction("MNFY-TRX-001");
+    await PaymentService.verifyTransaction("PP-XFER-1001");
 
-    expect(paystackMock.calls("getBanks")).toHaveLength(0);
+    expect(flwMock.calls("getBanks")).toHaveLength(0);
     expect(allaweeMock.calls("getBanks")).toHaveLength(0);
-    expect(paystackMock.calls("verifyBankAccount")).toHaveLength(0);
+    expect(flwMock.calls("verifyBankAccount")).toHaveLength(0);
     expect(allaweeMock.calls("verifyBankAccount")).toHaveLength(0);
   });
 
-  it("Allawee operations never touch Monnify or Paystack adapters", async () => {
+  it("Allawee operations never touch 9PSB or Flutterwave adapters", async () => {
     allaweeMock.setResponse("createVirtualCard", fixture_usdVirtualCard);
     allaweeMock.setResponse("createCustomer", fixture_customer);
     allaweeMock.setResponse("listMerchantTokens", fixture_merchantTokens);
@@ -372,7 +375,7 @@ describe("Cross-provider isolation", () => {
     });
     await PaymentService.listMerchantTokens("card-001");
 
-    expect(monnifyMock.calls("createVirtualCard")).toHaveLength(0);
-    expect(paystackMock.calls("createVirtualCard")).toHaveLength(0);
+    expect(psbMock.calls("createVirtualCard")).toHaveLength(0);
+    expect(flwMock.calls("createVirtualCard")).toHaveLength(0);
   });
 });

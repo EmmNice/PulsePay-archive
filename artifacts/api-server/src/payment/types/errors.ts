@@ -86,7 +86,7 @@ export class InsufficientFundsError extends PaymentError {
 
 /**
  * The called method is not supported by this provider.
- * e.g. Monnify does not create virtual cards.
+ * e.g. 9PSB does not create virtual cards.
  */
 export class UnsupportedOperationError extends PaymentError {
   constructor(provider: string, operation: string) {

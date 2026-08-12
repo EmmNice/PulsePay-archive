@@ -8,12 +8,18 @@
  *   - Request timeouts enforced per-call
  *   - Health check aggregation across all providers
  *
- * Routing map (mirrors the real-world provider capabilities):
- *   Wallet creation / Disbursements / Banks / Name enquiry  →  9PSB WAAS
- *   Virtual Accounts (legacy Monnify users)                 →  Monnify
- *   BVN identity verification (simple name-match)           →  Monnify
- *   Card Payments (ATM/Debit) / NIN                         →  Paystack
+ * Routing map (single banking provider by design):
+ *   Wallets / NUBANs / Disbursements / Banks / Name enquiry  →  9PSB WAAS
+ *   BVN + NIN identity verification                         →  9PSB WAAS
+ *   Transaction verification (TSQ)                          →  9PSB WAAS
+ *   Card (ATM/Debit) wallet funding                         →  Flutterwave *
  *   Virtual Cards / Customers / Tokens                      →  Allawee
+ *
+ *   * Flutterwave is a deliberately-scoped FALLBACK. It is authorized ONLY for
+ *     card/ATM funding and bill payments. Never route virtual accounts,
+ *     identity, or outbound transfers to it.
+ *
+ * Monnify and Paystack were removed entirely on 2026-08-12.
  *
  * Adding a new operation:
  *   1. Add the method signature to IPaymentProvider.
@@ -139,7 +145,7 @@ async function callWithRetry<T>(
 
 export const PaymentService = Object.freeze({
 
-  // ── Virtual Accounts (→ Monnify) ───────────────────────────────────────────
+  // ── Virtual Accounts / Wallet provisioning (→ 9PSB open_wallet) ────────────
 
   createVirtualAccount(params: {
     accountReference: string;
@@ -148,49 +154,49 @@ export const PaymentService = Object.freeze({
     customerName: string;
     bvn?: string;
   }): Promise<VirtualAccountDTO> {
-    return callWithRetry("monnify", "createVirtualAccount", () =>
-      PaymentProviderFactory.getProvider("monnify").createVirtualAccount(params),
+    return callWithRetry("psb", "createVirtualAccount", () =>
+      PaymentProviderFactory.getProvider("psb").createVirtualAccount(params),
     );
   },
 
   getVirtualAccount(accountReference: string): Promise<VirtualAccountDTO> {
-    return callWithRetry("monnify", "getVirtualAccount", () =>
-      PaymentProviderFactory.getProvider("monnify").getVirtualAccount(accountReference),
+    return callWithRetry("psb", "getVirtualAccount", () =>
+      PaymentProviderFactory.getProvider("psb").getVirtualAccount(accountReference),
     );
   },
 
-  // ── Identity Verification ─────────────────────────────────────────────────
+  // ── Identity Verification (→ 9PSB identity endpoints) ─────────────────────
 
-  /** BVN verification — Monnify */
+  /** BVN verification — 9PSB POST /api/v1/identity/initiate */
   verifyBvn(params: {
     bvn: string;
     name: string;
     dateOfBirth: string;
     mobileNo: string;
   }): Promise<BvnVerificationDTO> {
-    return callWithRetry("monnify", "verifyBvn", () =>
-      PaymentProviderFactory.getProvider("monnify").verifyBvn(params),
+    return callWithRetry("psb", "verifyBvn", () =>
+      PaymentProviderFactory.getProvider("psb").verifyBvn(params),
     );
   },
 
-  /** NIN verification — Paystack Identity API */
-  verifyNin(nin: string): Promise<NinVerificationDTO> {
-    return callWithRetry("paystack", "verifyNin", () =>
-      PaymentProviderFactory.getProvider("paystack").verifyNin(nin),
+  /** NIN verification — 9PSB POST /api/v1/identity/initiate (nin field) */
+  verifyNin(nin: string, opts?: { phoneNo?: string; transactionRef?: string }): Promise<NinVerificationDTO> {
+    return callWithRetry("psb", "verifyNin", () =>
+      PaymentProviderFactory.getProvider("psb").verifyNin(nin, opts),
     );
   },
 
   // ── Banks (→ 9PSB WAAS) ───────────────────────────────────────────────────
 
   getBanks(forceRefresh?: boolean): Promise<BankDTO[]> {
-    return callWithRetry("psb" as ProviderName, "getBanks", () =>
-      PaymentProviderFactory.getProvider("psb" as ProviderName).getBanks(forceRefresh),
+    return callWithRetry("psb", "getBanks", () =>
+      PaymentProviderFactory.getProvider("psb").getBanks(forceRefresh),
     );
   },
 
   verifyBankAccount(accountNumber: string, bankCode: string): Promise<BankAccountDTO> {
-    return callWithRetry("psb" as ProviderName, "verifyBankAccount", () =>
-      PaymentProviderFactory.getProvider("psb" as ProviderName).verifyBankAccount(accountNumber, bankCode),
+    return callWithRetry("psb", "verifyBankAccount", () =>
+      PaymentProviderFactory.getProvider("psb").verifyBankAccount(accountNumber, bankCode),
     );
   },
 
@@ -207,26 +213,26 @@ export const PaymentService = Object.freeze({
     destinationAccountName?: string;
     idempotencyKey?: string;
   }): Promise<DisbursementDTO> {
-    return callWithRetry("psb" as ProviderName, "disburseFunds", () =>
-      PaymentProviderFactory.getProvider("psb" as ProviderName).disburseFunds(params),
+    return callWithRetry("psb", "disburseFunds", () =>
+      PaymentProviderFactory.getProvider("psb").disburseFunds(params),
     );
   },
 
   getDisbursementStatus(reference: string): Promise<DisbursementDTO> {
-    return callWithRetry("psb" as ProviderName, "getDisbursementStatus", () =>
-      PaymentProviderFactory.getProvider("psb" as ProviderName).getDisbursementStatus(reference),
+    return callWithRetry("psb", "getDisbursementStatus", () =>
+      PaymentProviderFactory.getProvider("psb").getDisbursementStatus(reference),
     );
   },
 
   // ── Transaction Verification (→ 9PSB WAAS) ────────────────────────────────
 
   verifyTransaction(transactionReference: string): Promise<TransactionStatusDTO> {
-    return callWithRetry("psb" as ProviderName, "verifyTransaction", () =>
-      PaymentProviderFactory.getProvider("psb" as ProviderName).verifyTransaction(transactionReference),
+    return callWithRetry("psb", "verifyTransaction", () =>
+      PaymentProviderFactory.getProvider("psb").verifyTransaction(transactionReference),
     );
   },
 
-  // ── Card Payments / ATM Funding (→ Paystack) ──────────────────────────────
+  // ── Card / ATM Wallet Funding (→ Flutterwave, fallback provider) ──────────
 
   initializeCardPayment(params: {
     email: string;
@@ -235,14 +241,19 @@ export const PaymentService = Object.freeze({
     callbackUrl: string;
     metadata?: Record<string, unknown>;
   }): Promise<CardPaymentInitDTO> {
-    return callWithRetry("paystack", "initializeCardPayment", () =>
-      PaymentProviderFactory.getProvider("paystack").initializeCardPayment(params),
+    return callWithRetry("flutterwave", "initializeCardPayment", () =>
+      PaymentProviderFactory.getProvider("flutterwave").initializeCardPayment(params),
     );
   },
 
+  /**
+   * Authoritative server-to-server verification of a card charge.
+   * Zero-trust: callers MUST also compare the returned amount against the
+   * expected amount in integer minor units before crediting a wallet.
+   */
   verifyCardPayment(reference: string): Promise<CardPaymentVerifyDTO> {
-    return callWithRetry("paystack", "verifyCardPayment", () =>
-      PaymentProviderFactory.getProvider("paystack").verifyCardPayment(reference),
+    return callWithRetry("flutterwave", "verifyCardPayment", () =>
+      PaymentProviderFactory.getProvider("flutterwave").verifyCardPayment(reference),
     );
   },
 
@@ -367,12 +378,18 @@ export const PaymentService = Object.freeze({
 
   // ── Webhook Processing ─────────────────────────────────────────────────────
 
-  processMonnifyWebhook(
+  /**
+   * Authenticate + normalize a Flutterwave webhook (`verif-hash` header).
+   *
+   * A valid signature proves authenticity only — NOT settlement. Callers must
+   * still call verifyCardPayment() before crediting any wallet.
+   */
+  processFlutterwaveWebhook(
     rawPayload: Record<string, unknown>,
     signature: string,
   ): Promise<WebhookEventDTO> {
-    return callWithRetry("monnify", "processWebhook", () =>
-      PaymentProviderFactory.getProvider("monnify").processWebhook(rawPayload, signature),
+    return callWithRetry("flutterwave", "processWebhook", () =>
+      PaymentProviderFactory.getProvider("flutterwave").processWebhook(rawPayload, signature),
     );
   },
 

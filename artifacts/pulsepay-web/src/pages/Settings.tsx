@@ -230,6 +230,9 @@ function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
       const t = setTimeout(() => advance(entry), 220);
       return () => clearTimeout(t);
     }
+    // No timer scheduled on this path — return an explicit no-cleanup value so
+    // every branch returns consistently (noImplicitReturns).
+    return undefined;
   }, [entry, maxLen, isLoading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function submitSet(pin: string, old: string | undefined) {

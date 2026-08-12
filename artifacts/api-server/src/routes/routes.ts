@@ -17,16 +17,16 @@ import { askAssistant, geminiEnabled } from "../gemini";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "../chat";
-import * as monnify from "../monnify";
 import * as transfers from "../transfers";
-import * as monnifyBills from "../bills";
+import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
+import * as flutterwave from "../flutterwave";
 import { registerChatRoutes } from "../integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls } from "../controls";
 import { applyTransferFee, previewTransferFee, getPricingTiers } from "../pricing";
-import { computeInboundFee, monnifyDisbursementCost, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
+import { computeInboundFee, psbDisbursementCost, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { checkAndProcessMilestone } from "../referral";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
@@ -46,7 +46,7 @@ import {
   checkDuplicateInternalTransfer,
   DUPLICATE_RESPONSE,
   verifyAllaweeSignature,
-  monnifyIpAllowlist,
+  webhookIpAllowlist,
   adminAuthLimiter,
   adminOtpLimiter,
   adminIpBlockCheck,
@@ -93,7 +93,7 @@ import {
   kycUpload,
   KYC_UPLOAD_DIR,
   KYC_TIERS,
-  verifyNinWithPaystack,
+  verifyNinWith9Psb,
 } from "../kyc";
 
 // Helper: fetch user email+name for notifications (non-blocking)
@@ -302,7 +302,7 @@ export async function registerRoutes(
 
       if (!wallet.accountNumber) {
         result.error = "open_wallet did not return an accountNumber";
-        return res.json(result);
+        { res.json(result); return; }
       }
 
       // Run 2 confirmed the wallet_other_banks call format is correct, but the
@@ -423,7 +423,7 @@ export async function registerRoutes(
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
 
       // ── Auto-correct KYC tier mismatch ──────────────────────────────────────
       // Keeps the tier shown everywhere (profile sheet, limits) in sync with the
@@ -445,7 +445,7 @@ export async function registerRoutes(
             if (err) console.error("Session destroy error:", err);
           });
         }
-        return res.status(401).json({ message: "Your account has been suspended. Please contact support." });
+        { res.status(401).json({ message: "Your account has been suspended. Please contact support." }); return; }
       }
       
       const { passwordHash: _, transferPinHash: __, ...safeUser } = user as any;
@@ -485,7 +485,7 @@ export async function registerRoutes(
   app.get(api.wallet.searchUsers.path, isAuthenticated, checkSuspension, async (req, res) => {
     try {
       const { q } = req.query;
-      if (typeof q !== 'string' || !q) return res.json([]);
+      if (typeof q !== 'string' || !q) { res.json([]); return; }
       const usersResult = await storage.searchUsers(q);
       res.json(usersResult);
     } catch (err: any) {
@@ -518,7 +518,7 @@ export async function registerRoutes(
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical phone + amount within 120 s
       if (await checkDuplicateUtilityTx(wallet.id, discountedAmount, input.phoneNumber, "airtime")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
@@ -526,9 +526,9 @@ export async function registerRoutes(
         `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
         "airtime",
       );
-      // ── Deliver via provider (Monnify Bills) with auto-refund on failure ──
+      // ── Deliver via provider (9PSB VAS → Flutterwave fallback) with auto-refund ──
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      const delivery = await monnifyBills.deliverBill({
+      const delivery = await bills.deliverBill({
         kind: "airtime",
         transactionId: transaction.id,
         productKey: input.network,
@@ -542,7 +542,7 @@ export async function registerRoutes(
         phoneNumber: input.phoneNumber,
       });
       if (delivery.status === "refunded") {
-        return res.status(502).json({ message: delivery.message || "Airtime could not be delivered. You have been refunded.", refunded: true });
+        { res.status(502).json({ message: delivery.message || "Airtime could not be delivered. You have been refunded.", refunded: true }); return; }
       }
       // Not refunded → money committed. Record commission (the discount margin) + notify.
       const airtimeCommission = parseFloat((amount - discountedAmount).toFixed(2));
@@ -573,7 +573,7 @@ export async function registerRoutes(
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical phone + amount within 120 s
       if (await checkDuplicateUtilityTx(wallet.id, amount, input.phoneNumber, "data")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
@@ -582,7 +582,7 @@ export async function registerRoutes(
         "data",
       );
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      const delivery = await monnifyBills.deliverBill({
+      const delivery = await bills.deliverBill({
         kind: "data",
         transactionId: transaction.id,
         productKey: `${input.network}:${input.planId}`,
@@ -596,7 +596,7 @@ export async function registerRoutes(
         phoneNumber: input.phoneNumber,
       });
       if (delivery.status === "refunded") {
-        return res.status(502).json({ message: delivery.message || "Data bundle could not be delivered. You have been refunded.", refunded: true });
+        { res.status(502).json({ message: delivery.message || "Data bundle could not be delivered. You have been refunded.", refunded: true }); return; }
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
       if (u?.email) {
@@ -627,7 +627,7 @@ export async function registerRoutes(
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical meter + amount within 120 s
       if (await checkDuplicateUtilityTx(wallet.id, amount, input.meterNumber, "electricity")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
       const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`;
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
@@ -636,7 +636,7 @@ export async function registerRoutes(
       const elecTotal = parseFloat((amount + elecConvFee).toFixed(2));
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, elecTotal, desc, "electricity");
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      const delivery = await monnifyBills.deliverBill({
+      const delivery = await bills.deliverBill({
         kind: "electricity",
         transactionId: transaction.id,
         productKey: `${input.disco}:${input.type}`,
@@ -649,7 +649,7 @@ export async function registerRoutes(
         emailAddress: u?.email || undefined,
       });
       if (delivery.status === "refunded") {
-        return res.status(502).json({ message: delivery.message || "Electricity payment could not be completed. You have been refunded.", refunded: true });
+        { res.status(502).json({ message: delivery.message || "Electricity payment could not be completed. You have been refunded.", refunded: true }); return; }
       }
       if (elecConvFee > 0) {
         await storage.recordRevenue("vas_convenience_fee", elecConvFee, String(transaction.id), `Electricity convenience fee (₦${elecConvFee}) included; base ₦${amount} for user ${userId}`);
@@ -703,12 +703,12 @@ export async function registerRoutes(
         input = api.subscriptions.create.input.parse(req.body);
       } catch (e: any) {
         console.error("Zod validation failed for subscription create:", e.errors);
-        return res.status(400).json({ message: "Validation failed", errors: e.errors });
+        { res.status(400).json({ message: "Validation failed", errors: e.errors }); return; }
       }
 
       const nextPaymentDate = new Date(input.nextPaymentDate);
       if (isNaN(nextPaymentDate.getTime())) {
-        return res.status(400).json({ message: "Invalid date format" });
+        { res.status(400).json({ message: "Invalid date format" }); return; }
       }
 
       const amountNum = parseFloat(input.amount);
@@ -762,13 +762,13 @@ export async function registerRoutes(
   });
 
   app.delete(api.subscriptions.cancel.path, isAuthenticated, checkSuspension, async (req, res) => {
-    const id = parseInt(req.params.id);
+    const id = parseInt(String(req.params.id), 10);
     const userId = getUserId(req);
     const wallet = await storage.getWallet(userId);
-    if (!wallet) return res.status(404).json({ message: "Subscription not found" });
+    if (!wallet) { res.status(404).json({ message: "Subscription not found" }); return; }
     // Ownership-scoped: a user can only cancel subscriptions on their OWN wallet (prevents IDOR)
     const ok = await storage.cancelSubscription(id, wallet.id);
-    if (!ok) return res.status(404).json({ message: "Subscription not found" });
+    if (!ok) { res.status(404).json({ message: "Subscription not found" }); return; }
     res.status(200).send();
   });
 
@@ -936,15 +936,15 @@ export async function registerRoutes(
   app.post("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { email, role } = req.body;
-      if (!email || !role) return res.status(400).json({ message: "Email and role are required" });
-      if (!["admin", "super_admin", "finance_admin", "support_admin"].includes(role)) return res.status(400).json({ message: "Invalid role" });
+      if (!email || !role) { res.status(400).json({ message: "Email and role are required" }); return; }
+      if (!["admin", "super_admin", "finance_admin", "support_admin"].includes(role)) { res.status(400).json({ message: "Invalid role" }); return; }
       const invitedBy = getUserId(req);
       const inviterRecord = await storage.getUserById(invitedBy);
       const inviterName = `${inviterRecord?.firstName || ""} ${inviterRecord?.lastName || ""}`.trim() || "The Admin Team";
       const normalizedEmail = email.toLowerCase().trim();
       const [existingAdmin] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.email, normalizedEmail));
       if (existingAdmin?.isAdmin || existingAdmin?.isSuperAdmin) {
-        return res.status(409).json({ message: "This user already has admin access." });
+        { res.status(409).json({ message: "This user already has admin access." }); return; }
       }
       await db.update(adminInvites).set({ usedAt: new Date() }).where(and(eq(adminInvites.email, normalizedEmail), isNull(adminInvites.usedAt)));
       const token = randomBytes(32).toString("hex");
@@ -976,8 +976,8 @@ export async function registerRoutes(
   app.get("/api/admin/invites/verify/:token", async (req: any, res) => {
     try {
       const [invite] = await db.select().from(adminInvites).where(and(eq(adminInvites.token, req.params.token), gt(adminInvites.expiresAt, new Date())));
-      if (!invite) return res.status(404).json({ message: "This invitation link is invalid or has expired." });
-      if (invite.usedAt) return res.status(410).json({ message: "This invitation has already been used." });
+      if (!invite) { res.status(404).json({ message: "This invitation link is invalid or has expired." }); return; }
+      if (invite.usedAt) { res.status(410).json({ message: "This invitation has already been used." }); return; }
       res.json({ valid: true, email: invite.email, role: invite.role });
     } catch (e: any) { res.status(500).json({ message: e.message || "Failed to verify invitation" }); }
   });
@@ -986,15 +986,15 @@ export async function registerRoutes(
   app.post("/api/admin/invites/accept", async (req: any, res) => {
     try {
       const { token, password, firstName, lastName } = req.body;
-      if (!token || !password) return res.status(400).json({ message: "Token and password are required" });
-      if (!firstName || !String(firstName).trim()) return res.status(400).json({ message: "First name is required to complete profile setup." });
-      if (!lastName || !String(lastName).trim()) return res.status(400).json({ message: "Last name is required to complete profile setup." });
-      if (password.length < 8) return res.status(400).json({ message: "Password must be at least 8 characters" });
+      if (!token || !password) { res.status(400).json({ message: "Token and password are required" }); return; }
+      if (!firstName || !String(firstName).trim()) { res.status(400).json({ message: "First name is required to complete profile setup." }); return; }
+      if (!lastName || !String(lastName).trim()) { res.status(400).json({ message: "Last name is required to complete profile setup." }); return; }
+      if (password.length < 8) { res.status(400).json({ message: "Password must be at least 8 characters" }); return; }
       const cleanFirst = String(firstName).trim();
       const cleanLast = String(lastName).trim();
       const [invite] = await db.select().from(adminInvites).where(and(eq(adminInvites.token, token), gt(adminInvites.expiresAt, new Date())));
-      if (!invite) return res.status(404).json({ message: "Invalid or expired invitation link." });
-      if (invite.usedAt) return res.status(410).json({ message: "This invitation has already been used." });
+      if (!invite) { res.status(404).json({ message: "Invalid or expired invitation link." }); return; }
+      if (invite.usedAt) { res.status(410).json({ message: "This invitation has already been used." }); return; }
       const passwordHash = await bcrypt.hash(password, 12);
       const isNewSuperAdmin = invite.role === "super_admin";
       const isFinanceAdminRole = invite.role === "finance_admin";
@@ -1065,7 +1065,7 @@ export async function registerRoutes(
       const id = parseInt(req.params.id);
       const { status } = req.body;
       if (!["open", "resolved"].includes(status)) {
-        return res.status(400).json({ message: "Invalid status" });
+        { res.status(400).json({ message: "Invalid status" }); return; }
       }
       const msg = await storage.updateSupportMessageStatus(id, status);
       res.json(msg);
@@ -1082,8 +1082,8 @@ export async function registerRoutes(
       
       // Prevent changing super admin
       const targetUser = await storage.getUserById(id);
-      if (!targetUser) return res.status(404).json({ message: "User not found" });
-      if (targetUser.isSuperAdmin) return res.status(400).json({ message: "Cannot change super admin role" });
+      if (!targetUser) { res.status(404).json({ message: "User not found" }); return; }
+      if (targetUser.isSuperAdmin) { res.status(400).json({ message: "Cannot change super admin role" }); return; }
       
       // Prevent removing all admins (ensure at least one super admin exists)
       if (!makeAdmin) {
@@ -1091,7 +1091,7 @@ export async function registerRoutes(
         const allUsers = await storage.getAllUsers();
         const otherAdmins = allUsers.filter(u => u.isSuperAdmin || (u.isAdmin && u.id !== id));
         if (otherAdmins.length === 0) {
-          return res.status(400).json({ message: "Cannot remove the last admin" });
+          { res.status(400).json({ message: "Cannot remove the last admin" }); return; }
         }
       }
       
@@ -1114,7 +1114,7 @@ export async function registerRoutes(
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical smartcard + amount within 120 s
       if (await checkDuplicateUtilityTx(wallet.id, amount, input.smartcardNumber, "cable")) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
       const desc = `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`;
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
@@ -1123,7 +1123,7 @@ export async function registerRoutes(
       const cableTotal = parseFloat((amount + cableConvFee).toFixed(2));
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, cableTotal, desc, "cable");
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      const delivery = await monnifyBills.deliverBill({
+      const delivery = await bills.deliverBill({
         kind: "cable",
         transactionId: transaction.id,
         productKey: `${input.provider}:${input.planName}`,
@@ -1136,7 +1136,7 @@ export async function registerRoutes(
         emailAddress: u?.email || undefined,
       });
       if (delivery.status === "refunded") {
-        return res.status(502).json({ message: delivery.message || "Cable TV payment could not be completed. You have been refunded.", refunded: true });
+        { res.status(502).json({ message: delivery.message || "Cable TV payment could not be completed. You have been refunded.", refunded: true }); return; }
       }
       if (cableConvFee > 0) {
         await storage.recordRevenue("vas_convenience_fee", cableConvFee, String(transaction.id), `Cable convenience fee (₦${cableConvFee}) included; base ₦${amount} for user ${userId}`);
@@ -1162,14 +1162,14 @@ export async function registerRoutes(
       const { userId } = req.params;
       const { kycTier } = req.body;
       if (typeof kycTier !== "number" || kycTier < 0 || kycTier > 3) {
-        return res.status(400).json({ message: "kycTier must be 0–3" });
+        { res.status(400).json({ message: "kycTier must be 0–3" }); return; }
       }
       const [updated] = await db
         .update(users)
         .set({ kycTier, updatedAt: new Date() })
         .where(eq(users.id, userId))
         .returning({ id: users.id, kycTier: users.kycTier });
-      if (!updated) return res.status(404).json({ message: "User not found" });
+      if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       await auditLog(req, "ADMIN_KYC_OVERRIDE", "user", userId, { kycTier });
       res.json({ success: true, kycTier: updated.kycTier });
     } catch (e: any) {
@@ -1183,13 +1183,13 @@ export async function registerRoutes(
       const { suspend, reason } = req.body;
       const adminId = getUserId(req);
       const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot suspend super admin" });
+      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot suspend super admin" }); return; }
       const [updated] = await db
         .update(users)
         .set({ isSuspended: !!suspend, suspendedReason: suspend ? (reason || null) : null, updatedAt: new Date() })
         .where(eq(users.id, userId))
         .returning();
-      if (!updated) return res.status(404).json({ message: "User not found" });
+      if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       
       await auditLog(req, suspend ? "SUSPEND_USER" : "UNSUSPEND_USER", "user", userId, { reason: reason || null });
       const { passwordHash: _, ...safeUser } = updated as any;
@@ -1205,10 +1205,10 @@ export async function registerRoutes(
       const { userId } = req.params;
       const adminId = getUserId(req);
       const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot clear device binding for super admin" });
+      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot clear device binding for super admin" }); return; }
 
       const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
-      if (!existing) return res.status(404).json({ message: "User not found" });
+      if (!existing) { res.status(404).json({ message: "User not found" }); return; }
 
       await adminClearDeviceBinding(userId, adminId, req);
       await auditLog(req, "CLEAR_DEVICE_BINDING", "user", userId, { note: "Admin override — user must complete enhanced MFA on next login" });
@@ -1225,7 +1225,7 @@ export async function registerRoutes(
       const { userId } = req.params;
       const { canBuyAirtime, canBuyData, canPayElectricity, canPayCableTV, canFundWallet, canUseWallet, restrictionReason } = req.body;
       const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) return res.status(403).json({ message: "Cannot restrict super admin" });
+      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot restrict super admin" }); return; }
 
       const updateData: any = { updatedAt: new Date() };
       if (typeof canBuyAirtime === "boolean") updateData.canBuyAirtime = canBuyAirtime;
@@ -1242,7 +1242,7 @@ export async function registerRoutes(
         .where(eq(users.id, userId))
         .returning();
 
-      if (!updated) return res.status(404).json({ message: "User not found" });
+      if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       const { passwordHash: _, ...safeUser } = updated as any;
       await auditLog(req, "UPDATE_PERMISSIONS", "user", userId, req.body);
       res.json(safeUser);
@@ -1259,14 +1259,14 @@ export async function registerRoutes(
       // Atomic: claim + wallet credit + mark-refunded all happen in one DB transaction.
       const result = await storage.refundTransaction(txId);
       if (result === null) {
-        return res.status(409).json({ message: "This transaction has already been refunded or is not refundable." });
+        { res.status(409).json({ message: "This transaction has already been refunded or is not refundable." }); return; }
       }
       await auditLog(req, "REFUND_TRANSACTION", "transaction", String(txId), { amount: result.amount });
       res.json({ refundTransaction: result.refundTransaction });
     } catch (e: any) {
       const msg = e.message || "Failed to process refund";
       if (msg === "BANK_TRANSFER_REFUND_BLOCKED") {
-        return res.status(409).json({ message: "This is a bank transfer. Resolve it under Transactions → Refund approvals so it is verified and refunded exactly once." });
+        { res.status(409).json({ message: "This is a bank transfer. Resolve it under Transactions → Refund approvals so it is verified and refunded exactly once." }); return; }
       }
       const status = msg === "Transaction not found" ? 404 : msg === "No wallet to refund to" ? 400 : 500;
       res.status(status).json({ message: msg });
@@ -1278,7 +1278,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const [userRow] = await db.select().from(users).where(eq(users.id, userId));
-      if (!userRow) return res.status(404).json({ message: "User not found" });
+      if (!userRow) { res.status(404).json({ message: "User not found" }); return; }
       const { passwordHash: _, ...safeUser } = userRow as any;
 
       const wallet = await storage.getWallet(userId);
@@ -1300,8 +1300,8 @@ export async function registerRoutes(
       const parsed = parseFloat(amount);
       
       // Validate: amount must be number, not zero
-      if (isNaN(parsed) || parsed === 0) return res.status(400).json({ message: "Invalid amount: must be a non-zero number" });
-      if (Math.abs(parsed) > 999999999) return res.status(400).json({ message: "Amount exceeds maximum allowed" });
+      if (isNaN(parsed) || parsed === 0) { res.status(400).json({ message: "Invalid amount: must be a non-zero number" }); return; }
+      if (Math.abs(parsed) > 999999999) { res.status(400).json({ message: "Amount exceeds maximum allowed" }); return; }
 
       let wallet = await storage.getWallet(userId);
       if (!wallet) wallet = await storage.createWallet(userId);
@@ -1317,10 +1317,10 @@ export async function registerRoutes(
         const currentBalance = Number(wallet.balance);
         if (currentBalance + parsed > balanceCap) {
           const maxCredit = Math.max(0, balanceCap - currentBalance);
-          return res.status(400).json({
+          { res.status(400).json({
             message: `Credit would exceed user's KYC Tier ${kycTier} balance limit of ₦${balanceCap.toLocaleString("en-NG")}. ` +
               `Current balance: ₦${currentBalance.toLocaleString("en-NG")}. Maximum credit allowed: ₦${maxCredit.toLocaleString("en-NG")}.`,
-          });
+          }); return; }
         }
 
         // Credit: add funds atomically
@@ -1332,7 +1332,7 @@ export async function registerRoutes(
           "credit",
         );
         await auditLog(req, "BALANCE_CREDIT", "user", userId, { amount: parsed, note: txNarrative });
-        return res.json({ wallet: updated, transaction: tx });
+        { res.json({ wallet: updated, transaction: tx }); return; }
       } else {
         // Debit: remove funds atomically — throws "Insufficient balance" if not enough
         const debitNarrative = note?.trim() || "System Adjustment";
@@ -1343,7 +1343,7 @@ export async function registerRoutes(
           "debit",
         );
         await auditLog(req, "BALANCE_DEBIT", "user", userId, { amount: Math.abs(parsed), note: debitNarrative });
-        return res.json({ wallet: updated, transaction: tx });
+        { res.json({ wallet: updated, transaction: tx }); return; }
       }
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
@@ -1356,14 +1356,14 @@ export async function registerRoutes(
     try {
       const { status } = req.body;
       if (!["pending", "completed", "failed"].includes(status)) {
-        return res.status(400).json({ message: "Invalid status" });
+        { res.status(400).json({ message: "Invalid status" }); return; }
       }
       const [tx] = await db
         .update(transactions)
         .set({ status })
         .where(eq(transactions.id, Number(req.params.txId)))
         .returning();
-      if (!tx) return res.status(404).json({ message: "Transaction not found" });
+      if (!tx) { res.status(404).json({ message: "Transaction not found" }); return; }
       res.json(tx);
     } catch (e: any) {
       if (e instanceof TerminalStateError) {
@@ -1373,7 +1373,7 @@ export async function registerRoutes(
           endpoint: req.path,
           details: e.message,
         }).catch(() => {});
-        return res.status(409).json({ message: e.message, code: "TERMINAL_STATE" });
+        { res.status(409).json({ message: e.message, code: "TERMINAL_STATE" }); return; }
       }
       res.status(500).json({ message: e.message || "Failed to update transaction" });
     }
@@ -1396,14 +1396,17 @@ export async function registerRoutes(
     try {
       const id = Number(req.params.id);
       const [t] = await db.select().from(bankTransfers).where(eq(bankTransfers.id, id));
-      if (!t) return res.status(404).json({ message: "Transfer not found" });
+      if (!t) { res.status(404).json({ message: "Transfer not found" }); return; }
       if (t.status !== "pending") {
-        return res.json({ outcome: t.status, message: `Transfer is already ${t.status}.` });
+        { res.json({ outcome: t.status, message: `Transfer is already ${t.status}.` }); return; }
       }
 
-      if (monnify.monnifyEnabled) {
+      // Gate on the ACTIVE transfer provider, not on a hardcoded one. This used
+      // to check monnify.monnifyEnabled, which meant the requery silently
+      // no-op'd whenever the active provider wasn't Monnify.
+      if (transfers.transferProviderEnabled) {
         // Deterministic reference lets us requery even if the response was lost on dispatch.
-        const providerRef = t.monnifyReference || `PP-XFER-${t.id}`;
+        const providerRef = t.gatewayReference || `PP-XFER-${t.id}`;
         let providerStatus: string | null = "PENDING";
         let providerReachable = true;
         try {
@@ -1416,32 +1419,32 @@ export async function registerRoutes(
         if (providerReachable && providerStatus === "SUCCESS") {
           await storage.updateBankTransferStatus(id, "completed", providerRef);
           await auditLog(req, "TRANSFER_REQUERY_COMPLETE", "transfer", String(id), {});
-          return res.json({ outcome: "completed", message: "Provider confirmed success — marked completed." });
+          { res.json({ outcome: "completed", message: "Provider confirmed success — marked completed." }); return; }
         }
         if (providerReachable && (providerStatus === "FAILED" || providerStatus === "REVERSED")) {
           const r = await storage.flagTransferForRefund(id, "Provider reported failure (confirmed by admin requery).");
           await auditLog(req, "TRANSFER_REQUERY_FLAG_REFUND", "transfer", String(id), {});
-          return res.json({ outcome: "refund_requested", message: r ? "Provider reported failure — flagged for refund approval." : "Already resolved." });
+          { res.json({ outcome: "refund_requested", message: r ? "Provider reported failure — flagged for refund approval." : "Already resolved." }); return; }
         }
         if (providerReachable) {
-          return res.json({ outcome: "pending", message: "Provider still reports this transfer as pending. Do not refund yet — funds may be in flight." });
+          { res.json({ outcome: "pending", message: "Provider still reports this transfer as pending. Do not refund yet — funds may be in flight." }); return; }
         }
         // Not reachable / no provider record. Only an explicit admin override may flag a refund.
         if (req.body?.forceReverse === true) {
           const r = await storage.flagTransferForRefund(id, "Flagged by admin — provider had no record of the payout.");
           await auditLog(req, "TRANSFER_MANUAL_FLAG_REFUND", "transfer", String(id), {});
-          return res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." });
+          { res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." }); return; }
         }
-        return res.json({ outcome: "pending", message: "Provider could not confirm this transfer's status. Verify the payout did NOT leave, then send { forceReverse: true } to flag it for refund approval." });
+        { res.json({ outcome: "pending", message: "Provider could not confirm this transfer's status. Verify the payout did NOT leave, then send { forceReverse: true } to flag it for refund approval." }); return; }
       }
 
       // Provider disabled (dev/manual mode): flag for approval on request. Still no auto-credit.
       if (req.body?.forceReverse === true) {
         const r = await storage.flagTransferForRefund(id, "Flagged by admin (provider disabled).");
         await auditLog(req, "TRANSFER_MANUAL_FLAG_REFUND", "transfer", String(id), {});
-        return res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." });
+        { res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." }); return; }
       }
-      return res.json({ outcome: "pending", message: "Provider is disabled. Send { forceReverse: true } to flag this transfer for refund approval." });
+      { res.json({ outcome: "pending", message: "Provider is disabled. Send { forceReverse: true } to flag this transfer for refund approval." }); return; }
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to requery transfer" });
     }
@@ -1463,7 +1466,7 @@ export async function registerRoutes(
       const id = Number(req.params.id);
       const adminId = getUserId(req);
       const r = await storage.approveTransferRefund(id, adminId);
-      if (!r) return res.status(409).json({ message: "This refund is not awaiting approval (already actioned or not flagged)." });
+      if (!r) { res.status(409).json({ message: "This refund is not awaiting approval (already actioned or not flagged)." }); return; }
       await auditLog(req, "TRANSFER_REFUND_APPROVED", "transfer", String(id), { refunded: r.refunded });
       res.json({ success: true, refunded: r.refunded, message: `Refund of ₦${r.refunded.toLocaleString("en-NG")} credited to the customer.` });
     } catch (e: any) {
@@ -1477,7 +1480,7 @@ export async function registerRoutes(
       const id = Number(req.params.id);
       const adminId = getUserId(req);
       const r = await storage.rejectTransferRefund(id, adminId);
-      if (!r) return res.status(409).json({ message: "This refund is not awaiting approval." });
+      if (!r) { res.status(409).json({ message: "This refund is not awaiting approval." }); return; }
       await auditLog(req, "TRANSFER_REFUND_REJECTED", "transfer", String(id), {});
       res.json({ success: true, message: "Refund request rejected. No money was moved." });
     } catch (e: any) {
@@ -1496,7 +1499,7 @@ export async function registerRoutes(
 
       // Fetch current user to check allowNameEdit flag and admin status
       const [currentUser] = await db.select().from(users).where(eq(users.id, userId));
-      if (!currentUser) return res.status(404).json({ message: "User not found" });
+      if (!currentUser) { res.status(404).json({ message: "User not found" }); return; }
 
       const callerIsAdmin = !!(currentUser.isAdmin);
       const nameEditAllowed = callerIsAdmin || currentUser.allowNameEdit;
@@ -1517,7 +1520,7 @@ export async function registerRoutes(
       if (typeof phone === "string") updateData.phone = phone.trim();
 
       if (Object.keys(updateData).length === 0) {
-        return res.status(400).json({ message: "No valid fields to update" });
+        { res.status(400).json({ message: "No valid fields to update" }); return; }
       }
 
       const [updated] = await db
@@ -1564,11 +1567,11 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { avatarUrl } = req.body;
       if (!avatarUrl || typeof avatarUrl !== "string") {
-        return res.status(400).json({ message: "avatarUrl is required" });
+        { res.status(400).json({ message: "avatarUrl is required" }); return; }
       }
       // Only allow DiceBear URLs or data URLs for safety
       const allowed = avatarUrl.startsWith("https://api.dicebear.com/") || avatarUrl.startsWith("data:");
-      if (!allowed) return res.status(400).json({ message: "Invalid avatar URL" });
+      if (!allowed) { res.status(400).json({ message: "Invalid avatar URL" }); return; }
       const [updated] = await db
         .update(users)
         .set({ profileImageUrl: avatarUrl, updatedAt: new Date() } as any)
@@ -1590,7 +1593,7 @@ export async function registerRoutes(
         .set({ allowNameEdit: !!allow, updatedAt: new Date() })
         .where(eq(users.id, targetId))
         .returning({ id: users.id, allowNameEdit: users.allowNameEdit });
-      if (!updated) return res.status(404).json({ message: "User not found" });
+      if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       res.json(updated);
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Failed to update permission" });
@@ -1604,20 +1607,20 @@ export async function registerRoutes(
       const { currentPassword, newPassword } = req.body;
 
       if (!currentPassword || !newPassword) {
-        return res.status(400).json({ message: "Current and new password are required" });
+        { res.status(400).json({ message: "Current and new password are required" }); return; }
       }
       if (newPassword.length < 8) {
-        return res.status(400).json({ message: "New password must be at least 8 characters" });
+        { res.status(400).json({ message: "New password must be at least 8 characters" }); return; }
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user || !user.passwordHash) {
-        return res.status(400).json({ message: "Password change is not available for this account type" });
+        { res.status(400).json({ message: "Password change is not available for this account type" }); return; }
       }
 
       const valid = await bcrypt.compare(currentPassword, user.passwordHash);
       if (!valid) {
-        return res.status(400).json({ message: "Current password is incorrect" });
+        { res.status(400).json({ message: "Current password is incorrect" }); return; }
       }
 
       const hashed = await bcrypt.hash(newPassword, 10);
@@ -1662,7 +1665,7 @@ export async function registerRoutes(
       res.status(201).json(message);
     } catch (error) {
       if (error instanceof z.ZodError) {
-        res.status(400).json({ message: error.errors[0].message });
+        res.status(400).json({ message: error.issues[0].message });
       } else {
         res.status(500).json({ message: "Internal server error" });
       }
@@ -1675,10 +1678,10 @@ export async function registerRoutes(
       const { email, type, title, message } = req.body;
 
       if (!email || !title || !message) {
-        return res.status(400).json({ message: "Email, title, and message are required." });
+        { res.status(400).json({ message: "Email, title, and message are required." }); return; }
       }
       if (!z.string().email().safeParse(email).success) {
-        return res.status(400).json({ message: "A valid email address is required." });
+        { res.status(400).json({ message: "A valid email address is required." }); return; }
       }
       const allowedTypes = ["info", "success", "warning", "alert"];
       const ticketType = allowedTypes.includes(type) ? type : "info";
@@ -1736,14 +1739,14 @@ export async function registerRoutes(
     try {
       const { status } = req.body;
       if (!["open", "pending", "resolved", "reopened"].includes(status)) {
-        return res.status(400).json({ message: "Invalid status. Use: open, pending, resolved, reopened" });
+        { res.status(400).json({ message: "Invalid status. Use: open, pending, resolved, reopened" }); return; }
       }
       const [updated] = await db
         .update(chatRooms)
         .set({ status, updatedAt: new Date() })
         .where(eq(chatRooms.id, Number(req.params.roomId)))
         .returning();
-      if (!updated) return res.status(404).json({ message: "Chat room not found" });
+      if (!updated) { res.status(404).json({ message: "Chat room not found" }); return; }
       res.json(updated);
     } catch (e) {
       res.status(500).json({ message: "Failed to update ticket status" });
@@ -1791,7 +1794,7 @@ export async function registerRoutes(
       const roomId = parseInt(req.params.id);
       const [room] = await db.select().from(chatRooms)
         .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) return res.status(403).json({ message: "Not found" });
+      if (!room) { res.status(403).json({ message: "Not found" }); return; }
       const msgs = await db.select().from(chatMessages)
         .where(eq(chatMessages.roomId, roomId))
         .orderBy(chatMessages.createdAt)
@@ -1809,8 +1812,8 @@ export async function registerRoutes(
       const roomId = parseInt(req.params.id);
       const [room] = await db.select().from(chatRooms)
         .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) return res.status(403).json({ message: "Not found" });
-      if (room.status !== "resolved") return res.status(400).json({ message: "Ticket is not resolved" });
+      if (!room) { res.status(403).json({ message: "Not found" }); return; }
+      if (room.status !== "resolved") { res.status(400).json({ message: "Ticket is not resolved" }); return; }
       const [updated] = await db.update(chatRooms)
         .set({ status: "reopened", updatedAt: new Date() })
         .where(eq(chatRooms.id, roomId))
@@ -1836,12 +1839,12 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const roomId = parseInt(req.params.id);
       const { message } = req.body;
-      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
 
       const [room] = await db.select().from(chatRooms)
         .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) return res.status(403).json({ message: "Not found" });
-      if (room.status === "resolved") return res.status(400).json({ message: "Ticket is resolved" });
+      if (!room) { res.status(403).json({ message: "Not found" }); return; }
+      if (room.status === "resolved") { res.status(400).json({ message: "Ticket is resolved" }); return; }
 
       const [u] = await db.select({ firstName: users.firstName, lastName: users.lastName, email: users.email, kycTier: users.kycTier })
         .from(users).where(eq(users.id, userId));
@@ -1877,11 +1880,11 @@ export async function registerRoutes(
             message: "🤝 You've been connected to a live PulsePay support agent. Our team will respond shortly — typical wait is under 10 minutes.",
           });
         }
-        return res.json({ userMessage: userMsg, aiMessage: aiMsg, handover: aiWantsHandover, mode: aiWantsHandover ? "human" : "ai" });
+        { res.json({ userMessage: userMsg, aiMessage: aiMsg, handover: aiWantsHandover, mode: aiWantsHandover ? "human" : "ai" }); return; }
       }
 
       // Human mode — message saved, WS server will broadcast
-      return res.json({ userMessage: userMsg, mode: "human" });
+      { res.json({ userMessage: userMsg, mode: "human" }); return; }
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to send message" });
     }
@@ -1894,8 +1897,8 @@ export async function registerRoutes(
       const roomId = parseInt(req.params.id);
       const [room] = await db.select().from(chatRooms)
         .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) return res.status(403).json({ message: "Not found" });
-      if (room.mode === "human") return res.json({ mode: "human" });
+      if (!room) { res.status(403).json({ message: "Not found" }); return; }
+      if (room.mode === "human") { res.json({ mode: "human" }); return; }
 
       await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
       await db.insert(chatMessages).values({
@@ -1917,7 +1920,7 @@ export async function registerRoutes(
         .orderBy(desc(chatRooms.updatedAt))
         .limit(1);
       const active = existing.find(r => ["open", "pending", "reopened"].includes(r.status));
-      if (active) return res.json(active);
+      if (active) { res.json(active); return; }
       const [room] = await db.insert(chatRooms).values({ userId, status: "open" }).returning();
       res.json(room);
     } catch (e) {
@@ -1972,53 +1975,68 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
-      if (user.bvnVerified) return res.status(400).json({ message: "BVN already verified" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (user.bvnVerified) { res.status(400).json({ message: "BVN already verified" }); return; }
 
       // Trusted internal email: bypass BVN check entirely
       if (user.email === "info@pulsepay.com.ng") {
         await db.update(users).set({ bvnVerified: true, kycTier: 1, updatedAt: new Date() }).where(eq(users.id, userId));
-        return res.json({ success: true, kycTier: 1, message: "BVN verified." });
+        { res.json({ success: true, kycTier: 1, message: "BVN verified." }); return; }
       }
 
       const { bvn, dateOfBirth, phone } = req.body;
-      if (!bvn || bvn.length !== 11) return res.status(400).json({ message: "BVN must be 11 digits" });
-      if (!dateOfBirth) return res.status(400).json({ message: "Date of birth is required" });
-      if (!phone) return res.status(400).json({ message: "Phone number is required" });
+      if (!bvn || bvn.length !== 11) { res.status(400).json({ message: "BVN must be 11 digits" }); return; }
+      if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required" }); return; }
+      if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
 
       let verificationPassed = false;
       let verificationMessage = "";
 
-      if (monnify.monnifyEnabled && !monnify.monnifyIsSandbox) {
-        // ── PRODUCTION ONLY: strict NIBSS BVN match check ─────────────────────
-        // In sandbox mode we intentionally skip this call — Monnify sandbox does
-        // not support the BVN lookup endpoint, and strict matching would block
-        // all test accounts. Strict rules activate ONLY when MONNIFY_BASE_URL
-        // is explicitly set to https://api.monnify.com (production).
+      if (psbWaas.psbWaasEnabled) {
+        // ── BVN verification via 9PSB identity API ───────────────────────────
+        // PaymentService → PsbAdapter → POST /api/v1/identity/initiate.
+        //
+        // 9PSB's OTP flow returns PENDING: the BVN was accepted and an OTP was
+        // dispatched to the BVN-linked phone, but identity is NOT yet proven.
+        // We treat PENDING as NOT verified and tell the user to confirm the OTP.
+        // Silently upgrading on PENDING would be a KYC control failure.
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const result = await monnify.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
-          verificationPassed = ["FULL_MATCH", "PARTIAL_MATCH"].includes(result.matchStatus);
-          if (!verificationPassed) {
-            return res.status(400).json({ message: `BVN verification failed: ${result.matchStatus}. Ensure name and date of birth match your BVN record.` });
+          const result = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
+
+          if (result.status === "PENDING") {
+            { res.status(202).json({
+              message:
+                "An OTP has been sent to the phone number linked to your BVN. " +
+                "Confirm it to finish verification.",
+              status: "PENDING_OTP",
+              transactionRef: (result.meta as any)?.transactionRef,
+              maskedPhone: (result.meta as any)?.maskedPhone,
+            }); return; }
           }
-          verificationMessage = "BVN verified successfully via NIBSS.";
+
+          // `verified` is optional on the DTO (not every provider sets it), so
+          // default to false — an absent verdict must never read as verified.
+          verificationPassed = result.verified === true;
+          if (!verificationPassed) {
+            { res.status(400).json({
+              message:
+                result.message ||
+                "BVN verification failed. Ensure your name and date of birth match your BVN record.",
+            }); return; }
+          }
+          verificationMessage = "BVN verified successfully via 9PSB.";
         } catch (e: any) {
-          console.error("[KYC] Monnify BVN verify error:", e.message);
-          return res.status(400).json({ message: e.message || "BVN verification failed" });
+          console.error("[KYC] 9PSB BVN verify error:", e.message);
+          { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
         }
-      } else if (monnify.monnifyEnabled && monnify.monnifyIsSandbox) {
-        // ── SANDBOX MODE: accept any valid 11-digit BVN without API call ──────
-        // Monnify sandbox environment does not support BVN lookup.
-        // Auto-approve so developers can generate test virtual accounts.
-        console.warn("[KYC] Sandbox mode — BVN validation bypassed, auto-approving (any 11-digit number accepted)");
-        verificationPassed = true;
-        verificationMessage = "BVN verified (sandbox — any 11-digit number accepted).";
       } else {
-        // Dev mode: Monnify not configured at all
-        console.warn("[KYC] Dev mode — auto-approving BVN verification (Monnify not configured)");
+        // Dev mode: 9PSB not configured. Auto-approve so local development works.
+        // This branch can never run in production because psbWaasEnabled is true
+        // whenever the four PSB_WAAS_* credentials are present.
+        console.warn("[KYC] Dev mode — auto-approving BVN verification (9PSB not configured)");
         verificationPassed = true;
-        verificationMessage = "BVN verified (dev mode — Monnify not configured).";
+        verificationMessage = "BVN verified (dev mode — 9PSB not configured).";
       }
 
       // Module 2: KYC lookup cost — 0 when the platform absorbs it (the default).
@@ -2053,7 +2071,7 @@ export async function registerRoutes(
         });
       } catch (feeErr: any) {
         if (feeErr?.message === "INSUFFICIENT_KYC_FEE") {
-          return res.status(402).json({ message: `Insufficient balance for the ₦${bvnKycFee} verification fee.` });
+          { res.status(402).json({ message: `Insufficient balance for the ₦${bvnKycFee} verification fee.` }); return; }
         }
         throw feeErr;
       }
@@ -2079,14 +2097,14 @@ export async function registerRoutes(
       kycTier: users.kycTier,
       bvnVerified: users.bvnVerified,
       ninVerified: users.ninVerified,
-      monnifyStatus: users.monnifyStatus,
+      identityStatus: users.identityStatus,
       allaweeStatus: users.allaweeStatus,
       kycRejectionReason: users.kycRejectionReason,
       kycStatus: users.kycStatus,
       kycDocPath: users.kycDocPath,
     }).from(users).where(eq(users.id, userId));
 
-    if (!user) return res.json({ kycTier: 0, bvnVerified: false, ninVerified: false });
+    if (!user) { res.json({ kycTier: 0, bvnVerified: false, ninVerified: false }); return; }
 
     // ── Auto-correct tier mismatch ──────────────────────────────────────────
     // If user has completed BVN (Tier 1) but kycTier is still 0, fix it
@@ -2104,59 +2122,69 @@ export async function registerRoutes(
     res.json(user);
   });
 
-  // POST /api/kyc/tier1 — BVN verify → Monnify account → fire-and-forget Allawee customer creation
+  // POST /api/kyc/tier1 — BVN verify (9PSB) → 9PSB wallet/NUBAN → fire-and-forget Allawee customer
   app.post("/api/kyc/tier1", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
-      if (user.kycTier >= 1) return res.status(400).json({ message: "Already at Tier 1 or higher" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (user.kycTier >= 1) { res.status(400).json({ message: "Already at Tier 1 or higher" }); return; }
 
       const { bvn, dateOfBirth, phone } = req.body;
-      if (!bvn || bvn.length !== 11) return res.status(400).json({ message: "BVN must be 11 digits" });
-      if (!dateOfBirth) return res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" });
-      if (!phone) return res.status(400).json({ message: "Phone number is required" });
+      if (!bvn || bvn.length !== 11) { res.status(400).json({ message: "BVN must be 11 digits" }); return; }
+      if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" }); return; }
+      if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
 
-      // Step 1: Verify BVN via Monnify
-      // PRODUCTION ONLY: strict NIBSS match. Sandbox: auto-approve any 11-digit BVN.
-      // Strict rules activate ONLY when MONNIFY_BASE_URL = https://api.monnify.com
-      let monnifyVerified = false;
-      if (monnify.monnifyEnabled && !monnify.monnifyIsSandbox) {
+      // Step 1: Verify BVN via 9PSB identity API.
+      // A PENDING result means an OTP was dispatched — identity is NOT yet
+      // proven, so we must NOT upgrade the tier. Return 202 and let the client
+      // complete the OTP step.
+      if (psbWaas.psbWaasEnabled) {
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const result = await monnify.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
-          monnifyVerified = ["FULL_MATCH", "PARTIAL_MATCH"].includes(result.matchStatus);
-          if (!monnifyVerified) {
-            return res.status(400).json({ message: `BVN mismatch: ${result.matchStatus}. Ensure name and date of birth match your BVN record.` });
+          const result = await PaymentService.verifyBvn({ bvn, name, dateOfBirth, mobileNo: phone });
+
+          if (result.status === "PENDING") {
+            { res.status(202).json({
+              message:
+                "An OTP has been sent to the phone number linked to your BVN. " +
+                "Confirm it to finish verification.",
+              status: "PENDING_OTP",
+              transactionRef: (result.meta as any)?.transactionRef,
+              maskedPhone: (result.meta as any)?.maskedPhone,
+            }); return; }
+          }
+
+          if (!result.verified) {
+            { res.status(400).json({
+              message:
+                result.message ||
+                "BVN mismatch. Ensure your name and date of birth match your BVN record.",
+            }); return; }
           }
         } catch (e: any) {
-          console.error("[KYC Tier1] Monnify BVN verify error:", e.message);
-          return res.status(400).json({ message: e.message || "BVN verification failed" });
+          console.error("[KYC Tier1] 9PSB BVN verify error:", e.message);
+          { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
         }
-      } else if (monnify.monnifyEnabled && monnify.monnifyIsSandbox) {
-        // Sandbox: accept any valid 11-digit BVN — Monnify sandbox does not support BVN lookup
-        console.warn("[KYC Tier1] Sandbox mode — BVN bypass active (any 11-digit number accepted)");
-        monnifyVerified = true;
       } else {
-        console.warn("[KYC Tier1] Dev mode — auto-approving BVN (Monnify not configured)");
-        monnifyVerified = true;
+        console.warn("[KYC Tier1] Dev mode — auto-approving BVN (9PSB not configured)");
       }
 
-      // Step 2: Set monnify_status = VERIFIED and kycTier = 1 (encrypt BVN)
+      // Step 2: Set identity_status = VERIFIED and kycTier = 1 (encrypt BVN)
       await db.update(users).set({
         bvnVerified: true,
         bvnEncrypted: encryptPii(bvn),
         kycTier: 1,
-        monnifyStatus: "VERIFIED",
+        identityStatus: "VERIFIED",
         dateOfBirth,
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
-      // Step 3a: Create Monnify virtual account immediately (fire-and-forget, background)
+      // Step 3a: Provision the 9PSB wallet/NUBAN (fire-and-forget, background)
       // Account name format: PP / SURNAME FIRSTNAME MIDDLENAME (CBN standard with PulsePay prefix)
       setImmediate(async () => {
         try {
-          if (monnify.monnifyEnabled) {
+          if (psbWaas.psbWaasEnabled) {
             const existingVa = await storage.getVirtualAccount(userId);
             if (!existingVa) {
               const surnamePart  = (user as any).lastName  || "";
@@ -2165,29 +2193,46 @@ export async function registerRoutes(
               const fullName     = [surnamePart, firstPart, middlePart].filter(Boolean).join(" ").trim();
               const accountName  = fullName ? `PP / ${fullName}` : `PP / ${user.email?.split("@")[0] || "USER"}`;
               const accountRef   = `PP-${userId.slice(0, 8)}-${Date.now()}`;
-              const result = await monnify.createVirtualAccount({
+
+              // 9PSB open_wallet needs the BVN plus DOB/phone — pass them through
+              // rather than letting the adapter substitute empty strings.
+              const result = await PaymentService.createVirtualAccount({
                 accountReference: accountRef,
                 accountName,
                 customerEmail: user.email || `${userId}@pulsepay.app`,
                 customerName: accountName,
                 bvn,
-              });
-              const accounts   = result.accounts ?? [];
-              const primaryAcct = accounts.find((a: any) => a.bankCode === "035" || a.bankName?.toLowerCase().includes("wema")) ?? accounts[0];
-              if (primaryAcct) {
+                dateOfBirth,
+                phoneNo: phone,
+                lastName: surnamePart,
+                otherNames: [firstPart, middlePart].filter(Boolean).join(" "),
+              } as any);
+
+              if (result?.accountNumber) {
                 await storage.createVirtualAccount({
-                  userId, accountReference: accountRef, accountName,
-                  accountNumber: primaryAcct.accountNumber, bankName: primaryAcct.bankName,
-                  bankCode: primaryAcct.bankCode, allAccounts: JSON.stringify(accounts),
-                  contractCode: result.contractCode,
+                  userId,
+                  accountReference: accountRef,
+                  accountName,
+                  accountNumber: result.accountNumber,
+                  bankName: result.bankName,
+                  bankCode: result.bankCode,
+                  allAccounts: JSON.stringify([
+                    {
+                      accountNumber: result.accountNumber,
+                      bankName: result.bankName,
+                      bankCode: result.bankCode,
+                      accountName: result.accountName,
+                    },
+                  ]),
+                  contractCode: undefined,
                 });
-                await db.update(users).set({ monnifyAccountReference: accountRef, updatedAt: new Date() }).where(eq(users.id, userId));
-                console.log(`[KYC Tier1] Monnify virtual account created: ${primaryAcct.accountNumber} for user ${userId}`);
+                await db.update(users).set({ walletAccountReference: accountRef, updatedAt: new Date() }).where(eq(users.id, userId));
+                console.log(`[KYC Tier1] 9PSB wallet created: ${result.accountNumber} for user ${userId}`);
               }
             }
           }
         } catch (err: any) {
-          console.warn(`[KYC Tier1] Monnify VA auto-create failed for ${userId} (user can trigger manually):`, err.message);
+          console.warn(`[KYC Tier1] 9PSB wallet auto-create failed for ${userId} (user can trigger manually):`, err.message);
         }
 
         // Step 3b: Pre-register Allawee customer simultaneously (card readiness)
@@ -2225,12 +2270,12 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
-      if (user.kycTier < 2) return res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" });
-      if (user.kycTier >= 3) return res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (user.kycTier < 2) { res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" }); return; }
+      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" }); return; }
 
       const { address, city, state, documentType, documentUrl } = req.body;
-      if (!address || !city || !state) return res.status(400).json({ message: "Address, city and state are required" });
+      if (!address || !city || !state) { res.status(400).json({ message: "Address, city and state are required" }); return; }
 
       // ── Tier 3 always requires admin review (sandbox AND production) ──────────
       // We intentionally removed the sandbox auto-approve here so that the full
@@ -2268,24 +2313,57 @@ export async function registerRoutes(
 
   // ── KYC Tier 2: NIN Verification ─────────────────────────────────────────
 
-  // POST /api/kyc/nin — Verify NIN via Paystack (upgrades user to Tier 2)
-  // Requires Tier 1 (BVN verified). Needs PAYSTACK_SECRET_KEY env secret in production.
-  // In dev mode (no key set), auto-approves with a console warning.
+  // POST /api/kyc/nin — Verify NIN via 9PSB identity API (upgrades user to Tier 2)
+  // Requires Tier 1 (BVN verified) and the PSB_WAAS_* credentials in production.
+  // 9PSB requires the customer's phone number for a NIN lookup.
   app.post("/api/kyc/nin", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
-      if (user.kycTier < 1) return res.status(400).json({ message: "Complete Tier 1 (BVN verification) first" });
-      if (user.kycTier >= 2) return res.status(400).json({ message: "Already at Tier 2 or higher" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (user.kycTier < 1) { res.status(400).json({ message: "Complete Tier 1 (BVN verification) first" }); return; }
+      if (user.kycTier >= 2) { res.status(400).json({ message: "Already at Tier 2 or higher" }); return; }
 
       const { nin } = req.body;
       if (!nin || typeof nin !== "string" || !/^\d{11}$/.test(nin.trim())) {
-        return res.status(400).json({ message: "NIN must be exactly 11 digits" });
+        { res.status(400).json({ message: "NIN must be exactly 11 digits" }); return; }
       }
 
-      const result = await verifyNinWithPaystack(nin.trim());
-      if (!result.verified) return res.status(400).json({ message: result.message || "NIN verification failed" });
+      // 9PSB needs a phone number. Prefer an explicit body value, else the
+      // number already on the user record. Never fabricate one.
+      const ninPhone = (req.body?.phone ?? (user as any).phone ?? (user as any).phoneNumber ?? "").toString().trim();
+      if (!ninPhone) {
+        { res.status(400).json({
+          message: "A phone number is required for NIN verification.",
+        }); return; }
+      }
+
+      if (!psbWaas.psbWaasEnabled) {
+        console.warn("[KYC NIN] Dev mode — 9PSB not configured; NIN verification cannot be performed");
+        { res.status(503).json({
+          message: "Identity verification is temporarily unavailable. Please try again later.",
+        }); return; }
+      }
+
+      const result = await verifyNinWith9Psb(nin.trim(), {
+        phoneNo: ninPhone,
+        transactionRef: `PP-NIN-${userId.slice(0, 8)}-${Date.now()}`,
+      });
+
+      // PENDING means an OTP was dispatched — identity is NOT proven yet, so we
+      // must not upgrade the tier.
+      if (result.status === "PENDING") {
+        { res.status(202).json({
+          message:
+            "An OTP has been sent to the phone number linked to your NIN. " +
+            "Confirm it to finish verification.",
+          status: "PENDING_OTP",
+          transactionRef: (result.meta as any)?.transactionRef,
+          maskedPhone: (result.meta as any)?.maskedPhone,
+        }); return; }
+      }
+
+      if (!result.verified) { res.status(400).json({ message: result.message || "NIN verification failed" }); return; }
 
       // Module 2: KYC lookup cost — 0 when the platform absorbs it (the default).
       // Charge (if enabled) and upgrade the tier ATOMICALLY in one transaction.
@@ -2317,7 +2395,7 @@ export async function registerRoutes(
         });
       } catch (feeErr: any) {
         if (feeErr?.message === "INSUFFICIENT_KYC_FEE") {
-          return res.status(402).json({ message: `Insufficient balance for the ₦${ninKycFee} verification fee.` });
+          { res.status(402).json({ message: `Insufficient balance for the ₦${ninKycFee} verification fee.` }); return; }
         }
         throw feeErr;
       }
@@ -2378,13 +2456,13 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
-      if (user.kycTier < 2) return res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" });
-      if (user.kycTier >= 3) return res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (user.kycTier < 2) { res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" }); return; }
+      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" }); return; }
       if (user.kycStatus === "PENDING_REVIEW") {
-        return res.status(400).json({ message: "Address document already submitted — awaiting admin review" });
+        { res.status(400).json({ message: "Address document already submitted — awaiting admin review" }); return; }
       }
-      if (!req.file) return res.status(400).json({ message: "No document file uploaded" });
+      if (!req.file) { res.status(400).json({ message: "No document file uploaded" }); return; }
 
       await db.update(users).set({
         kycStatus: "PENDING_REVIEW",
@@ -2406,9 +2484,9 @@ export async function registerRoutes(
   app.get("/api/kyc/docs/:token", async (req: any, res) => {
     try {
       const claim = verifyDocToken(req.params.token);
-      if (!claim) return res.status(401).json({ message: "Invalid or expired document token" });
+      if (!claim) { res.status(401).json({ message: "Invalid or expired document token" }); return; }
       const docFile = path.join(KYC_UPLOAD_DIR, path.basename(claim.docPath));
-      if (!fs.existsSync(docFile)) return res.status(404).json({ message: "Document not found" });
+      if (!fs.existsSync(docFile)) { res.status(404).json({ message: "Document not found" }); return; }
       res.sendFile(docFile);
     } catch (e: any) {
       res.status(500).json({ message: "Failed to serve document" });
@@ -2442,7 +2520,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const [user] = await db.select({ kycDocPath: users.kycDocPath }).from(users).where(eq(users.id, userId));
-      if (!user?.kycDocPath) return res.status(404).json({ message: "No document on file for this user" });
+      if (!user?.kycDocPath) { res.status(404).json({ message: "No document on file for this user" }); return; }
       const token = generateDocToken(userId, user.kycDocPath);
       res.json({ token, url: `/api/kyc/docs/${token}`, expiresInSeconds: 60 });
     } catch (e: any) {
@@ -2456,15 +2534,15 @@ export async function registerRoutes(
     try {
       const adminId = getUserId(req);
       const { userId, action, reason } = req.body;
-      if (!userId || !action) return res.status(400).json({ message: "userId and action are required" });
+      if (!userId || !action) { res.status(400).json({ message: "userId and action are required" }); return; }
       if (!["APPROVE", "REJECT"].includes(action)) {
-        return res.status(400).json({ message: "action must be APPROVE or REJECT" });
+        { res.status(400).json({ message: "action must be APPROVE or REJECT" }); return; }
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
       if (user.kycStatus !== "PENDING_REVIEW") {
-        return res.status(400).json({ message: "User has no pending KYC review" });
+        { res.status(400).json({ message: "User has no pending KYC review" }); return; }
       }
 
       if (action === "APPROVE") {
@@ -2487,7 +2565,7 @@ export async function registerRoutes(
         }
         res.json({ success: true, message: "KYC approved — user upgraded to Tier 3", kycTier: 3 });
       } else {
-        if (!reason) return res.status(400).json({ message: "Rejection reason is required" });
+        if (!reason) { res.status(400).json({ message: "Rejection reason is required" }); return; }
         await db.update(users).set({
           kycStatus: "REJECTED",
           kycRejectionReason: reason,
@@ -2516,7 +2594,7 @@ export async function registerRoutes(
       const sigHeader = (req.headers["x-allawee-signature"] ?? req.headers["x-webhook-signature"]) as string | undefined;
       if (!sigHeader || !verifyAllaweeSignature(req.rawBody as Buffer, sigHeader)) {
         console.warn("[Allawee Webhook] Rejected — missing or invalid signature");
-        return res.status(401).json({ message: "Invalid webhook signature" });
+        { res.status(401).json({ message: "Invalid webhook signature" }); return; }
       }
 
       const { event, data } = req.body;
@@ -2524,10 +2602,10 @@ export async function registerRoutes(
 
       if (event === "customer.kyc.approved" || event === "customer.approved") {
         const customerId = data?.customerId || data?.id;
-        if (!customerId) return res.json({ ok: true });
+        if (!customerId) { res.json({ ok: true }); return; }
 
         const [user] = await db.select().from(users).where(eq(users.allaweeCustomerId, customerId));
-        if (!user) return res.json({ ok: true });
+        if (!user) { res.json({ ok: true }); return; }
 
         await db.update(users).set({
           kycTier: 2,
@@ -2546,10 +2624,10 @@ export async function registerRoutes(
       if (event === "customer.kyc.rejected" || event === "customer.rejected") {
         const customerId = data?.customerId || data?.id;
         const reason = data?.reason || data?.rejectionReason || "Verification could not be completed";
-        if (!customerId) return res.json({ ok: true });
+        if (!customerId) { res.json({ ok: true }); return; }
 
         const [user] = await db.select().from(users).where(eq(users.allaweeCustomerId, customerId));
-        if (!user) return res.json({ ok: true });
+        if (!user) { res.json({ ok: true }); return; }
 
         await db.update(users).set({
           allaweeStatus: "FAILED",
@@ -2570,10 +2648,10 @@ export async function registerRoutes(
         const currency = (data?.currency || "USD").toUpperCase();
         const description = data?.description || data?.narration || data?.merchant || "Card purchase";
 
-        if (!cardIdFromEvent || rawAmount <= 0) return res.json({ ok: true });
+        if (!cardIdFromEvent || rawAmount <= 0) { res.json({ ok: true }); return; }
 
         const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardIdFromEvent));
-        if (!card) return res.json({ ok: true });
+        if (!card) { res.json({ ok: true }); return; }
 
         // Update card balance (deduct spend)
         const currentBalance = parseFloat(card.balance);
@@ -2642,13 +2720,13 @@ export async function registerRoutes(
     }
   });
 
-  // ── Virtual Account Routes (Monnify) ────────────────────────────────────────
+  // ── Virtual Account Routes (9PSB open_wallet) ───────────────────────────────
 
   app.get("/api/virtual-account", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const va = await storage.getVirtualAccount(userId);
-      if (!va) return res.status(404).json({ message: "No virtual account found" });
+      if (!va) { res.status(404).json({ message: "No virtual account found" }); return; }
       res.json(va);
     } catch (e: any) {
       res.status(500).json({ message: e.message });
@@ -2659,10 +2737,10 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const existing = await storage.getVirtualAccount(userId);
-      if (existing) return res.json(existing);
+      if (existing) { res.json(existing); return; }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) return res.status(404).json({ message: "User not found" });
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
 
       // KYC Bypass Protection (Item 16): BVN verification required before generating account numbers
       if ((user.kycTier ?? 0) < 1) {
@@ -2672,10 +2750,10 @@ export async function registerRoutes(
           severity: "medium",
           details: "Attempted virtual account creation without BVN verification (kycTier < 1)",
         });
-        return res.status(403).json({
+        { res.status(403).json({
           message: "BVN verification required before generating your account numbers. Please complete Tier 1 verification.",
           code: "KYC_TIER_REQUIRED",
-        });
+        }); return; }
       }
 
       const accountReference = `PP-${userId.slice(0, 8)}-${Date.now()}`;
@@ -2687,49 +2765,71 @@ export async function registerRoutes(
       const accountName = fullName ? `PP / ${fullName}` : "PP User";
       const customerEmail = user.email || `${userId}@pulsepay.app`;
 
-      if (monnify.monnifyEnabled) {
-        const result = await monnify.createVirtualAccount({
+      if (psbWaas.psbWaasEnabled) {
+        // 9PSB open_wallet requires the BVN plus DOB/phone. Tier 1 is already
+        // enforced above, so the BVN exists — decrypt it rather than asking again.
+        const storedBvn = (user as any).bvnEncrypted ? decryptPii((user as any).bvnEncrypted) : "";
+        if (!storedBvn) {
+          { res.status(400).json({
+            message: "Your BVN is not on file. Please complete Tier 1 verification again.",
+            code: "BVN_MISSING",
+          }); return; }
+        }
+
+        const result = await PaymentService.createVirtualAccount({
           accountReference,
           accountName,
           customerEmail,
           customerName: accountName,
-        });
+          bvn: storedBvn,
+          dateOfBirth: (user as any).dateOfBirth ?? "",
+          phoneNo: (user as any).phone ?? (user as any).phoneNumber ?? "",
+          lastName: surnamePart,
+          otherNames: [firstPart, middlePart].filter(Boolean).join(" "),
+        } as any);
 
-        // Store primary account + all accounts — prefer Wema Bank (035) as primary
-        const accounts = result.accounts ?? [];
-        const primaryAcct = accounts.find((a: any) => a.bankCode === "035" || a.bankName?.toLowerCase().includes("wema")) ?? accounts[0];
-        if (!primaryAcct) return res.status(500).json({ message: "Monnify returned no accounts" });
+        if (!result?.accountNumber) {
+          { res.status(502).json({ message: "9PSB did not return a wallet account number" }); return; }
+        }
 
         const va = await storage.createVirtualAccount({
           userId,
           accountReference,
           accountName,
-          accountNumber: primaryAcct.accountNumber,
-          bankName: primaryAcct.bankName,
-          bankCode: primaryAcct.bankCode,
-          allAccounts: JSON.stringify(result.accounts),
-          contractCode: result.contractCode,
+          accountNumber: result.accountNumber,
+          bankName: result.bankName,
+          bankCode: result.bankCode,
+          allAccounts: JSON.stringify([
+            {
+              accountNumber: result.accountNumber,
+              bankName: result.bankName,
+              bankCode: result.bankCode,
+              accountName: result.accountName,
+            },
+          ]),
+          contractCode: undefined,
         });
 
         // Save reference to user
-        await db.update(users).set({ monnifyAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
-        return res.json(va);
+        await db.update(users).set({ walletAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
+        { res.json(va); return; }
       }
 
       // Dev mode: create a fake account
-      console.warn("[VirtualAccount] Dev mode — creating mock virtual account");
+      console.warn("[VirtualAccount] Dev mode — creating mock virtual account (9PSB not configured)");
+      const mockAccountNumber = `909${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`;
       const va = await storage.createVirtualAccount({
         userId,
         accountReference,
         accountName,
-        accountNumber: `909${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`,
-        bankName: "Wema Bank (Dev)",
+        accountNumber: mockAccountNumber,
+        bankName: "9PSB (Dev)",
+        bankCode: "120001",
         allAccounts: JSON.stringify([
-          { bankName: "Wema Bank (Dev)", bankCode: "035", accountNumber: `909${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`, accountName },
-          { bankName: "GTBank (Dev)", bankCode: "058", accountNumber: `057${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`, accountName },
+          { bankName: "9PSB (Dev)", bankCode: "120001", accountNumber: mockAccountNumber, accountName },
         ]),
       });
-      await db.update(users).set({ monnifyAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
+      await db.update(users).set({ walletAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
       res.json(va);
     } catch (e: any) {
       console.error("[VirtualAccount] Error:", e);
@@ -2737,31 +2837,59 @@ export async function registerRoutes(
     }
   });
 
-  // Monnify webhook — credit wallet on successful transfer
-  // GET /api/webhooks/monnify/ping — connectivity test (no auth needed)
-  // Use this to confirm Monnify's simulator can reach the server before sending
-  // a real simulation. If this 200s, the URL is correct.
-  app.get("/api/webhooks/monnify/ping", (_req, res) => {
+  // ══════════════════════════════════════════════════════════════════════════
+  // INBOUND FUNDING WEBHOOKS
+  // ══════════════════════════════════════════════════════════════════════════
+  //
+  // The Monnify webhook that used to live here was removed with Monnify
+  // (2026-08-12). Two inbound funding paths replace it:
+  //
+  //   1. CARD / ATM funding  → Flutterwave `charge.completed` (implemented below)
+  //   2. BANK TRANSFER to a user's 9PSB NUBAN → NOT YET IMPLEMENTED.
+  //
+  // ⚠ OPEN GAP — 9PSB inbound bank-transfer notifications
+  // ─────────────────────────────────────────────────────────────────────────
+  // 9PSB's inbound credit-notification contract (payload shape, authentication
+  // mechanism, status enum) has not been supplied yet, and this codebase's rule
+  // is to never invent provider endpoints or field names. So there is no 9PSB
+  // webhook route here on purpose.
+  //
+  // Until that contract is provided, bank-transfer funding must be settled by
+  // polling 9PSB rather than by push. The building blocks already exist in
+  // psb-waas.ts (`notificationRequery`, `walletRequery`, `walletTransactions`)
+  // but are NOT yet wired to a reconciliation job. Do not paper over this with
+  // a guessed payload — request the 9PSB notification spec first.
+
+  // GET /api/webhooks/flutterwave/ping — connectivity test (no auth needed).
+  // Use this to confirm Flutterwave can reach the server before going live.
+  app.get("/api/webhooks/flutterwave/ping", (_req, res) => {
     res.json({ ok: true, server: "pulsepay", timestamp: new Date().toISOString() });
   });
 
-  app.post("/api/webhooks/monnify", monnifyIpAllowlist, async (req: any, res) => {
-    // ── Receipt log (fires before EVERYTHING, even HMAC) ──────────────────────
-    // Lets us distinguish "webhook never arrived" from "webhook arrived but
-    // was rejected". Visible in both console and the webhook_logs table.
-    const receiptIp   = (req.headers["x-forwarded-for"] as string | undefined)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
-    const receiptEvt  = req.body?.eventType ?? "unknown";
-    const receiptRef  = req.body?.eventData?.transactionReference ?? req.body?.eventData?.paymentReference ?? "none";
-    const hasSig      = !!req.headers["monnify-signature"];
-    console.log(`[Monnify Webhook] ⬇ Received — event=${receiptEvt} ref=${receiptRef} ip=${receiptIp} sig=${hasSig}`);
+  // POST /api/webhooks/flutterwave — card funding settlement notifications.
+  //
+  // Zero-trust pipeline:
+  //   1. Authenticate the request (`verif-hash`). Fails CLOSED.
+  //   2. Idempotency mutex on our own tx_ref (UNIQUE(provider, event_ref)).
+  //   3. Acknowledge 200 immediately (avoid provider retry storms).
+  //   4. Asynchronously re-verify server-to-server. A valid signature proves
+  //      authenticity, NOT settlement — only the verify call may authorize a credit.
+  //   5. Compare the settled amount in integer kobo (never float equality).
+  //   6. Credit exactly once, under the wallet lock, with the KYC cap enforced.
+  app.post("/api/webhooks/flutterwave", webhookIpAllowlist, async (req: any, res) => {
+    // ── Receipt log (fires before EVERYTHING, even signature checks) ──────────
+    // Lets us distinguish "webhook never arrived" from "arrived but rejected".
+    const receiptIp  = (req.headers["x-forwarded-for"] as string | undefined)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
+    const receiptEvt = req.body?.event ?? "unknown";
+    const receiptRef = req.body?.data?.tx_ref ?? req.body?.data?.id ?? "none";
+    const hasSig     = !!req.headers["verif-hash"];
+    console.log(`[FLW Webhook] ⬇ Received — event=${receiptEvt} ref=${receiptRef} ip=${receiptIp} sig=${hasSig}`);
 
-    // Insert a provisional "received" row so we can see the hit even if HMAC fails.
-    // The row is updated to "rejected" or "pending" below.
     let receiptLogId: number | null = null;
     if (receiptRef !== "none") {
       try {
         const [row] = await db.insert(webhookLogs).values({
-          provider: "monnify",
+          provider: "flutterwave",
           eventRef: `receipt_${receiptRef}`,
           eventType: receiptEvt,
           status: "received",
@@ -2776,123 +2904,56 @@ export async function registerRoutes(
     };
 
     try {
-      // ── Step 1: HMAC-SHA512 signature verification ───────────────────────────
-      // Must happen synchronously before we acknowledge — rejecting forged
-      // requests is the one case where Monnify SHOULD retry (it won't, because
-      // we return 401, but we still want to reject early).
-      const monnifySecret = process.env.MONNIFY_SECRET_KEY;
-      if (monnify.monnifyEnabled && monnifySecret) {
-        const signature = req.headers["monnify-signature"] as string | undefined;
-        if (!signature || !req.rawBody) {
-          console.warn("[Monnify Webhook] Rejected — missing signature or raw body");
-          await markReceipt("rejected_no_sig");
-          return res.status(401).json({ success: false, message: "Missing webhook signature" });
-        }
-        const crypto = await import("crypto");
-        const computed = crypto
-          .createHmac("sha512", monnifySecret)
-          .update(req.rawBody as Buffer)
-          .digest("hex");
-        let valid = false;
-        try {
-          valid = crypto.timingSafeEqual(Buffer.from(computed, "hex"), Buffer.from(signature, "hex"));
-        } catch { valid = false; }
-        if (!valid) {
-          console.warn("[Monnify Webhook] Signature mismatch — request rejected");
-          await markReceipt("rejected_bad_sig");
-          logSecurityEvent("webhook_signature_fail", { ipAddress: getClientIp(req), endpoint: "/api/webhooks/monnify", details: "Monnify HMAC-SHA512 mismatch" });
-          return res.status(401).json({ success: false, message: "Invalid webhook signature" });
-        }
+      // ── Step 1: authenticate ────────────────────────────────────────────────
+      // Flutterwave does NOT HMAC the body; it echoes the dashboard-configured
+      // secret hash in `verif-hash`. verifyWebhookSignature does a constant-time
+      // compare and fails closed when FLW_SECRET_HASH is unset.
+      const signature = req.headers["verif-hash"] as string | undefined;
+      if (!flutterwave.verifyWebhookSignature(signature)) {
+        console.warn("[FLW Webhook] Rejected — invalid or missing verif-hash");
+        await markReceipt("rejected_bad_sig");
+        logSecurityEvent("webhook_signature_fail", {
+          ipAddress: getClientIp(req),
+          endpoint: "/api/webhooks/flutterwave",
+          details: "Flutterwave verif-hash mismatch or FLW_SECRET_HASH not configured",
+        });
+        { res.status(401).json({ success: false, message: "Invalid webhook signature" }); return; }
       }
       await markReceipt("sig_ok");
 
-      const { eventType, eventData } = req.body;
-      const monnifyTxRef = (eventData?.transactionReference ?? eventData?.paymentReference ?? "") as string;
+      const evt = flutterwave.parseWebhookEvent(req.body ?? {});
+      const txRef = evt.txRef ?? "";
 
-      // ── Step 2: Pre-flight KYC balance cap check ──────────────────────────────
-      // Runs BEFORE the 200 ack. A non-2xx response here causes Monnify to reverse
-      // the payment and surface "Beneficiary account limit exceeded" on the sender's
-      // banking app — exactly how a real bank enforces account receiving limits.
-      // Tier 3 cap is unlimited (Number.MAX_SAFE_INTEGER → skip check).
-      if (eventType === "SUCCESSFUL_TRANSACTION") {
-        const paymentMethod: string = eventData?.paymentMethod ?? "";
-        const productType: string  = eventData?.product?.type ?? "";
-        const isInboundTransfer = paymentMethod === "ACCOUNT_TRANSFER" || productType === "RESERVED_ACCOUNT";
-
-        if (isInboundTransfer) {
-          const acctRef       = (eventData?.product?.reference ?? eventData?.accountReference ?? "") as string;
-          const incomingAmount = parseFloat(eventData?.amountPaid ?? eventData?.settledAmount ?? "0");
-
-          if (acctRef && incomingAmount > 0) {
-            const [va] = await db.select().from(virtualAccounts).where(eq(virtualAccounts.accountReference, acctRef));
-            if (va) {
-              const wallet    = await storage.getWallet(va.userId);
-              const [userRec] = await db
-                .select({ kycTier: users.kycTier })
-                .from(users)
-                .where(eq(users.id, va.userId));
-              const kycTier  = userRec?.kycTier ?? 0;
-              const CAPS: Record<number, number> = {
-                0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER,
-              };
-              const cap        = CAPS[kycTier] ?? 20_000;
-              const currentBal = Number(wallet?.balance ?? 0);
-              // Compare against the NET amount that will actually hit the balance
-              // (gross − inbound fee). Fee is 0 by default, so this is a no-op
-              // unless the inbound fee engine is enabled.
-              const netIncoming = incomingAmount - (await computeInboundFee(incomingAmount));
-
-              if (cap !== Number.MAX_SAFE_INTEGER && currentBal + netIncoming > cap) {
-                console.log(
-                  `[Monnify Webhook] REJECTED — Tier ${kycTier} cap ₦${cap.toLocaleString()} exceeded. ` +
-                  `Balance: ₦${currentBal.toLocaleString()}, Incoming: ₦${incomingAmount.toLocaleString()}.`,
-                );
-                // Non-2xx → Monnify reverses the payment → sender sees "Beneficiary account limit exceeded"
-                return res.status(422).json({
-                  success: false,
-                  message: "Beneficiary account limit exceeded. Recipient must upgrade KYC tier to receive this amount.",
-                });
-              }
-            }
-          }
-        }
-      }
-
-      // ── Step 3: Idempotency guard ─────────────────────────────────────────────
-      // INSERT with status='pending' using the UNIQUE(provider, event_ref)
-      // constraint as a DB-level mutex. Duplicate events are caught here
-      // and acknowledged immediately without any wallet mutation.
+      // ── Step 2: idempotency guard ───────────────────────────────────────────
+      // UNIQUE(provider, event_ref) acts as a DB-level mutex. Duplicates are
+      // acknowledged without any wallet mutation.
       let webhookLogId: number | null = null;
-
-      if (monnifyTxRef) {
+      if (txRef) {
         try {
           const [logRow] = await db.insert(webhookLogs).values({
-            provider: "monnify",
-            eventRef: monnifyTxRef,
-            eventType: eventType ?? null,
+            provider: "flutterwave",
+            eventRef: txRef,
+            eventType: evt.event ?? null,
             status: "pending",
           }).returning({ id: webhookLogs.id });
           webhookLogId = logRow?.id ?? null;
         } catch {
-          console.log(`[Monnify Webhook] Duplicate event — already processed ref: ${monnifyTxRef}`);
-          return res.status(200).json({ success: true, duplicate: true });
+          console.log(`[FLW Webhook] Duplicate event — already processed ref: ${txRef}`);
+          { res.status(200).json({ success: true, duplicate: true }); return; }
         }
       }
 
-      // ── Step 3: Queue webhook payload for durable processing (Item 13) ────────
-      // Store the raw payload in webhook_queue immediately so we can retry on failure.
-      // This is the high-availability failsafe — even if the DB write below fails,
-      // the payload is recorded in the queue table for manual or automated recovery.
+      // Durable payload queue so a failed inline run can be replayed.
       let queueItemId: number | null = null;
       try {
         const [qRow] = await db.insert(webhookQueue).values({
-          provider: "monnify",
+          provider: "flutterwave",
           payload: JSON.stringify(req.body),
-          headers: JSON.stringify({ "monnify-signature": req.headers["monnify-signature"] }),
+          headers: JSON.stringify({ "verif-hash": "[redacted]" }),
           status: "processing",
         }).returning({ id: webhookQueue.id });
         queueItemId = qRow?.id ?? null;
-      } catch { /* queue insert failed — continue with inline processing */ }
+      } catch { /* queue insert failed — continue inline */ }
 
       const markQueueDone = async (status: "done" | "failed", error?: string) => {
         if (!queueItemId) return;
@@ -2904,13 +2965,10 @@ export async function registerRoutes(
         }).where(eq(webhookQueue.id, queueItemId)).catch(() => {});
       };
 
-      // ── Acknowledge immediately ──────────────────────────────────────────────
-      // Send 200 to Monnify right now. This prevents their 30-second timeout
-      // from triggering retry storms. All wallet mutations happen asynchronously
-      // below via setImmediate (next event-loop tick, after HTTP response is flushed).
+      // ── Step 3: acknowledge immediately ─────────────────────────────────────
       res.status(200).json({ success: true });
 
-      // ── Step 4: Async wallet processing ──────────────────────────────────────
+      // ── Step 4: async settlement processing ─────────────────────────────────
       setImmediate(async () => {
         const markLog = async (status: "processed" | "failed" | "skipped") => {
           if (!webhookLogId) return;
@@ -2918,186 +2976,196 @@ export async function registerRoutes(
         };
 
         try {
-          if (eventType !== "SUCCESSFUL_TRANSACTION") {
+          // Only completed charges move money. Everything else is informational.
+          if (evt.event !== "charge.completed") {
+            await markLog("skipped");
+            return;
+          }
+          if (!txRef) {
             await markLog("skipped");
             return;
           }
 
-          const paymentMethod: string = eventData?.paymentMethod ?? "";
-          const productType: string = eventData?.product?.type ?? "";
-          const isReservedAccountCredit =
-            paymentMethod === "ACCOUNT_TRANSFER" || productType === "RESERVED_ACCOUNT";
-
-          if (!isReservedAccountCredit) {
-            await markLog("skipped");
+          // ── 4a: authoritative server-to-server verification ────────────────
+          // Prefer Flutterwave's own transaction id; fall back to our reference.
+          let verified: Awaited<ReturnType<typeof flutterwave.verifyTransactionById>>;
+          try {
+            verified = evt.providerTxId
+              ? await flutterwave.verifyTransactionById(evt.providerTxId)
+              : await flutterwave.verifyTransactionByReference(txRef);
+          } catch (verifyErr: any) {
+            // Provider unreachable — do NOT credit. Leave the log 'failed' for
+            // an admin/reconciler to resolve. Never credit on an unverified event.
+            console.error(
+              `[FLW Webhook] Verification FAILED for ref ${txRef} — wallet NOT credited. ` +
+              `Manual reconciliation required.\n${verifyErr?.stack ?? verifyErr?.message}`,
+            );
+            await markLog("failed");
+            await markQueueDone("failed", verifyErr?.message);
             return;
           }
 
-          // ── Step 4a: Server-to-server verification ──────────────────────────
-          // Even with a valid HMAC, we call Monnify's own transactions/query
-          // endpoint to independently confirm the transaction is PAID.
-          // This is the final defence against compromised signing keys or
-          // internal Monnify errors sending incorrect payloads.
-          let verifiedStatus: monnify.MonnifyTransactionStatus | null = null;
-          if (monnify.monnifyEnabled && monnifyTxRef) {
-            let verified = false;
-            try {
-              const txStatus = await transfers.queryTransaction(monnifyTxRef);
-              verified = txStatus.paymentStatus === "PAID";
-              if (!verified) {
-                console.warn(
-                  `[Monnify Webhook] Server verification returned status '${txStatus.paymentStatus}' ` +
-                  `for ref ${monnifyTxRef} — wallet NOT credited.`,
-                );
-                await markLog("skipped");
-                return;
-              }
-              verifiedStatus = txStatus;
-              console.log(`[Monnify Webhook] Server-verified PAID for ref ${monnifyTxRef}`);
-            } catch (verifyErr: any) {
-              // Monnify verification API is down or unreachable — log but do NOT
-              // credit the wallet, to be safe. The webhook_log stays as 'failed'
-              // and an admin can manually reconcile.
-              console.error(
-                `[Monnify Webhook] Server verification FAILED for ref ${monnifyTxRef} — ` +
-                `wallet NOT credited. Manual reconciliation required.\n` +
-                (verifyErr?.stack ?? verifyErr?.message),
-              );
-              await markLog("failed");
-              return;
-            }
-          }
-
-          // ── Step 4b: Credit wallet with KYC cap enforcement ────────────────
-          const accountReference: string =
-            eventData?.product?.reference ?? eventData?.accountReference ?? "";
-          // Zero-trust amount: prefer the server-verified amount from Monnify's
-          // transaction-query endpoint over the (spoofable) webhook payload.
-          const webhookAmount: number =
-            parseFloat(eventData?.amountPaid ?? eventData?.settledAmount ?? "0");
-          const verifiedAmount: number | null =
-            verifiedStatus != null ? Number(verifiedStatus.amountPaid) : null;
-          const amountPaid: number = verifiedAmount != null ? verifiedAmount : webhookAmount;
-          if (verifiedAmount != null && Math.abs(verifiedAmount - webhookAmount) > 0.01) {
+          if (verified.status !== "SUCCESSFUL") {
             console.warn(
-              `[Monnify Webhook] ⚠ AMOUNT MISMATCH ref=${monnifyTxRef} ` +
-              `webhook=₦${webhookAmount} verified=₦${verifiedAmount} — crediting VERIFIED amount.`,
+              `[FLW Webhook] Verification returned '${verified.rawStatus}' for ref ${txRef} — wallet NOT credited.`,
+            );
+            await markLog("skipped");
+            await markQueueDone("done");
+            return;
+          }
+
+          // ── 4b: exact amount check in integer kobo (no float equality) ─────
+          if (evt.amount !== undefined && !flutterwave.amountMatches(verified.amount, evt.amount)) {
+            console.warn(
+              `[FLW Webhook] ⚠ AMOUNT MISMATCH ref=${txRef} ` +
+              `webhook=₦${evt.amount} verified=₦${verified.amount} — crediting VERIFIED amount.`,
             );
           }
-          const customerName: string =
-            eventData?.customer?.name ??
-            eventData?.paymentSourceInformation?.[0]?.accountName ??
-            "transfer";
-
-          // ── Audit trail: log payment source + settlement for AI/audit tracking ──
-          const src: any = eventData?.paymentSourceInformation?.[0] ?? {};
-          console.log(
-            `[Monnify Audit] ref=${monnifyTxRef} acctRef=${accountReference} ` +
-            `senderName=${src.accountName ?? "?"} senderAcct=${src.accountNumber ?? "?"} ` +
-            `senderBank=${src.bankCode ?? src.bankName ?? "?"} ` +
-            `settlement=₦${verifiedStatus?.settledAmount ?? eventData?.settledAmount ?? "?"} ` +
-            `amountCredited=₦${amountPaid}`,
-          );
-
-          console.log(`[Monnify Webhook] Processing | ref=${accountReference} | amount=₦${amountPaid}`);
-
-          if (!accountReference || amountPaid <= 0) {
+          if (String(verified.currency).toUpperCase() !== "NGN") {
+            console.warn(
+              `[FLW Webhook] Unexpected currency ${verified.currency} for ref ${txRef} — NOT credited.`,
+            );
             await markLog("skipped");
+            await markQueueDone("done");
             return;
           }
 
-          const [va] = await db
-            .select()
-            .from(virtualAccounts)
-            .where(eq(virtualAccounts.accountReference, accountReference));
-
-          if (!va) {
-            console.warn(`[Monnify Webhook] No virtual account for reference: ${accountReference}`);
+          const amountPaid = Number(verified.amount);
+          if (!(amountPaid > 0)) {
             await markLog("skipped");
+            await markQueueDone("done");
             return;
           }
 
-          const wallet = await storage.getWallet(va.userId);
-          if (!wallet) {
-            console.warn(`[Monnify Webhook] No wallet for user: ${va.userId}`);
+          // ── 4c: resolve the owning user from our own metadata ──────────────
+          const ownerUserId = (verified.meta as any)?.userId as string | undefined;
+          if (!ownerUserId) {
+            console.error(
+              `[FLW Webhook] No userId in metadata for ref ${txRef} — cannot attribute credit. ` +
+              `Manual reconciliation required.`,
+            );
             await markLog("failed");
+            await markQueueDone("failed", "missing userId metadata");
             return;
           }
 
-          // Module 1: inbound funding fee — disabled by default (returns 0, no-op).
+          const wallet = await getOrCreateWallet(ownerUserId);
+          if (!wallet) {
+            console.warn(`[FLW Webhook] No wallet for user: ${ownerUserId}`);
+            await markLog("failed");
+            await markQueueDone("failed", "wallet not found");
+            return;
+          }
+
+          // Second idempotency layer: the shared card-funding note tag, so a
+          // credit already applied by the redirect-callback path is not repeated.
+          const noteTag = `card_ref:${txRef}`;
+          const already = await db
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(eq(transactions.note, noteTag))
+            .limit(1);
+          if (already.length) {
+            console.log(`[FLW Webhook] Already credited via callback path — ref ${txRef}`);
+            await markLog("processed");
+            await markQueueDone("done");
+            return;
+          }
+
+          // Module 1: inbound funding fee — disabled by default (returns 0).
           const inboundFee = await computeInboundFee(amountPaid);
           const netCredit = parseFloat((amountPaid - inboundFee).toFixed(2));
 
-          // Authoritative KYC cap enforcement using the SERVER-VERIFIED net amount.
-          // The cap check + credit run in ONE locked wallet transaction inside
-          // creditWallet (capLimit) — no TOCTOU: a concurrent credit cannot slip
-          // the balance over the cap. On breach we cannot HTTP-reverse post-ack,
-          // so we skip crediting and flag the queue item for manual reconciliation.
-          const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, va.userId));
+          // KYC receiving cap, enforced atomically inside creditWallet under the
+          // wallet row lock — no TOCTOU window.
+          const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, ownerUserId));
           const CAPS_VERIFY: Record<number, number> = { 0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER };
           const capLimit = CAPS_VERIFY[capUser?.kycTier ?? 0] ?? 20_000;
 
-          const note = `Bank transfer received from ${customerName}`;
+          const cardLabel = verified.cardIssuer
+            ? `${verified.cardIssuer}${verified.cardLast4 ? ` ••${verified.cardLast4}` : ""}`
+            : "card payment";
+          const note = noteTag;
+
           let updatedWallet;
           try {
-            updatedWallet = await storage.creditWallet(wallet.id, netCredit, note, "funding", { monnifyReference: monnifyTxRef, capLimit });
+            updatedWallet = await storage.creditWallet(
+              wallet.id,
+              netCredit,
+              note,
+              "card_funding",
+              { gatewayReference: txRef, capLimit },
+            );
           } catch (creditErr: any) {
             if (creditErr?.message === "CAP_EXCEEDED") {
               console.error(
-                `[Monnify Webhook] ⛔ POST-VERIFY CAP BREACH ref=${monnifyTxRef} user=${va.userId} ` +
+                `[FLW Webhook] ⛔ CAP BREACH ref=${txRef} user=${ownerUserId} ` +
                 `tierCap=₦${capLimit} netCredit=₦${netCredit} — NOT credited, manual reconciliation required.`,
               );
               await markLog("failed");
+              await markQueueDone("failed", "CAP_EXCEEDED");
               return;
             }
             throw creditErr;
           }
+
           if (inboundFee > 0) {
-            await storage.recordRevenue("inbound_fee", inboundFee, monnifyTxRef, `Inbound funding fee on ₦${amountPaid} (net credited ₦${netCredit})`);
+            await storage.recordRevenue(
+              "inbound_fee",
+              inboundFee,
+              txRef,
+              `Inbound card funding fee on ₦${amountPaid} (net credited ₦${netCredit})`,
+            );
           }
 
-          console.log(`[Monnify Webhook] ✅ Credited ₦${amountPaid} to user ${va.userId}`);
+          // Payment-source telemetry for reconciliation (Module 4 §4).
+          console.log(
+            `[FLW Audit] ref=${txRef} flwRef=${verified.flwRef ?? "?"} user=${ownerUserId} ` +
+            `card=${cardLabel} settled=₦${verified.amountSettled ?? "?"} credited=₦${netCredit}`,
+          );
+          console.log(`[FLW Webhook] ✅ Credited ₦${netCredit} to user ${ownerUserId}`);
+
           await markLog("processed");
           await markQueueDone("done");
 
-          // Trigger referral milestone check (non-blocking — wallet funding = condition 2)
-          checkAndProcessMilestone(va.userId).catch(() => {});
+          // Referral milestone (non-blocking — wallet funding = condition 2)
+          checkAndProcessMilestone(ownerUserId).catch(() => {});
 
-          // Send deposit received email (Item 19, non-blocking)
-          const [userRec2] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, va.userId)).catch(() => []);
+          // Notifications (non-blocking)
+          const [userRec2] = await db
+            .select({ email: users.email, firstName: users.firstName, phone: users.phone })
+            .from(users)
+            .where(eq(users.id, ownerUserId))
+            .catch(() => []);
           if (userRec2?.email) {
-            const fmtAmt = `₦${amountPaid.toLocaleString("en-NG")}`;
-            const walletBal = (updatedWallet as any)?.balance ?? "0";
+            const fmtAmt = `₦${netCredit.toLocaleString("en-NG")}`;
+            const walletBal = (updatedWallet as any)?.wallet?.balance ?? (updatedWallet as any)?.balance ?? "0";
             const fmtBal = `₦${parseFloat(walletBal).toLocaleString("en-NG")}`;
             sendEmail({
               to: userRec2.email,
               subject: `${fmtAmt} received in your PulsePay wallet`,
               html: depositReceivedEmailHtml({
                 firstName: userRec2.firstName || "there",
-                amount: amountPaid,
-                bankName: customerName,
-                accountNumber: va.accountNumber,
-                reference: monnifyTxRef,
+                amount: netCredit,
+                bankName: cardLabel,
+                accountNumber: verified.cardLast4 ? `••${verified.cardLast4}` : "card",
+                reference: txRef,
                 newBalance: parseFloat(walletBal),
               }),
             }).catch(() => {});
-            // Also send SMS credit alert to user's phone
-            const [userPhoneRec] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, va.userId)).catch(() => [{}] as any);
-            if (userPhoneRec?.phone) {
-              sendSms(userPhoneRec.phone, smsCreditAlert(fmtAmt, customerName || "Bank Deposit", fmtBal)).catch(() => {});
+            if (userRec2.phone) {
+              sendSms(userRec2.phone, smsCreditAlert(fmtAmt, cardLabel, fmtBal)).catch(() => {});
             }
           }
-
         } catch (e: any) {
-          console.error("[Monnify Webhook] Async processing error:", e?.stack ?? e?.message);
+          console.error("[FLW Webhook] Async processing error:", e?.stack ?? e?.message);
           await markLog("failed");
           await markQueueDone("failed", e?.message);
         }
       });
-
     } catch (e: any) {
-      console.error("[Monnify Webhook] Sync error:", e?.stack ?? e?.message);
-      // Always 200 at the outer level — Monnify must not retry
+      console.error("[FLW Webhook] Sync error:", e?.stack ?? e?.message);
+      // Always 200 at the outer level so the provider does not retry-storm.
       if (!res.headersSent) res.status(200).json({ success: true });
     }
   });
@@ -3132,33 +3200,33 @@ export async function registerRoutes(
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
 
-      if (!toUserId || !amount) return res.status(400).json({ message: "Recipient and amount required" });
-      if (senderId === toUserId) return res.status(400).json({ message: "Cannot transfer to yourself" });
+      if (!toUserId || !amount) { res.status(400).json({ message: "Recipient and amount required" }); return; }
+      if (senderId === toUserId) { res.status(400).json({ message: "Cannot transfer to yourself" }); return; }
 
       const parsed = parseFloat(amount);
-      if (isNaN(parsed) || parsed <= 0) return res.status(400).json({ message: "Invalid amount" });
-      if (parsed < 10) return res.status(400).json({ message: "Minimum transfer is ₦10" });
+      if (isNaN(parsed) || parsed <= 0) { res.status(400).json({ message: "Invalid amount" }); return; }
+      if (parsed < 10) { res.status(400).json({ message: "Minimum transfer is ₦10" }); return; }
 
       // Transfer PIN verification & lockout check
       const { pin: transferPin } = req.body;
       if (!transferPin) {
         const lockout = await checkLockout(senderId);
-        if (lockout.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked });
+        if (lockout.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked }); return; }
         const [pinRec] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, senderId));
-        if (pinRec?.transferPinHash) return res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." });
+        if (pinRec?.transferPinHash) { res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." }); return; }
       } else {
         const pinResult = await verifyTransferPin(senderId, transferPin);
-        if (pinResult.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult.lockedUntil });
-        if (!pinResult.valid && !pinResult.noPinSet) return res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult.attemptsLeft ?? 0} attempt${pinResult.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult.attemptsLeft });
+        if (pinResult.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult.lockedUntil }); return; }
+        if (!pinResult.valid && !pinResult.noPinSet) { res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult.attemptsLeft ?? 0} attempt${pinResult.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult.attemptsLeft }); return; }
       }
 
       const senderWallet = await getOrCreateWallet(senderId);
       const recipientWallet = await storage.getWallet(toUserId);
-      if (!recipientWallet) return res.status(404).json({ message: "Recipient wallet not found" });
+      if (!recipientWallet) { res.status(404).json({ message: "Recipient wallet not found" }); return; }
 
       // Duplicate guard: same sender → same recipient, same amount within 120 s
       if (await checkDuplicateInternalTransfer(senderWallet.id, recipientWallet.id, parsed)) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
 
       // Atomic: debit sender, credit recipient
@@ -3237,13 +3305,13 @@ export async function registerRoutes(
   app.get("/api/transfers/banks", isAuthenticated, async (_req, res) => {
     try {
       if (!transfers.transferProviderEnabled) {
-        return res.status(503).json({ message: "Bank list unavailable — payment provider not configured." });
+        { res.status(503).json({ message: "Bank list unavailable — payment provider not configured." }); return; }
       }
-      // Live, dynamic list from Monnify GET /api/v1/banks (cached 24h server-side)
+      // Live, dynamic list from 9PSB GET /api/v1/get_banks (cached 24h server-side)
       const banks = await transfers.getBanks();
       res.json(banks);
     } catch (e: any) {
-      console.error("[Banks] Failed to fetch from Monnify:", e.message);
+      console.error("[Banks] Failed to fetch from 9PSB:", e.message);
       res.status(502).json({ message: "Could not load bank list from provider. Please try again." });
     }
   });
@@ -3252,11 +3320,11 @@ export async function registerRoutes(
   app.post("/api/transfers/verify-account", isAuthenticated, async (req, res) => {
     try {
       const { accountNumber, bankCode } = req.body;
-      if (!accountNumber || !bankCode) return res.status(400).json({ message: "Account number and bank code required" });
+      if (!accountNumber || !bankCode) { res.status(400).json({ message: "Account number and bank code required" }); return; }
 
       if (transfers.transferProviderEnabled) {
         const result = await transfers.verifyBankAccount(accountNumber, bankCode);
-        return res.json({ accountName: result.accountName, accountNumber: result.accountNumber });
+        { res.json({ accountName: result.accountName, accountNumber: result.accountNumber }); return; }
       }
 
       // Dev mode: return a mock name
@@ -3293,24 +3361,24 @@ export async function registerRoutes(
       // tier backfill is momentarily stale, to avoid blocking verified users).
       const kycTier = user?.kycTier ?? 0;
       if (kycTier < 1 && !user?.bvnVerified) {
-        return res.status(403).json({ code: "KYC_REQUIRED", message: "Please complete BVN verification (KYC Tier 1) before making bank transfers." });
+        { res.status(403).json({ code: "KYC_REQUIRED", message: "Please complete BVN verification (KYC Tier 1) before making bank transfers." }); return; }
       }
 
       const { bankCode, accountNumber, accountName, amount, narration } = req.body;
       if (!bankCode || !accountNumber || !accountName || !amount) {
-        return res.status(400).json({ message: "Bank code, account number, account name, and amount are required" });
+        { res.status(400).json({ message: "Bank code, account number, account name, and amount are required" }); return; }
       }
 
       const parsed = parseFloat(amount);
-      if (isNaN(parsed) || parsed < 100) return res.status(400).json({ message: "Minimum transfer amount is ₦100" });
+      if (isNaN(parsed) || parsed < 100) { res.status(400).json({ message: "Minimum transfer amount is ₦100" }); return; }
 
       // Transfer PIN verification & lockout check
       const { pin: extPin } = req.body;
       if (!extPin) {
         const lockout = await checkLockout(userId);
-        if (lockout.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked });
+        if (lockout.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked }); return; }
         const [pinRec2] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, userId));
-        if (pinRec2?.transferPinHash) return res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." });
+        if (pinRec2?.transferPinHash) { res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." }); return; }
       } else {
         const pinResult2 = await verifyTransferPin(userId, extPin);
         if (pinResult2.locked) // Send account locked email alert
@@ -3321,15 +3389,15 @@ export async function registerRoutes(
             sendEmail({ to: lockedUser.email, subject: "Your PulsePay Account Has Been Locked", html: accountLockedEmailHtml(lockedUser.firstName || "there", "Too many incorrect PIN attempts.", time) }).catch(() => {});
           }
         } catch {}
-        return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult2.lockedUntil });
-        if (!pinResult2.valid && !pinResult2.noPinSet) return res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult2.attemptsLeft ?? 0} attempt${pinResult2.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult2.attemptsLeft });
+        { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult2.lockedUntil }); return; }
+        if (!pinResult2.valid && !pinResult2.noPinSet) { res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult2.attemptsLeft ?? 0} attempt${pinResult2.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult2.attemptsLeft }); return; }
       }
 
       const wallet = await getOrCreateWallet(userId);
 
       // Duplicate guard: same account number + amount within 120 s
       if (await checkDuplicateExternalTransfer(userId, parsed, accountNumber)) {
-        return res.status(429).json(DUPLICATE_RESPONSE);
+        { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
 
       // Daily limit now enforced by enforceKycLimits middleware upstream
@@ -3373,7 +3441,7 @@ export async function registerRoutes(
         // Record fee as platform revenue (0 when token_fee = 0, that's fine).
         // Module 1: log the wholesale margin split (fee charged − provider cost).
         if (TRANSFER_FEE > 0) {
-          const wholesaleCost = monnifyDisbursementCost(parsed);
+          const wholesaleCost = psbDisbursementCost(parsed);
           const netMargin = parseFloat((TRANSFER_FEE - wholesaleCost).toFixed(2));
           await tx.insert(platformRevenue).values({
             type: "transfer_margin",
@@ -3385,21 +3453,21 @@ export async function registerRoutes(
         return t;
       });
 
-      // Attempt to send via the active transfer provider (Monnify by default; see transfers.ts)
+      // Attempt to send via the active transfer provider (9PSB; see transfers.ts)
       let capturedExternalRef: string | null = null;
       if (transfers.transferProviderEnabled) {
         try {
-          // Monnify's disbursement source is the user's Monnify virtual account.
-          // 9PSB's would be a 9PSB WAAS wallet accountNumber (confirmed NIBSS/NIP-
-          // routable by 9PSB 2026-08-04) — production wallet-provisioning for real
-          // users isn't wired up here yet, so this stays undefined on that path and
-          // psb-transfers.sendMoney() safely throws rather than guessing.
-          let sourceAccount: string | undefined;
-          if (transfers.activeTransferProvider === "monnify") {
-            const vaRef = user?.monnifyAccountReference;
-            const va = vaRef ? await storage.getVirtualAccount(userId) : null;
-            sourceAccount = va?.accountNumber;
-          }
+          // 9PSB's disbursement source is the user's provisioned 9PSB WAAS
+          // wallet accountNumber (confirmed NIBSS/NIP-routable by 9PSB
+          // 2026-08-04). It is stored on the virtual_accounts row created by
+          // open_wallet during KYC Tier 1.
+          //
+          // If the user has no provisioned wallet, sourceAccount stays undefined
+          // and psb-transfers.sendMoney() throws rather than guessing an account
+          // — the transfer then stays `pending` for manual processing, which is
+          // the safe outcome.
+          const va = await storage.getVirtualAccount(userId);
+          const sourceAccount: string | undefined = va?.accountNumber;
 
           if (sourceAccount) {
             const result = await transfers.sendMoney({
@@ -3414,7 +3482,7 @@ export async function registerRoutes(
               idempotencyKey: `PP-XFER-${transfer.id}`, // Stable: prevents double-debit on retries
             });
             capturedExternalRef = result.transactionReference || null;
-            await storage.updateBankTransferStatus(transfer.id, result.status === "SUCCESS" ? "completed" : "pending", result.transactionReference);
+            await storage.updateBankTransferStatus(transfer.id, result.status === "SUCCESS" ? "completed" : "pending", result.transactionReference ?? undefined);
           }
         } catch (mErr: any) {
           console.error("[Transfer] Disbursement error:", mErr.message);
@@ -3509,8 +3577,8 @@ export async function registerRoutes(
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards)
         .where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
-      if (card.status === "terminated") return res.status(403).json({ message: "Card is terminated" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+      if (card.status === "terminated") { res.status(403).json({ message: "Card is terminated" }); return; }
 
       let fullNum = card.fullCardNumber;
       let cvvVal  = card.cardCvv;
@@ -3551,16 +3619,16 @@ export async function registerRoutes(
           severity: "medium",
           details: `Attempted card creation with kycTier=${user?.kycTier ?? 0} (minimum Tier 2 required)`,
         });
-        return res.status(403).json({
+        { res.status(403).json({
           message: "Tier 2 verification (NIN) is required before creating a virtual card. Complete your KYC from Profile → KYC Verification.",
           code: "KYC_TIER_REQUIRED",
-        });
+        }); return; }
       }
 
       // Check global card system toggle
       const [cardToggle] = await db.select().from(cardSettings).where(eq(cardSettings.key, "is_card_system_enabled"));
       if (cardToggle && cardToggle.value === "false") {
-        return res.status(503).json({ message: "Card system is temporarily unavailable. Please try again later." });
+        { res.status(503).json({ message: "Card system is temporarily unavailable. Please try again later." }); return; }
       }
 
       const { currency = "USD" } = req.body;
@@ -3582,7 +3650,7 @@ export async function registerRoutes(
           console.log(`[Cards] Allawee customer created on-demand before card: ${customer.id}`);
         } catch (err: any) {
           console.error(`[Cards] Allawee customer creation failed — cannot create card:`, err.message);
-          return res.status(503).json({ message: "Card service pre-registration failed. Please try again in a moment." });
+          { res.status(503).json({ message: "Card service pre-registration failed. Please try again in a moment." }); return; }
         }
       }
 
@@ -3612,7 +3680,7 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
       await cardAdapter.freezeCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "frozen" });
@@ -3627,7 +3695,7 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
       await cardAdapter.unfreezeCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "active" });
@@ -3642,7 +3710,7 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
       await cardAdapter.terminateCard(cardId);
       const updated = await storage.updateVirtualCard(cardId, { status: "terminated" });
@@ -3658,7 +3726,7 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
       const next = !card.alertsEnabled;
       const updated = await storage.updateVirtualCard(cardId, { alertsEnabled: next });
       res.json({ alertsEnabled: updated?.alertsEnabled ?? next });
@@ -3672,12 +3740,12 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { cardId } = req.params;
       const { amountNgn } = req.body;
-      if (!amountNgn || parseFloat(amountNgn) <= 0) return res.status(400).json({ message: "Valid amount required" });
+      if (!amountNgn || parseFloat(amountNgn) <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
-      if (card.status === "terminated") return res.status(400).json({ message: "Card is terminated" });
-      if (card.status === "frozen") return res.status(400).json({ message: "Card is frozen. Unfreeze it first." });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+      if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated" }); return; }
+      if (card.status === "frozen") { res.status(400).json({ message: "Card is frozen. Unfreeze it first." }); return; }
 
       const wallet = await getOrCreateWallet(userId);
 
@@ -3687,7 +3755,7 @@ export async function registerRoutes(
         await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
         const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + credited).toFixed(2) as any });
         await db.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
-        return res.json(updated);
+        { res.json(updated); return; }
       }
 
       // USD card: read FX settings from DB
@@ -3714,12 +3782,12 @@ export async function registerRoutes(
       const { cardId } = req.params;
       // Accept either amountUsd (USD cards) or amountNgn (NGN cards) or generic amount
       const rawAmount = req.body.amountUsd ?? req.body.amountNgn ?? req.body.amount;
-      if (!rawAmount || parseFloat(rawAmount) <= 0) return res.status(400).json({ message: "Valid amount required" });
+      if (!rawAmount || parseFloat(rawAmount) <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const amount = parseFloat(rawAmount);
 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found" });
-      if (parseFloat(card.balance) < amount) return res.status(400).json({ message: "Insufficient card balance" });
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+      if (parseFloat(card.balance) < amount) { res.status(400).json({ message: "Insufficient card balance" }); return; }
 
       const fxRows = await db.select().from(cardSettings).where(sql`key = 'fx_base_rate'`);
       const fxBase = parseFloat(fxRows[0]?.value || process.env.NGN_USD_RATE || "1650");
@@ -3739,23 +3807,24 @@ export async function registerRoutes(
     }
   });
 
-  // ── Paystack card funding ──────────────────────────────────────────────────
-  // Routes below are routed through PaymentService (→ PaystackAdapter) so the
-  // business logic here never imports Paystack SDK or hardcodes fetch calls.
+  // ── Card / ATM wallet funding (Flutterwave) ────────────────────────────────
+  // Routed through PaymentService (→ FlutterwaveAdapter). No provider SDK and no
+  // raw fetch calls here. The client only opens the returned hosted-checkout URL,
+  // so no gateway SDK is embedded in the mobile/web app either.
 
-  app.post("/api/paystack/initialize", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
+  app.post("/api/flutterwave/initialize", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { amount } = req.body;
-      if (!amount || parseFloat(amount) < 100) return res.status(400).json({ message: "Minimum amount is ₦100" });
+      if (!amount || parseFloat(amount) < 100) { res.status(400).json({ message: "Minimum amount is ₦100" }); return; }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user?.email) return res.status(400).json({ message: "Email required for card payment" });
+      if (!user?.email) { res.status(400).json({ message: "Email required for card payment" }); return; }
 
       const reference = `ppay_${userId.slice(0, 8)}_${Date.now()}`;
       const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
       const host = (req.headers["x-forwarded-host"] as string) || req.get("host") || "";
-      const callbackUrl = `${proto}://${host}/api/paystack/callback`;
+      const callbackUrl = `${proto}://${host}/api/flutterwave/callback`;
 
       const init = await PaymentService.initializeCardPayment({
         email: user.email,
@@ -3771,7 +3840,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/paystack/callback", async (req: any, res) => {
+  app.get("/api/flutterwave/callback", async (req: any, res) => {
     try {
       const ref = (req.query.reference || req.query.trxref) as string;
       if (!ref) return res.redirect("/add-funds?error=missing_reference");
@@ -3814,7 +3883,7 @@ export async function registerRoutes(
       storage.createNotification({ userId, title: "Wallet Funded ✓", body: `₦${amountNgn.toLocaleString("en-NG")} added to your wallet via card payment.`, type: "success" }).catch(() => {});
       res.redirect("/add-funds?success=card&amount=" + amountNgn);
     } catch (e: any) {
-      console.error("[Paystack callback]", e);
+      console.error("[Flutterwave callback]", e);
       res.redirect("/add-funds?error=server_error");
     }
   });
@@ -3829,7 +3898,7 @@ export async function registerRoutes(
     try {
       const { key } = req.params;
       const { value } = req.body;
-      if (!value) return res.status(400).json({ message: "Value required" });
+      if (!value) { res.status(400).json({ message: "Value required" }); return; }
       await db.update(cardSettings).set({ value: String(value), updatedAt: new Date(), updatedBy: getUserId(req) }).where(eq(cardSettings.key, key));
       const [updated] = await db.select().from(cardSettings).where(eq(cardSettings.key, key));
       res.json(updated);
@@ -3859,20 +3928,20 @@ export async function registerRoutes(
       const { pin, transferPin } = req.body;
 
       if (!pin || !/^\d{4}$/.test(pin)) {
-        return res.status(400).json({ message: "Card PIN must be exactly 4 digits." });
+        { res.status(400).json({ message: "Card PIN must be exactly 4 digits." }); return; }
       }
 
       // Fetch card and verify ownership
       const [card] = await db.select().from(virtualCards).where(
         and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId))
       );
-      if (!card) return res.status(404).json({ message: "Card not found." });
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
 
       // Require transfer PIN to authorise card PIN change (security gate)
       if (transferPin) {
         const pinResult = await verifyTransferPin(userId, transferPin);
         if (!pinResult.valid && !pinResult.noPinSet) {
-          return res.status(401).json({ code: "WRONG_PIN", message: "Incorrect transfer PIN.", attemptsLeft: pinResult.attemptsLeft });
+          { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect transfer PIN.", attemptsLeft: pinResult.attemptsLeft }); return; }
         }
       }
 
@@ -3896,7 +3965,7 @@ export async function registerRoutes(
       const { pin } = req.body;
 
       if (!pin || !/^\d{4}$/.test(pin)) {
-        return res.status(400).json({ message: "Card PIN must be 4 digits." });
+        { res.status(400).json({ message: "Card PIN must be 4 digits." }); return; }
       }
 
       const [card] = await db.select({
@@ -3908,26 +3977,26 @@ export async function registerRoutes(
         and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId))
       );
 
-      if (!card) return res.status(404).json({ message: "Card not found." });
-      if (card.status === "frozen") return res.status(403).json({ message: "Card is frozen." });
-      if (!card.cardPinHash) return res.status(400).json({ noPinSet: true, message: "No card PIN set. Please set a PIN first." });
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
+      if (card.status === "frozen") { res.status(403).json({ message: "Card is frozen." }); return; }
+      if (!card.cardPinHash) { res.status(400).json({ noPinSet: true, message: "No card PIN set. Please set a PIN first." }); return; }
 
       // Check lockout (3 wrong attempts → freeze card)
       if ((card.cardPinAttempts ?? 0) >= 3) {
         await db.update(virtualCards).set({ status: "frozen" }).where(eq(virtualCards.cardId, cardId));
-        return res.status(403).json({ message: "Card frozen due to too many wrong PIN attempts. Contact support." });
+        { res.status(403).json({ message: "Card frozen due to too many wrong PIN attempts. Contact support." }); return; }
       }
 
       const match = await bcrypt.compare(pin, card.cardPinHash);
       if (match) {
         await db.update(virtualCards).set({ cardPinAttempts: 0 }).where(eq(virtualCards.cardId, cardId));
-        return res.json({ valid: true });
+        { res.json({ valid: true }); return; }
       }
 
       const newAttempts = (card.cardPinAttempts ?? 0) + 1;
       if (newAttempts >= 3) {
         await db.update(virtualCards).set({ cardPinAttempts: newAttempts, status: "frozen" }).where(eq(virtualCards.cardId, cardId));
-        return res.status(403).json({ valid: false, message: "Card frozen: 3 wrong PIN attempts.", attemptsLeft: 0 });
+        { res.status(403).json({ valid: false, message: "Card frozen: 3 wrong PIN attempts.", attemptsLeft: 0 }); return; }
       }
 
       await db.update(virtualCards).set({ cardPinAttempts: newAttempts }).where(eq(virtualCards.cardId, cardId));
@@ -3947,7 +4016,7 @@ export async function registerRoutes(
       const [card] = await db.select({ id: virtualCards.id }).from(virtualCards).where(
         and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId))
       );
-      if (!card) return res.status(404).json({ message: "Card not found." });
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
 
       const updates: any = {};
       if (typeof onlinePaymentsEnabled === "boolean") updates.onlinePaymentsEnabled = onlinePaymentsEnabled;
@@ -3968,8 +4037,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const { cardId } = req.params;
       // Ownership check — card must belong to the requesting user
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found." });
-      if (card.status === "terminated") return res.status(400).json({ message: "Card is terminated." });
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
+      if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
 
       const tokens = await cardAdapter.getMerchantTokens(cardId);
       res.json(tokens);
@@ -3985,9 +4054,9 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
       // Ownership check
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) return res.status(404).json({ message: "Card not found." });
-      if (card.status === "terminated") return res.status(400).json({ message: "Card is terminated." });
-      if (card.status === "frozen") return res.status(400).json({ message: "Unfreeze your card before revoking merchant access." });
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
+      if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
+      if (card.status === "frozen") { res.status(400).json({ message: "Unfreeze your card before revoking merchant access." }); return; }
 
       const result = await cardAdapter.revokeMerchantToken(cardId, tokenId);
 
@@ -4013,10 +4082,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const adminId = getUserId(req);
       const { cardId, tokenId } = req.params;
       const { targetUserId } = req.body;
-      if (!targetUserId) return res.status(400).json({ message: "targetUserId is required for admin override." });
+      if (!targetUserId) { res.status(400).json({ message: "targetUserId is required for admin override." }); return; }
 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, targetUserId)));
-      if (!card) return res.status(404).json({ message: "Card not found for this user." });
+      if (!card) { res.status(404).json({ message: "Card not found for this user." }); return; }
 
       const result = await cardAdapter.revokeMerchantToken(cardId, tokenId);
 
@@ -4089,7 +4158,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   app.get("/api/admin/card-support/search", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const { q, type } = req.query as { q: string; type: string };
-      if (!q || q.trim().length < 3) return res.status(400).json({ message: "Query must be at least 3 characters." });
+      if (!q || q.trim().length < 3) { res.status(400).json({ message: "Query must be at least 3 characters." }); return; }
 
       let txs: any[] = [];
       let cards: any[] = [];
@@ -4117,7 +4186,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           await logCardAdminView(req, txs[0].userId, `card support search by RRN=${q.trim()}`);
         }
       } else {
-        return res.status(400).json({ message: "Invalid search type. Use: userId | txId | rrn" });
+        { res.status(400).json({ message: "Invalid search type. Use: userId | txId | rrn" }); return; }
       }
 
       // Apply PCI DSS masking to all card objects
@@ -4153,7 +4222,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       const adminId = getUserId(req);
       const { userId, cardId, txId, rrn, providerRef, reason } = req.body;
-      if (!userId || !cardId || !reason) return res.status(400).json({ message: "userId, cardId, and reason are required." });
+      if (!userId || !cardId || !reason) { res.status(400).json({ message: "userId, cardId, and reason are required." }); return; }
 
       // Security log: admin initiated a dispute on behalf of a user
       await logCardAdminView(req, userId, `chargeback initiated — reason: ${reason.slice(0, 100)}`);
@@ -4185,12 +4254,12 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const { id } = req.params;
       const { status, notes } = req.body;
       const validStatuses = ["OPEN", "INVESTIGATING", "RESOLVED", "REJECTED"];
-      if (status && !validStatuses.includes(status)) return res.status(400).json({ message: "Invalid status." });
+      if (status && !validStatuses.includes(status)) { res.status(400).json({ message: "Invalid status." }); return; }
 
       const updates: any = {};
       if (status) { updates.status = status; if (status === "RESOLVED" || status === "REJECTED") updates.resolvedAt = new Date(); }
       if (notes !== undefined) updates.notes = notes;
-      if (Object.keys(updates).length === 0) return res.status(400).json({ message: "Nothing to update." });
+      if (Object.keys(updates).length === 0) { res.status(400).json({ message: "Nothing to update." }); return; }
 
       const [updated] = await db.update(cardChargebacks).set(updates).where(eq(cardChargebacks.id, parseInt(id))).returning();
       await auditLog(req, "CHARGEBACK_UPDATED", "card_chargeback", id, { updates });
@@ -4204,15 +4273,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       const { id } = req.params;
       const { reason } = req.body;
-      if (!reason) return res.status(400).json({ message: "Reversal reason is required." });
+      if (!reason) { res.status(400).json({ message: "Reversal reason is required." }); return; }
       const adminId = getUserId(req);
 
       const [tx] = await db.select().from(cardTransactions).where(eq(cardTransactions.id, parseInt(id)));
-      if (!tx) return res.status(404).json({ message: "Card transaction not found." });
-      if (tx.type === "REVERSAL") return res.status(400).json({ message: "This transaction is already a reversal." });
+      if (!tx) { res.status(404).json({ message: "Card transaction not found." }); return; }
+      if (tx.type === "REVERSAL") { res.status(400).json({ message: "This transaction is already a reversal." }); return; }
 
       // Only reverse DEBIT transactions
-      if (tx.type !== "DEBIT" && tx.type !== "FEE") return res.status(400).json({ message: "Only DEBIT or FEE transactions can be reversed." });
+      if (tx.type !== "DEBIT" && tx.type !== "FEE") { res.status(400).json({ message: "Only DEBIT or FEE transactions can be reversed." }); return; }
 
       const amountNgn = tx.currency === "USD"
         ? parseFloat(tx.amount) * 1650  // Use approximate rate for reversals; production should pull live FX
@@ -4258,7 +4327,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       const userId = getUserId(req);
       const { name, targetAmount, lockDays } = req.body;
-      if (!name || !targetAmount) return res.status(400).json({ message: "Name and target amount required" });
+      if (!name || !targetAmount) { res.status(400).json({ message: "Name and target amount required" }); return; }
 
       const wallet = await getOrCreateWallet(userId);
       const lockUntil = lockDays > 0 ? new Date(Date.now() + lockDays * 86400000) : undefined;
@@ -4283,7 +4352,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const vaultId = parseInt(req.params.id);
       const { amount } = req.body;
       const parsed = parseFloat(amount);
-      if (!parsed || parsed <= 0) return res.status(400).json({ message: "Valid amount required" });
+      if (!parsed || parsed <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
 
       // Atomic: wallet debit + vault credit in ONE transaction — prevents partial failures
       const updated = await db.transaction(async (tx) => {
@@ -4444,7 +4513,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       const { key } = req.params;
       const { value, description } = req.body;
-      if (value === undefined || value === null) return res.status(400).json({ message: "value is required" });
+      if (value === undefined || value === null) { res.status(400).json({ message: "value is required" }); return; }
       const adminId = getUserId(req);
       const updated = await storage.upsertControl(key, String(value), description, adminId);
       await auditLog(req, "CONTROL_UPDATE", "control", key, { key, value, description });
@@ -4486,7 +4555,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   app.post("/api/admin/banners", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl } = req.body;
-      if (!imageUrl && !title) return res.status(400).json({ message: "Either an image or a title is required." });
+      if (!imageUrl && !title) { res.status(400).json({ message: "Either an image or a title is required." }); return; }
       const adminId = getUserId(req);
       const banner = await storage.createBanner({
         title: title || "",
@@ -4551,9 +4620,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   // Live health snapshot of every third-party integration.
   // Useful during sandbox testing to confirm each provider is wired up correctly.
   app.get("/api/admin/integrations/status", isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    const ipWhitelistEnabled = process.env.MONNIFY_IP_WHITELIST_ENABLED === "true";
-    const monnifyBaseUrl = process.env.MONNIFY_BASE_URL || "https://sandbox.monnify.com";
-    const isSandbox = !monnifyBaseUrl.includes("api.monnify.com");
+    const ipWhitelistEnabled = process.env.WEBHOOK_IP_ALLOWLIST_ENABLED === "true";
 
     // Non-blocking live ping to Allawee — confirms key is valid and API is reachable
     let allaweeReachable: boolean | null = null;
@@ -4577,15 +4644,26 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
 
     res.json({
-      monnify: {
-        enabled: monnify.monnifyEnabled,
-        mode: isSandbox ? "sandbox" : "production",
-        baseUrl: monnifyBaseUrl,
-        webhookPath: "/api/webhooks/monnify",
-        ipWhitelistEnabled,
-        ipWhitelistNote: ipWhitelistEnabled
-          ? "Enforced — only Monnify IPs allowed"
-          : "OPEN — all IPs accepted (dev/sandbox mode)",
+      psb: {
+        enabled: psbWaas.psbWaasEnabled,
+        role: "primary — wallets, identity, disbursements, transaction verification",
+        baseUrl: process.env.PSB_BASE_URL || "(default sandbox host)",
+        inboundWebhook: "NOT IMPLEMENTED — awaiting 9PSB notification contract",
+      },
+      flutterwave: {
+        enabled: flutterwave.flutterwaveEnabled,
+        role: "fallback — card/ATM wallet funding + bill payments",
+        mode: flutterwave.flutterwaveIsLive ? "production" : "test",
+        webhookPath: "/api/webhooks/flutterwave",
+        webhookAuth: process.env.FLW_SECRET_HASH
+          ? "verif-hash configured"
+          : "⚠ FLW_SECRET_HASH missing — webhooks will be REJECTED",
+      },
+      webhookIpAllowlist: {
+        enabled: ipWhitelistEnabled,
+        note: ipWhitelistEnabled
+          ? "Enforced — only WEBHOOK_ALLOWED_IPS accepted"
+          : "OPEN — all IPs accepted (signature verification is the control)",
       },
       allawee: {
         enabled: allawee.allaweeEnabled,
@@ -4667,7 +4745,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const maintenance = await getControlBool("maintenance_mode" as any);
       if (maintenance) {
         const [msgRow] = await db.select({ value: bankControls.value }).from(bankControls).where(eq(bankControls.key, "maintenance_message"));
-        return res.json({ maintenance: true, message: msgRow?.value ?? "PulsePay is under maintenance." });
+        { res.json({ maintenance: true, message: msgRow?.value ?? "PulsePay is under maintenance." }); return; }
       }
       res.json({ maintenance: false });
     } catch {
@@ -4680,14 +4758,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       const { accountNumber } = req.query;
       if (!accountNumber || String(accountNumber).length < 10) {
-        return res.status(400).json({ message: "Account number must be at least 10 digits" });
+        { res.status(400).json({ message: "Account number must be at least 10 digits" }); return; }
       }
       const result = await storage.getVirtualAccountByNumber(String(accountNumber));
-      if (!result) return res.status(404).json({ message: "No PulsePay user found with that account number" });
+      if (!result) { res.status(404).json({ message: "No PulsePay user found with that account number" }); return; }
       // Don't expose caller's own account
       const callerId = getUserId(req);
       if (result.user.id === callerId) {
-        return res.status(400).json({ message: "You cannot transfer to yourself" });
+        { res.status(400).json({ message: "You cannot transfer to yourself" }); return; }
       }
       res.json({
         userId: result.user.id,
@@ -4910,15 +4988,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // Accept userId from session OR request body (cross-origin fallback)
       // This is safe because we verify the user is an admin via DB lookup below.
       const userId = getUserId(req) || req.body?.userId || req.headers["x-user-id"];
-      if (!userId) return res.status(401).json({ message: "Not authenticated" });
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ message: "Admin only" });
-      if (!user.email) return res.status(400).json({ message: "No email on admin account" });
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
+      if (!user.email) { res.status(400).json({ message: "No email on admin account" }); return; }
 
       // Rate-limit: don't send more than one OTP per 60s
       const existing = adminOtpStore.get(userId);
       if (existing && existing.expiresAt.getTime() - Date.now() > 4 * 60 * 1000) {
-        return res.status(429).json({ message: "An OTP was already sent recently. Please wait before requesting another." });
+        { res.status(429).json({ message: "An OTP was already sent recently. Please wait before requesting another." }); return; }
       }
 
       const code = Math.floor(100000 + Math.random() * 900000).toString();
@@ -4944,12 +5022,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       if (process.env.RESEND_API_KEY) {
         await sendEmail({ to: user.email, subject: "PulsePay Admin OTP — " + code, html: otpHtml });
-        return res.json({ sent: true });
+        { res.json({ sent: true }); return; }
       }
 
       // Dev mode — no email, return code directly
       console.log(`[ADMIN 2FA DEV] OTP for ${user.email}: ${code}`);
-      return res.json({ sent: true, dev_code: code });
+      { res.json({ sent: true, dev_code: code }); return; }
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -4960,12 +5038,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // Accept userId from session OR request body (cross-origin fallback)
       // Safe because we verify the user is an admin via DB lookup before proceeding.
       const userId = getUserId(req) || req.body?.userId || req.headers["x-user-id"];
-      if (!userId) return res.status(401).json({ message: "Not authenticated" });
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
       const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ message: "Admin only" });
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
 
       const { code } = req.body;
-      if (!code) return res.status(400).json({ message: "OTP code required" });
+      if (!code) { res.status(400).json({ message: "OTP code required" }); return; }
 
       let stored = adminOtpStore.get(userId);
       // DB fallback — in case in-memory store was wiped by a container restart
@@ -4978,22 +5056,22 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           adminOtpStore.set(userId, stored);
         }
       }
-      if (!stored) return res.status(400).json({ message: "No OTP found. Please request a new one." });
+      if (!stored) { res.status(400).json({ message: "No OTP found. Please request a new one." }); return; }
       if (stored.expiresAt < new Date()) {
         adminOtpStore.delete(userId);
-        return res.status(400).json({ message: "OTP has expired. Please request a new one." });
+        { res.status(400).json({ message: "OTP has expired. Please request a new one." }); return; }
       }
 
       stored.attempts += 1;
       if (stored.attempts > 5) {
         adminOtpStore.delete(userId);
-        return res.status(429).json({ message: "Too many attempts. Please request a new OTP." });
+        { res.status(429).json({ message: "Too many attempts. Please request a new OTP." }); return; }
       }
 
       if (stored.code !== code.trim()) {
         const adminIp = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
         recordAdminFailedAttempt(adminIp);
-        return res.status(400).json({ message: `Invalid code. ${5 - stored.attempts} attempt${5 - stored.attempts === 1 ? "" : "s"} remaining.` });
+        { res.status(400).json({ message: `Invalid code. ${5 - stored.attempts} attempt${5 - stored.attempts === 1 ? "" : "s"} remaining.` }); return; }
       }
 
       // Verified — mark session and SAVE synchronously before responding
@@ -5027,9 +5105,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // cookie carries the userId. When cross-origin (Vercel→Railway), the frontend
       // passes userId as a query param and we verify via the in-memory adminVerifiedMap.
       const userId = getUserId(req) || (req.query?.userId as string | undefined);
-      if (!userId) return res.status(401).json({ ok: false, reason: "not_logged_in" });
+      if (!userId) { res.status(401).json({ ok: false, reason: "not_logged_in" }); return; }
       const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
-      if (!user?.isAdmin && !user?.isSuperAdmin) return res.status(403).json({ ok: false, reason: "not_admin" });
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ ok: false, reason: "not_admin" }); return; }
       // Fetch full user record first, then derive isSuperAdmin from DB
       const [fullUser] = await db.select().from(users).where(eq(users.id, userId));
       // Use DB field — most reliable (not env var comparison)
@@ -5050,7 +5128,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         (req.session as any).adminLastActivity = Date.now();
         if (!mapVerified) adminVerifiedMap.set(userId, Date.now() + 8 * 60 * 60 * 1000);
       }
-      return res.json({ ok: otpVerified, isSuperAdmin, userId });
+      { res.json({ ok: otpVerified, isSuperAdmin, userId }); return; }
     } catch (e: any) {
       res.status(500).json({ ok: false, reason: e.message });
     }
@@ -5060,7 +5138,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/ai/chat", isAuthenticated, async (req: any, res) => {
     try {
       const { message, history } = req.body;
-      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
       const userId = getUserId(req);
       const [u] = await db.select({
         firstName: users.firstName,
@@ -5069,7 +5147,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         ninVerified: users.ninVerified,
       }).from(users).where(eq(users.id, userId));
 
-      if (!u) return res.status(404).json({ reply: "Account not found." });
+      if (!u) { res.status(404).json({ reply: "Account not found." }); return; }
 
       // Build rich context for PulseAssist
       const tierNames: Record<number, string> = { 0: "Unverified", 1: "Tier 1 (BVN verified)", 2: "Tier 2 (Full KYC)", 3: "Tier 3 (Premium)" };
@@ -5096,7 +5174,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/ai/chat/public", async (req, res) => {
     try {
       const { message } = req.body;
-      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
       const reply = await askAssistant(message, undefined, false);
       res.json({ reply });
     } catch (e: any) {
@@ -5111,7 +5189,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const userId = getUserId(req);
       const { pin, oldPin } = req.body;
       if (!pin || typeof pin !== "string" || !/^\d{4}$/.test(pin)) {
-        return res.status(400).json({ message: "PIN must be exactly 4 digits." });
+        { res.status(400).json({ message: "PIN must be exactly 4 digits." }); return; }
       }
       const [u] = await db.select({
         transferPinHash: users.transferPinHash,
@@ -5125,10 +5203,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // 1. User actually has a PIN set in the DB, AND
       // 2. This is NOT a forced reset (admin-triggered or device-cleared reset)
       if (hasExistingPin && !isPinReset) {
-        if (!oldPin) return res.status(400).json({ code: "OLD_PIN_REQUIRED", message: "Your current PIN is required to change it." });
+        if (!oldPin) { res.status(400).json({ code: "OLD_PIN_REQUIRED", message: "Your current PIN is required to change it." }); return; }
         const result = await verifyTransferPin(userId, oldPin);
-        if (result.locked) return res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Account locked. Too many failed attempts.", lockedUntil: result.lockedUntil });
-        if (!result.valid) return res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft });
+        if (result.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Account locked. Too many failed attempts.", lockedUntil: result.lockedUntil }); return; }
+        if (!result.valid) { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft }); return; }
       }
 
       await setTransferPin(userId, pin);
@@ -5144,7 +5222,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-      if (!u?.email) return res.status(404).json({ message: "User not found." });
+      if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
       const code = Math.floor(100000 + Math.random() * 900000).toString();
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
       await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
@@ -5168,13 +5246,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const userId = getUserId(req);
       const { otp, newPin } = req.body;
       if (!otp || !newPin || !/^\d{4}$/.test(newPin)) {
-        return res.status(400).json({ message: "Valid 6-digit OTP and 4-digit PIN are required." });
+        { res.status(400).json({ message: "Valid 6-digit OTP and 4-digit PIN are required." }); return; }
       }
       const [u] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
-      if (!u?.email) return res.status(404).json({ message: "User not found." });
+      if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
       const [record] = await db.select().from(otpVerifications).where(eq(otpVerifications.email, u.email));
       if (!record || record.code !== otp.trim() || new Date() > record.expiresAt) {
-        return res.status(400).json({ message: "Invalid or expired reset code. Please request a new one." });
+        { res.status(400).json({ message: "Invalid or expired reset code. Please request a new one." }); return; }
       }
       await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
       await setTransferPin(userId, newPin);
@@ -5289,16 +5367,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         if (u) userId = u.id;
       }
       if (!userId) {
-        return res.json({ valid: false, error: "Session expired. Please log in again." });
+        { res.json({ valid: false, error: "Session expired. Please log in again." }); return; }
       }
       const { pin } = req.body;
-      if (!pin) return res.json({ valid: false, error: "PIN is required" });
+      if (!pin) { res.json({ valid: false, error: "PIN is required" }); return; }
       const result = await verifyTransferPin(userId, pin);
       // Always return 200 so the frontend receives the body (apiRequest throws on non-2xx)
-      if (result.noPinSet) return res.json({ valid: false, noPinSet: true });
-      if (result.locked) return res.json({ valid: false, locked: true, lockedUntil: result.lockedUntil });
-      if (!result.valid) return res.json({ valid: false, attemptsLeft: result.attemptsLeft });
-      return res.json({ valid: true });
+      if (result.noPinSet) { res.json({ valid: false, noPinSet: true }); return; }
+      if (result.locked) { res.json({ valid: false, locked: true, lockedUntil: result.lockedUntil }); return; }
+      if (!result.valid) { res.json({ valid: false, attemptsLeft: result.attemptsLeft }); return; }
+      { res.json({ valid: true }); return; }
     } catch (e: any) {
       console.error("[PIN verify] Error:", e.message);
       res.json({ valid: false, error: "Verification failed. Please try again." });
@@ -5312,7 +5390,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .select()
         .from(activeSessions)
         .where(and(eq(activeSessions.id, parseInt(req.params.id)), eq(activeSessions.userId, userId)));
-      if (!row) return res.status(404).json({ message: "Session not found" });
+      if (!row) { res.status(404).json({ message: "Session not found" }); return; }
       await db.delete(activeSessions).where(eq(activeSessions.id, row.id));
       // Also remove from the express sessions store (parameterized — no injection risk)
       await db.execute(sql`DELETE FROM sessions WHERE sid = ${row.sessionToken}`);
@@ -5350,14 +5428,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const adminId = getUserId(req);
 
       const [target] = await db.select().from(users).where(eq(users.id, userId));
-      if (!target) return res.status(404).json({ message: "User not found" });
-      if (target.isSuperAdmin) return res.status(400).json({ message: "Cannot modify super-admin RBAC flags." });
+      if (!target) { res.status(404).json({ message: "User not found" }); return; }
+      if (target.isSuperAdmin) { res.status(400).json({ message: "Cannot modify super-admin RBAC flags." }); return; }
 
       const updates: Record<string, boolean> = {};
       if (typeof isFinanceAdmin === "boolean") updates.isFinanceAdmin = isFinanceAdmin;
       if (typeof isSupportAdmin === "boolean") updates.isSupportAdmin = isSupportAdmin;
       if (typeof isCardAdmin === "boolean") updates.isCardAdmin = isCardAdmin;
-      if (Object.keys(updates).length === 0) return res.status(400).json({ message: "No valid RBAC flags provided." });
+      if (Object.keys(updates).length === 0) { res.status(400).json({ message: "No valid RBAC flags provided." }); return; }
 
       await db.update(users).set(updates).where(eq(users.id, userId));
       await auditLog(req, "RBAC_UPDATE", "user", userId, { updates, updatedBy: adminId });
@@ -5481,13 +5559,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
-  // ── Monnify IP Whitelist enforcement (HIGH security fix) ──────────────────
-  app.post("/api/admin/monnify/enable-ip-whitelist", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  // ── Webhook source-IP allowlist enforcement ───────────────────────────────
+  // Generic replacement for the old Monnify-specific toggle. Only meaningful for
+  // providers that publish fixed egress IPs — Flutterwave does not, so its
+  // webhooks are authenticated by `verif-hash` instead (see security.ts).
+  app.post("/api/admin/webhooks/enable-ip-allowlist", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
     try {
-      // Set the env flag — Railway must also have MONNIFY_IP_WHITELIST_ENABLED=true
-      process.env.MONNIFY_IP_WHITELIST_ENABLED = "true";
-      await logAdminAction(req, { action: "ENABLE_MONNIFY_IP_WHITELIST", category: "SECURITY" });
-      return res.json({ success: true, message: "Monnify IP whitelist enabled. Set MONNIFY_IP_WHITELIST_ENABLED=true in Railway." });
+      const ips = (process.env.WEBHOOK_ALLOWED_IPS ?? "").split(",").map((i) => i.trim()).filter(Boolean);
+      if (ips.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "Set WEBHOOK_ALLOWED_IPS to a comma-separated list of provider IPs before enabling the allowlist. " +
+            "Enabling it with an empty list would block every inbound webhook.",
+        });
+      }
+      process.env.WEBHOOK_IP_ALLOWLIST_ENABLED = "true";
+      await logAdminAction(req, { action: "ENABLE_WEBHOOK_IP_ALLOWLIST", category: "SECURITY" });
+      return res.json({
+        success: true,
+        message: `Webhook IP allowlist enabled for ${ips.length} IP(s). Also set WEBHOOK_IP_ALLOWLIST_ENABLED=true in Railway to persist across restarts.`,
+      });
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
@@ -5544,7 +5636,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const adminId = getUserId(req);
       const { label, minAmount, maxAmount, standardFee, tokenFee, sortOrder, isActive } = req.body;
       if (!label || minAmount == null || standardFee == null || tokenFee == null) {
-        return res.status(400).json({ message: "label, minAmount, standardFee and tokenFee are required" });
+        { res.status(400).json({ message: "label, minAmount, standardFee and tokenFee are required" }); return; }
       }
       const [tier] = await db.insert(adminPricingTiers).values({
         label,
@@ -5576,7 +5668,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (sortOrder != null) updates.sortOrder = sortOrder;
       if (isActive != null) updates.isActive = isActive;
       const [updated] = await db.update(adminPricingTiers).set(updates).where(eq(adminPricingTiers.id, tierId)).returning();
-      if (!updated) return res.status(404).json({ message: "Tier not found" });
+      if (!updated) { res.status(404).json({ message: "Tier not found" }); return; }
       await auditLog(req, "PRICING_TIER_UPDATE", "control", String(tierId), updates);
       res.json(updated);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5601,7 +5693,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const [userRow] = await db
         .select({ referralCode: users.referralCode, freeTransferTokens: users.freeTransferTokens })
         .from(users).where(eq(users.id, userId));
-      if (!userRow) return res.status(404).json({ message: "User not found" });
+      if (!userRow) { res.status(404).json({ message: "User not found" }); return; }
 
       const userReferrals = await db.select().from(referrals).where(eq(referrals.referrerId, userId));
       const pending = userReferrals.filter(r => r.status === "pending").length;
@@ -5622,7 +5714,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const amount = parseFloat(String(req.query.amount || "0"));
-      if (isNaN(amount) || amount <= 0) return res.status(400).json({ message: "Valid amount required" });
+      if (isNaN(amount) || amount <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const result = await previewTransferFee(userId, amount);
       res.json(result);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5659,12 +5751,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const adminId = getUserId(req);
       const { id: targetUserId } = req.params;
       const { delta, reason } = req.body;
-      if (typeof delta !== "number") return res.status(400).json({ message: "delta (number) is required" });
+      if (typeof delta !== "number") { res.status(400).json({ message: "delta (number) is required" }); return; }
       const [updated] = await db.update(users)
         .set({ freeTransferTokens: sql`GREATEST(0, ${users.freeTransferTokens} + ${delta})` })
         .where(eq(users.id, targetUserId))
         .returning({ freeTransferTokens: users.freeTransferTokens });
-      if (!updated) return res.status(404).json({ message: "User not found" });
+      if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       await auditLog(req, "TOKEN_ADJUST", "user", targetUserId, { adminId, delta, reason: reason || "Manual adjustment", newBalance: updated.freeTransferTokens });
       res.json({ success: true, freeTransferTokens: updated.freeTransferTokens });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5673,7 +5765,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.get("/api/notifications", isAuthenticated, async (req, res) => {
     try {
       const userId = getUserId(req);
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       const items = await storage.getNotifications(userId);
       res.json(items);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5682,7 +5774,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.patch("/api/notifications/read-all", isAuthenticated, async (req, res) => {
     try {
       const userId = getUserId(req);
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       await storage.markAllNotificationsRead(userId);
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5691,9 +5783,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.patch("/api/notifications/:id/read", isAuthenticated, async (req, res) => {
     try {
       const userId = getUserId(req);
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       const id = parseInt(req.params.id);
-      if (isNaN(id)) return res.status(400).json({ message: "Invalid id" });
+      if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
       await storage.markNotificationRead(id, userId);
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5703,9 +5795,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.delete("/api/notifications/:id", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       const id = parseInt(req.params.id);
-      if (isNaN(id)) return res.status(400).json({ message: "Invalid notification id" });
+      if (isNaN(id)) { res.status(400).json({ message: "Invalid notification id" }); return; }
       await storage.deleteNotification(userId, id);
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message || "Failed to delete notification" }); }
@@ -5715,7 +5807,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.delete("/api/notifications", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       await storage.deleteAllNotifications(userId);
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message || "Failed to delete notifications" }); }
@@ -5733,7 +5825,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const data = schema.parse(req.body);
       const pushPayload = { title: data.title, body: data.body, url: "/" };
       if (data.target === "user") {
-        if (!data.userId) return res.status(400).json({ message: "userId required for target=user" });
+        if (!data.userId) { res.status(400).json({ message: "userId required for target=user" }); return; }
         await storage.createNotification({ userId: data.userId, title: data.title, body: data.body, type: data.type });
         const subs = await storage.getPushSubscriptions(data.userId);
         // allSettled: one bad push subscription must not reject the whole batch
@@ -5788,11 +5880,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.delete("/api/admin/notifications/:id", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const id = parseInt(req.params.id);
-      if (isNaN(id)) return res.status(400).json({ message: "Invalid id" });
+      if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
       // Get the notification to find its title+body (so we can delete all copies)
       const [target] = await db.select({ title: notifications.title, body: notifications.body })
         .from(notifications).where(eq(notifications.id, id));
-      if (!target) return res.status(404).json({ message: "Notification not found" });
+      if (!target) { res.status(404).json({ message: "Notification not found" }); return; }
       // Delete ALL notifications with the same title+body (the full broadcast)
       await db.delete(notifications).where(
         and(eq(notifications.title, target.title), eq(notifications.body, target.body))
@@ -5810,10 +5902,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/disputes", isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.session?.userId;
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
 
       const parsed = insertDisputeSchema.safeParse({ ...req.body, userId });
-      if (!parsed.success) return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+      if (!parsed.success) { res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() }); return; }
 
       const [dispute] = await db.insert(disputes).values(parsed.data).returning();
 
@@ -5833,7 +5925,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.get("/api/disputes/my", isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.session?.userId;
-      if (!userId) return res.status(401).json({ message: "Unauthorized" });
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       const myDisputes = await db.select().from(disputes)
         .where(eq(disputes.userId, userId))
         .orderBy(desc(disputes.createdAt));
@@ -5882,7 +5974,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .where(eq(disputes.id, id))
         .returning();
 
-      if (!updated) return res.status(404).json({ message: "Dispute not found" });
+      if (!updated) { res.status(404).json({ message: "Dispute not found" }); return; }
 
       // Send notification to user when status changes to INVESTIGATING or RESOLVED
       if (status === "INVESTIGATING" || status === "RESOLVED") {
@@ -5940,7 +6032,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const { endpoint, keys } = req.body;
-      if (!endpoint || !keys?.p256dh || !keys?.auth) return res.status(400).json({ message: "Invalid subscription" });
+      if (!endpoint || !keys?.p256dh || !keys?.auth) { res.status(400).json({ message: "Invalid subscription" }); return; }
       await storage.savePushSubscription(userId, { endpoint, p256dh: keys.p256dh, auth: keys.auth });
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5950,7 +6042,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const { endpoint } = req.body;
-      if (!endpoint) return res.status(400).json({ message: "endpoint required" });
+      if (!endpoint) { res.status(400).json({ message: "endpoint required" }); return; }
       await storage.deletePushSubscription(userId, endpoint);
       res.json({ ok: true });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -5961,21 +6053,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const cardId = parseInt(req.params.cardId);
-      if (isNaN(cardId)) return res.status(400).json({ message: "Invalid cardId" });
+      if (isNaN(cardId)) { res.status(400).json({ message: "Invalid cardId" }); return; }
       const [card] = await db.select({ id: virtualCards.id, userId: virtualCards.userId, allaweeCardId: virtualCards.cardId }).from(virtualCards).where(eq(virtualCards.id, cardId));
-      if (!card || card.userId !== userId) return res.status(403).json({ message: "Card not found" });
+      if (!card || card.userId !== userId) { res.status(403).json({ message: "Card not found" }); return; }
       const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.allaweeCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
       res.json(txs);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
-  // ── Admin: Monnify Inflow Tracking ────────────────────────────────────────────
-  app.get("/api/admin/monnify/inflows", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  // ── Admin: Gateway Inflow Tracking ────────────────────────────────────────────
+  app.get("/api/admin/gateway/inflows", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const days = parseInt(String(req.query.days ?? "30"));
       const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
-      // Inflows are funding transactions with monnify/virtual-account as provider
+      // Inflows are funding transactions credited from a gateway/virtual account
       const inflows = await db.select({
         id: transactions.id,
         amount: transactions.amount,
@@ -6002,29 +6094,29 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   // ── Admin: Velocity Limits (read + update) ────────────────────────────────────
   // Piggybacks on the bank_controls table — keys: max_daily_transfer_ngn, max_single_transfer_ngn
-  // ── Bills Payment (Monnify VAS) admin config ──────────────────────────────
-  // Discover Monnify's biller/product codes, then map them to our networks/discos/packages.
+  // ── Bills Payment (VAS) admin config ──────────────────────────────────────
+  // Discover the provider's biller/product codes, then map them to our networks/discos/packages.
   app.get("/api/admin/bills/catalog", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { categoryCode, billerCode } = req.query;
-      if (billerCode) return res.json(await monnifyBills.getBillerProducts(String(billerCode)));
-      if (categoryCode) return res.json(await monnifyBills.listBillers(String(categoryCode)));
-      return res.json(await monnifyBills.getBillerCategories());
+      if (billerCode) { res.json(await bills.getBillerProducts(String(billerCode))); return; }
+      if (categoryCode) { res.json(await bills.listBillers(String(categoryCode))); return; }
+      { res.json(await bills.getBillerCategories()); return; }
     } catch (err: any) {
-      res.status(502).json({ message: err.message || "Failed to load Monnify bills catalog. Ensure Bills Payment is activated on your Monnify account (email integration-support@monnify.com)." });
+      res.status(502).json({ message: err.message || "Failed to load the bills catalog. Ensure VAS/Bills Payment is activated for your 9PSB (or Flutterwave) account." });
     }
   });
 
   app.get("/api/admin/bills/mapping", isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    try { res.json(await monnifyBills.getProductMap()); }
+    try { res.json(await bills.getProductMap()); }
     catch (err: any) { res.status(500).json({ message: err.message || "Failed to load bills mapping" }); }
   });
 
   app.put("/api/admin/bills/mapping", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const map = req.body && typeof req.body === "object" ? req.body : {};
-      await monnifyBills.setProductMap(map);
-      res.json({ success: true, map: await monnifyBills.getProductMap() });
+      await bills.setProductMap(map);
+      res.json({ success: true, map: await bills.getProductMap() });
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Failed to save bills mapping" });
     }
@@ -6042,8 +6134,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const { key, value } = z.object({ key: z.string(), value: z.string() }).parse(req.body);
       const velKeys = ["max_daily_transfer_ngn", "max_single_transfer_ngn", "min_transfer_ngn", "max_add_funds_daily_ngn"];
-      if (!velKeys.includes(key)) return res.status(400).json({ message: "Not a velocity-limit key" });
-      if (isNaN(parseFloat(value)) || parseFloat(value) <= 0) return res.status(400).json({ message: "Value must be a positive number" });
+      if (!velKeys.includes(key)) { res.status(400).json({ message: "Not a velocity-limit key" }); return; }
+      if (isNaN(parseFloat(value)) || parseFloat(value) <= 0) { res.status(400).json({ message: "Value must be a positive number" }); return; }
       await db.update(bankControls).set({ value, updatedAt: new Date() }).where(eq(bankControls.key, key));
       await auditLog(req, "VELOCITY_UPDATE", "system", key, { value });
       res.json({ success: true, key, value });
@@ -6146,7 +6238,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       try {
         // Webhook events processed today
         const todayWebhooks = await db.select().from(webhookLogs)
-          .where(and(eq(webhookLogs.provider, "monnify"), eq(webhookLogs.status, "processed"), gte(webhookLogs.processedAt, periodStart)));
+          .where(and(eq(webhookLogs.provider, "flutterwave"), eq(webhookLogs.status, "processed"), gte(webhookLogs.processedAt, periodStart)));
 
         // Funding transactions in DB for today
         const todayFunding = await db.select({ amount: transactions.amount, note: transactions.note, createdAt: transactions.createdAt })
@@ -6168,7 +6260,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           webhookCount,
           txCount,
           difference: webhookCount - txCount,
-          note: "Count mismatch between processed Monnify webhooks and funding transactions",
+          note: "Count mismatch between processed gateway webhooks and funding transactions",
         }]) : null;
 
         await db.insert(reconciliationReports).values({
@@ -6262,7 +6354,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // ── Pending Transfer Reconciliation ─────────────────────────────────────────
   // A bank transfer must never sit "pending" forever. Every few minutes we look at
   // transfers stuck pending and settle them the safe, bank-standard way:
-  //   • Ask the provider (Monnify) for the real outcome via the stored reference.
+  //   • Ask the provider (9PSB) for the real outcome via the stored reference.
   //     - SUCCESS  → mark completed.
   //     - FAILED   → mark failed AND return the money (amount + fee) to the wallet.
   //   • If the provider never received a dispatch (no reference captured) and the
@@ -6272,9 +6364,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // Bills reconciliation — finalize `processing` bill transactions (delivered → complete,
   // failed → auto-refund exactly-once). Handles the uncertain-outcome case durably.
   (function startBillReconciliation() {
-    monnifyBills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Boot run failed:", e?.message));
+    bills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Boot run failed:", e?.message));
     setInterval(() => {
-      monnifyBills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Interval run failed:", e?.message));
+      bills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Interval run failed:", e?.message));
     }, 1000 * 60 * 10); // every 10 minutes
   })();
 
@@ -6298,7 +6390,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
               // transfer was created, we can still requery it. We ONLY refund when the
               // provider explicitly says FAILED/REVERSED — never on a guess — because the
               // money may still be settling.
-              const providerRef = t.monnifyReference || `PP-XFER-${t.id}`;
+              const providerRef = t.gatewayReference || `PP-XFER-${t.id}`;
               let providerStatus = "PENDING";
               try {
                 const result = await transfers.getDisbursementStatus(providerRef);
@@ -6375,7 +6467,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const { threshold } = req.body;
       const val = parseFloat(threshold);
-      if (isNaN(val) || val < 0) return res.status(400).json({ message: "threshold must be a non-negative number" });
+      if (isNaN(val) || val < 0) { res.status(400).json({ message: "threshold must be a non-negative number" }); return; }
       await db.insert(bankControls).values({ key: "float_alert_threshold_usd", value: String(val), description: "Alert when card provider float drops below this USD amount" })
         .onConflictDoUpdate({ target: bankControls.key, set: { value: String(val), updatedAt: new Date() } });
       await auditLog(req, "FLOAT_THRESHOLD_UPDATE", "system", "float_alert_threshold_usd", { threshold: val });
@@ -6410,7 +6502,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         csvRows = ["ID,Type,Amount (NGN),Source,Description,Created At",
           ...rows.map((r: any) => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.sourceId ?? "", r.description ?? "", r.createdAt?.toISOString() ?? ""].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","))];
       } else {
-        return res.status(400).json({ message: "type must be users, transactions, or revenue" });
+        { res.status(400).json({ message: "type must be users, transactions, or revenue" }); return; }
       }
 
       const csv = csvRows.join("\n");
@@ -6425,7 +6517,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/admin/invites/generate", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { recipientName, hours = 4 } = req.body;
-      if (!recipientName?.trim()) return res.status(400).json({ message: "recipientName is required" });
+      if (!recipientName?.trim()) { res.status(400).json({ message: "recipientName is required" }); return; }
       const h = Math.min(Math.max(parseInt(String(hours), 10) || 4, 1), 72);
       const token = randomBytes(32).toString("hex");
       const expiresAt = new Date(Date.now() + h * 3600 * 1000);
@@ -6457,16 +6549,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/invites/validate", async (req, res) => {
     try {
       const { token, fingerprint } = req.body as { token?: string; fingerprint?: string };
-      if (!token) return res.status(400).json({ code: "MISSING_TOKEN", message: "Token is required." });
+      if (!token) { res.status(400).json({ code: "MISSING_TOKEN", message: "Token is required." }); return; }
 
       const [invite] = await db.select().from(temporaryInvites).where(eq(temporaryInvites.token, token)).limit(1);
-      if (!invite) return res.status(403).json({ code: "INVALID", message: "This link is invalid or does not exist." });
-      if (new Date() > new Date(invite.expiresAt)) return res.status(403).json({ code: "EXPIRED", message: "This invite link has expired." });
+      if (!invite) { res.status(403).json({ code: "INVALID", message: "This link is invalid or does not exist." }); return; }
+      if (new Date() > new Date(invite.expiresAt)) { res.status(403).json({ code: "EXPIRED", message: "This invite link has expired." }); return; }
 
       // Device fingerprint locking — locks to the first browser that redeems it
       if (invite.deviceFingerprint) {
         if (fingerprint && invite.deviceFingerprint !== fingerprint) {
-          return res.status(403).json({ code: "DEVICE_MISMATCH", message: "This link has already been opened on a different device and cannot be shared." });
+          { res.status(403).json({ code: "DEVICE_MISMATCH", message: "This link has already been opened on a different device and cannot be shared." }); return; }
         }
       } else if (fingerprint) {
         // First use — stamp this device's fingerprint
@@ -6477,36 +6569,36 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
-  // ── Card Funding via Paystack ─────────────────────────────────────────────
-  // Step 1: Initialize — returns testMode ref or real Paystack authorization_url
-  // Routed through PaymentService → PaystackAdapter (no raw fetch calls here).
+  // ── Card / ATM Funding via Flutterwave ────────────────────────────────────
+  // Step 1: Initialize — returns a testMode ref, or a real hosted-checkout URL.
+  // Routed through PaymentService → FlutterwaveAdapter (no raw fetch calls here).
   app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const numAmount = parseFloat(req.body.amount);
-      if (!numAmount || isNaN(numAmount) || numAmount < 100) return res.status(400).json({ message: "Minimum card funding is ₦100" });
-      if (numAmount > 1_000_000) return res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" });
+      if (!numAmount || isNaN(numAmount) || numAmount < 100) { res.status(400).json({ message: "Minimum card funding is ₦100" }); return; }
+      if (numAmount > 1_000_000) { res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" }); return; }
 
       const reference = `PP-CARD-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
 
       const [u] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
-      if (!u?.email) return res.status(400).json({ message: "User email not found" });
+      if (!u?.email) { res.status(400).json({ message: "User email not found" }); return; }
 
       const init = await PaymentService.initializeCardPayment({
         email: u.email,
         amountNgn: numAmount,
         reference,
-        callbackUrl: `${(req.headers["x-forwarded-proto"] as string) || req.protocol || "https"}://${(req.headers["x-forwarded-host"] as string) || req.get("host") || ""}/api/paystack/callback`,
+        callbackUrl: `${(req.headers["x-forwarded-proto"] as string) || req.protocol || "https"}://${(req.headers["x-forwarded-host"] as string) || req.get("host") || ""}/api/flutterwave/callback`,
         metadata: { userId, fundingType: "card" },
       });
 
-      return res.json({
+      { res.json({
         testMode: init.testMode,
         reference: init.reference,
         authorizationUrl: init.authorizationUrl,
         publicKey: init.publicKey,
         amount: numAmount,
-      });
+      }); return; }
     } catch (e: any) { res.status(503).json({ message: e.message }); }
   });
 
@@ -6515,35 +6607,35 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       const { reference, amount } = req.body;
-      if (!reference) return res.status(400).json({ message: "Reference required" });
-      if (!String(reference).startsWith("PP-CARD-")) return res.status(400).json({ message: "Invalid reference format" });
+      if (!reference) { res.status(400).json({ message: "Reference required" }); return; }
+      if (!String(reference).startsWith("PP-CARD-")) { res.status(400).json({ message: "Invalid reference format" }); return; }
 
-      const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
-      const isTestMode = !paystackSecret;
+      const isTestMode = !flutterwave.flutterwaveEnabled;
       let creditAmount = parseFloat(amount || "0");
 
       if (isTestMode) {
         if (process.env.ALLOW_TEST_MODE !== "true") {
-          return res.status(503).json({ message: "Card funding is not available. Payment provider not configured." });
+          { res.status(503).json({ message: "Card funding is not available. Payment provider not configured." }); return; }
         }
         // Test mode — cap at ₦1,000,000 and validate amount
-        if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) return res.status(400).json({ message: "Invalid amount" });
-        if (creditAmount > 1_000_000) return res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" });
+        if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) { res.status(400).json({ message: "Invalid amount" }); return; }
+        if (creditAmount > 1_000_000) { res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" }); return; }
       } else {
-        // Real mode — verify via PaymentService → PaystackAdapter (authoritative amount, never trust client)
+        // Real mode — verify via PaymentService → FlutterwaveAdapter.
+        // Authoritative amount comes from the provider; the client value is never trusted.
         const verified = await PaymentService.verifyCardPayment(reference);
         if (verified.status !== "success") {
-          return res.status(400).json({ message: "Payment not confirmed. Please complete payment first." });
+          { res.status(400).json({ message: "Payment not confirmed. Please complete payment first." }); return; }
         }
         // Ownership check: the reference must have been initialized by this user
         const ownerUserId = verified.metadata?.userId as string | undefined;
         if (ownerUserId && ownerUserId !== userId) {
-          return res.status(403).json({ message: "Reference does not belong to this account." });
+          { res.status(403).json({ message: "Reference does not belong to this account." }); return; }
         }
         creditAmount = verified.amount; // already converted from kobo → NGN inside adapter
       }
 
-      if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) return res.status(400).json({ message: "Invalid amount" });
+      if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) { res.status(400).json({ message: "Invalid amount" }); return; }
 
       // Atomic idempotency check + credit to prevent race conditions
       const noteTag = `card_ref:${reference}`;
@@ -6573,7 +6665,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         return { duplicate: false, transaction: txRecord, wallet: updated } as const;
       });
 
-      if (result.duplicate) return res.status(409).json({ message: "This payment has already been credited." });
+      if (result.duplicate) { res.status(409).json({ message: "This payment has already been credited." }); return; }
 
       // Email notification
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
@@ -6586,7 +6678,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transactionId: result.transaction?.id });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { { res.status(500).json({ message: e.message }); return; } }
   });
 
   // ── Bank Statement Request ────────────────────────────────────────────────
@@ -6651,13 +6743,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         </div>
       </body></html>`;
       // Send email
-      const { sendEmail } = await import("./email");
+      const { sendEmail } = await import("../email");
       await sendEmail({ to: email, subject: `PulsePay Statement — ${monthName} ${year}`, html });
       return res.json({ ok: true, count: txns.length });
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
-  // ── Statement API (JSON, paginated) — mirrors Monnify statement structure ────
+  // ── Statement API (JSON, paginated) — mirrors 9PSB statement structure ──────
   // GET /api/transactions/statement?startDate=&endDate=&limit=&page=
   app.get("/api/transactions/statement", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
@@ -6683,7 +6775,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       const records = data.map((t) => ({
         walletTransactionReference: t.walletTransactionReference,
-        monnifyTransactionReference: t.monnifyTransactionReference,
+        gatewayTransactionReference: t.gatewayTransactionReference,
         amount: parseFloat(String(t.amount)),
         transactionType: t.direction ?? (t.toWalletId === wallet.id ? "CREDIT" : "DEBIT"),
         category: t.type,
@@ -6794,7 +6886,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const userRows = await db.execute(sql`
         SELECT
           u.id, u.email, u.first_name, u.last_name,
-          u.monnify_status, u.allawee_status,
+          u.identity_status, u.allawee_status,
           u.bvn_verified, u.nin_verified,
           u.bvn_encrypted,
           u.kyc_tier, u.risk_rating, u.failed_verification_count,
@@ -6813,7 +6905,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         email: u.email,
         firstName: u.first_name,
         lastName: u.last_name,
-        monnifyStatus: u.monnify_status,
+        identityStatus: u.identity_status,
         allaweeStatus: u.allawee_status,
         bvnVerified: u.bvn_verified,
         ninVerified: u.nin_verified,
@@ -6848,10 +6940,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const { riskRating, reason } = req.body;
       const validRatings = ["LOW", "MEDIUM", "HIGH", "BLOCKED"];
       if (!validRatings.includes(riskRating)) {
-        return res.status(400).json({ message: "Invalid riskRating. Must be LOW|MEDIUM|HIGH|BLOCKED" });
+        { res.status(400).json({ message: "Invalid riskRating. Must be LOW|MEDIUM|HIGH|BLOCKED" }); return; }
       }
       if (!reason?.trim()) {
-        return res.status(400).json({ message: "Reason is required for manual override" });
+        { res.status(400).json({ message: "Reason is required for manual override" }); return; }
       }
 
       const adminId = getUserId(req) ?? "unknown";
@@ -7062,7 +7154,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         const csv = [header, ...csvRows].join("\n");
         res.setHeader("Content-Type", "text/csv");
         res.setHeader("Content-Disposition", `attachment; filename=pulsepay_str_${new Date().toISOString().split("T")[0]}.csv`);
-        return res.send(csv);
+        { res.send(csv); return; }
       }
 
       // JSON export: always return the full records (preview=1 is only for UI table preview)
@@ -7098,9 +7190,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { title, category, version, fileUrl, notes } = req.body;
-      if (!title?.trim()) return res.status(400).json({ message: "title required" });
+      if (!title?.trim()) { res.status(400).json({ message: "title required" }); return; }
       const validCats = ["AML_CFT", "PRIVACY", "KYC_PROCEDURES", "STR", "OTHER"];
-      if (!validCats.includes(category)) return res.status(400).json({ message: "Invalid category" });
+      if (!validCats.includes(category)) { res.status(400).json({ message: "Invalid category" }); return; }
 
       const adminId = getUserId(req) ?? "SYSTEM";
       const adminUser = await storage.getUserById(adminId);

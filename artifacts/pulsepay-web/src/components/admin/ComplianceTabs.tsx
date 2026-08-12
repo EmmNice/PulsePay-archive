@@ -190,7 +190,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
             <thead>
               <tr className="border-b border-border/50 bg-muted/30">
                 <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">User</th>
-                <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Monnify KYC</th>
+                <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Identity KYC</th>
                 <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Card Provider</th>
                 <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">BVN/NIN</th>
                 <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Tier</th>
@@ -221,7 +221,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                       <p className="font-medium text-sm truncate max-w-[140px]">{u.firstName} {u.lastName}</p>
                       <p className="text-[10px] text-muted-foreground truncate max-w-[140px]">{u.email}</p>
                     </td>
-                    <td className="px-4 py-3"><KycStatusBadge status={u.monnifyStatus} /></td>
+                    <td className="px-4 py-3"><KycStatusBadge status={u.identityStatus} /></td>
                     <td className="px-4 py-3"><KycStatusBadge status={u.allaweeStatus} /></td>
                     <td className="px-4 py-3">
                       <div className="flex gap-1">

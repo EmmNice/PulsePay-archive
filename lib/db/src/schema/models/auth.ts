@@ -48,7 +48,9 @@ export const users = pgTable("users", {
   bvnEncrypted: text("bvn_encrypted"),   // encrypted BVN — NEVER log plain text
   ninEncrypted: text("nin_encrypted"),   // encrypted NIN — NEVER log plain text
   // KYC pipeline statuses
-  monnifyStatus: varchar("monnify_status"), // null | PENDING | VERIFIED | FAILED
+  // Identity-verification state from the KYC provider (9PSB identity API).
+  // Renamed from monnify_status when Monnify was removed (2026-08-12).
+  identityStatus: varchar("identity_status"), // null | PENDING | VERIFIED | FAILED
   allaweeStatus: varchar("allawee_status"), // null | PENDING | PENDING_ADDRESS | APPROVED | FAILED
   allaweeCustomerId: varchar("allawee_customer_id"), // Allawee customer profile ID
   kycRejectionReason: text("kyc_rejection_reason"), // why KYC was rejected
@@ -57,8 +59,9 @@ export const users = pgTable("users", {
   kycDocPath: text("kyc_doc_path"),         // server-side filename of uploaded proof-of-address
   kycReviewedBy: text("kyc_reviewed_by"),   // admin user ID who approved/rejected
   kycReviewedAt: timestamp("kyc_reviewed_at"), // timestamp of admin review
-  // Monnify virtual account reference (one per user)
-  monnifyAccountReference: varchar("monnify_account_reference"),
+  // Provisioned virtual-account / wallet reference (one per user).
+  // Now sourced from 9PSB open_wallet. Renamed from monnify_account_reference.
+  walletAccountReference: varchar("wallet_account_reference"),
   // Transfer PIN security (bcrypt-hashed, 4-digit)
   transferPinHash: varchar("transfer_pin_hash"),
   pinAttempts: integer("pin_attempts").default(0).notNull(),

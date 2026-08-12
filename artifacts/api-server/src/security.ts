@@ -2,7 +2,7 @@
  * PulsePay Security Layer
  * - Rate limiting (general API, financial endpoints, auth)
  * - Duplicate transaction prevention
- * - Webhook IP allowlist (Monnify)
+ * - Webhook IP allowlist (generic, opt-in)
  * - HTTP security response headers
  * - Allawee webhook HMAC-SHA256 signature verification
  */
@@ -148,40 +148,48 @@ export async function checkDuplicateInternalTransfer(
   return rows.length > 0;
 }
 
-// ── Monnify Webhook IP Allowlist ──────────────────────────────────────────────
+// ── Webhook source-IP allowlist (generic, opt-in) ─────────────────────────────
 //
-// HOW IT WORKS
-// ────────────
-// By default this middleware is a NO-OP — every request passes through.
-// This means the Monnify Sandbox Simulator (and any test tool) can reach
-// POST /api/webhooks/monnify freely during development.
+// The Monnify-specific allowlist was removed with Monnify (2026-08-12).
 //
-// To enable enforcement in production set the secret:
-//   MONNIFY_IP_WHITELIST_ENABLED = true
+// Current providers authenticate differently:
+//   • Flutterwave — `verif-hash` header matched against FLW_SECRET_HASH.
+//     Flutterwave does not publish a stable egress IP range, so IP pinning is
+//     NOT used for it. Signature verification is the control.
+//   • 9PSB — requires OUR egress IP to be whitelisted on THEIR side. That is a
+//     network/deployment concern, not an application-level check, and is
+//     deliberately not implemented as a request filter here.
 //
-// The HMAC-SHA512 signature check is still the primary security layer;
-// IP allowlisting is defence-in-depth that rejects non-Monnify traffic
-// before any route code runs.
+// This helper remains for any future provider that does publish fixed source
+// IPs. It is a strict no-op unless both the env flag and a non-empty IP list
+// are supplied, so it can never silently block traffic.
 //
-// Monnify source IPs (add new ones here as Monnify expands):
-//   Production : 35.242.133.146
-//   Sandbox    : 34.76.96.209, 34.105.124.196  (Google Cloud / sandbox nodes)
-const MONNIFY_ALLOWED_IPS = new Set([
-  "35.242.133.146", // Monnify production
-  "34.76.96.209",   // Monnify sandbox node A
-  "34.105.124.196", // Monnify sandbox node B
-]);
+// Configure with:
+//   WEBHOOK_IP_ALLOWLIST_ENABLED=true
+//   WEBHOOK_ALLOWED_IPS=1.2.3.4,5.6.7.8
+export function webhookIpAllowlist(req: Request, res: Response, next: NextFunction): void {
+  if (process.env.WEBHOOK_IP_ALLOWLIST_ENABLED !== "true") return next();
 
-export function monnifyIpAllowlist(req: Request, res: Response, next: NextFunction): void {
-  if (process.env.MONNIFY_IP_WHITELIST_ENABLED !== "true") {
-    // ✅ OPEN — allowlist disabled. All IPs accepted (dev + sandbox simulator mode).
+  const allowed = new Set(
+    (process.env.WEBHOOK_ALLOWED_IPS ?? "")
+      .split(",")
+      .map((ip) => ip.trim())
+      .filter(Boolean),
+  );
+  // Fail OPEN when no list is configured — an empty allowlist would otherwise
+  // reject every webhook and silently stop all inbound settlement processing.
+  if (allowed.size === 0) {
+    console.warn(
+      "[Webhook] WEBHOOK_IP_ALLOWLIST_ENABLED=true but WEBHOOK_ALLOWED_IPS is empty — allowlist skipped",
+    );
     return next();
   }
-  // Honour X-Forwarded-For when running behind a reverse proxy (Replit, etc.)
+
+  // Honour X-Forwarded-For when running behind a reverse proxy.
   const forwardedFor = req.headers["x-forwarded-for"] as string | undefined;
   const clientIp = forwardedFor?.split(",")[0]?.trim() ?? req.ip ?? "";
-  if (!MONNIFY_ALLOWED_IPS.has(clientIp)) {
-    console.warn(`[Monnify Webhook] IP not in allowlist — blocked: ${clientIp}`);
+  if (!allowed.has(clientIp)) {
+    console.warn(`[Webhook] IP not in allowlist — blocked: ${clientIp}`);
     res.status(403).json({ message: "Forbidden" });
     return;
   }

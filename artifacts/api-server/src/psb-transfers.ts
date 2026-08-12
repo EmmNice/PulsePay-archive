@@ -6,7 +6,7 @@
  * wallet provisioning (open_wallet) can now proceed for real users.
  *
  * This still debits a 9PSB WAAS wallet (opened via open_wallet), NOT a
- * Monnify virtual account, so a real transfer requires the user to actually
+ * provisioned 9PSB wallet, so a real transfer requires the user to actually
  * have a 9PSB wallet/accountNumber on file. The sourceAccountNumber !== null
  * check below is just a defensive guard (no user has a wallet wired up in
  * routes.ts yet, pending the production wallet-provisioning rollout) — not a
@@ -26,7 +26,7 @@
  */
 import * as waas from "./psb-waas";
 
-// Mirrors monnify.monnifyEnabled — true once WAAS creds exist.
+// True once the 9PSB WAAS credentials exist.
 export const transferProviderEnabled = waas.psbWaasEnabled;
 
 export interface DisbursementResult {
@@ -36,7 +36,7 @@ export interface DisbursementResult {
 
 export async function getBanks() {
   const banks = await waas.getBanks();
-  // Normalize to the same shape routes.ts expects from monnify.getBanks()
+  // Normalize to the shape routes.ts expects from transfers.getBanks()
   return banks.map((b: any) => ({ code: b.bankCode ?? b.code, name: b.bankName ?? b.name }));
 }
 

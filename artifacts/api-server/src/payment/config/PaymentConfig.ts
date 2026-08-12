@@ -9,26 +9,37 @@
  *
  * Usage:
  *   import { paymentConfig } from "../config/PaymentConfig.js";
- *   const key = paymentConfig.monnify.apiKey;
+ *   const key = paymentConfig.flutterwave.secretKey;
  */
 
 export const paymentConfig = Object.freeze({
-  // ── Monnify ────────────────────────────────────────────────────────────────
-  monnify: {
-    get apiKey()       { return process.env.MONNIFY_API_KEY ?? ""; },
-    get secretKey()    { return process.env.MONNIFY_SECRET_KEY ?? ""; },
-    get contractCode() { return process.env.MONNIFY_CONTRACT_CODE ?? ""; },
-    get baseUrl()      { return process.env.MONNIFY_BASE_URL ?? "https://sandbox.monnify.com"; },
-    get enabled()  { return !!(this.apiKey && this.secretKey && this.contractCode); },
-    get isSandbox() { return this.baseUrl.includes("sandbox.monnify.com"); },
+  // ── 9PSB WAAS (PRIMARY banking provider) ───────────────────────────────────
+  psb: {
+    get username()     { return process.env.PSB_WAAS_USERNAME ?? ""; },
+    get password()     { return process.env.PSB_WAAS_PASSWORD ?? ""; },
+    get clientId()     { return process.env.PSB_WAAS_CLIENT_ID ?? ""; },
+    get clientSecret() { return process.env.PSB_WAAS_CLIENT_SECRET ?? ""; },
+    get baseUrl()      { return process.env.PSB_BASE_URL ?? ""; },
+    get enabled() {
+      return !!(this.username && this.password && this.clientId && this.clientSecret);
+    },
   },
 
-  // ── Paystack ───────────────────────────────────────────────────────────────
-  paystack: {
-    get secretKey() { return process.env.PAYSTACK_SECRET_KEY ?? ""; },
-    get publicKey() { return process.env.PAYSTACK_PUBLIC_KEY ?? ""; },
-    get baseUrl()   { return process.env.PAYSTACK_BASE_URL ?? "https://api.paystack.co"; },
-    get enabled()   { return !!this.secretKey; },
+  // ── Flutterwave (FALLBACK — card/ATM funding + bills ONLY) ─────────────────
+  // Deliberately scoped. Flutterwave must NOT be used for virtual accounts,
+  // identity verification, or outbound transfers — 9PSB owns those.
+  flutterwave: {
+    get secretKey()  { return process.env.FLW_SECRET_KEY ?? ""; },
+    get publicKey()  { return process.env.FLW_PUBLIC_KEY ?? ""; },
+    /** Dashboard-configured secret hash used to authenticate webhooks. */
+    get secretHash() { return process.env.FLW_SECRET_HASH ?? ""; },
+    get baseUrl()    { return process.env.FLW_BASE_URL ?? "https://api.flutterwave.com"; },
+    get enabled()    { return !!this.secretKey; },
+    get isLive() {
+      return this.secretKey.startsWith("FLWSECK-") && !this.secretKey.includes("_TEST");
+    },
+    /** True when webhooks cannot be authenticated and must be rejected. */
+    get webhookUnverifiable() { return !this.secretHash; },
   },
 
   // ── Allawee ────────────────────────────────────────────────────────────────
@@ -60,14 +71,21 @@ export const paymentConfig = Object.freeze({
 
 /** Log provider readiness on startup — call once from server/index.ts. */
 export function logPaymentProviderStatus(): void {
-  const { monnify, paystack, allawee } = paymentConfig;
+  const { psb, flutterwave, allawee } = paymentConfig;
   console.log(
-    `[PaymentConfig] Monnify: ${monnify.enabled ? (monnify.isSandbox ? "sandbox" : "LIVE") : "❌ disabled"}`,
+    `[PaymentConfig] 9PSB WAAS (primary): ${psb.enabled ? "✅ configured" : "❌ disabled"}`,
   );
   console.log(
-    `[PaymentConfig] Paystack: ${paystack.enabled ? "✅ configured" : "❌ disabled"}`,
+    `[PaymentConfig] Flutterwave (fallback: card funding + bills): ${
+      flutterwave.enabled ? (flutterwave.isLive ? "LIVE" : "test") : "❌ disabled"
+    }`,
   );
+  if (flutterwave.enabled && flutterwave.webhookUnverifiable) {
+    console.warn(
+      "[PaymentConfig] ⚠ FLW_SECRET_HASH is not set — Flutterwave webhooks will be REJECTED.",
+    );
+  }
   console.log(
-    `[PaymentConfig] Allawee: ${allawee.enabled ? (allawee.isLive ? "LIVE" : "sandbox/test") : "❌ disabled"} (effectiveMock=${allawee.effectiveMock})`,
+    `[PaymentConfig] Allawee (virtual cards): ${allawee.enabled ? (allawee.isLive ? "LIVE" : "sandbox/test") : "❌ disabled"} (effectiveMock=${allawee.effectiveMock})`,
   );
 }

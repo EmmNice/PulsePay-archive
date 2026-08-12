@@ -64,24 +64,24 @@ export function registerLocalAuthRoutes(app: Express) {
       const normalEmail = (email || "").toLowerCase().trim();
 
       if (!normalEmail || !password || !firstName || !lastName) {
-        return res.status(400).json({ message: "Email, password, surname and first name are required" });
+        { res.status(400).json({ message: "Email, password, surname and first name are required" }); return; }
       }
 
       // Strong password policy
-      if (password.length < 8) return res.status(400).json({ message: "Password must be at least 8 characters" });
-      if (!/[a-zA-Z]/.test(password)) return res.status(400).json({ message: "Password must contain at least one letter" });
-      if (!/[0-9]/.test(password)) return res.status(400).json({ message: "Password must contain at least one number" });
+      if (password.length < 8) { res.status(400).json({ message: "Password must be at least 8 characters" }); return; }
+      if (!/[a-zA-Z]/.test(password)) { res.status(400).json({ message: "Password must contain at least one letter" }); return; }
+      if (!/[0-9]/.test(password)) { res.status(400).json({ message: "Password must contain at least one number" }); return; }
 
       // Admin email is pre-seeded — never allow it through signup
       const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
       if (normalEmail === ADMIN_EMAIL) {
-        return res.status(409).json({ message: "An account with this email already exists" });
+        { res.status(409).json({ message: "An account with this email already exists" }); return; }
       }
 
       const [existing] = await db.select().from(users).where(eq(users.email, normalEmail));
       if (existing) {
         if (existing.isVerified) {
-          return res.status(409).json({ message: "An account with this email already exists" });
+          { res.status(409).json({ message: "An account with this email already exists" }); return; }
         }
         // Unverified stale account — delete it so we can re-register cleanly
         await db.execute(sql`DELETE FROM wallets WHERE user_id = ${existing.id}`);
@@ -126,11 +126,11 @@ export function registerLocalAuthRoutes(app: Express) {
         }
       } catch (emailErr) {
         console.error("OTP email failed:", emailErr);
-        return res.status(500).json({ message: "Could not send verification email. Please try again." });
+        { res.status(500).json({ message: "Could not send verification email. Please try again." }); return; }
       }
 
       logSecurityEvent("signup_otp_sent", { userId: id, ipAddress: getClientIp(req), endpoint: "/api/auth/signup", details: "OTP sent for email verification" });
-      return res.status(201).json({ pendingVerification: true, email: normalEmail, firstName: firstName.trim() });
+      { res.status(201).json({ pendingVerification: true, email: normalEmail, firstName: firstName.trim() }); return; }
     } catch (err: any) {
       console.error("Signup error:", err);
       res.status(500).json({ message: "Signup failed. Please try again." });
@@ -142,18 +142,18 @@ export function registerLocalAuthRoutes(app: Express) {
     try {
       const { email, code } = req.body;
       const normalEmail = (email || "").toLowerCase().trim();
-      if (!normalEmail || !code) return res.status(400).json({ message: "Email and code are required" });
+      if (!normalEmail || !code) { res.status(400).json({ message: "Email and code are required" }); return; }
 
       const [record] = await db.select().from(otpVerifications).where(eq(otpVerifications.email, normalEmail));
       if (!record) {
-        return res.status(400).json({ message: "No pending verification found. Please sign up again." });
+        { res.status(400).json({ message: "No pending verification found. Please sign up again." }); return; }
       }
       if (new Date() > record.expiresAt!) {
         await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
-        return res.status(400).json({ code: "OTP_EXPIRED", message: "Verification code has expired. Please sign up again." });
+        { res.status(400).json({ code: "OTP_EXPIRED", message: "Verification code has expired. Please sign up again." }); return; }
       }
       if (record.code !== String(code).trim()) {
-        return res.status(400).json({ message: "Invalid verification code. Please try again." });
+        { res.status(400).json({ message: "Invalid verification code. Please try again." }); return; }
       }
 
       // Mark user as verified
@@ -161,7 +161,7 @@ export function registerLocalAuthRoutes(app: Express) {
         .set({ isVerified: true })
         .where(eq(users.email, normalEmail))
         .returning();
-      if (!user) return res.status(400).json({ message: "Account not found. Please sign up again." });
+      if (!user) { res.status(400).json({ message: "Account not found. Please sign up again." }); return; }
 
       // Create wallet now that the account is confirmed
       await storage.createWallet(user.id);
@@ -187,7 +187,7 @@ export function registerLocalAuthRoutes(app: Express) {
 
       logSecurityEvent("signup_verified", { userId: user.id, ipAddress: getClientIp(req), endpoint: "/api/auth/verify-otp", details: "Email verified, account activated" });
       const { passwordHash: _, ...safeUser } = user;
-      return res.status(200).json(safeUser);
+      { res.status(200).json(safeUser); return; }
     } catch (err: any) {
       console.error("verify-otp error:", err);
       res.status(500).json({ message: "Verification failed. Please try again." });
@@ -199,11 +199,11 @@ export function registerLocalAuthRoutes(app: Express) {
     try {
       const { email } = req.body;
       const normalEmail = (email || "").toLowerCase().trim();
-      if (!normalEmail) return res.status(400).json({ message: "Email is required" });
+      if (!normalEmail) { res.status(400).json({ message: "Email is required" }); return; }
 
       const [user] = await db.select().from(users).where(eq(users.email, normalEmail));
-      if (!user) return res.status(404).json({ message: "No account found for this email." });
-      if (user.isVerified) return res.status(400).json({ message: "This account is already verified." });
+      if (!user) { res.status(404).json({ message: "No account found for this email." }); return; }
+      if (user.isVerified) { res.status(400).json({ message: "This account is already verified." }); return; }
 
       const code = generateOtp();
       const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
@@ -217,10 +217,10 @@ export function registerLocalAuthRoutes(app: Express) {
           html: otpEmailHtml(user.firstName || "there", code),
         });
       } catch {
-        return res.status(500).json({ message: "Could not send verification email. Please try again." });
+        { res.status(500).json({ message: "Could not send verification email. Please try again." }); return; }
       }
 
-      return res.json({ success: true });
+      { res.json({ success: true }); return; }
     } catch (err: any) {
       console.error("resend-otp error:", err);
       res.status(500).json({ message: "Could not resend code. Please try again." });
@@ -232,12 +232,12 @@ export function registerLocalAuthRoutes(app: Express) {
     try {
       const { email, password } = req.body;
       if (!email || !password) {
-        return res.status(400).json({ message: "Email and password are required" });
+        { res.status(400).json({ message: "Email and password are required" }); return; }
       }
 
       let [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
       if (!user || !user.passwordHash) {
-        return res.status(401).json({ message: "Invalid email or password" });
+        { res.status(401).json({ message: "Invalid email or password" }); return; }
       }
 
       // Admin accounts: clear any lockout before checking — admins must never
@@ -249,7 +249,7 @@ export function registerLocalAuthRoutes(app: Express) {
 
       // Brute-force login protection (regular users only)
       if (user.isLoginBlocked) {
-        return res.status(403).json({ code: "LOGIN_BLOCKED", message: "Your login has been blocked due to too many failed attempts. Please contact support to restore access." });
+        { res.status(403).json({ code: "LOGIN_BLOCKED", message: "Your login has been blocked due to too many failed attempts. Please contact support to restore access." }); return; }
       }
 
       const valid = user.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
@@ -257,17 +257,17 @@ export function registerLocalAuthRoutes(app: Express) {
         // Admins: never lock out — just return wrong password
         if (user.isAdmin || user.isSuperAdmin) {
           logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: "Admin failed login attempt", endpoint: "/api/auth/login" });
-          return res.status(401).json({ message: "Invalid email or password" });
+          { res.status(401).json({ message: "Invalid email or password" }); return; }
         }
         const newAttempts = (user.passwordAttempts ?? 0) + 1;
         if (newAttempts >= 4) {
           await db.update(users).set({ isLoginBlocked: true, passwordAttempts: 0 }).where(eq(users.id, user.id));
           logSecurityEvent("login_blocked", { userId: user.id, ipAddress: getClientIp(req), details: `Account blocked after ${newAttempts} failed attempts`, endpoint: "/api/auth/login" });
-          return res.status(403).json({ code: "LOGIN_BLOCKED", message: "Too many failed login attempts. Your login has been blocked. Please contact support." });
+          { res.status(403).json({ code: "LOGIN_BLOCKED", message: "Too many failed login attempts. Your login has been blocked. Please contact support." }); return; }
         }
         await db.update(users).set({ passwordAttempts: newAttempts }).where(eq(users.id, user.id));
         logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: `Failed login attempt ${newAttempts}/4`, endpoint: "/api/auth/login" });
-        return res.status(401).json({ message: "Invalid email or password", attemptsLeft: 4 - newAttempts });
+        { res.status(401).json({ message: "Invalid email or password", attemptsLeft: 4 - newAttempts }); return; }
       }
 
       // Successful — reset failed attempt counter
@@ -278,17 +278,17 @@ export function registerLocalAuthRoutes(app: Express) {
       // Block unverified accounts from logging in
       if (!user.isVerified && !user.isAdmin && !user.isSuperAdmin) {
         logSecurityEvent("login_unverified", { userId: user.id, ipAddress: getClientIp(req), endpoint: "/api/auth/login", details: "Login attempt by unverified user" });
-        return res.status(403).json({
+        { res.status(403).json({
           code: "EMAIL_NOT_VERIFIED",
           message: "Please verify your email address before logging in.",
           email: user.email,
-        });
+        }); return; }
       }
 
       if (user.isSuspended) {
-        return res.status(403).json({
+        { res.status(403).json({
           message: "Your account has been suspended. Please contact support.",
-        });
+        }); return; }
       }
 
       // ── CBN: One-Account-One-Device (takeover-after-verification) ─────────────
@@ -311,14 +311,14 @@ export function registerLocalAuthRoutes(app: Express) {
             : "PENDING_REACTIVATION login — email code sent",
           endpoint: "/api/auth/login",
         }).catch(() => {});
-        return res.status(202).json({
+        { res.status(202).json({
           code: "REQUIRES_REACTIVATION",
           userId: user.id,
           maskedEmail: maskEmail(user.email!),
           message: isNewDevice
             ? "New device detected. We've sent a 6-digit code to your email to confirm it's you."
             : "Your account requires identity verification. A code has been sent to your email.",
-        });
+        }); return; }
       }
       // ────────────────────────────────────────────────────────────────────────
 
@@ -340,7 +340,7 @@ export function registerLocalAuthRoutes(app: Express) {
       if (saveResult !== "ok") {
         // Session was not persisted — returning success here would cause every
         // subsequent API call to get a 401. Fail clearly so the client retries.
-        return res.status(503).json({ message: "Login service temporarily unavailable. Please try again in a moment." });
+        { res.status(503).json({ message: "Login service temporarily unavailable. Please try again in a moment." }); return; }
       }
 
       // CBN: bind device + kill all other sessions BEFORE responding.
@@ -394,13 +394,13 @@ export function registerLocalAuthRoutes(app: Express) {
   app.post("/api/auth/forgot-password", async (req: any, res) => {
     try {
       const { email } = req.body;
-      if (!email) return res.status(400).json({ message: "Email is required" });
+      if (!email) { res.status(400).json({ message: "Email is required" }); return; }
 
       const [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
 
       // Always respond the same way — don't reveal if email exists
       if (!user || !user.passwordHash) {
-        return res.json({ message: "If that email exists, a reset link has been sent." });
+        { res.json({ message: "If that email exists, a reset link has been sent." }); return; }
       }
 
       // Invalidate old tokens for this user
@@ -429,15 +429,15 @@ export function registerLocalAuthRoutes(app: Express) {
           subject: "Reset your PulsePay password",
           html: passwordResetEmailHtml(user.firstName || "there", resetLink),
         });
-        return res.json({ message: "If that email exists, a reset link has been sent." });
+        { res.json({ message: "If that email exists, a reset link has been sent." }); return; }
       }
 
       // Dev mode — no email service configured, return the link directly
       console.log(`[DEV] Password reset link: ${resetLink}`);
-      return res.json({
+      { res.json({
         message: "If that email exists, a reset link has been sent.",
         dev_link: resetLink,
-      });
+      }); return; }
     } catch (err: any) {
       console.error("Forgot password error:", err);
       res.status(500).json({ message: "Something went wrong. Please try again." });
@@ -448,8 +448,8 @@ export function registerLocalAuthRoutes(app: Express) {
   app.post("/api/auth/reset-password", async (req: any, res) => {
     try {
       const { token, newPassword } = req.body;
-      if (!token || !newPassword) return res.status(400).json({ message: "Token and new password are required" });
-      if (newPassword.length < 8) return res.status(400).json({ message: "Password must be at least 8 characters" });
+      if (!token || !newPassword) { res.status(400).json({ message: "Token and new password are required" }); return; }
+      if (newPassword.length < 8) { res.status(400).json({ message: "Password must be at least 8 characters" }); return; }
 
       // Look up by the HASH of the supplied token — raw tokens are never stored
       const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
@@ -461,7 +461,7 @@ export function registerLocalAuthRoutes(app: Express) {
         ));
 
       if (!record) {
-        return res.status(400).json({ message: "This reset link is invalid or has expired. Please request a new one." });
+        { res.status(400).json({ message: "This reset link is invalid or has expired. Please request a new one." }); return; }
       }
 
       const hashed = await bcrypt.hash(newPassword, 12);
@@ -495,12 +495,12 @@ export function registerLocalAuthRoutes(app: Express) {
     try {
       const { userId, otp, deviceId } = req.body;
       if (!userId || !otp || !deviceId) {
-        return res.status(400).json({ message: "userId, otp, and deviceId are required" });
+        { res.status(400).json({ message: "userId, otp, and deviceId are required" }); return; }
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user || !user.email) {
-        return res.status(400).json({ message: "Invalid request" });
+        { res.status(400).json({ message: "Invalid request" }); return; }
       }
 
       const success = await completeReactivation(userId, otp.trim(), deviceId);
@@ -511,7 +511,7 @@ export function registerLocalAuthRoutes(app: Express) {
           details: "Device reactivation OTP invalid or expired",
           endpoint: "/api/auth/reactivate",
         }).catch(() => {});
-        return res.status(400).json({ code: "INVALID_OTP", message: "Verification code is invalid or has expired. Please try logging in again to receive a new code." });
+        { res.status(400).json({ code: "INVALID_OTP", message: "Verification code is invalid or has expired. Please try logging in again to receive a new code." }); return; }
       }
 
       // Create session for the reactivated user
@@ -523,7 +523,7 @@ export function registerLocalAuthRoutes(app: Express) {
       // dashboard loads and makes API calls before the session exists → 401 crash.
       const saveResult = await saveSession(req);
       if (saveResult !== "ok") {
-        return res.status(503).json({ message: "Verification service temporarily unavailable. Please try again in a moment." });
+        { res.status(503).json({ message: "Verification service temporarily unavailable. Please try again in a moment." }); return; }
       }
 
       // Record active session after save (fire-and-forget, non-blocking)
@@ -558,18 +558,18 @@ export function registerLocalAuthRoutes(app: Express) {
   app.delete("/api/auth/account", authLimiter, async (req: any, res) => {
     try {
       const userId = req.session?.userId || req.localUser?.id;
-      if (!userId) return res.status(401).json({ message: "Not authenticated" });
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
 
       const { password } = req.body;
-      if (!password) return res.status(400).json({ message: "Password is required to close your account" });
+      if (!password) { res.status(400).json({ message: "Password is required to close your account" }); return; }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user || !user.passwordHash) {
-        return res.status(400).json({ message: "Account deletion is only available for email/password accounts" });
+        { res.status(400).json({ message: "Account deletion is only available for email/password accounts" }); return; }
       }
 
       const valid = await bcrypt.compare(password, user.passwordHash);
-      if (!valid) return res.status(401).json({ message: "Incorrect password. Please try again." });
+      if (!valid) { res.status(401).json({ message: "Incorrect password. Please try again." }); return; }
 
       // Hard-delete all user data in dependency order
       await db.execute(sql`DELETE FROM card_transactions WHERE card_id IN (SELECT card_id FROM virtual_cards WHERE user_id = ${userId})`);
@@ -615,10 +615,10 @@ export function registerLocalAuthRoutes(app: Express) {
   app.get("/api/auth/me", async (req: any, res) => {
     try {
       if (!req.session?.userId) {
-        return res.status(401).json({ message: "Not authenticated" });
+        { res.status(401).json({ message: "Not authenticated" }); return; }
       }
       const [user] = await db.select().from(users).where(eq(users.id, req.session.userId));
-      if (!user) return res.status(401).json({ message: "User not found" });
+      if (!user) { res.status(401).json({ message: "User not found" }); return; }
       const { passwordHash: _, ...safeUser } = user;
       res.json(safeUser);
     } catch (err) {

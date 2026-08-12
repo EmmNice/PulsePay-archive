@@ -92,7 +92,7 @@ function PayWithCard({ walletId }: { walletId?: number }) {
 
   const initMutation = useMutation({
     mutationFn: async (amt: number) => {
-      const res = await apiRequest("POST", "/api/paystack/initialize", { amount: amt });
+      const res = await apiRequest("POST", "/api/flutterwave/initialize", { amount: amt });
       return res.json();
     },
     onSuccess: (data: any) => {
@@ -124,7 +124,7 @@ function PayWithCard({ walletId }: { walletId?: number }) {
         </div>
         <div>
           <p className="font-semibold text-sm">Pay with Debit / Credit Card</p>
-          <p className="text-xs text-muted-foreground">Instant funding via Paystack — all Nigerian cards accepted</p>
+          <p className="text-xs text-muted-foreground">Instant funding via Flutterwave — all Nigerian cards accepted</p>
         </div>
       </div>
 
@@ -172,7 +172,7 @@ function PayWithCard({ walletId }: { walletId?: number }) {
         </Button>
 
         <p className="text-[11px] text-center text-muted-foreground">
-          Secured by Paystack · 256-bit SSL encryption
+          Secured by Flutterwave · 256-bit SSL encryption
         </p>
       </div>
     </div>
@@ -294,7 +294,7 @@ export default function AddFunds() {
           </button>
         </div>
 
-        {/* Pay with Card (Paystack) */}
+        {/* Pay with Card (Flutterwave) */}
         <PayWithCard walletId={wallet?.id} />
 
         {/* Divider */}

@@ -18,7 +18,7 @@ import { complianceAuditLogs } from "@workspace/db";
 import type { WebhookEventDTO } from "./payment/types/dtos.js";
 
 export type ComplianceSeverity = "INFO" | "WARNING" | "CRITICAL";
-export type ComplianceProvider = "MONNIFY" | "CARD_PROVIDER" | "SYSTEM";
+export type ComplianceProvider = "PSB" | "FLUTTERWAVE" | "CARD_PROVIDER" | "SYSTEM";
 export type RiskRating = "LOW" | "MEDIUM" | "HIGH" | "BLOCKED";
 
 // ── Audit log writer ──────────────────────────────────────────────────────────
@@ -49,7 +49,8 @@ export async function logWebhookCompliance(
   userId?: string,
 ): Promise<void> {
   const provider: ComplianceProvider =
-    event.provider === "monnify" ? "MONNIFY"
+    event.provider === "psb" ? "PSB"
+    : event.provider === "flutterwave" ? "FLUTTERWAVE"
     : event.provider === "allawee" ? "CARD_PROVIDER"
     : "SYSTEM";
 

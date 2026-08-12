@@ -637,7 +637,7 @@ export function reconciliationAlertEmailHtml(opts: {
     </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#92400e;text-align:center;">Ledger Discrepancy Detected</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
-      Hi ${adminName}, the nightly reconciliation engine for <strong>${date}</strong> has detected mismatches between Monnify settlements and wallet records.
+      Hi ${adminName}, the nightly reconciliation engine for <strong>${date}</strong> has detected mismatches between gateway settlements and wallet records.
     </p>
     <div style="background:#fef9ec;border:2px solid #fde68a;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
       <table width="100%" cellpadding="0" cellspacing="0">

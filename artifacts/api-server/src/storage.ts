@@ -57,7 +57,7 @@ export interface IStorage {
   createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage>;
   updateSupportMessageStatus(id: number, status: "open" | "resolved"): Promise<SupportMessage>;
 
-  // Virtual Accounts (Monnify)
+  // Virtual Accounts (9PSB open_wallet)
   getVirtualAccount(userId: string): Promise<VirtualAccount | undefined>;
   getVirtualAccountByNumber(accountNumber: string): Promise<(VirtualAccount & { user: { id: string; firstName: string | null; lastName: string | null; email: string | null } }) | undefined>;
   createVirtualAccount(params: {
@@ -82,10 +82,10 @@ export interface IStorage {
     recipientAccountNumber: string;
     recipientAccountName: string;
     narration?: string;
-    monnifyReference?: string;
+    gatewayReference?: string;
     status?: string;
   }): Promise<BankTransfer>;
-  updateBankTransferStatus(id: number, status: string, monnifyReference?: string): Promise<BankTransfer>;
+  updateBankTransferStatus(id: number, status: string, gatewayReference?: string): Promise<BankTransfer>;
   getBankTransfers(userId: string): Promise<BankTransfer[]>;
 
   // Virtual Cards (Allawee)
@@ -187,7 +187,7 @@ export class DatabaseStorage implements IStorage {
     return wallet;
   }
 
-  async debitWallet(walletId: number, amount: number, note: string, type = "debit", opts?: { monnifyReference?: string }): Promise<{ wallet: Wallet; transaction: Transaction }> {
+  async debitWallet(walletId: number, amount: number, note: string, type = "debit", opts?: { gatewayReference?: string }): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Debit amount must be greater than zero");
     return await db.transaction(async (tx) => {
       // Lock the row to prevent race conditions / double-spend
@@ -214,7 +214,7 @@ export class DatabaseStorage implements IStorage {
         direction: "DEBIT",
         status: "completed",
         note,
-        monnifyTransactionReference: opts?.monnifyReference ?? null,
+        gatewayTransactionReference: opts?.gatewayReference ?? null,
         availableBalanceBefore: balanceBefore.toFixed(2),
         availableBalanceAfter: balanceAfter.toFixed(2),
       }).returning();
@@ -222,7 +222,7 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async creditWallet(walletId: number, amount: number, note: string, type = "credit", opts?: { monnifyReference?: string; capLimit?: number }): Promise<{ wallet: Wallet; transaction: Transaction }> {
+  async creditWallet(walletId: number, amount: number, note: string, type = "credit", opts?: { gatewayReference?: string; capLimit?: number }): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Credit amount must be greater than zero");
     return await db.transaction(async (tx) => {
       // Lock the row to prevent concurrent credit races
@@ -257,7 +257,7 @@ export class DatabaseStorage implements IStorage {
         direction: "CREDIT",
         status: "completed",
         note,
-        monnifyTransactionReference: opts?.monnifyReference ?? null,
+        gatewayTransactionReference: opts?.gatewayReference ?? null,
         availableBalanceBefore: balanceBefore.toFixed(2),
         availableBalanceAfter: balanceAfter.toFixed(2),
       }).returning();
@@ -452,7 +452,7 @@ export class DatabaseStorage implements IStorage {
     recipientAccountNumber: string;
     recipientAccountName: string;
     narration?: string;
-    monnifyReference?: string;
+    gatewayReference?: string;
     status?: string;
   }): Promise<BankTransfer> {
     const [transfer] = await db.insert(bankTransfers).values({
@@ -465,15 +465,15 @@ export class DatabaseStorage implements IStorage {
       recipientAccountNumber: params.recipientAccountNumber,
       recipientAccountName: params.recipientAccountName,
       narration: params.narration,
-      monnifyReference: params.monnifyReference,
+      gatewayReference: params.gatewayReference,
       status: params.status ?? "pending",
     }).returning();
     return transfer;
   }
 
-  async updateBankTransferStatus(id: number, status: string, monnifyReference?: string): Promise<BankTransfer> {
+  async updateBankTransferStatus(id: number, status: string, gatewayReference?: string): Promise<BankTransfer> {
     const updates: any = { status };
-    if (monnifyReference) updates.monnifyReference = monnifyReference;
+    if (gatewayReference) updates.gatewayReference = gatewayReference;
     const [transfer] = await db.update(bankTransfers).set(updates).where(eq(bankTransfers.id, id)).returning();
     return transfer;
   }
