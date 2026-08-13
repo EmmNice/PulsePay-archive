@@ -23,7 +23,7 @@ export function DuplicateTransactionModal({
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden" data-testid="modal-duplicate-transaction">
         {/* Premium colored header */}
-        <div className="bg-gradient-to-br from-amber-500 to-amber-600 px-6 pt-8 pb-10 text-white text-center">
+        <div className="bg-warning px-6 pt-8 pb-10 text-white text-center">
           <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
             <AlertTriangle className="w-9 h-9" />
           </div>
@@ -42,7 +42,7 @@ export function DuplicateTransactionModal({
             <strong>2 minutes</strong> &mdash; same amount, same recipient.
           </DialogDescription>
 
-          <div className="rounded-2xl border border-amber-200/50 bg-amber-50/50 dark:bg-amber-950/20 dark:border-amber-800/30 px-4 py-3 text-sm text-muted-foreground">
+          <div className="rounded-2xl border border-warning/50 bg-warning/50 dark:bg-warning/20 dark:border-warning/30 px-4 py-3 text-sm text-muted-foreground">
             To protect you from accidental double-debits, this request has been
             blocked. Please wait <strong>2 minutes</strong> before trying again, or
             check your transaction history to confirm the first payment went

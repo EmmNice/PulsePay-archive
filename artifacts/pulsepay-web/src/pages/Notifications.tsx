@@ -19,6 +19,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { formatRelative } from "@/lib/format";
+import { toUserMessage } from "@/lib/errors";
 
 /**
  * Notifications.
@@ -140,7 +141,7 @@ export default function Notifications() {
     mutationFn: (id: number) => apiRequest("DELETE", `/api/notifications/${id}`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
     onError: (e: any) =>
-      toast({ title: "Could not dismiss", description: e.message, variant: "destructive" }),
+      toast({ title: "Could not dismiss", description: toUserMessage(e, "load"), variant: "destructive" }),
   });
 
   const rows = notifs ?? [];

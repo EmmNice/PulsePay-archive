@@ -20,6 +20,7 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { toUserMessage } from "@/lib/errors";
 
 interface BankAccount {
   bankName: string;
@@ -103,7 +104,7 @@ function PayWithCard({ walletId }: { walletId?: number }) {
       }
     },
     onError: (e: any) => {
-      toast({ title: "Payment failed", description: e.message || "Please try again", variant: "destructive" });
+      toast({ title: "Payment failed", description: toUserMessage(e, "bill"), variant: "destructive" });
     },
   });
 
@@ -242,7 +243,7 @@ export default function AddFunds() {
       toast({ title: "Virtual account generated!", description: "You can now receive money directly to your PulsePay account." });
     },
     onError: (e: any) => {
-      toast({ title: "Generation failed", description: e.message || "Please try again", variant: "destructive" });
+      toast({ title: "Generation failed", description: toUserMessage(e, "bill"), variant: "destructive" });
     },
   });
 

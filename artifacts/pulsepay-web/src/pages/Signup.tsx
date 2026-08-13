@@ -13,6 +13,7 @@ import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi,
 import { Logo } from "@/components/Logo";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
+import { toUserMessage } from "@/lib/errors";
 
 const signupSchema = z.object({
   lastName: z.string().min(1, "Surname is required").max(50),
@@ -220,7 +221,7 @@ function OtpVerificationScreen({
         toast({ title: "Code resent", description: "A new 6-digit code has been sent to your email." });
       } else {
         const d = await res.json();
-        toast({ title: "Could not resend", description: d.message, variant: "destructive" });
+        toast({ title: "Could not resend", description: toUserMessage(d, "auth"), variant: "destructive" });
       }
     } catch {
       toast({ title: "Network error", description: "Please check your connection.", variant: "destructive" });

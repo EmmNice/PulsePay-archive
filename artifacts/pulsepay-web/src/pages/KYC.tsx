@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, API_BASE } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
+import { toUserMessage } from "@/lib/errors";
 import {
   ShieldCheck, CheckCircle2, Loader2, Clock,
   XCircle, Upload, FileText, ChevronRight, ArrowLeft,
@@ -84,7 +85,7 @@ export default function KYC() {
       setBvn(""); setDob(""); setPhone("");
       setView("checklist");
     },
-    onError: (e: any) => toast({ title: "Verification failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Verification failed", description: toUserMessage(e, "kyc"), variant: "destructive" }),
   });
 
   const otpVerifyMutation = useMutation({
@@ -120,7 +121,7 @@ export default function KYC() {
       setNin("");
       setView("checklist");
     },
-    onError: (e: any) => toast({ title: "Verification failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Verification failed", description: toUserMessage(e, "kyc"), variant: "destructive" }),
   });
 
   const tier3Mutation = useMutation({
@@ -146,7 +147,7 @@ export default function KYC() {
       if (fileInputRef.current) fileInputRef.current.value = "";
       setView("checklist");
     },
-    onError: (e: any) => toast({ title: "Submission failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Submission failed", description: toUserMessage(e, "kyc"), variant: "destructive" }),
   });
 
   if (view === "bvn") {

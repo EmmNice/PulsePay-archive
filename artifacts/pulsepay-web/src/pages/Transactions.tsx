@@ -5,6 +5,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { apiRequest, API_BASE } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { format, startOfMonth, endOfMonth, subMonths, isWithinInterval, parseISO } from "date-fns";
+import { toUserMessage } from "@/lib/errors";
 import {
   ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight,
   Download, FileText, Search, Filter, Loader2, X, Mail,
@@ -89,7 +90,7 @@ export default function Transactions() {
       toast({ title: "Statement requested", description: "Your PDF statement will be sent to " + stmtEmail });
       setShowStatement(false);
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "load"), variant: "destructive" }),
   });
 
   // ── Filter transactions ─────────────────────────────────────────

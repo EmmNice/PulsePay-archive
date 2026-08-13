@@ -42,6 +42,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "disputes" | "guest-chat" | "audit-log" | "pricing" | "compliance" | "tx-monitor" | "doc-vault" | "str-report";
 type SupportFilter = "all" | "open" | "resolved";
@@ -1227,6 +1228,24 @@ export default function Admin() {
   // React's Rules of Hooks — hooks must be called unconditionally on every render.
 
   const [tab, setTab] = useState<AdminTab>("overview");
+
+  /**
+   * Pending confirmation for a consequential admin action.
+   *
+   * These were previously native `window.confirm()` calls. For the refund
+   * decisions in particular that was the wrong control: the amount could not be
+   * emphasised, the dialog was OS-styled rather than product-styled, and the
+   * default-focused button meant a stray Enter keypress could approve a credit
+   * to a customer wallet.
+   */
+  const [confirmAction, setConfirmAction] = useState<
+    | { kind: "flagRefund"; id: number }
+    | { kind: "approveRefund"; id: number; amount: number }
+    | { kind: "rejectRefund"; id: number }
+    | { kind: "deleteNotification"; id: number; title: string; userId?: string }
+    | { kind: "deleteTier"; id: number; label: string }
+    | null
+  >(null);
   const [search, setSearch] = useState("");
   const [adminMembersSearch, setAdminMembersSearch] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
@@ -2229,7 +2248,7 @@ export default function Admin() {
             </div>
             <div>
               <p className="text-sm font-bold text-sidebar-foreground">PulsePay</p>
-              <p className="text-[10px] font-bold text-sidebar-primary uppercase tracking-[0.12em]">Admin Console</p>
+              <p className="text-micro font-bold text-sidebar-primary uppercase tracking-[0.12em]">Admin Console</p>
             </div>
             {/* Mobile close button */}
             <button onClick={() => setMobileSidebarOpen(false)} className="lg:hidden ml-auto p-1.5 rounded-lg text-sidebar-foreground/60 hover:text-sidebar-foreground hover:bg-sidebar-accent transition-colors">
@@ -2246,7 +2265,7 @@ export default function Admin() {
         <nav className="flex-1 flex flex-col gap-1 px-3 py-3 overflow-y-auto scrollbar-hide">
           {navGroups.map((group) => (
             <div key={group.label} className="mb-1">
-              <p className="px-3 py-1.5 text-[10px] font-bold text-sidebar-foreground/40 uppercase tracking-[0.1em]">{group.label}</p>
+              <p className="px-3 py-1.5 text-micro font-bold text-sidebar-foreground/40 uppercase tracking-[0.1em]">{group.label}</p>
               {group.items.map((t) => (
                 <button
                   key={t.key}
@@ -2261,7 +2280,7 @@ export default function Admin() {
                   <t.icon className="w-4 h-4 shrink-0" />
                   <span className="flex-1 text-left truncate">{t.label}</span>
                   {t.count !== undefined && (
-                    <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold min-w-[1.2rem] text-center ${tab === t.key ? "bg-sidebar-primary/25 text-sidebar-primary" : "bg-sidebar-accent text-sidebar-foreground/50"}`}>
+                    <span className={`text-micro px-1.5 py-0.5 rounded-md font-bold min-w-[1.2rem] text-center ${tab === t.key ? "bg-sidebar-primary/25 text-sidebar-primary" : "bg-sidebar-accent text-sidebar-foreground/50"}`}>
                       {t.count}
                     </span>
                   )}
@@ -2292,7 +2311,7 @@ export default function Admin() {
                 <p className="text-xs font-bold text-sidebar-foreground truncate">{user?.firstName || "Admin"}</p>
                 {isSuperAdmin && <Crown className="w-3 h-3 text-yellow-400 shrink-0" />}
               </div>
-              <p className="text-[10px] text-sidebar-foreground/50 truncate">{user?.email}</p>
+              <p className="text-micro text-sidebar-foreground/50 truncate">{user?.email}</p>
             </div>
           </div>
         </div>
@@ -2852,7 +2871,7 @@ export default function Admin() {
                         Check with provider
                       </Button>
                       <Button size="sm" variant="outline" className="text-xs border-amber-400 text-amber-700" disabled={requeryTransferMut.isPending}
-                        onClick={() => { if (confirm("Flag this transfer for a refund? This does NOT credit the customer — a finance admin must still approve the refund. Only do this if you are sure the money did NOT leave.")) requeryTransferMut.mutate({ id: t.id, forceReverse: true }); }}
+                        onClick={() => setConfirmAction({ kind: "flagRefund", id: t.id })}
                         data-testid={`btn-flag-refund-${t.id}`}>
                         Flag for refund
                       </Button>
@@ -2879,12 +2898,12 @@ export default function Admin() {
                         <p className="text-xs text-muted-foreground">Refund ₦{(Number(t.amount) + Number(t.fee ?? 0)).toLocaleString()} · {t.recipientBankName} · {t.refundReason || "Transfer failed"}</p>
                       </div>
                       <Button size="sm" className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white" disabled={refundDecisionMut.isPending}
-                        onClick={() => { if (confirm(`Approve this refund? ₦${(Number(t.amount) + Number(t.fee ?? 0)).toLocaleString()} will be credited to the customer's wallet. Confirm the payout did NOT reach the recipient.`)) refundDecisionMut.mutate({ id: t.id, decision: "approve" }); }}
+                        onClick={() => setConfirmAction({ kind: "approveRefund", id: t.id, amount: Number(t.amount) + Number(t.fee ?? 0) })}
                         data-testid={`btn-approve-refund-${t.id}`}>
                         Approve refund
                       </Button>
                       <Button size="sm" variant="outline" className="text-xs" disabled={refundDecisionMut.isPending}
-                        onClick={() => { if (confirm("Reject this refund request? No money will be moved.")) refundDecisionMut.mutate({ id: t.id, decision: "reject" }); }}
+                        onClick={() => setConfirmAction({ kind: "rejectRefund", id: t.id })}
                         data-testid={`btn-reject-refund-${t.id}`}>
                         Reject
                       </Button>
@@ -4639,11 +4658,7 @@ export default function Admin() {
                         </p>
                       </div>
                       <button
-                        onClick={() => {
-                          if (window.confirm(`Delete "${n.title}" from all user inboxes?`)) {
-                            deleteAdminNotifMutation.mutate({ notifId: n.id, userId: n.target === "user" ? n.userId : undefined });
-                          }
-                        }}
+                        onClick={() => setConfirmAction({ kind: "deleteNotification", id: n.id, title: n.title, userId: n.target === "user" ? n.userId : undefined })}
                         disabled={deleteAdminNotifMutation.isPending}
                         className="shrink-0 p-1.5 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive text-muted-foreground transition-all mt-0.5"
                         title="Delete from all inboxes"
@@ -4978,7 +4993,7 @@ export default function Admin() {
                       </div>
                       <div className="flex gap-1 shrink-0">
                         <button onClick={() => { setEditingTier(tier); setShowTierForm(false); setTierForm({ label: tier.label, minAmount: String(tier.minAmount), maxAmount: tier.maxAmount ? String(tier.maxAmount) : "", standardFee: String(tier.standardFee), tokenFee: String(tier.tokenFee), sortOrder: String(tier.sortOrder ?? 0), isActive: tier.isActive }); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"><Eye className="w-3.5 h-3.5" /></button>
-                        <button onClick={() => { if (confirm(`Delete tier "${tier.label}"?`)) deleteTierMutation.mutate(tier.id); }} className="p-1.5 rounded-lg hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors"><Trash2 className="w-3.5 h-3.5" /></button>
+                        <button onClick={() => setConfirmAction({ kind: "deleteTier", id: tier.id, label: tier.label })} className="p-1.5 rounded-lg hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors"><Trash2 className="w-3.5 h-3.5" /></button>
                       </div>
                     </div>
                   ))}
@@ -5160,6 +5175,71 @@ export default function Admin() {
           </div>
         </div>
       )}
+
+      {/* Confirmation for consequential admin actions. Replaces the native
+          window.confirm() dialogs, which could not emphasise the amount and
+          defaulted focus onto the confirming button. */}
+      <ConfirmDialog
+        open={confirmAction !== null}
+        onOpenChange={(o) => !o && setConfirmAction(null)}
+        tone="destructive"
+        pending={
+          requeryTransferMut.isPending ||
+          refundDecisionMut.isPending ||
+          deleteAdminNotifMutation.isPending ||
+          deleteTierMutation.isPending
+        }
+        title={
+          confirmAction?.kind === "flagRefund" ? "Flag this transfer for refund?"
+          : confirmAction?.kind === "approveRefund" ? "Approve this refund?"
+          : confirmAction?.kind === "rejectRefund" ? "Reject this refund request?"
+          : confirmAction?.kind === "deleteNotification" ? "Delete this notification?"
+          : confirmAction?.kind === "deleteTier" ? "Delete this pricing tier?"
+          : ""
+        }
+        description={
+          confirmAction?.kind === "flagRefund"
+            ? "This does not move any money. It sends the transfer to Refund approvals for a finance admin to review. Only flag it if you are confident the money did not leave."
+          : confirmAction?.kind === "approveRefund"
+            ? "This credits the customer's wallet immediately and cannot be undone. Confirm first that the payout did not reach the recipient."
+          : confirmAction?.kind === "rejectRefund"
+            ? "No money will be moved. The customer's refund request will be closed as rejected."
+          : confirmAction?.kind === "deleteNotification"
+            ? `"${confirmAction.title}" will be removed from every inbox it was delivered to.`
+          : confirmAction?.kind === "deleteTier"
+            ? `The "${confirmAction.label}" tier will no longer be used to price transfers. Existing transactions are unaffected.`
+          : ""
+        }
+        amount={confirmAction?.kind === "approveRefund" ? confirmAction.amount : undefined}
+        amountLabel="Amount to be credited"
+        confirmLabel={
+          confirmAction?.kind === "flagRefund" ? "Flag for refund"
+          : confirmAction?.kind === "approveRefund" ? "Approve refund"
+          : confirmAction?.kind === "rejectRefund" ? "Reject request"
+          : "Delete"
+        }
+        onConfirm={() => {
+          if (!confirmAction) return;
+          switch (confirmAction.kind) {
+            case "flagRefund":
+              requeryTransferMut.mutate({ id: confirmAction.id, forceReverse: true });
+              break;
+            case "approveRefund":
+              refundDecisionMut.mutate({ id: confirmAction.id, decision: "approve" });
+              break;
+            case "rejectRefund":
+              refundDecisionMut.mutate({ id: confirmAction.id, decision: "reject" });
+              break;
+            case "deleteNotification":
+              deleteAdminNotifMutation.mutate({ notifId: confirmAction.id, userId: confirmAction.userId });
+              break;
+            case "deleteTier":
+              deleteTierMutation.mutate(confirmAction.id);
+              break;
+          }
+          setConfirmAction(null);
+        }}
+      />
     </div>
     </div>
   );

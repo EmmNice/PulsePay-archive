@@ -9,6 +9,7 @@ import { useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { toUserMessage } from "@/lib/errors";
 
 interface VirtualAccount {
   id: number;
@@ -58,7 +59,7 @@ export default function FundWallet() {
       toast({ title: "Account created!", description: "Your dedicated bank account is ready." });
     },
     onError: (e: any) => {
-      toast({ title: "Failed to create account", description: e.message, variant: "destructive" });
+      toast({ title: "Failed to create account", description: toUserMessage(e, "bill"), variant: "destructive" });
     },
   });
 
@@ -242,7 +243,7 @@ export default function FundWallet() {
       <Dialog open={showCardModal} onOpenChange={(o) => { if (!o) closeCardModal(); }}>
         <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden" data-testid="card-funding-modal">
           {/* Premium colored header */}
-          <div className="bg-gradient-to-br from-primary to-primary/80 px-6 pt-8 pb-10 text-primary-foreground text-center">
+          <div className="bg-primary px-6 pt-8 pb-10 text-primary-foreground text-center">
             <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
               <CreditCard className="w-9 h-9" />
             </div>

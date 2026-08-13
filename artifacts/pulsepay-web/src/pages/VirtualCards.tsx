@@ -10,6 +10,7 @@ import { apiRequest, API_BASE } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { format } from "date-fns";
+import { toUserMessage } from "@/lib/errors";
 import {
   CreditCard, Plus, Loader2, Snowflake,
   Eye, EyeOff, ArrowDownLeft, ArrowUpRight,
@@ -571,7 +572,7 @@ export default function VirtualCards() {
       toast({ title: `${newCurrency} card created!` });
       setView({ screen: "detail", card });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   const freezeMutation = useMutation({
@@ -582,13 +583,13 @@ export default function VirtualCards() {
       if (updated.alertsEnabled) toast({ title: updated.status === "frozen" ? "Card frozen" : "Card unfrozen" });
       if (view.screen === "detail") setView({ screen: "detail", card: updated });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   const terminateMutation = useMutation({
     mutationFn: (cardId: string) => apiRequest("DELETE", `/api/cards/${cardId}`).then((r) => r.json()),
     onSuccess: () => { invalidate(); toast({ title: "Card terminated" }); setView({ screen: "list" }); },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   const fundMutation = useMutation({
@@ -600,7 +601,7 @@ export default function VirtualCards() {
       setFundAmt("");
       setView({ screen: "detail", card: updated });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   const withdrawMutation = useMutation({
@@ -612,7 +613,7 @@ export default function VirtualCards() {
       setWithdrawAmt("");
       setView({ screen: "detail", card: updated });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   const alertsMutation = useMutation({
@@ -621,7 +622,7 @@ export default function VirtualCards() {
       invalidate();
       if (view.screen === "detail") setView({ screen: "detail", card: { ...view.card, alertsEnabled: data.alertsEnabled } });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   const controlsMutation = useMutation({
@@ -631,7 +632,7 @@ export default function VirtualCards() {
       queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
       toast({ title: "Card settings updated" });
     },
-    onError: (e: any) => toast({ title: "Update failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Update failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   // ── Card PIN state ────────────────────────────────────────────────────────
@@ -680,7 +681,7 @@ export default function VirtualCards() {
       refetchMerchants();
       toast({ title: "Access revoked", description: `${data.merchantName} can no longer charge this card.` });
     },
-    onError: (e: any) => toast({ title: "Failed to revoke", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed to revoke", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   // ── PIN GATE (after all hooks — Rules of Hooks compliant) ──────────────────
@@ -1241,7 +1242,7 @@ export default function VirtualCards() {
                 setRevealedCard(data);
                 setShowDetails(true);
               } catch (e: any) {
-                toast({ title: "Could not reveal card details", description: e.message, variant: "destructive" });
+                toast({ title: "Could not reveal card details", description: toUserMessage(e, "card"), variant: "destructive" });
               } finally {
                 setRevealLoading(false);
               }
@@ -1622,7 +1623,7 @@ export default function VirtualCards() {
     <Layout>
       <div className="max-w-md mx-auto pb-8">
         {/* ── Premium Hero / Header Section ── */}
-        <div className="relative overflow-hidden rounded-b-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 px-5 pt-6 pb-8 -mx-4 mb-6 shadow-2xl">
+        <div className="relative overflow-hidden rounded-b-3xl bg-primary px-5 pt-6 pb-8 -mx-4 mb-6 shadow-2xl">
           {/* Decorative orbs */}
           <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-primary/10 blur-3xl" />
           <div className="absolute -left-8 bottom-0 w-32 h-32 rounded-full bg-primary/5 blur-2xl" />
@@ -1637,7 +1638,7 @@ export default function VirtualCards() {
             {canCreate ? (
               <Button
                 onClick={() => setView({ screen: "create" })}
-                className="rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-white shadow-lg backdrop-blur-sm text-xs px-4 h-9"
+                className="rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-white shadow-lg text-xs px-4 h-9"
                 data-testid="button-create-card"
               >
                 <Plus className="w-3.5 h-3.5 mr-1.5" /> New Card
@@ -1655,15 +1656,15 @@ export default function VirtualCards() {
             const usdTotal = safeCards.filter((c) => c.currency === "USD").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
             return (
               <div className="relative">
-                <p className="text-white/40 text-[10px] uppercase tracking-[0.15em] font-medium mb-1.5">Portfolio Value</p>
+                <p className="text-white/40 text-micro uppercase tracking-[0.15em] font-medium mb-1.5">Portfolio Value</p>
                 <div className="flex items-end gap-6">
                   <div>
                     <p className="text-3xl font-bold text-white leading-none">₦{ngnTotal.toLocaleString()}</p>
-                    <p className="text-white/30 text-[10px] mt-1 uppercase tracking-wide">Nigerian Naira</p>
+                    <p className="text-white/30 text-micro mt-1 uppercase tracking-wide">Nigerian Naira</p>
                   </div>
                   <div className="border-l border-white/10 pl-6">
                     <p className="text-xl font-semibold text-white/90 leading-none">${usdTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
-                    <p className="text-white/30 text-[10px] mt-1 uppercase tracking-wide">US Dollar</p>
+                    <p className="text-white/30 text-micro mt-1 uppercase tracking-wide">US Dollar</p>
                   </div>
                 </div>
               </div>
@@ -1673,20 +1674,20 @@ export default function VirtualCards() {
           {/* Card stats pills */}
           {!isLoading && safeCards.length > 0 && (
             <div className="relative flex items-center gap-2 mt-5">
-              <div className="flex items-center gap-1.5 bg-white/[0.07] backdrop-blur-sm border border-white/10 rounded-full px-3 py-1.5">
+              <div className="flex items-center gap-1.5 bg-white/[0.07] border border-white/10 rounded-full px-3 py-1.5">
                 <CreditCard className="w-3 h-3 text-white/50" />
-                <span className="text-[11px] text-white/70 font-medium">{safeCards.length} card{safeCards.length > 1 ? "s" : ""}</span>
+                <span className="text-caption text-white/70 font-medium">{safeCards.length} card{safeCards.length > 1 ? "s" : ""}</span>
               </div>
               {activeCount > 0 && (
-                <div className="flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/20 rounded-full px-3 py-1.5">
-                  <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                  <span className="text-[11px] text-emerald-300 font-medium">{activeCount} active</span>
+                <div className="flex items-center gap-1.5 bg-success/10 border border-success/20 rounded-full px-3 py-1.5">
+                  <CheckCircle2 className="w-3 h-3 text-success" />
+                  <span className="text-caption text-success font-medium">{activeCount} active</span>
                 </div>
               )}
               {frozenCount > 0 && (
-                <div className="flex items-center gap-1.5 bg-blue-500/10 border border-blue-500/20 rounded-full px-3 py-1.5">
-                  <Snowflake className="w-3 h-3 text-blue-400" />
-                  <span className="text-[11px] text-blue-300 font-medium">{frozenCount} frozen</span>
+                <div className="flex items-center gap-1.5 bg-info/10 border border-info/20 rounded-full px-3 py-1.5">
+                  <Snowflake className="w-3 h-3 text-info" />
+                  <span className="text-caption text-info font-medium">{frozenCount} frozen</span>
                 </div>
               )}
             </div>
@@ -1703,7 +1704,7 @@ export default function VirtualCards() {
               <div className="w-9 h-9 rounded-xl bg-primary/10 flex items-center justify-center">
                 <Plus className="w-4 h-4 text-primary" />
               </div>
-              <span className="text-[11px] font-medium text-muted-foreground">Create</span>
+              <span className="text-caption font-medium text-muted-foreground">Create</span>
             </button>
             <button
               onClick={() => {
@@ -1711,10 +1712,10 @@ export default function VirtualCards() {
               }}
               className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
             >
-              <div className="w-9 h-9 rounded-xl bg-emerald-500/10 flex items-center justify-center">
-                <ArrowDownLeft className="w-4 h-4 text-emerald-500" />
+              <div className="w-9 h-9 rounded-xl bg-success/10 flex items-center justify-center">
+                <ArrowDownLeft className="w-4 h-4 text-success" />
               </div>
-              <span className="text-[11px] font-medium text-muted-foreground">Fund</span>
+              <span className="text-caption font-medium text-muted-foreground">Fund</span>
             </button>
             <button
               onClick={() => {
@@ -1722,10 +1723,10 @@ export default function VirtualCards() {
               }}
               className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
             >
-              <div className="w-9 h-9 rounded-xl bg-blue-500/10 flex items-center justify-center">
-                <Snowflake className="w-4 h-4 text-blue-500" />
+              <div className="w-9 h-9 rounded-xl bg-info/10 flex items-center justify-center">
+                <Snowflake className="w-4 h-4 text-info" />
               </div>
-              <span className="text-[11px] font-medium text-muted-foreground">Freeze</span>
+              <span className="text-caption font-medium text-muted-foreground">Freeze</span>
             </button>
             <button
               onClick={() => {
@@ -1733,10 +1734,10 @@ export default function VirtualCards() {
               }}
               className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
             >
-              <div className="w-9 h-9 rounded-xl bg-orange-500/10 flex items-center justify-center">
-                <Settings className="w-4 h-4 text-orange-500" />
+              <div className="w-9 h-9 rounded-xl bg-warning/10 flex items-center justify-center">
+                <Settings className="w-4 h-4 text-warning" />
               </div>
-              <span className="text-[11px] font-medium text-muted-foreground">Manage</span>
+              <span className="text-caption font-medium text-muted-foreground">Manage</span>
             </button>
           </div>
         )}
@@ -1761,13 +1762,13 @@ export default function VirtualCards() {
           </div>
         ) : safeCards.length === 0 ? (
           /* ── Premium Empty State ── */
-          <div className="mx-1 rounded-3xl border border-dashed border-border/80 bg-gradient-to-b from-card to-muted/30 p-10 flex flex-col items-center text-center gap-5">
+          <div className="mx-1 rounded-3xl border border-dashed border-border/80 bg-card p-10 flex flex-col items-center text-center gap-5">
             <div className="relative">
-              <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center shadow-lg shadow-primary/10">
+              <div className="w-20 h-20 rounded-3xl bg-primary-surface flex items-center justify-center shadow-lg">
                 <CreditCard className="w-9 h-9 text-primary" />
               </div>
-              <div className="absolute -right-1 -bottom-1 w-6 h-6 rounded-full bg-emerald-500/20 flex items-center justify-center">
-                <Plus className="w-3 h-3 text-emerald-500" />
+              <div className="absolute -right-1 -bottom-1 w-6 h-6 rounded-full bg-success/20 flex items-center justify-center">
+                <Plus className="w-3 h-3 text-success" />
               </div>
             </div>
             <div>
@@ -1776,7 +1777,7 @@ export default function VirtualCards() {
                 Create a premium USD or NGN virtual card for secure online shopping, subscriptions, and international payments.
               </p>
             </div>
-            <div className="flex items-center gap-4 text-[10px] text-muted-foreground/70 mt-1">
+            <div className="flex items-center gap-4 text-micro text-muted-foreground/70 mt-1">
               <span className="flex items-center gap-1"><Globe className="w-3 h-3" /> International</span>
               <span className="flex items-center gap-1"><ShieldCheck className="w-3 h-3" /> Secure</span>
               <span className="flex items-center gap-1"><Wifi className="w-3 h-3" /> Instant</span>
@@ -1784,7 +1785,7 @@ export default function VirtualCards() {
             {canCreate && (
               <Button
                 onClick={() => setView({ screen: "create" })}
-                className="rounded-full mt-2 px-6 h-11 shadow-lg shadow-primary/20"
+                className="rounded-full mt-2 px-6 h-11 shadow-lg"
                 data-testid="button-create-first-card"
               >
                 <Plus className="w-4 h-4 mr-2" /> Create your first card
@@ -1842,7 +1843,7 @@ export default function VirtualCards() {
                     <button
                       key={i}
                       onClick={() => scrollToCard(i)}
-                      className={`rounded-full transition-all duration-300 ${i === activeCardIdx ? "w-6 h-2 bg-primary shadow-sm shadow-primary/30" : "w-2 h-2 bg-muted-foreground/20 hover:bg-muted-foreground/40"}`}
+                      className={`rounded-full transition-all duration-300 ${i === activeCardIdx ? "w-6 h-2 bg-primary shadow-sm" : "w-2 h-2 bg-muted-foreground/20 hover:bg-muted-foreground/40"}`}
                       data-testid={`card-dot-${i}`}
                     />
                   ))}
@@ -1851,20 +1852,20 @@ export default function VirtualCards() {
             </div>
 
             {/* ── Security Badge ── */}
-            <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-emerald-500/5 border border-emerald-500/10">
-              <div className="w-8 h-8 rounded-xl bg-emerald-500/10 flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-4 h-4 text-emerald-500" />
+            <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-success/5 border border-success/10">
+              <div className="w-8 h-8 rounded-xl bg-success/10 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-4 h-4 text-success" />
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-xs font-semibold text-foreground">Cards Protected</p>
-                <p className="text-[10px] text-muted-foreground mt-0.5">Your cards are secured with PIN, 3D Secure, and real-time fraud monitoring.</p>
+                <p className="text-micro text-muted-foreground mt-0.5">Your cards are secured with PIN, 3D Secure, and real-time fraud monitoring.</p>
               </div>
-              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
             </div>
 
             {/* ── Tap to manage hint ── */}
             <div className="text-center pt-1">
-              <p className="text-[11px] text-muted-foreground/60 flex items-center justify-center gap-1.5">
+              <p className="text-caption text-muted-foreground/60 flex items-center justify-center gap-1.5">
                 <ChevronRight className="w-3 h-3" /> Tap a card to fund, manage, or view details
               </p>
             </div>

@@ -283,7 +283,7 @@ export default function AdminLogin() {
             {/* Branding header */}
             <div className="flex flex-col items-center mb-8">
               <div className="relative mb-5">
-                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-blue-700 flex items-center justify-center shadow-lg shadow-blue-900/30">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-blue-700 flex items-center justify-center shadow-lg">
                   <Shield className="w-8 h-8 text-white" />
                 </div>
                 <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-emerald-500 flex items-center justify-center border-2 border-[hsl(222,34%,8%)]">
@@ -352,7 +352,7 @@ export default function AdminLogin() {
                 <button
                   type="submit"
                   disabled={loading || !email || !password}
-                  className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all duration-150 shadow-lg shadow-blue-900/30 hover:shadow-blue-900/40 mt-3"
+                  className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all duration-150 shadow-lg hover:shadow-blue-900/40 mt-3"
                   data-testid="button-admin-login"
                 >
                   {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Fingerprint className="w-4 h-4" />}
@@ -387,7 +387,7 @@ export default function AdminLogin() {
           <>
             <div className="flex flex-col items-center mb-6">
               <div className="relative mb-5">
-                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-blue-700 flex items-center justify-center shadow-lg shadow-blue-900/30">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-blue-700 flex items-center justify-center shadow-lg">
                   <ShieldCheck className="w-8 h-8 text-white" />
                 </div>
               </div>
@@ -447,7 +447,7 @@ export default function AdminLogin() {
                 <button
                   type="submit"
                   disabled={otpLoading || otp.join("").length < 6 || otpExpired}
-                  className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-blue-900/30"
+                  className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg"
                   data-testid="button-verify-otp"
                 >
                   {otpLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
@@ -483,7 +483,7 @@ export default function AdminLogin() {
           <>
             <div className="flex flex-col items-center mb-8">
               <div className="relative mb-5">
-                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-600 to-amber-700 flex items-center justify-center shadow-lg shadow-amber-900/30">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-600 to-amber-700 flex items-center justify-center shadow-lg">
                   <KeyRound className="w-8 h-8 text-white" />
                 </div>
               </div>
@@ -515,7 +515,7 @@ export default function AdminLogin() {
                 <button
                   type="submit"
                   disabled={forgotLoading || !forgotEmail}
-                  className="w-full py-3.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-amber-900/30"
+                  className="w-full py-3.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg"
                   data-testid="button-send-reset"
                 >
                   {forgotLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MailCheck className="w-4 h-4" />}
@@ -539,7 +539,7 @@ export default function AdminLogin() {
           <>
             <div className="flex flex-col items-center mb-8">
               <div className="relative mb-5">
-                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-600 to-emerald-700 flex items-center justify-center shadow-lg shadow-emerald-900/30">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-600 to-emerald-700 flex items-center justify-center shadow-lg">
                   <MailCheck className="w-8 h-8 text-white" />
                 </div>
               </div>

@@ -30,6 +30,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
 import { API_BASE } from "@/lib/queryClient";
+import { toUserMessage } from "@/lib/errors";
 
 // ── Animated counter ──────────────────────────────────────────────────────────
 function Counter({ to, suffix = "" }: { to: number; suffix?: string }) {
@@ -86,7 +87,7 @@ export default function Home() {
     } catch (err: any) {
       toast({
         title: "Submission failed",
-        description: err.message || "Please try again or email us directly.",
+        description: toUserMessage(err, "generic"),
         variant: "destructive",
       });
     } finally {

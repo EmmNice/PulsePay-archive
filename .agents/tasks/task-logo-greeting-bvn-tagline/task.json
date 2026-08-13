@@ -1,7 +1,14 @@
 {
   "task_id": "task-logo-greeting-bvn-tagline",
   "task_description": "Fix user-reported issues: update logo to new geometric brand mark across all pages, remove duplicate dashboard greeting, fix BVN verification transaction reference length (must be 8-15 chars for 9PSB identity API), and update login brand panel tagline to official 'Smart Payments. Seamless Life.'",
-  "status": "in_progress",
+  "status": "completed",
   "feature_order": ["FEAT-001"],
-  "blocked_reason": null
+  "blocked_reason": null,
+  "verification": {
+    "build": "pass",
+    "tests": "pass",
+    "test_quality": "pass",
+    "docker_build": "skipped",
+    "summary": "All three builds pass: typecheck (0 errors), web build (vite), api-server build (esbuild). All 5 fixes confirmed via grep."
+  }
 }

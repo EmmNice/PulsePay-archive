@@ -20,6 +20,7 @@ import {
   Smartphone, RefreshCw, Gift, Copy, Check, Users,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { toUserMessage } from "@/lib/errors";
 
 // ── PIN screen helpers ──────────────────────────────────────────────────────
 
@@ -753,7 +754,7 @@ export default function Settings() {
       setShowPasswordForm(false);
     },
     onError: (err: Error) => {
-      toast({ title: "Failed", description: err.message, variant: "destructive" });
+      toast({ title: "Failed", description: toUserMessage(err, "generic"), variant: "destructive" });
     },
   });
 

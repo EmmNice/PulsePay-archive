@@ -20,6 +20,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { formatRelative } from "@/lib/format";
+import { toUserMessage } from "@/lib/errors";
 
 /**
  * Security centre.
@@ -101,7 +102,7 @@ export default function SecurityCenter() {
       toast({ title: "Device signed out", variant: "success" });
     },
     onError: (e: any) =>
-      toast({ title: "Could not sign out that device", description: e.message, variant: "destructive" }),
+      toast({ title: "Could not sign out that device", description: toUserMessage(e, "auth"), variant: "destructive" }),
   });
 
   const revokeOthers = useMutation({
@@ -118,7 +119,7 @@ export default function SecurityCenter() {
       });
     },
     onError: (e: any) =>
-      toast({ title: "Could not sign out other devices", description: e.message, variant: "destructive" }),
+      toast({ title: "Could not sign out other devices", description: toUserMessage(e, "auth"), variant: "destructive" }),
   });
 
   const hasPin = Boolean((user as any)?.transferPin || (user as any)?.hasTransferPin);

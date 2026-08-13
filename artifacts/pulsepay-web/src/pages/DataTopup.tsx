@@ -11,6 +11,7 @@ import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModa
 import { UnifiedReceipt, type UnifiedReceiptProps } from "@/components/UnifiedReceipt";
 import { useLocation } from "wouter";
 import { Loader2, ChevronLeft, ArrowRight } from "lucide-react";
+import { toUserMessage } from "@/lib/errors";
 
 const NETWORKS = [
   { id: "MTN", label: "MTN", color: "#FFC003", bg: "#FFF8DC" },
@@ -132,7 +133,7 @@ export default function DataTopup() {
         onSendAgain: () => { setStep("review"); setReceiptData(null); },
       });
       setStep("result");
-      toast({ title: "Failed", description: e.message, variant: "destructive" });
+      toast({ title: "Failed", description: toUserMessage(e, "bill"), variant: "destructive" });
     },
   });
 

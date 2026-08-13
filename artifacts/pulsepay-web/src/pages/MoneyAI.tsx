@@ -139,29 +139,29 @@ export default function MoneyAI() {
           </div>
 
           {/* Financial Summary Card */}
-          <div className="rounded-2xl bg-gradient-to-br from-primary/8 via-primary/4 to-transparent border border-primary/10 p-3.5">
+          <div className="rounded-2xl bg-primary-surface border border-primary/10 p-3.5">
             <div className="grid grid-cols-3 gap-3">
               {/* Balance */}
               <div>
-                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Balance</p>
+                <p className="text-micro uppercase tracking-wider text-muted-foreground">Balance</p>
                 <p className="text-sm font-bold text-foreground mt-0.5">{formatNaira(balance)}</p>
               </div>
               {/* This month spent */}
               <div>
-                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Spent</p>
+                <p className="text-micro uppercase tracking-wider text-muted-foreground">Spent</p>
                 <p className="text-sm font-bold text-foreground mt-0.5">
                   {summaryData ? formatNaira(summaryData.moneyOut) : "--"}
                 </p>
               </div>
               {/* Change indicator */}
               <div>
-                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Trend</p>
+                <p className="text-micro uppercase tracking-wider text-muted-foreground">Trend</p>
                 {summaryData?.periodComparison ? (
                   <div className="flex items-center gap-1 mt-0.5">
                     {summaryData.periodComparison.direction === "up" ? (
-                      <TrendingUp className="h-3 w-3 text-red-500" />
+                      <TrendingUp className="h-3 w-3 text-warning" />
                     ) : summaryData.periodComparison.direction === "down" ? (
-                      <TrendingDown className="h-3 w-3 text-green-500" />
+                      <TrendingDown className="h-3 w-3 text-success" />
                     ) : (
                       <ArrowUpRight className="h-3 w-3 text-muted-foreground" />
                     )}
@@ -169,9 +169,9 @@ export default function MoneyAI() {
                       className={cn(
                         "text-sm font-bold",
                         summaryData.periodComparison.direction === "up"
-                          ? "text-red-500"
+                          ? "text-warning"
                           : summaryData.periodComparison.direction === "down"
-                            ? "text-green-500"
+                            ? "text-success"
                             : "text-muted-foreground",
                       )}
                     >

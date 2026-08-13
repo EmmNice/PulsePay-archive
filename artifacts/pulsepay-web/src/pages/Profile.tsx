@@ -13,6 +13,7 @@ import { apiRequest, queryClient, API_BASE } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { toUserMessage } from "@/lib/errors";
 
 /**
  * KYC tier presentation.
@@ -92,7 +93,7 @@ export default function Profile() {
       setShowNameEdit(false);
       toast({ title: "Name updated", description: "Your name has been saved." });
     },
-    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Error", description: toUserMessage(e, "generic"), variant: "destructive" }),
   });
 
   const avatarMutation = useMutation({
@@ -110,7 +111,7 @@ export default function Profile() {
       queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
       toast({ title: "Photo updated" });
     },
-    onError: (e: any) => { setAvatarPreview(null); toast({ title: "Upload failed", description: e.message, variant: "destructive" }); },
+    onError: (e: any) => { setAvatarPreview(null); toast({ title: "Upload failed", description: toUserMessage(e, "generic"), variant: "destructive" }); },
   });
 
   // Save a chosen DiceBear avatar URL directly
@@ -124,7 +125,7 @@ export default function Profile() {
       queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
       toast({ title: "Avatar updated" });
     },
-    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Error", description: toUserMessage(e, "generic"), variant: "destructive" }),
   });
 
   const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {

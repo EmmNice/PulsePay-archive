@@ -70,19 +70,22 @@ const PERIODS: { id: Period; label: string }[] = [
   { id: "all", label: "All time" },
 ];
 
+// Swatches for the spending breakdown. Arbitrary categories cycle through the
+// five data-visualisation tokens; categories that carry a real financial
+// meaning use that semantic token so the colour agrees with the rest of the app.
 const CATEGORY_COLORS: Record<string, string> = {
-  transfer: "bg-blue-500",
-  airtime: "bg-orange-500",
-  data: "bg-purple-500",
-  electricity: "bg-yellow-500",
-  cable: "bg-pink-500",
-  cards: "bg-slate-500",
-  savings: "bg-emerald-500",
-  subscription: "bg-indigo-500",
-  funding: "bg-green-500",
-  fees: "bg-red-500",
-  refund: "bg-teal-500",
-  other: "bg-gray-500",
+  transfer: "bg-chart-1",
+  airtime: "bg-chart-4",
+  data: "bg-chart-5",
+  electricity: "bg-chart-3",
+  cable: "bg-chart-2",
+  cards: "bg-chart-1",
+  savings: "bg-chart-2",
+  subscription: "bg-chart-5",
+  funding: "bg-money-in",
+  fees: "bg-warning",
+  refund: "bg-refunded",
+  other: "bg-muted-foreground",
 };
 
 const CATEGORY_ICONS: Record<string, typeof Smartphone> = {
@@ -423,16 +426,16 @@ export default function MoneyPage() {
                     <p className="text-caption text-muted-foreground">vs last period</p>
                     <div className="flex items-center gap-1">
                       {changePercent > 0 ? (
-                        <TrendingUp className="h-3.5 w-3.5 text-red-500" />
+                        <TrendingUp className="h-3.5 w-3.5 text-warning" />
                       ) : changePercent < 0 ? (
-                        <TrendingDown className="h-3.5 w-3.5 text-green-500" />
+                        <TrendingDown className="h-3.5 w-3.5 text-success" />
                       ) : null}
                       <span
                         className={`text-body-strong ${
                           changePercent > 0
-                            ? "text-red-500"
+                            ? "text-warning"
                             : changePercent < 0
-                              ? "text-green-500"
+                              ? "text-success"
                               : "text-muted-foreground"
                         }`}
                       >
@@ -497,12 +500,12 @@ export default function MoneyPage() {
                         />
                         <Bar
                           dataKey="Money In"
-                          fill="hsl(var(--money-in, 142 71% 45%))"
+                          fill="hsl(var(--money-in))"
                           radius={[4, 4, 0, 0]}
                         />
                         <Bar
                           dataKey="Money Out"
-                          fill="hsl(var(--money-out, 0 84% 60%))"
+                          fill="hsl(var(--money-out))"
                           radius={[4, 4, 0, 0]}
                         />
                       </BarChart>
@@ -510,11 +513,11 @@ export default function MoneyPage() {
                   </div>
                   <div className="mt-3 flex items-center justify-center gap-4 text-xs text-muted-foreground">
                     <span className="flex items-center gap-1.5">
-                      <span className="inline-block h-2.5 w-2.5 rounded-sm bg-green-500" />
+                      <span className="inline-block h-2.5 w-2.5 rounded-sm bg-money-in" />
                       Money In
                     </span>
                     <span className="flex items-center gap-1.5">
-                      <span className="inline-block h-2.5 w-2.5 rounded-sm bg-red-500" />
+                      <span className="inline-block h-2.5 w-2.5 rounded-sm bg-money-out" />
                       Money Out
                     </span>
                   </div>
@@ -536,7 +539,7 @@ export default function MoneyPage() {
                 ) : (
                   <ul className="divide-y divide-border">
                     {categories.map((c) => {
-                      const colorClass = CATEGORY_COLORS[c.category] ?? "bg-gray-500";
+                      const colorClass = CATEGORY_COLORS[c.category] ?? "bg-muted-foreground";
                       const CatIcon = CATEGORY_ICONS[c.category] ?? Receipt;
                       const percentage = summary.moneyOut > 0 ? Math.round((c.total / summary.moneyOut) * 100) : 0;
                       return (
@@ -610,7 +613,7 @@ export default function MoneyPage() {
             {/* Money AI CTA */}
             <Link href="/money-ai">
               <Card interactive className="overflow-hidden p-0">
-                <div className="relative bg-gradient-to-br from-primary/10 via-primary/5 to-transparent px-card py-4">
+                <div className="relative bg-primary-surface px-card py-4">
                   <div className="flex items-center gap-3">
                     <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-primary/10">
                       <Brain className="h-5 w-5 text-primary" />

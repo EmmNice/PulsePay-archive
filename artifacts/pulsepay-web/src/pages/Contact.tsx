@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { MarketingPage, MarketingHeader } from "@/components/MarketingChrome";
 import { useToast } from "@/hooks/use-toast";
 import { API_BASE } from "@/lib/queryClient";
+import { toUserMessage } from "@/lib/errors";
 
 const TICKET_TYPES = [
   { value: "info", label: "General Inquiry", color: "text-info", bg: "bg-info-surface", border: "border-info/30" },
@@ -34,7 +35,7 @@ export default function Contact() {
       toast({ title: "Message received", description: "Our support team will respond to your email shortly.", variant: "success" });
       setForm({ email: "", type: "info", title: "", message: "" });
     } catch (err: any) {
-      toast({ title: "Submission failed", description: err.message || "Please try again or email us directly.", variant: "destructive" });
+      toast({ title: "Submission failed", description: toUserMessage(err, "generic"), variant: "destructive" });
     } finally {
       setSubmitting(false);
     }

@@ -3,49 +3,57 @@ import { queryClient, API_BASE } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
+
+// Eagerly loaded: the landing page and the auth screens are the first paint
+// for an unauthenticated visitor, so lazy-loading them would only add a
+// round-trip before anything appears.
 import NotFound from "@/pages/not-found";
 import Home from "@/pages/Home";
 import Login from "@/pages/Login";
 import Signup from "@/pages/Signup";
-import Dashboard from "@/pages/Dashboard";
-import Transactions from "@/pages/Transactions";
-import Subscriptions from "@/pages/Subscriptions";
-import Airtime from "@/pages/Airtime";
-import DataTopup from "@/pages/DataTopup";
-import Electricity from "@/pages/Electricity";
-import CableTV from "@/pages/CableTV";
-import Support from "@/pages/Support";
-import AddFunds from "@/pages/AddFunds";
-import Admin from "@/pages/Admin";
-import AdminLogin from "@/pages/AdminLogin";
-import AcceptAdminInvite from "@/pages/AcceptAdminInvite";
-import Profile from "@/pages/Profile";
-import ForgotPassword from "@/pages/ForgotPassword";
-import ResetPassword from "@/pages/ResetPassword";
-import Privacy from "@/pages/Privacy";
-import Terms from "@/pages/Terms";
-import Transfer from "@/pages/Transfer";
-import VirtualCards from "@/pages/VirtualCards";
-import Vault from "@/pages/Vault";
-import FundWallet from "@/pages/FundWallet";
-import KYC from "@/pages/KYC";
-import Settings from "@/pages/Settings";
-import MoneyAI from "@/pages/MoneyAI";
-import TransactionDetails from "@/pages/TransactionDetails";
-// Information-architecture hubs introduced in the Phase 3 nav rework.
-import MoneyPage from "@/pages/Money";
-import Payments from "@/pages/Payments";
-import More from "@/pages/More";
-import SecurityCenter from "@/pages/SecurityCenter";
-import NotificationsPage from "@/pages/Notifications";
-import Demo from "@/pages/Demo";
-import Features from "@/pages/Features";
-import HowItWorks from "@/pages/HowItWorks";
-import SecurityPage from "@/pages/Security";
-import FAQ from "@/pages/FAQ";
-import Contact from "@/pages/Contact";
+
+// Every other route is a separate chunk, fetched on first navigation.
+// This keeps Admin.tsx (~5,000 lines) and the charting library out of the
+// bundle a customer downloads to reach their dashboard.
+const Dashboard = lazy(() => import("@/pages/Dashboard"));
+const Transactions = lazy(() => import("@/pages/Transactions"));
+const Subscriptions = lazy(() => import("@/pages/Subscriptions"));
+const Airtime = lazy(() => import("@/pages/Airtime"));
+const DataTopup = lazy(() => import("@/pages/DataTopup"));
+const Electricity = lazy(() => import("@/pages/Electricity"));
+const CableTV = lazy(() => import("@/pages/CableTV"));
+const Support = lazy(() => import("@/pages/Support"));
+const AddFunds = lazy(() => import("@/pages/AddFunds"));
+const Admin = lazy(() => import("@/pages/Admin"));
+const AdminLogin = lazy(() => import("@/pages/AdminLogin"));
+const AcceptAdminInvite = lazy(() => import("@/pages/AcceptAdminInvite"));
+const Profile = lazy(() => import("@/pages/Profile"));
+const ForgotPassword = lazy(() => import("@/pages/ForgotPassword"));
+const ResetPassword = lazy(() => import("@/pages/ResetPassword"));
+const Privacy = lazy(() => import("@/pages/Privacy"));
+const Terms = lazy(() => import("@/pages/Terms"));
+const Transfer = lazy(() => import("@/pages/Transfer"));
+const VirtualCards = lazy(() => import("@/pages/VirtualCards"));
+const Vault = lazy(() => import("@/pages/Vault"));
+const FundWallet = lazy(() => import("@/pages/FundWallet"));
+const KYC = lazy(() => import("@/pages/KYC"));
+const Settings = lazy(() => import("@/pages/Settings"));
+const MoneyAI = lazy(() => import("@/pages/MoneyAI"));
+const TransactionDetails = lazy(() => import("@/pages/TransactionDetails"));
+const MoneyPage = lazy(() => import("@/pages/Money"));
+const Payments = lazy(() => import("@/pages/Payments"));
+const More = lazy(() => import("@/pages/More"));
+const SecurityCenter = lazy(() => import("@/pages/SecurityCenter"));
+const NotificationsPage = lazy(() => import("@/pages/Notifications"));
+const Demo = lazy(() => import("@/pages/Demo"));
+const Features = lazy(() => import("@/pages/Features"));
+const HowItWorks = lazy(() => import("@/pages/HowItWorks"));
+const SecurityPage = lazy(() => import("@/pages/Security"));
+const FAQ = lazy(() => import("@/pages/FAQ"));
+const Contact = lazy(() => import("@/pages/Contact"));
+
 import { useAuth } from "@/hooks/use-auth";
-import { useEffect, useState, useRef, useCallback, Component } from "react";
+import { useEffect, useState, useRef, useCallback, Component, lazy, Suspense } from "react";
 import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
@@ -451,7 +459,6 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
     onLogout: () => setWarnShown(false),
   });
 
-
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
       // replace() removes the protected URL from history so back-button cannot return to it
@@ -524,10 +531,35 @@ function AdminRedirect() {
   return null;
 }
 
+/**
+ * Shown while a route's chunk is in flight.
+ *
+ * Deliberately quiet: chunks are small enough that this is usually a single
+ * frame, so a large branded splash would read as a flash of unwanted content.
+ * It reserves the viewport height to stop the layout jumping when the real
+ * screen mounts.
+ */
+function RouteFallback() {
+  return (
+    <div
+      className="flex min-h-[60vh] items-center justify-center"
+      role="status"
+      aria-live="polite"
+    >
+      <span className="sr-only">Loading</span>
+      <span
+        className="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-primary"
+        aria-hidden="true"
+      />
+    </div>
+  );
+}
+
 function Router() {
   const [location] = useLocation();
   return (
     <div key={location} className="animate-in fade-in slide-in-from-bottom-1 duration-300 ease-out">
+    <Suspense fallback={<RouteFallback />}>
     <Switch>
       <Route path="/" component={_isAdminHost ? AdminRedirect : Home} />
       <Route path="/login" component={Login} />
@@ -570,6 +602,7 @@ function Router() {
       <Route path="/notifications"><ProtectedRoute component={NotificationsPage} /></Route>
       <Route component={NotFound} />
     </Switch>
+    </Suspense>
     </div>
   );
 }

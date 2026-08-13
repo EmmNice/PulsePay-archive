@@ -27,6 +27,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useWallet } from "@/hooks/use-wallet";
 import { PinSetupModal } from "@/components/PinSetupModal";
 import { PinVerifyModal } from "@/components/PinVerifyModal";
+import { toUserMessage } from "@/lib/errors";
 
 interface Bank { name: string; code: string; }
 interface Beneficiary {
@@ -125,7 +126,7 @@ export default function Transfer() {
     },
     onError: (e: Error) => {
       setResolvedUser(null);
-      toast({ title: "Account not found", description: e.message, variant: "destructive" });
+      toast({ title: "Account not found", description: toUserMessage(e, "transfer"), variant: "destructive" });
     },
   });
 
@@ -182,7 +183,7 @@ export default function Transfer() {
     },
     onError: (e: Error) => {
       setVerifiedAccount(null);
-      toast({ title: "Verification failed", description: e.message, variant: "destructive" });
+      toast({ title: "Verification failed", description: toUserMessage(e, "transfer"), variant: "destructive" });
     },
   });
 
@@ -236,7 +237,7 @@ export default function Transfer() {
         return;
       }
       setStep("review");
-      toast({ title: "Transfer failed", description: e.message, variant: "destructive" });
+      toast({ title: "Transfer failed", description: toUserMessage(e, "transfer"), variant: "destructive" });
     },
   });
 
@@ -283,7 +284,7 @@ export default function Transfer() {
         return;
       }
       setStep("review");
-      toast({ title: "Transfer failed", description: e.message, variant: "destructive" });
+      toast({ title: "Transfer failed", description: toUserMessage(e, "transfer"), variant: "destructive" });
     },
   });
 

@@ -17,6 +17,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useChat, type ChatMessage } from "@/hooks/use-chat";
 import { format } from "date-fns";
 import { Layout } from "@/components/Layout";
+import { toUserMessage } from "@/lib/errors";
 import {
   HeadphonesIcon, Send, Wallet, ShieldAlert, CircleHelp,
   ExternalLink, Mail, MessageSquare, CheckCircle2,
@@ -85,7 +86,7 @@ function PublicSupportForm() {
       return res.json();
     },
     onSuccess: () => { setSubmitted(true); form.reset(); },
-    onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+    onError: (e: Error) => toast({ title: "Error", description: toUserMessage(e, "generic"), variant: "destructive" }),
   });
 
   return (
@@ -748,7 +749,7 @@ function AuthenticatedSupport({ user }: { user: any }) {
       setActiveRoomId(updated.id);
       setView("chat");
     } catch (e: any) {
-      toast({ title: "Error", description: e.message || "Could not reopen ticket.", variant: "destructive" });
+      toast({ title: "Error", description: toUserMessage(e, "generic"), variant: "destructive" });
     }
   };
 

@@ -1,0 +1,28 @@
+{
+  "project_type": "pnpm monorepo: SvelteKit-style web app (artifacts/pulsepay-web using Vite + React + Tailwind), Express API server (artifacts/api-server), shared DB schema (lib/db)",
+  "language": "TypeScript",
+  "build_system": "pnpm workspaces, Vite for web, tsc for API server",
+  "test_framework": "None discoverable for unit tests; typecheck is the primary validation gate",
+  "build_command": "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+  "test_command": "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck && cd artifacts/pulsepay-web && node scripts/design-lint.mjs",
+  "verification_instructions": "1. Run pnpm run typecheck (must pass with 0 errors). 2. Run design-lint.mjs in the web app directory. 3. Run web build: BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build. 4. Run API build: pnpm --filter @workspace/api-server run build.",
+  "snapshot_or_generated_files": null,
+  "setup_instructions": "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1",
+  "environment_constraints": "Node 22 via nvm. pnpm 10.34.5. No Docker daemon. Must always prepend nvm setup to bash commands.",
+  "contribution_requirements": "All code must pass typecheck. Design system tokens in index.css must be used, never hardcoded hex. Font sizes via text-roles only (text-display, text-title, etc). Only 4 radii, only 3 elevations.",
+  "key_patterns": "Dark mode uses CSS custom properties in .dark {} block of index.css. Email templates use emailWrapper() helper that provides consistent header/footer. Pages use Layout component. Auth pages use TrustBadges component and BrandPanel component. KYC uses two-step flow: tier1 -> OTP verify.",
+  "relevant_files": [
+    "artifacts/pulsepay-web/src/index.css",
+    "artifacts/pulsepay-web/src/pages/Dashboard.tsx",
+    "artifacts/pulsepay-web/src/pages/VirtualCards.tsx",
+    "artifacts/pulsepay-web/src/pages/Login.tsx",
+    "artifacts/pulsepay-web/src/pages/Signup.tsx",
+    "artifacts/pulsepay-web/src/pages/KYC.tsx",
+    "artifacts/api-server/src/email.ts",
+    "artifacts/api-server/src/routes/routes.ts",
+    "artifacts/api-server/src/psb-waas.ts",
+    "artifacts/api-server/src/payment/adapters/PsbAdapter.ts",
+    "artifacts/api-server/src/kyc.ts"
+  ],
+  "directory_structure": "Root: pnpm workspace. artifacts/pulsepay-web (React SPA with Tailwind CSS). artifacts/api-server (Express API). lib/db (Drizzle ORM schema). Web pages in src/pages/. Design tokens in src/index.css."
+}

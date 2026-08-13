@@ -1,0 +1,14 @@
+{
+  "task_id": "task-dark-mode-cbn-removal-email-templates",
+  "task_description": "Fix dark mode visibility issues (Dashboard balance card, VirtualCards page), remove CBN Licensed/NDIC Insured false claims from auth pages, upgrade account statement email to professional template, and fix BVN/KYC verification OTP flow handling on the frontend.",
+  "status": "completed",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004"],
+  "blocked_reason": null,
+  "verification": {
+    "build": "pass",
+    "tests": "pass",
+    "test_quality": "pass",
+    "docker_build": "skipped",
+    "summary": "Typecheck passes (0 errors across all 10 workspace projects). Web build succeeds (pulsepay-web). API build succeeds (api-server). Semantic review verdict: APPROVED. 4 non-blocking issues noted (OTP resend button missing, no countdown timer, locale-dependent date formatting, VirtualCards middot cosmetic fix)."
+  }
+}

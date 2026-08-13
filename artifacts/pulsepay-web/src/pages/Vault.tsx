@@ -13,6 +13,7 @@ import {
   CheckCircle2, ChevronRight, Calendar, X, ChevronDown, Check, Wallet
 } from "lucide-react";
 import { format, formatDistanceToNow } from "date-fns";
+import { toUserMessage } from "@/lib/errors";
 
 interface VaultSaving {
   id: number;
@@ -92,7 +93,7 @@ export default function Vault() {
       setShowCreate(false);
       setNewName(""); setNewTarget(""); setLockOption("flexible"); setCustomDate("");
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "transfer"), variant: "destructive" }),
   });
 
   const depositMutation = useMutation({
