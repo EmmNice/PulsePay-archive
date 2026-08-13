@@ -267,6 +267,17 @@ export async function registerRoutes(
       vasConfigured,
       vasAuthOk: vasAuth.ok,
       vasAuthMessage: vasAuth.message,
+      // VAS keys can authenticate while no debit account is set, in which case
+      // every airtime/data/electricity/cable vend throws. Reported as a boolean
+      // only — this endpoint is unauthenticated, so never expose the account
+      // number itself.
+      vasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
+      billsReady: vasConfigured && vasAuth.ok && psbVas.psbVasDebitAccountConfigured,
+      ...(psbVas.psbVasDebitAccountConfigured ? {} : {
+        vasDebitAccountHint:
+          "Set PSB_VAS_DEBIT_ACCOUNT (falls back to PSB_WAAS_DEBIT_ACCOUNT). " +
+          "Without it airtime, data, electricity and cable all fail at vend time.",
+      }),
     });
   });
 
