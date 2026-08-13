@@ -43,12 +43,34 @@ const KIND_PREFIX: Record<BillKind, string> = {
   cable: "C",
 };
 
-/** Deterministic, unique-per-transaction reference. Kept short (<18 chars per
- *  the 9PSB doc's field-length limit) and prefixed distinctly from
- *  Flutterwave's `FW<KIND><txId>` so the two providers' references can never
- *  collide during a mixed-mode window. */
+/**
+ * Deterministic, unique-per-transaction reference, EXACTLY 18 characters.
+ *
+ * The 9PSB VAS doc marks `transactionReference` as mandatory with Length 18. It
+ * does not say whether that is a maximum or an exact requirement — and in the
+ * same tables `phoneNumber` Length 11 is clearly exact. Producing exactly 18
+ * satisfies both readings, so the ambiguity cannot bite us: an 18-char value is
+ * valid under a max-18 rule too.
+ *
+ * Layout: "9P" + kind letter + zero-padded transaction id = 2 + 1 + 15 = 18.
+ * The `9P` prefix keeps these distinct from Flutterwave's `FW<KIND><txId>`, so
+ * the two providers' references can never collide during a mixed-mode window.
+ */
+export const PSB_REFERENCE_LENGTH = 18;
+
 export function billReference(kind: BillKind, txId: number): string {
-  return `9P${KIND_PREFIX[kind]}${txId}`;
+  const prefix = `9P${KIND_PREFIX[kind]}`;
+  const digits = String(txId).padStart(PSB_REFERENCE_LENGTH - prefix.length, "0");
+  const ref = `${prefix}${digits}`;
+  // A transaction id big enough to overflow 15 digits would silently produce an
+  // over-length reference that 9PSB could reject or truncate — truncation would
+  // break status lookups and idempotency, so fail loudly instead.
+  if (ref.length !== PSB_REFERENCE_LENGTH) {
+    throw new Error(
+      `9PSB bill reference must be exactly ${PSB_REFERENCE_LENGTH} chars, got ${ref.length} ("${ref}") for txId ${txId}`,
+    );
+  }
+  return ref;
 }
 
 // ── Product-code mapping (admin-configurable, stored in bank_controls) ─────────
