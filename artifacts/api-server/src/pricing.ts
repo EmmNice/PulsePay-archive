@@ -132,6 +132,117 @@ export async function seedDefaultPricingTiers(): Promise<void> {
   console.log("[Pricing] Seeded 3 default transfer fee tiers (table was empty).");
 }
 
+// ─── Tier configuration audit ─────────────────────────────────────────────────
+
+export interface TierAuditIssue {
+  kind: "no_tiers" | "gap" | "overlap" | "below_cost" | "uncovered_top";
+  severity: "warning" | "critical";
+  message: string;
+}
+
+/**
+ * Inspect the configured tiers for money-losing or unreachable configurations.
+ *
+ * Reports rather than rejects: an admin building tiers one row at a time will
+ * legitimately pass through gapped intermediate states, so blocking writes would
+ * be hostile. The point is that a gap or a below-cost fee should never be
+ * INVISIBLE — which is exactly how the original ₦0-fee bug survived.
+ *
+ * Note `psbDisbursementCost` is monotonic in amount, so a tier's worst-case
+ * provider cost is simply the cost at its upper bound.
+ */
+export function auditPricingTiers(tiers: FeeTier[]): TierAuditIssue[] {
+  const issues: TierAuditIssue[] = [];
+  const active = tiers.filter((t) => t.isActive).sort((a, b) => a.minAmount - b.minAmount);
+
+  if (active.length === 0) {
+    issues.push({
+      kind: "no_tiers",
+      severity: "critical",
+      message: "No active pricing tiers. Every transfer is priced by the outbound_fee_flat_rate fallback.",
+    });
+    return issues;
+  }
+
+  if (active[0].minAmount > 0) {
+    issues.push({
+      kind: "gap",
+      severity: "warning",
+      message: `Amounts below ₦${active[0].minAmount} match no tier and use the flat fallback.`,
+    });
+  }
+
+  for (let i = 1; i < active.length; i++) {
+    const prev = active[i - 1];
+    const cur = active[i];
+    if (prev.maxAmount === null) {
+      issues.push({
+        kind: "overlap",
+        severity: "warning",
+        message: `"${prev.label}" is unbounded, so "${cur.label}" can never be reached.`,
+      });
+      continue;
+    }
+    // Compare in integer kobo. Doing this in naira floats is wrong: the adjacent
+    // pair 9999.99 → 10000.00 evaluates to 0.010000000000218 in binary floating
+    // point, which a `> 0.01` test reads as a gap when the bands are contiguous.
+    const koboGap = Math.round(cur.minAmount * 100) - Math.round(prev.maxAmount * 100);
+    // Bands are contiguous when they differ by exactly one kobo.
+    if (koboGap > 1) {
+      issues.push({
+        kind: "gap",
+        severity: "warning",
+        message: `Gap between "${prev.label}" (max ₦${prev.maxAmount}) and "${cur.label}" ` +
+                 `(min ₦${cur.minAmount}): amounts above ₦${prev.maxAmount} but below ₦${cur.minAmount} match no tier.`,
+      });
+    } else if (koboGap <= 0) {
+      issues.push({
+        kind: "overlap",
+        severity: "warning",
+        message: `"${prev.label}" and "${cur.label}" overlap at ₦${cur.minAmount}; the lower tier wins.`,
+      });
+    }
+  }
+
+  const top = active[active.length - 1];
+  if (top.maxAmount !== null) {
+    issues.push({
+      kind: "uncovered_top",
+      severity: "warning",
+      message: `Amounts above ₦${top.maxAmount} match no tier and use the flat fallback.`,
+    });
+  }
+
+  for (const t of active) {
+    const worstCost = t.maxAmount === null ? psbDisbursementCost(Infinity) : psbDisbursementCost(t.maxAmount);
+    for (const [feeName, fee] of [["standard_fee", t.standardFee], ["token_fee", t.tokenFee]] as const) {
+      if (fee < worstCost) {
+        issues.push({
+          kind: "below_cost",
+          severity: "critical",
+          message: `"${t.label}" ${feeName} ₦${fee} is below the ₦${worstCost} 9PSB cost at the top of ` +
+                   `its range — a transfer near ₦${t.maxAmount ?? "∞"} loses ₦${(worstCost - fee).toFixed(2)}.`,
+        });
+      }
+    }
+  }
+
+  return issues;
+}
+
+/** Log tier misconfigurations at boot so they show up in deploy logs. */
+export async function logPricingTierAudit(): Promise<void> {
+  const issues = auditPricingTiers(await getPricingTiers());
+  if (issues.length === 0) {
+    console.log("[Pricing] Tier audit: no issues — full coverage, all fees at or above provider cost.");
+    return;
+  }
+  for (const i of issues) {
+    const tag = i.severity === "critical" ? "CRITICAL" : "warning";
+    console.warn(`[Pricing] Tier audit ${tag}: ${i.message}`);
+  }
+}
+
 // ─── Fee Calculator ───────────────────────────────────────────────────────────
 
 /**

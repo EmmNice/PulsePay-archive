@@ -114,6 +114,16 @@ app.use("/api/", generalApiLimiter);
     logger.warn({ err: e }, "Startup migrations failed (non-fatal)");
   }
   await registerRoutes(httpServer, app);
+
+  // ── Unmatched /api/* must fail as JSON, never as the SPA HTML shell ─────────
+  // serveStatic() installs a catch-all that returns index.html for ANY unhandled
+  // request. For an API path that meant a typo'd or removed endpoint answered
+  // "200 OK" with `<!DOCTYPE html>`, so clients hit a JSON parse error instead of
+  // a clean 404 — painful to diagnose from a mobile app. Registered here, after
+  // every real route, so only genuinely unknown /api paths reach it.
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ message: "Endpoint not found" });
+  });
   // Serve the React frontend whenever the dist/public directory exists.
   // Checking the directory (rather than NODE_ENV) is more reliable because
   // Railway does not automatically set NODE_ENV=production — it must be
