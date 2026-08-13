@@ -22,6 +22,17 @@ const PSB_VAS_DEBIT_ACCOUNT = process.env.PSB_VAS_DEBIT_ACCOUNT || process.env.P
 
 export const psbVasEnabled = !!(PSB_VAS_API_KEY && PSB_VAS_SECRET_KEY);
 
+/**
+ * Whether a debit account is configured for VAS vending.
+ *
+ * Separate from `psbVasEnabled` on purpose: the API keys can authenticate
+ * successfully while this is missing, in which case airtime, data, electricity
+ * and cable ALL throw at vend time. Exposed so diagnostics can distinguish
+ * "VAS credentials are wrong" from "VAS has no account to debit" without
+ * attempting a real, money-spending purchase.
+ */
+export const psbVasDebitAccountConfigured = !!PSB_VAS_DEBIT_ACCOUNT;
+
 // 9PSB's doc still refers to "9MOBILE"; PulsePay's UI rebrands this to "T2".
 // Callers should pass whichever network the user selected in PulsePay's own
 // naming (T2 or 9MOBILE), and this map normalizes it for the API call.
