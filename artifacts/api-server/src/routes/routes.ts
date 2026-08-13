@@ -295,6 +295,40 @@ export async function registerRoutes(
   });
 
   /**
+   * GET /api/diag/kyc-provider - Check KYC provider (9PSB) configuration status.
+   * Returns boolean presence of each required environment variable (no secrets exposed).
+   * Useful for diagnosing why BVN verification is not responding.
+   */
+  app.get("/api/diag/kyc-provider", async (_req, res) => {
+    const envVars = {
+      PSB_WAAS_USERNAME:      !!process.env.PSB_WAAS_USERNAME,
+      PSB_WAAS_PASSWORD:      !!process.env.PSB_WAAS_PASSWORD,
+      PSB_WAAS_CLIENT_ID:     !!process.env.PSB_WAAS_CLIENT_ID,
+      PSB_WAAS_CLIENT_SECRET: !!process.env.PSB_WAAS_CLIENT_SECRET,
+      PSB_BASE_URL:           !!process.env.PSB_BASE_URL,
+    };
+    const configured = psbWaas.psbWaasEnabled;
+
+    // Attempt an auth check if configured, to report whether credentials are valid
+    let authStatus: { ok: boolean; message: string } | undefined;
+    if (configured) {
+      try {
+        authStatus = await psbWaas.testConnection();
+      } catch (e: any) {
+        authStatus = { ok: false, message: e.message };
+      }
+    }
+
+    res.json({
+      psb: {
+        configured,
+        envVars,
+        ...(authStatus ? { authOk: authStatus.ok, authMessage: authStatus.message } : {}),
+      },
+    });
+  });
+
+  /**
    * GET /api/diag/readiness — which integrations are configured, and what is
    * broken because they are not.
    *
@@ -2214,6 +2248,58 @@ export async function registerRoutes(
   // ── KYC Routes ─────────────────────────────────────────────────────────────
 
   /**
+   * Map technical 9PSB/network errors to user-friendly KYC error messages.
+   * Keeps raw details in server logs but returns actionable guidance to the client.
+   */
+  function mapKycErrorToUserMessage(e: any): { status: number; message: string } {
+    const msg = String(e?.message ?? "").toLowerCase();
+    const code = String(e?.code ?? "").toLowerCase();
+
+    // Timeout errors (AbortController abort, fetch timeout, DNS timeout)
+    if (
+      msg.includes("timeout") || msg.includes("etimedout") ||
+      msg.includes("aborterror") || msg.includes("aborted") ||
+      code === "etimedout" || e?.name === "AbortError"
+    ) {
+      return {
+        status: 503,
+        message: "The verification service is temporarily unavailable. Please try again in a few minutes.",
+      };
+    }
+
+    // Authentication / configuration errors (credentials rejected or missing)
+    if (
+      msg.includes("401") || msg.includes("403") ||
+      msg.includes("auth") || msg.includes("not configured") ||
+      msg.includes("credentials")
+    ) {
+      return {
+        status: 503,
+        message: "Identity verification service is temporarily unavailable. Our team has been notified.",
+      };
+    }
+
+    // Network connectivity errors
+    if (
+      msg.includes("econnrefused") || msg.includes("enotfound") ||
+      msg.includes("network") || msg.includes("econnreset") ||
+      msg.includes("socket") || code === "econnrefused" ||
+      code === "enotfound" || code === "network_error"
+    ) {
+      return {
+        status: 503,
+        message: "Could not reach the verification service. Please try again later.",
+      };
+    }
+
+    // Default: return the original message or a generic fallback
+    return {
+      status: 400,
+      message: e?.message || "Verification failed. Please try again.",
+    };
+  }
+
+  /**
    * In-flight identity checks awaiting their OTP, keyed by 9PSB transactionRef.
    *
    * Holds only what the OTP step needs to finish (BVN/DOB/phone) so the client
@@ -2455,8 +2541,9 @@ export async function registerRoutes(
           verificationPassed = true;
           verificationMessage = result.message || "BVN verified successfully.";
         } catch (e: any) {
-          console.error("[KYC] 9PSB identity/initiate error:", e.message);
-          { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
+          console.error("[KYC] 9PSB identity/initiate error:", e.message, e.code ? `(code: ${e.code})` : "");
+          const mapped = mapKycErrorToUserMessage(e);
+          { res.status(mapped.status).json({ message: mapped.message }); return; }
         }
       } else {
         // Dev mode: 9PSB not configured. Auto-approve so local development works.
@@ -2599,8 +2686,9 @@ export async function registerRoutes(
             }); return; }
           }
         } catch (e: any) {
-          console.error("[KYC Tier1] 9PSB identity/initiate error:", e.message);
-          { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
+          console.error("[KYC Tier1] 9PSB identity/initiate error:", e.message, e.code ? `(code: ${e.code})` : "");
+          const mapped = mapKycErrorToUserMessage(e);
+          { res.status(mapped.status).json({ message: mapped.message }); return; }
         }
       } else {
         console.warn("[KYC Tier1] Dev mode — 9PSB not configured; skipping identity verification");

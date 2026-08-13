@@ -7,6 +7,34 @@
  * All properties are lazy getters so that changes to process.env
  * (e.g. in tests) are always reflected at call time, not module load time.
  *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * REQUIRED ENVIRONMENT VARIABLES FOR 9PSB BVN/KYC VERIFICATION
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * The following environment variables MUST be set for BVN verification
+ * (identity/initiate) and wallet operations to work:
+ *
+ *   PSB_WAAS_USERNAME      - 9PSB WAAS API username (provided by 9PSB)
+ *   PSB_WAAS_PASSWORD      - 9PSB WAAS API password (provided by 9PSB)
+ *   PSB_WAAS_CLIENT_ID     - 9PSB WAAS OAuth client ID (provided by 9PSB)
+ *   PSB_WAAS_CLIENT_SECRET - 9PSB WAAS OAuth client secret (provided by 9PSB)
+ *   PSB_BASE_URL           - 9PSB API base URL (e.g. http://102.216.128.75:9090
+ *                            for sandbox, production URL provided at go-live)
+ *
+ * When ANY of the first four are missing, `psbWaasEnabled` evaluates to false
+ * and BVN verification falls back to dev-mode auto-approve. This is safe for
+ * local development but must NEVER happen in production.
+ *
+ * Additional optional env vars:
+ *   PAYMENT_REQUEST_TIMEOUT_MS - Timeout for all 9PSB requests in ms (default: 30000)
+ *   PAYMENT_MAX_RETRIES        - Max retry attempts for retryable errors (default: 3)
+ *
+ * To verify configuration status at runtime, hit:
+ *   GET /api/diag/kyc-provider  (returns boolean presence, no secrets)
+ *   GET /api/diag/psb           (includes auth connectivity test)
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
  * Usage:
  *   import { paymentConfig } from "../config/PaymentConfig.js";
  *   const key = paymentConfig.flutterwave.secretKey;

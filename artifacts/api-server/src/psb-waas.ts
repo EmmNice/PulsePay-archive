@@ -35,21 +35,48 @@ async function getToken(): Promise<string> {
   // NOTE: WAAS authenticate lives at /waas/api/v1/authenticate on the shared
   // 9PSB host — confirmed against the real test credentials doc (differs from
   // the Postman collection's {{baseUrl}}/api/v1/authenticate placeholder).
-  const res = await fetch(`${PSB_BASE_URL}/waas/api/v1/authenticate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "*/*" },
-    body: JSON.stringify({
-      username:     PSB_WAAS_USERNAME,
-      password:     PSB_WAAS_PASSWORD,
-      clientId:     PSB_WAAS_CLIENT_ID,
-      clientSecret: PSB_WAAS_CLIENT_SECRET,
-    }),
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), WAAS_REQUEST_TIMEOUT_MS);
+
+  let res: Response;
+  try {
+    res = await fetch(`${PSB_BASE_URL}/waas/api/v1/authenticate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "*/*" },
+      body: JSON.stringify({
+        username:     PSB_WAAS_USERNAME,
+        password:     PSB_WAAS_PASSWORD,
+        clientId:     PSB_WAAS_CLIENT_ID,
+        clientSecret: PSB_WAAS_CLIENT_SECRET,
+      }),
+      signal: controller.signal,
+    });
+  } catch (fetchErr: any) {
+    clearTimeout(timeoutId);
+    if (fetchErr.name === "AbortError" || fetchErr.message?.includes("aborted")) {
+      console.error("[9PSB] AUTH TIMEOUT: authenticate did not respond within timeout");
+      throw new Error(`9PSB auth timeout: authentication service did not respond within ${WAAS_REQUEST_TIMEOUT_MS}ms`);
+    }
+    const code = fetchErr.cause?.code ?? fetchErr.code ?? "";
+    console.error(`[9PSB] AUTH NETWORK ERROR: ${fetchErr.message} (code: ${code})`);
+    throw new Error(`9PSB auth network error: ${fetchErr.message}`);
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   const text = await res.text();
   let data: any;
   try { data = JSON.parse(text); } catch { throw new Error(`9PSB auth non-JSON: ${text.slice(0, 300)}`); }
-  if (!res.ok) throw new Error(`9PSB auth failed ${res.status}: ${text.slice(0, 300)}`);
+  if (!res.ok) {
+    const isAuthFailure = res.status === 401 || res.status === 403;
+    console.error(
+      `[9PSB] AUTH ${isAuthFailure ? "CREDENTIALS REJECTED" : "FAILED"}: ` +
+      `HTTP ${res.status} — ${text.slice(0, 200)}`,
+    );
+    throw new Error(
+      `9PSB auth failed (${res.status}): ${isAuthFailure ? "Invalid credentials — check PSB_WAAS_USERNAME/PASSWORD/CLIENT_ID/CLIENT_SECRET" : text.slice(0, 300)}`,
+    );
+  }
 
   const token     = data.accessToken;
   const expiresIn = Number(data.expiresIn) || 3600;
@@ -66,6 +93,9 @@ export function invalidateToken(): void {
 
 // ── Generic request helper ────────────────────────────────────────────────────
 
+/** Default timeout for all WAAS requests (30 seconds). */
+const WAAS_REQUEST_TIMEOUT_MS = parseInt(process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000", 10);
+
 async function waasRequest<T = any>(
   method: string,
   path: string,
@@ -79,15 +109,47 @@ async function waasRequest<T = any>(
   // (and all 18 other waasRequest call sites) 404'd. Never caught before
   // because prior diagnostics only exercised authenticate, which builds its
   // URL separately and already had /waas hardcoded in.
-  const res = await fetch(`${baseUrl}/waas${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+
+  // AbortController enforces a hard timeout so requests don't hang indefinitely
+  // when 9PSB is unresponsive (the root cause of the BVN verification "not
+  // responding" issue).
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), WAAS_REQUEST_TIMEOUT_MS);
+
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}/waas${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (fetchErr: any) {
+    clearTimeout(timeoutId);
+    // Classify the fetch-level error for better upstream handling
+    if (fetchErr.name === "AbortError" || fetchErr.message?.includes("aborted")) {
+      const err: any = new Error(
+        `9PSB request timeout: ${method} ${path} did not respond within ${WAAS_REQUEST_TIMEOUT_MS}ms`,
+      );
+      err.code = "ETIMEDOUT";
+      console.error(`[9PSB] TIMEOUT: ${method} ${path} after ${WAAS_REQUEST_TIMEOUT_MS}ms`);
+      throw err;
+    }
+    // Network-level errors (ECONNREFUSED, ENOTFOUND, etc.)
+    const code = fetchErr.cause?.code ?? fetchErr.code ?? "";
+    console.error(`[9PSB] NETWORK ERROR: ${method} ${path} — ${fetchErr.message} (code: ${code})`);
+    const err: any = new Error(
+      `9PSB network error: ${method} ${path} — ${fetchErr.message}`,
+    );
+    err.code = code || "NETWORK_ERROR";
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   const text = await res.text();
   let data: any;
@@ -109,8 +171,17 @@ async function waasRequest<T = any>(
     status === "SUCCESS" || status === "PENDING" || status === "APPROVED" ||
     responseCode === "00" || responseCode === "0";
   if (!res.ok || (status && !isSuccess)) {
+    // Log detailed error context for debugging
+    const isAuthError = res.status === 401 || res.status === 403;
+    if (isAuthError) {
+      console.error(`[9PSB] AUTH ERROR on ${method} ${path}: HTTP ${res.status} — token may be expired or revoked`);
+      invalidateToken(); // Force re-auth on next request
+    } else {
+      console.error(`[9PSB] REQUEST FAILED: ${method} ${path} — HTTP ${res.status}, status="${status}", responseCode="${responseCode}"`);
+    }
     const err: any = new Error(data?.message || `9PSB ${method} ${path} failed: ${res.status}`);
     err.raw = data;
+    err.httpStatus = res.status;
     throw err;
   }
 
