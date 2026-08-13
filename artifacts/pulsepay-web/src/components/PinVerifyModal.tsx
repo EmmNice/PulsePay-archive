@@ -131,7 +131,7 @@ export function PinVerifyModal({
       <Dialog open={open && !showLocked} onOpenChange={(v) => { if (!v) onClose(); }}>
         <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden">
           {/* Header */}
-          <div className="bg-gradient-to-br from-primary to-primary/80 px-6 pt-8 pb-10 text-primary-foreground text-center">
+          <div className="bg-primary px-6 pt-8 pb-10 text-primary-foreground text-center">
             <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
               <Lock className="w-9 h-9" />
             </div>
@@ -162,10 +162,10 @@ export function PinVerifyModal({
             {attemptsWarning && (
               <div className={cn(
                 "flex items-start gap-2 rounded-xl px-3 py-2 border",
-                "bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800",
+                "bg-warning-surface border-warning/30",
               )}>
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <p className="text-sm text-amber-700 dark:text-amber-400">{attemptsWarning}</p>
+                <AlertCircle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+                <p className="text-sm text-warning">{attemptsWarning}</p>
               </div>
             )}
 

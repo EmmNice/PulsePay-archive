@@ -38,7 +38,7 @@ export function AvatarPicker({ currentUrl, onSelectAvatar, onSelectFile, uploadi
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 backdrop-blur-sm" onClick={() => setOpen(false)}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40" onClick={() => setOpen(false)}>
       <div className="w-full max-w-md bg-card rounded-t-3xl border-t border-border/60 shadow-2xl pb-8"
         onClick={e => e.stopPropagation()}>
 

@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils"
  *
  * Fixed in the design-system pass: removed the undefined `hover-elevate`
  * class (badges are not interactive) and added the semantic tints so screens
- * stop hand-rolling `bg-green-100 text-green-700` combinations that ignore
+ * stop hand-rolling hardcoded palette combinations that ignore
  * dark mode.
  */
 const badgeVariants = cva(
