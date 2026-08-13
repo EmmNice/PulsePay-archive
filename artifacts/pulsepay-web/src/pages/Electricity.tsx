@@ -53,7 +53,25 @@ export default function Electricity() {
       return res.json();
     },
     onSuccess: (data) => {
-      toast({ title: "Payment successful!", description: `Token: ${data?.token || "Sent to meter"}` });
+      // Only claim success when the provider actually vended. This previously said
+      // "Payment successful!" unconditionally and printed whatever token the API
+      // returned — which, when no provider was configured, was a randomly generated
+      // number that a real meter rejects.
+      if (data?.providerStatus === "delivered") {
+        toast({
+          title: "Payment successful",
+          description: data?.token
+            ? `Token: ${data.token}`
+            : "Your meter has been credited.",
+        });
+      } else {
+        toast({
+          title: "Payment is being confirmed",
+          description:
+            "We have sent this to the provider and are waiting for confirmation. " +
+            "Your token will appear in Transactions once it completes. You have not been charged twice.",
+        });
+      }
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       form.reset(); setRawAmount(""); setMeterType("prepaid");

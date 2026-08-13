@@ -635,17 +635,19 @@ export async function registerRoutes(
       const input = api.transactions.electricity.input.parse(req.body);
       const amount = parseFloat(input.amount);
 
-      const token = Math.floor(1000 + Math.random() * 9000) + "-" +
-                    Math.floor(1000 + Math.random() * 9000) + "-" +
-                    Math.floor(1000 + Math.random() * 9000) + "-" +
-                    Math.floor(1000 + Math.random() * 9000);
-
+      // NOTE: a randomly generated "token" used to be created here and returned to
+      // the customer whenever the provider did not supply one. That is a fabricated
+      // meter token — it looks exactly like a real one, gets written into the ledger
+      // description and emailed, and is rejected by the meter. A prepaid token can
+      // ONLY come from the provider's vend response.
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical meter + amount within 120 s
       if (await checkDuplicateUtilityTx(wallet.id, amount, input.meterNumber, "electricity")) {
         { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
-      const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`;
+      // The real token is only known after a successful vend, so it is appended to
+      // the ledger description afterwards rather than invented up front.
+      const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}`;
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
       // with the bill in a single debit so a partial charge is impossible.
       const elecConvFee = await computeUtilityConvenienceFee();
@@ -671,14 +673,23 @@ export async function registerRoutes(
         await storage.recordRevenue("vas_convenience_fee", elecConvFee, String(transaction.id), `Electricity convenience fee (₦${elecConvFee}) included; base ₦${amount} for user ${userId}`);
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
-      if (u?.email) {
+      // Record the provider's real token on the ledger row once it exists.
+      if (delivery.token) {
+        await db.update(transactions)
+          .set({ note: `${desc}. Token: ${delivery.token}` })
+          .where(eq(transactions.id, transaction.id));
+      }
+      // Only claim success once the provider actually delivered. A pending vend is
+      // still in flight and must not be emailed as "Successful".
+      if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
           subject: `💡 Electricity Payment of ${formatAmount(amount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💡", type: "Electricity", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💡", type: "Electricity", amount, description: delivery.token ? `${desc}. Token: ${delivery.token}` : desc, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json({ ...transaction, providerStatus, token: delivery.token || token });
+      // `token` is only ever the provider's. Absent when the vend is still pending.
+      res.status(201).json({ ...transaction, providerStatus, token: delivery.token ?? null });
     } catch (err: any) {
       const status = err.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: err.message || "Failed to process electricity payment" });
