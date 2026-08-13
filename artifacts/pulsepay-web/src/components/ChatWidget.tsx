@@ -96,7 +96,7 @@ export function ChatWidget() {
                   {error
                     ? <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-micro opacity-60">Unavailable</span></>
                     : connected
-                    ? <><span className="w-1.5 h-1.5 rounded-full bg-green-300 animate-pulse" /><span className="text-micro opacity-80">Online</span></>
+                    ? <><span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" /><span className="text-micro opacity-80">Online</span></>
                     : <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-micro opacity-60">Connecting...</span></>
                   }
                 </div>
@@ -116,8 +116,8 @@ export function ChatWidget() {
           <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-muted/20">
             {error ? (
               <div className="text-center py-8">
-                <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center mx-auto mb-3">
-                  <WifiOff className="w-6 h-6 text-red-500" />
+                <div className="w-12 h-12 rounded-full bg-destructive-surface flex items-center justify-center mx-auto mb-3">
+                  <WifiOff className="w-6 h-6 text-destructive" />
                 </div>
                 <p className="text-sm font-semibold text-foreground">Unable to connect</p>
                 <p className="text-xs text-muted-foreground mt-1">{error}</p>
@@ -203,7 +203,7 @@ export function ChatWidget() {
         >
           <MessageCircle className="w-6 h-6" />
           {unread > 0 && (
-            <span className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white text-micro font-bold rounded-full flex items-center justify-center">
+            <span className="absolute -top-1 -right-1 w-5 h-5 bg-destructive text-white text-micro font-bold rounded-full flex items-center justify-center">
               {unread > 9 ? "9+" : unread}
             </span>
           )}

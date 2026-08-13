@@ -30,28 +30,28 @@ export function AccountLockedModal({ open, onClose, lockedUntil, isManuallyLocke
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden">
         {/* Red header */}
-        <div className="bg-gradient-to-br from-red-500 to-red-700 px-6 pt-8 pb-10 text-white text-center">
+        <div className="bg-destructive px-6 pt-8 pb-10 text-destructive-foreground text-center">
           <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
             <ShieldAlert className="w-9 h-9" />
           </div>
           <DialogHeader>
-            <DialogTitle className="text-white text-xl font-bold text-center">
+            <DialogTitle className="text-destructive-foreground text-xl font-bold text-center">
               Account Temporarily Locked
             </DialogTitle>
           </DialogHeader>
-          <p className="text-red-100 text-sm mt-2">
+          <p className="text-destructive-foreground/80 text-sm mt-2">
             For your security
           </p>
         </div>
 
         <div className="px-6 py-6 space-y-5 -mt-4 bg-card rounded-t-3xl">
-          <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 flex gap-3">
-            <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="bg-warning-surface border border-warning/30 rounded-2xl p-4 flex gap-3">
+            <Clock className="w-5 h-5 text-warning shrink-0 mt-0.5" />
             <div>
-              <p className="font-semibold text-sm text-amber-800 dark:text-amber-300">
+              <p className="font-semibold text-sm text-warning">
                 All transactions blocked
               </p>
-              <p className="text-sm text-amber-700 dark:text-amber-400 mt-1">
+              <p className="text-sm text-warning/80 mt-1">
                 Your account has been locked {formatUnlockTime()} due to multiple incorrect Transfer PIN attempts.
               </p>
             </div>

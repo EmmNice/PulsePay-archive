@@ -67,15 +67,15 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
     if (this.state.error) {
       return (
         <div
-          className="select-none flex flex-col items-center justify-center min-h-screen bg-slate-50 dark:bg-slate-950 p-6"
+          className="select-none flex flex-col items-center justify-center min-h-screen bg-muted dark:bg-background p-6"
           aria-live="assertive"
         >
           <div className="w-full max-w-sm mx-auto flex flex-col items-center gap-5 text-center">
             {/* Neutral icon — shield with subtle exclamation */}
             <div className="relative flex items-center justify-center w-20 h-20">
-              <div className="absolute inset-0 rounded-full bg-slate-200/70 dark:bg-slate-800/70 backdrop-blur-sm" />
+              <div className="absolute inset-0 rounded-full bg-muted dark:bg-muted/70" />
               <svg
-                className="relative w-9 h-9 text-slate-500 dark:text-slate-400"
+                className="relative w-9 h-9 text-muted-foreground"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -90,10 +90,10 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
             </div>
 
             <div className="space-y-2">
-              <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+              <h1 className="text-xl font-bold text-foreground tracking-tight">
                 Something went wrong
               </h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-xs mx-auto">
+              <p className="text-sm text-muted-foreground leading-relaxed max-w-xs mx-auto">
                 We encountered an unexpected issue while loading this view.
                 Please try refreshing or come back shortly.
               </p>
@@ -102,7 +102,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
             <div className="flex flex-col gap-2.5 w-full">
               <button
                 onClick={() => { this.setState({ error: null }); window.history.back(); }}
-                className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-card text-foreground text-sm font-semibold hover:bg-muted active:scale-[0.97] transition-all"
+                className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl border border-border bg-card text-foreground text-sm font-semibold hover:bg-muted active:scale-[0.97] transition-all"
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/>
@@ -111,7 +111,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
               </button>
               <button
                 onClick={() => { this.setState({ error: null }); window.location.href = "/dashboard"; }}
-                className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-semibold hover:opacity-85 active:scale-[0.97] transition-all shadow-sm"
+                className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-foreground text-background text-sm font-semibold hover:opacity-85 active:scale-[0.97] transition-all shadow-sm"
               >
                 <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
@@ -122,7 +122,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
               </button>
             </div>
 
-            <p className="text-caption text-slate-400 dark:text-slate-600 mt-1">
+            <p className="text-caption text-muted-foreground mt-1">
               If the problem persists, please contact support.
             </p>
           </div>
@@ -416,7 +416,7 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
   if (adminState === "checking" || adminState === "denied") {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-500"></div>
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
       </div>
     );
   }
@@ -469,7 +469,7 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
   if (user?.isSuspended) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen gap-4 p-6 text-center">
-        <div className="w-16 h-16 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-500 text-3xl">!</div>
+        <div className="w-16 h-16 rounded-full bg-destructive-surface flex items-center justify-center text-destructive text-3xl">!</div>
         <h1 className="text-2xl font-bold">Account Suspended</h1>
         <p className="text-muted-foreground max-w-sm">Your account has been suspended. Please contact support for assistance.</p>
         <div className="flex gap-3 mt-4">
