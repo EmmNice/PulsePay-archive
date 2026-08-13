@@ -250,7 +250,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
               PulsePay
             </span>
             <span style={{ color: labelColor }} className="text-micro font-medium tracking-widest uppercase">
-              {card.currency} \u00b7 Virtual
+              {card.currency} {"\u00b7"} Virtual
             </span>
           </div>
           {/* NFC / contactless icon */}
