@@ -59,10 +59,61 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
     return verifyPsbWebhookBasicAuth(Array.isArray(header) ? header[0] : header);
   }
 
+  /**
+   * Work out which event this is.
+   *
+   * WHY NOT JUST THE QUERY PARAM
+   * The PDF describes an `?event=` query param, but 9PSB's own integration guide
+   * asks for a SINGLE webhook URL and then lists three payload types to "listen
+   * for", with no event parameter anywhere in the samples. If they post to the
+   * bare URL, keying off the query param alone classifies a real credit as
+   * `ignored` — and because we still ack 200 with their success shape, 9PSB
+   * counts it delivered and never retries. The money is silently never credited.
+   *
+   * So the payload shape is the source of truth, and the query param is only a
+   * hint used when the body is ambiguous.
+   */
+  private detectEvent(ctx: InboundWebhookContext): "transfer" | "account-upgrade" | "reversal" | "unknown" {
+    const b = ctx.body ?? {};
+    const hint = String(ctx.query?.event ?? "").toLowerCase().trim();
+
+    // ── Account upgrade ──────────────────────────────────────────────────────
+    // Distinctive shape: camelCase `accountNumber` with a status, and no money
+    // fields at all. Transfer payloads use lower-case `accountnumber`.
+    const hasUpgradeShape =
+      str(b.accountNumber) !== undefined &&
+      str(b.status) !== undefined &&
+      str(b.amount) === undefined &&
+      str(b.nipsessionid) === undefined;
+    if (hint === "account-upgrade" || hasUpgradeShape) return "account-upgrade";
+
+    // ── Reversal ─────────────────────────────────────────────────────────────
+    // Checked BEFORE transfer: a reversal payload carries the same fields as a
+    // LONG-format inflow, so shape alone cannot separate them. 9PSB's only
+    // documented discriminator is the narration prefix, e.g.
+    //   "RVSL-Trf virtual test/DCB063302906562011000"
+    // Treating a reversal as an inflow would credit a wallet for money coming
+    // BACK from a failed payout we already have a refund workflow for.
+    const narration = str(b.narration) ?? "";
+    if (hint === "reversal" || /(^|[^A-Z])RVSL/i.test(narration)) return "reversal";
+
+    // ── Inflow / transfer ────────────────────────────────────────────────────
+    const hasMoney =
+      str(b.amount) !== undefined ||
+      str(b.order?.amount) !== undefined ||
+      str(b.order?.amountpaid) !== undefined;
+    const hasDestination =
+      str(b.accountnumber) !== undefined ||
+      str(b.accountnumbser) !== undefined ||
+      str(b.customer?.account?.number) !== undefined;
+    if (hint === "transfer" || (hasMoney && hasDestination)) return "transfer";
+
+    return "unknown";
+  }
+
   parse(ctx: InboundWebhookContext): NormalizedInboundEvent {
     const b = ctx.body ?? {};
-    // §9 — the event type arrives as a query param, not in the body.
-    const event = String(ctx.query?.event ?? "").toLowerCase();
+    const event = this.detectEvent(ctx);
 
     // ── §9b ACCOUNT UPGRADE ────────────────────────────────────────────────
     if (event === "account-upgrade") {
@@ -74,6 +125,38 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
         accountNumber: str(b.accountNumber),
         upgradeStatus: str(b.status),
         upgradeMessage: str(b.message),
+        raw: b,
+      };
+    }
+
+    // ── REVERSAL of an outbound payout ─────────────────────────────────────
+    // Money is coming back because a payout we sent failed. This must NOT credit
+    // a wallet here: bank transfers are returned only via the admin-approved
+    // refund workflow (flagTransferForRefund → approveTransferRefund), and
+    // crediting in both places would pay the user twice.
+    if (event === "reversal") {
+      const externalRef =
+        str(b.transaction?.externalreference) ?? str(b.transaction?.externalReference);
+      // The narration embeds the original reference after the last "/", e.g.
+      // "RVSL-Trf virtual test/DCB063302906562011000".
+      const narration = str(b.narration) ?? "";
+      const refFromNarration = narration.includes("/")
+        ? str(narration.slice(narration.lastIndexOf("/") + 1))
+        : undefined;
+
+      return {
+        kind: "reversal",
+        // Idempotency key: the reversal is identified by the original payout ref.
+        providerRef: externalRef ?? refFromNarration ?? str(b.orderref) ?? `rvsl:${Date.now()}`,
+        reversalOriginalRef: externalRef ?? refFromNarration ?? str(b.orderref),
+        merchantRef: externalRef,
+        accountNumber: str(b.accountnumber) ?? str(b.customer?.account?.number),
+        amount: str(b.order?.amountpaid) ?? str(b.order?.amount) ?? str(b.amount),
+        currency: str(b.order?.currency) ?? "NGN",
+        senderName: str(b.customer?.account?.sendername),
+        senderBank: str(b.sourcebank) ?? str(b.customer?.account?.senderbankname),
+        merchant: str(b.merchant),
+        narration,
         raw: b,
       };
     }
@@ -99,6 +182,7 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
           senderName: str(acct.sendername),
           senderAccountNumber: str(acct.senderaccountnumber) ?? str(b.sourceaccount),
           senderBank: str(acct.senderbankname) ?? str(b.sourcebank) ?? str(acct.bank),
+          merchant: str(b.merchant),
           narration: str(b.narration),
           raw: b,
         };
@@ -117,6 +201,7 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
         senderName: str(b.sendername),
         senderAccountNumber: str(b.sourceaccount),
         senderBank: str(b.sourcebank),
+        merchant: str(b.merchant),
         narration: str(b.narration),
         raw: b,
       };
@@ -140,12 +225,30 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
     if (evt.kind === "account_upgrade") {
       if (!evt.accountNumber) return { confirmed: false, message: "no accountNumber" };
       const res = await psb.upgradeStatus(evt.accountNumber);
-      const status = String(res?.status ?? "").toUpperCase();
+      const envelopeOk =
+        String(res?.status ?? "").toUpperCase() === "SUCCESS" ||
+        String(res?.responseCode ?? "") === "00";
+      // `confirmed` means "we successfully reached 9PSB and got an answer" — NOT
+      // "the upgrade was approved". A decline is a real, confirmed outcome that
+      // must be recorded; treating it as unconfirmed would silently drop it and
+      // leave the user's KYC state stale forever.
+      const reported =
+        str((res as any)?.data?.status) ?? str((res as any)?.data?.upgradeStatus) ?? undefined;
       return {
-        confirmed: status === "SUCCESS",
+        confirmed: envelopeOk,
+        // Prefer the status from 9PSB's status API over the webhook body, which
+        // is unverified input.
+        upgradeStatus: reported ?? evt.upgradeStatus,
         message: res?.message,
         raw: res,
       };
+    }
+
+    // A reversal is an outbound-payout event, not an inflow: there is no inflow
+    // to requery. It is recorded and routed into the existing refund-approval
+    // workflow, which is the only path allowed to return a transfer's money.
+    if (evt.kind === "reversal") {
+      return { confirmed: true, message: "reversal recorded for refund approval" };
     }
 
     if (!evt.accountNumber || !evt.providerRef) {
@@ -176,10 +279,17 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
    * failed and retry up to 5 times.
    */
   ack(): Record<string, unknown> {
+    // Copied verbatim from 9PSB's integration guide, which states
+    // "This is what we are expecting from you":
+    //   { "success": true, "status": "success", "code": "00", "message": "Acknowledged" }
+    // Note `status` is LOWERCASE here. The v3 PDF showed "SUCCESS"; where the two
+    // disagree the integration guide wins, since it is what their team sent for
+    // this specific integration. If their check is a strict string compare, the
+    // wrong case makes them treat every delivery as failed and retry 5 times.
     return {
       success: true,
+      status: "success",
       code: "00",
-      status: "SUCCESS",
       message: "Acknowledged",
     };
   }
