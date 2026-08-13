@@ -6,7 +6,7 @@ import fs from "fs";
 import { storage } from "../storage";
 import { db } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
-import { eq, desc, and, sql, gte, lte, isNull, gt, inArray } from "drizzle-orm";
+import { eq, desc, and, or, sql, gte, lte, isNull, gt, inArray } from "drizzle-orm";
 import { api } from "../shared-routes";
 import { z } from "zod/v4";
 import { setupAuth } from "../integrations/auth";
@@ -38,7 +38,7 @@ import { checkAndProcessMilestone } from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
 import { issueAdminToken, verifyAdminToken } from "../admin-token";
-import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@workspace/db";
+import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushSubscriptions, passwordResetTokens } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
@@ -1294,6 +1294,176 @@ export async function registerRoutes(
       res.json(safeUser);
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to update permissions" });
+    }
+  });
+
+  // ── Admin: Bulk-delete non-admin users ──────────────────────────────────────
+  app.delete("/api/admin/users/bulk-delete", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userIds, deleteAllNonAdmin, excludeIds } = req.body || {};
+
+      // Validate input: must provide either userIds array or deleteAllNonAdmin flag
+      if (!deleteAllNonAdmin && (!Array.isArray(userIds) || userIds.length === 0)) {
+        res.status(400).json({ message: "Provide userIds array or set deleteAllNonAdmin to true" });
+        return;
+      }
+
+      // Determine target users
+      let targetUsers: Array<{ id: string; isAdmin: boolean; isSuperAdmin: boolean; isFinanceAdmin: boolean; isSupportAdmin: boolean; isCardAdmin: boolean }>;
+
+      if (deleteAllNonAdmin) {
+        // Fetch all users, optionally excluding specific IDs
+        const excluded = Array.isArray(excludeIds) ? excludeIds : [];
+        const allDbUsers = await db.select({
+          id: users.id,
+          isAdmin: users.isAdmin,
+          isSuperAdmin: users.isSuperAdmin,
+          isFinanceAdmin: users.isFinanceAdmin,
+          isSupportAdmin: users.isSupportAdmin,
+          isCardAdmin: users.isCardAdmin,
+        }).from(users);
+        targetUsers = allDbUsers.filter(u => !excluded.includes(u.id));
+      } else {
+        // Fetch specified users
+        targetUsers = await db.select({
+          id: users.id,
+          isAdmin: users.isAdmin,
+          isSuperAdmin: users.isSuperAdmin,
+          isFinanceAdmin: users.isFinanceAdmin,
+          isSupportAdmin: users.isSupportAdmin,
+          isCardAdmin: users.isCardAdmin,
+        }).from(users).where(inArray(users.id, userIds));
+      }
+
+      // Separate admin users (never delete them) from non-admin users
+      const skippedAdmins: string[] = [];
+      const toDelete: string[] = [];
+
+      for (const u of targetUsers) {
+        if (u.isAdmin || u.isSuperAdmin || u.isFinanceAdmin || u.isSupportAdmin || u.isCardAdmin) {
+          skippedAdmins.push(u.id);
+        } else {
+          toDelete.push(u.id);
+        }
+      }
+
+      if (toDelete.length === 0) {
+        res.json({ deleted: 0, skippedAdmins });
+        return;
+      }
+
+      // Cascade-delete all related records for the users being removed.
+      // Order matters: delete child records before parent records.
+
+      // 1. Get wallet IDs for these users (needed for transactions & subscriptions)
+      const userWallets = await db.select({ id: wallets.id }).from(wallets).where(inArray(wallets.userId, toDelete));
+      const walletIds = userWallets.map(w => w.id);
+
+      // 2. Get virtual card IDs for these users (needed for cardTransactions)
+      const userCards = await db.select({ cardId: virtualCards.cardId }).from(virtualCards).where(inArray(virtualCards.userId, toDelete));
+      const cardIds = userCards.map(c => c.cardId);
+
+      // 3. Delete card transactions (references virtualCards.cardId and users.id)
+      if (cardIds.length > 0) {
+        await db.delete(cardTransactions).where(inArray(cardTransactions.cardId, cardIds));
+        await db.delete(cardChargebacks).where(inArray(cardChargebacks.userId, toDelete));
+      }
+
+      // 4. Delete virtual cards
+      if (cardIds.length > 0) {
+        await db.delete(virtualCards).where(inArray(virtualCards.userId, toDelete));
+      }
+
+      // 5. Delete transactions (references wallets)
+      if (walletIds.length > 0) {
+        await db.delete(transactions).where(
+          or(
+            inArray(transactions.fromWalletId, walletIds),
+            inArray(transactions.toWalletId, walletIds)
+          )
+        );
+        // Delete subscriptions (references wallets)
+        await db.delete(subscriptions).where(inArray(subscriptions.walletId, walletIds));
+      }
+
+      // 6. Delete bank transfers (references users.id)
+      await db.delete(bankTransfers).where(inArray(bankTransfers.userId, toDelete));
+
+      // 7. Delete vault savings (references users.id)
+      await db.delete(vaultSavings).where(inArray(vaultSavings.userId, toDelete));
+
+      // 8. Delete virtual accounts
+      await db.delete(virtualAccounts).where(inArray(virtualAccounts.userId, toDelete));
+
+      // 9. Delete saved beneficiaries
+      await db.delete(savedBeneficiaries).where(inArray(savedBeneficiaries.userId, toDelete));
+
+      // 10. Delete chat messages (references chatRooms.id) then chat rooms
+      const userChatRooms = await db.select({ id: chatRooms.id }).from(chatRooms).where(inArray(chatRooms.userId, toDelete));
+      const chatRoomIds = userChatRooms.map(r => r.id);
+      if (chatRoomIds.length > 0) {
+        await db.delete(chatMessages).where(inArray(chatMessages.roomId, chatRoomIds));
+      }
+      await db.delete(chatRooms).where(inArray(chatRooms.userId, toDelete));
+
+      // 11. Delete support messages
+      await db.delete(supportMessages).where(inArray(supportMessages.userId, toDelete));
+
+      // 12. Delete security events
+      await db.delete(securityEvents).where(inArray(securityEvents.userId, toDelete));
+
+      // 13. Delete referrals (both as referrer and referee)
+      await db.delete(referrals).where(
+        or(
+          inArray(referrals.referrerId, toDelete),
+          inArray(referrals.refereeId, toDelete)
+        )
+      );
+
+      // 14. Delete OTP verifications (references by email, but we delete by user pattern)
+      // otpVerifications references email not userId, so we skip unless there's a direct link
+      // Actually looking at the schema, otpVerifications has email field, not userId.
+      // We'll delete based on user emails for thorough cleanup.
+      const userEmails = await db.select({ email: users.email }).from(users).where(inArray(users.id, toDelete));
+      const emails = userEmails.map(u => u.email).filter(Boolean) as string[];
+      if (emails.length > 0) {
+        await db.delete(otpVerifications).where(inArray(otpVerifications.email, emails));
+      }
+
+      // 15. Delete password reset tokens
+      await db.delete(passwordResetTokens).where(inArray(passwordResetTokens.userId, toDelete));
+
+      // 16. Delete push subscriptions (has onDelete cascade but explicit for safety)
+      await db.delete(pushSubscriptions).where(inArray(pushSubscriptions.userId, toDelete));
+
+      // 17. Delete notifications (has onDelete cascade but explicit for safety)
+      await db.delete(notifications).where(inArray(notifications.userId, toDelete));
+
+      // 18. Delete disputes (has onDelete cascade but explicit for safety)
+      await db.delete(disputes).where(inArray(disputes.userId, toDelete));
+
+      // 19. Delete active sessions (has onDelete cascade but explicit for safety)
+      await db.delete(activeSessions).where(inArray(activeSessions.userId, toDelete));
+
+      // 20. Delete wallets (after all wallet-referencing records are gone)
+      if (walletIds.length > 0) {
+        await db.delete(wallets).where(inArray(wallets.id, walletIds));
+      }
+
+      // 21. Finally delete the users themselves
+      await db.delete(users).where(inArray(users.id, toDelete));
+
+      // Audit log entry
+      await auditLog(req, "BULK_DELETE_USERS", "user", `count:${toDelete.length}`, {
+        deletedCount: toDelete.length,
+        skippedAdmins,
+        deleteAllNonAdmin: !!deleteAllNonAdmin,
+      });
+
+      res.json({ deleted: toDelete.length, skippedAdmins });
+    } catch (err: any) {
+      console.error("Bulk delete error:", err);
+      res.status(500).json({ message: err.message || "Failed to bulk delete users" });
     }
   });
 

@@ -1,0 +1,7 @@
+{
+  "task_id": "task-platform-overhaul",
+  "task_description": "Complete platform overhaul: delete old non-admin users, redesign consumer login/signup/dashboard to feel like a major fintech, redesign admin panel with distinct visual identity, audit admin API connectivity, and redesign virtual cards with dramatically different NGN vs USD designs.",
+  "status": "in_progress",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004", "FEAT-005"],
+  "blocked_reason": null
+}

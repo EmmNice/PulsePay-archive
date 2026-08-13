@@ -1436,6 +1436,26 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 
+  const purgeUsersMutation = useMutation({
+    mutationFn: async () => {
+      const r = await apiRequest("DELETE", "/api/admin/users/bulk-delete", { deleteAllNonAdmin: true });
+      if (!r.ok) { const e = await r.json(); throw new Error(e.message || "Failed to purge users"); }
+      return r.json();
+    },
+    onSuccess: (data: any) => {
+      setShowPurgeConfirm(false);
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast({
+        title: "Users purged",
+        description: `Deleted ${data.deleted} non-admin user(s).${data.skippedAdmins?.length ? ` Skipped ${data.skippedAdmins.length} admin(s).` : ""}`,
+      });
+    },
+    onError: (e: any) => {
+      setShowPurgeConfirm(false);
+      toast({ title: "Purge failed", description: e.message || "Could not delete users", variant: "destructive" });
+    },
+  });
+
   const { data: revenueAnalytics, isLoading: revenueLoading } = useQuery<{
     daily: Array<{ date: string; volume: number; count: number }>;
     services: Array<{ name: string; volume: number }>;
@@ -1736,6 +1756,7 @@ export default function Admin() {
   const [balanceMode, setBalanceMode] = useState<"credit" | "debit">("credit");
   const [creditType, setCreditType] = useState<"System Adjustment" | "Promotional Incentive" | "Reversal Settlement">("System Adjustment");
   const [showBalanceConfirm, setShowBalanceConfirm] = useState(false);
+  const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
   const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
   const [restrictionReason, setRestrictionReason] = useState("");
   const [showEditProfile, setShowEditProfile] = useState(false);
@@ -2389,7 +2410,40 @@ export default function Admin() {
               >
                 <FileDown className="w-3.5 h-3.5" /> Export CSV
               </Button>
+              {isSuperAdmin && (
+                <Button
+                  variant="destructive" size="sm"
+                  className="gap-1.5 text-xs shrink-0 rounded-lg"
+                  onClick={() => setShowPurgeConfirm(true)}
+                  disabled={purgeUsersMutation.isPending}
+                  data-testid="btn-purge-users"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Purge Non-Admin Users
+                </Button>
+              )}
             </div>
+
+            {/* Purge Non-Admin Users Confirmation Dialog */}
+            <AlertDialog open={showPurgeConfirm} onOpenChange={setShowPurgeConfirm}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Purge All Non-Admin Users</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This will permanently delete ALL non-admin users and their associated data including wallets, transactions, virtual cards, bank transfers, chat history, notifications, and all other records. Admin accounts will be preserved. This action cannot be undone.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <div className="flex gap-3 justify-end">
+                  <AlertDialogCancel asChild>
+                    <Button variant="outline" size="sm">Cancel</Button>
+                  </AlertDialogCancel>
+                  <AlertDialogAction asChild>
+                    <Button variant="destructive" size="sm" onClick={() => purgeUsersMutation.mutate()} disabled={purgeUsersMutation.isPending}>
+                      {purgeUsersMutation.isPending ? "Purging..." : "Yes, Purge All"}
+                    </Button>
+                  </AlertDialogAction>
+                </div>
+              </AlertDialogContent>
+            </AlertDialog>
 
             {selectedUserId ? (
               <div className="space-y-4">
