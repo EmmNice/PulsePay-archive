@@ -179,12 +179,12 @@ export default function KYC() {
           <p className="text-sm text-muted-foreground mb-6">Provide your residential address and a supporting document to unlock unlimited limits.</p>
 
           {kycStatusValue === "REJECTED" && (
-            <div className="mb-4 p-4 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 space-y-1">
+            <div className="mb-4 p-4 rounded-xl bg-destructive-surface border border-destructive/20 space-y-1">
               <div className="flex items-center gap-2">
-                <XCircle className="w-4 h-4 text-red-500 shrink-0" />
-                <p className="text-sm font-semibold text-red-800 dark:text-red-300">Previous submission rejected</p>
+                <XCircle className="w-4 h-4 text-destructive shrink-0" />
+                <p className="text-sm font-semibold text-destructive">Previous submission rejected</p>
               </div>
-              {kycRejectionReason && <p className="text-xs text-red-700 dark:text-red-400 ml-6">{kycRejectionReason}</p>}
+              {kycRejectionReason && <p className="text-xs text-destructive/80 ml-6">{kycRejectionReason}</p>}
             </div>
           )}
 
@@ -373,9 +373,9 @@ function MilestoneRow({
     >
       {/* Step number / status icon */}
       <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-sm font-bold
-        ${status === "verified" ? "bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400"
-        : status === "pending" ? "bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400"
-        : status === "rejected" ? "bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400"
+        ${status === "verified" ? "bg-success-surface text-success"
+        : status === "pending" ? "bg-warning-surface text-warning"
+        : status === "rejected" ? "bg-destructive-surface text-destructive"
         : "bg-muted text-muted-foreground"}`}
       >
         {status === "verified" ? <CheckCircle2 className="w-4 h-4" /> : num}
@@ -389,18 +389,18 @@ function MilestoneRow({
 
       {/* Status badge — shrink-0 so it never gets squeezed on small screens */}
       {status === "verified" && (
-        <span className="shrink-0 text-micro font-bold px-2 py-0.5 rounded-full bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 whitespace-nowrap">
+        <span className="shrink-0 text-micro font-bold px-2 py-0.5 rounded-full bg-success-surface text-success whitespace-nowrap">
           Verified
         </span>
       )}
       {status === "pending" && (
-        <span className="shrink-0 flex items-center gap-1 text-micro font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 whitespace-nowrap">
+        <span className="shrink-0 flex items-center gap-1 text-micro font-bold px-2 py-0.5 rounded-full bg-warning-surface text-warning whitespace-nowrap">
           <Clock className="w-3 h-3 shrink-0" />
           Pending
         </span>
       )}
       {status === "rejected" && (
-        <span className="shrink-0 text-micro font-bold px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400 whitespace-nowrap">
+        <span className="shrink-0 text-micro font-bold px-2 py-0.5 rounded-full bg-destructive-surface text-destructive whitespace-nowrap">
           Resubmit
         </span>
       )}

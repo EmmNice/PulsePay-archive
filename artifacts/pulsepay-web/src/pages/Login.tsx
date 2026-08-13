@@ -20,7 +20,7 @@ function OtpCountdown({ secondsLeft }: { secondsLeft: number }) {
   const isRed = secondsLeft <= 60;
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
   const ss = String(secondsLeft % 60).padStart(2, "0");
-  const color = isRed ? "#ef4444" : isAmber ? "#f59e0b" : "hsl(var(--primary))";
+  const color = isRed ? "hsl(var(--destructive))" : isAmber ? "hsl(var(--warning))" : "hsl(var(--primary))";
 
   return (
     <div className="flex items-center gap-3 py-2 px-4 rounded-xl bg-muted/50 border border-border/50">
@@ -183,7 +183,7 @@ export default function Login() {
   });
 
   const sharedHeader = (
-    <header className="border-b border-border/40 backdrop-blur-md bg-background/70 sticky top-0 z-50">
+    <header className="border-b border-border/40 bg-background sticky top-0 z-50">
       <div className="container mx-auto px-4 h-16 flex items-center justify-between">
         <Logo />
         <div className="flex items-center gap-2 sm:gap-3">
@@ -229,9 +229,9 @@ export default function Login() {
             </div>
 
             <div className="bg-card border border-border/50 rounded-3xl p-6 space-y-5">
-              <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-4">
-                <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 mb-1">CBN Regulatory Notice</p>
-                <p className="text-xs text-amber-600 dark:text-amber-500 leading-relaxed">
+              <div className="bg-warning-surface border border-warning/20 rounded-xl p-4">
+                <p className="text-xs font-semibold text-warning mb-1">CBN Regulatory Notice</p>
+                <p className="text-xs text-warning/80 leading-relaxed">
                   After verifying your identity, a <strong>₦20,000 daily transaction limit</strong> will apply for 24 hours as required by CBN anti-fraud regulations.
                 </p>
               </div>
@@ -241,9 +241,9 @@ export default function Login() {
 
               {/* Expired state */}
               {otpExpired && (
-                <div className="rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 px-4 py-3 text-center">
-                  <p className="text-sm font-semibold text-red-700 dark:text-red-400">Code expired</p>
-                  <p className="text-xs text-red-600 dark:text-red-500 mt-0.5">Go back and log in again to receive a new code.</p>
+                <div className="rounded-xl bg-destructive-surface border border-destructive/20 px-4 py-3 text-center">
+                  <p className="text-sm font-semibold text-destructive">Code expired</p>
+                  <p className="text-xs text-destructive/80 mt-0.5">Go back and log in again to receive a new code.</p>
                 </div>
               )}
 
@@ -261,9 +261,9 @@ export default function Login() {
                     setOtpValue(e.target.value.replace(/\D/g, "").slice(0, 6));
                     setOtpError("");
                   }}
-                  className={`text-center text-2xl tracking-[0.5em] font-mono h-14 ${otpError ? "border-red-500" : ""} ${otpExpired ? "opacity-40" : ""}`}
+                  className={`text-center text-2xl tracking-[0.5em] font-mono h-14 ${otpError ? "border-destructive" : ""} ${otpExpired ? "opacity-40" : ""}`}
                 />
-                {otpError && <p className="text-xs text-red-500">{otpError}</p>}
+                {otpError && <p className="text-xs text-destructive">{otpError}</p>}
                 {!otpExpired && <p className="text-xs text-muted-foreground">Check your spam folder if you don't see it.</p>}
               </div>
 
@@ -307,9 +307,9 @@ export default function Login() {
 
           <div className="bg-card border border-border/50 rounded-3xl p-6 shadow-sm">
             {loginBlocked && (
-              <div className="mb-5 p-4 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800">
-                <p className="text-sm font-semibold text-red-700 dark:text-red-400 mb-1">Login blocked</p>
-                <p className="text-xs text-red-600 dark:text-red-400 mb-3">Your account has been blocked due to too many failed attempts. Contact support to restore access.</p>
+              <div className="mb-5 p-4 rounded-xl bg-destructive-surface border border-destructive/20">
+                <p className="text-sm font-semibold text-destructive mb-1">Login blocked</p>
+                <p className="text-xs text-destructive/80 mb-3">Your account has been blocked due to too many failed attempts. Contact support to restore access.</p>
                 <div className="flex gap-2 flex-wrap">
                   <Link href="/support">
                     <Button size="sm" variant="outline" className="rounded-full text-xs h-7 px-3" data-testid="button-login-blocked-support">Contact Support</Button>
