@@ -2,7 +2,7 @@
   "id": "FEAT-005",
   "type": "feat",
   "description": "Redesign the virtual card visuals in VirtualCards.tsx to make NGN and USD cards dramatically different in colour, pattern, and feel. Both should look like premium physical cards you would want to show off, but they must be immediately distinguishable from each other - different colour scheme, different patterns, different visual identity.",
-  "status": "pending",
+  "status": "in_progress",
   "steps": [
     "Redesign the CardVisual component in artifacts/pulsepay-web/src/pages/VirtualCards.tsx. Replace the current similar-looking royal blue (USD) and black (NGN) cards with dramatically different premium designs:",
     "USD Card: Design a premium card with a deep midnight blue to electric blue gradient. Add a geometric/angular pattern overlay (e.g., triangular facets or circuit-board style lines). Use silver/platinum metallic accents. Include a holographic stripe effect using CSS. The overall feel should be 'international tech-forward premium'.",
