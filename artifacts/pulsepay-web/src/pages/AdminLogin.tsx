@@ -187,6 +187,16 @@ export default function AdminLogin() {
       const res = await adminFetch("POST", "/api/admin/otp/verify", { code, userId: adminUserId });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Verification failed");
+
+      // Store the signed admin token. Required for cross-origin admin API calls
+      // (Safari/iOS drop the third-party session cookie); the backend no longer
+      // accepts a bare user ID as authentication.
+      if (data.adminToken) {
+        try {
+          sessionStorage.setItem("adminToken", data.adminToken);
+          localStorage.setItem("adminToken", data.adminToken);
+        } catch (_) { /* storage disabled — same-origin cookie path still works */ }
+      }
       
       // Poll /api/admin/session — pass userId as query param so the backend
       // can verify via the in-memory adminVerifiedMap (independent of session cookies).

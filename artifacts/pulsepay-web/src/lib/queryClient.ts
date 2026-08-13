@@ -58,17 +58,29 @@ const _isSameOriginBackend =
 // Vercel-hosted admin portal → always call Railway backend explicitly
 export const API_BASE = _envBase || (_isSameOriginBackend ? "" : "https://pulsepay.com.ng");
 
-// When on Vercel (cross-origin to Railway), browsers block third-party session
-// cookies. Include X-User-ID from the stored adminUserId so the backend can
-// verify identity via adminOtpVerifiedAt without relying on cookie transport.
+// When on Vercel (cross-origin to Railway), Safari/iOS block the third-party
+// session cookie. Send the signed admin token issued by /api/admin/otp/verify so
+// the backend can authenticate the request without cookie transport.
+//
+// X-User-ID is still sent because the pre-OTP login endpoints use it to look up
+// which admin is signing in — but it is NO LONGER accepted as authentication for
+// any admin data endpoint. Only X-Admin-Token is, and it is an HMAC the server
+// signed, not a guessable identifier.
 function getCrossOriginAdminHeaders(): Record<string, string> {
   if (!API_BASE) return {};
   if (typeof window === "undefined") return {};
+  const headers: Record<string, string> = {};
   const uid =
     sessionStorage.getItem("adminUserId") ||
     localStorage.getItem("adminUserId") ||
     "";
-  return uid ? { "X-User-ID": uid } : {};
+  if (uid) headers["X-User-ID"] = uid;
+  const token =
+    sessionStorage.getItem("adminToken") ||
+    localStorage.getItem("adminToken") ||
+    "";
+  if (token) headers["X-Admin-Token"] = token;
+  return headers;
 }
 
 export async function apiRequest(

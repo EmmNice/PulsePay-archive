@@ -36,6 +36,7 @@ import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPrici
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { checkAndProcessMilestone } from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
+import { issueAdminToken, verifyAdminToken } from "../admin-token";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import { adminClearDeviceBinding } from "../device-auth";
@@ -1025,20 +1026,36 @@ export async function registerRoutes(
 
   // ── End Admin Invite System ──────────────────────────────────────────────────
 
-  // Resolves admin identity from X-User-ID header when session cookies are blocked
-  // (third-party cookie blocking on Safari/iOS from Vercel → Railway cross-origin).
-  // Verifies via adminOtpVerifiedAt (DB) so only OTP-completed admins get through.
+  /**
+   * Resolves admin identity when the session cookie cannot be sent (Safari/iOS
+   * block third-party cookies on the Vercel → Railway cross-origin hop).
+   *
+   * Requires a SIGNED bearer token in X-Admin-Token, issued by /api/admin/otp/verify.
+   *
+   * This previously trusted a bare `X-User-ID` header as identity. A user ID is
+   * an identifier, not a secret — so anyone who learned an admin's ID could read
+   * /api/admin/users, /api/admin/transactions and /api/admin/stats (the whole
+   * customer list with balances and KYC state) unauthenticated, for as long as
+   * that admin's 8-hour OTP window was open. X-User-ID is now NEVER sufficient
+   * to authenticate; only a valid HMAC token is.
+   *
+   * A valid token is necessary but not sufficient: admin flags and OTP freshness
+   * are still re-read from the database on every request, so revoking admin
+   * rights or letting the window lapse takes effect immediately.
+   */
   async function resolveAdminCrossOriginAuth(req: any, _res: any, next: any) {
     if (getUserId(req)) return next();
-    const xUserId = (req.headers["x-user-id"] as string | undefined)?.trim();
-    if (!xUserId) return next();
+    const token = (req.headers["x-admin-token"] as string | undefined)?.trim();
+    if (!token) return next();
+    const claim = verifyAdminToken(token);
+    if (!claim) return next();
     try {
-      const [u] = await db.select({ id: users.id, isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin })
-        .from(users).where(eq(users.id, xUserId));
+      const [u] = await db.select({ id: users.id, isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin, adminOtpVerifiedAt: users.adminOtpVerifiedAt })
+        .from(users).where(eq(users.id, claim.userId));
       if (!u?.isAdmin && !u?.isSuperAdmin) return next();
       const verifiedAt: Date | null = (u as any).adminOtpVerifiedAt ?? null;
       const withinWindow = verifiedAt ? Date.now() - new Date(verifiedAt).getTime() < 8 * 60 * 60 * 1000 : false;
-      if (withinWindow) req.localUser = { id: xUserId };
+      if (withinWindow) req.localUser = { id: claim.userId };
     } catch (_) {}
     next();
   }
@@ -5111,7 +5128,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       (req.session as any).adminOtpVerified = true;
       (req.session as any).adminLastActivity = Date.now();
       req.session.save(() => {});
-      res.json({ verified: true, userId });
+      // Issue a signed bearer token for cross-origin admin calls (Safari/iOS
+      // block the third-party session cookie). Null when SESSION_SECRET is
+      // missing or too weak to sign with — in that case cross-origin admin
+      // access is simply unavailable rather than forgeable.
+      const adminToken = issueAdminToken(userId);
+      res.json({ verified: true, userId, adminToken });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -5379,13 +5401,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         userId = req.session.userId;
       } else if (req.isAuthenticated && req.isAuthenticated() && req.user?.claims?.sub) {
         userId = req.user.claims.sub;
-      } else if (req.body?.userId || req.headers?.['x-user-id']) {
-        // Frontend sends userId in body or X-User-ID header as cross-origin fallback
-        // Always validate the userId exists in the DB before trusting it
-        const candidateId = (req.body?.userId || req.headers?.['x-user-id']) as string;
-        const [u] = await db.select({ id: users.id }).from(users).where(eq(users.id, candidateId));
-        if (u) userId = u.id;
       }
+      // NOTE: there is deliberately NO userId fallback from the request body or
+      // headers here. This endpoint reports whether a transfer PIN is correct,
+      // how many attempts remain, and whether the account is locked. Accepting a
+      // caller-supplied user ID (validated only for existence) turned it into an
+      // unauthenticated PIN oracle against ANY account: an attacker could brute
+      // force PINs, or deliberately exhaust attempts to lock a victim out.
+      // PIN verification requires a real authenticated session.
       if (!userId) {
         { res.json({ valid: false, error: "Session expired. Please log in again." }); return; }
       }
