@@ -2,7 +2,7 @@
   "id": "FEAT-004",
   "type": "fix",
   "description": "Admin panel polish - improve internal sections that look prototype-ish. The admin panel has a dark sidebar (already done) but internal content sections need refinement: better card styling, proper spacing, consistent use of design tokens.",
-  "status": "in_progress",
+  "status": "completed",
   "steps": [
     "In artifacts/pulsepay-web/src/pages/Admin.tsx: Review the StatCard component - it already uses bg-card and border-border which is good. Ensure all tab content areas use consistent bg-admin-content, text-admin-content-foreground tokens for the dark admin theme.",
     "Ensure the admin panel's content area uses rounded cards with proper shadow-e1 elevation, consistent padding (p-5 or p-6), and border-border/60 borders - matching the StatCard pattern throughout.",
@@ -22,5 +22,5 @@
     "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "Admin panel already had decent styling with bg-card/border-border/60 on most cards. Applied: (1) bg-admin-content and text-admin-content-foreground to the main content area and header bar for consistent dark admin theme, (2) shadow-e1 elevation to all major card containers across overview, security, revenue, pricing, disputes, notifications, and user detail sections, (3) standardized all tab section headings to text-lg font-bold text-foreground for visual consistency, (4) improved the audit log table with bg-admin-muted/50 header and divide-border/40 row separators, (5) fixed the PCI badge to be dark-mode friendly by removing CBN reference and adding dark:variants, (6) sidebar tab styling was already excellent and needed no changes."
 }
