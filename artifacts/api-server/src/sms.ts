@@ -7,6 +7,16 @@
  */
 
 const TERMII_API_KEY = process.env.TERMII_API_KEY;
+
+/**
+ * Whether SMS can actually be delivered.
+ *
+ * Without the key, sendSms() returns early and logs — no error is thrown and no
+ * message is sent, so OTP and alert failures are completely silent. Exported so
+ * diagnostics can report the gap instead of it being discovered by a user who
+ * never receives their OTP.
+ */
+export const smsConfigured = !!TERMII_API_KEY;
 const SMS_SENDER_ID = process.env.SMS_SENDER_ID || "PulsePay";
 
 export async function sendSms(phone: string, message: string): Promise<void> {
