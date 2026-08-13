@@ -92,7 +92,7 @@ export default function Demo() {
             </button>
           </div>
 
-          <p className="text-[11px] text-slate-400 dark:text-slate-600 leading-relaxed max-w-[220px]">
+          <p className="text-caption text-slate-400 dark:text-slate-600 leading-relaxed max-w-[220px]">
             This link is for authorised testers only. Do not share it.
           </p>
         </div>

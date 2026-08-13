@@ -17,7 +17,7 @@ interface AiChatWidgetProps {
   userName?: string;
 }
 
-const WELCOME = "👋 Hi! I'm **PulseAssist**, your PulsePay AI assistant.\n\nI can help you with airtime, data, transfers, KYC, Pulse Vault, virtual cards, and any questions about your account. What can I help you with today?";
+const WELCOME = "Hi! I'm **PulseAssist**, your PulsePay AI assistant.\n\nI can help you with airtime, data, transfers, KYC, Pulse Vault, virtual cards, and any questions about your account. What can I help you with today?";
 
 export function AiChatWidget({ isAuthenticated = true, userName }: AiChatWidgetProps) {
   const [isOpen, setIsOpen] = useState(false);

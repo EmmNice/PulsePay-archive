@@ -38,7 +38,7 @@ export function MarketingNav() {
             <Button variant="ghost" className="font-semibold text-slate-700" data-testid="link-login-nav">Sign in</Button>
           </Link>
           <Link href="/signup">
-            <Button className="rounded-full px-6 font-semibold shadow-md shadow-primary/20" data-testid="link-getstarted-nav">
+            <Button className="rounded-full px-6 font-semibold shadow-md " data-testid="link-getstarted-nav">
               Open Account
             </Button>
           </Link>

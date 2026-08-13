@@ -55,7 +55,7 @@ export default function FundWallet() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/virtual-account"] });
-      toast({ title: "Account created!", description: "Your dedicated Wema Bank account is ready." });
+      toast({ title: "Account created!", description: "Your dedicated bank account is ready." });
     },
     onError: (e: any) => {
       toast({ title: "Failed to create account", description: e.message, variant: "destructive" });
@@ -170,7 +170,7 @@ export default function FundWallet() {
             <div>
               <p className="font-bold text-base text-foreground">Get Your Bank Account</p>
               <p className="text-sm text-muted-foreground mt-1">
-                Generate a dedicated Wema Bank account number. Transfer any amount from any bank to fund your wallet instantly.
+                Generate a dedicated 9PSB account number. Transfer any amount from any bank to fund your wallet instantly.
               </p>
             </div>
             <Button
@@ -193,13 +193,13 @@ export default function FundWallet() {
                 <Building2 className="w-5 h-5 text-primary" />
               </div>
               <div className="flex-1">
-                <p className="font-bold text-sm text-foreground">{acct.bankName || "Wema Bank"}</p>
+                <p className="font-bold text-sm text-foreground">{acct.bankName || "9 Payment Service Bank"}</p>
                 <p className="text-xs text-muted-foreground">Bank Transfer · Instant · No fees</p>
               </div>
             </div>
             <div className="px-5 py-4 space-y-3">
               <div>
-                <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Number</p>
+                <p className="text-micro font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Number</p>
                 <div className="flex items-center justify-between">
                   <p className="text-2xl font-bold tracking-[0.15em] font-mono text-foreground" data-testid={`text-account-number-${idx}`}>
                     {acct.accountNumber}
@@ -214,7 +214,7 @@ export default function FundWallet() {
                 </div>
               </div>
               <div>
-                <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Name</p>
+                <p className="text-micro font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Name</p>
                 <p className="font-semibold text-sm text-foreground">{acct.accountName}</p>
               </div>
             </div>

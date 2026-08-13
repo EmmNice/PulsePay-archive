@@ -188,7 +188,7 @@ export default function Home() {
               <Button variant="ghost" className="font-semibold text-slate-700" data-testid="link-login-nav">Sign in</Button>
             </Link>
             <Link href="/signup">
-              <Button className="rounded-full px-6 font-semibold shadow-md shadow-primary/20" data-testid="link-getstarted-nav">
+              <Button className="rounded-full px-6 font-semibold shadow-md " data-testid="link-getstarted-nav">
                 Open Account
               </Button>
             </Link>
@@ -252,7 +252,7 @@ export default function Home() {
                 </p>
                 <div className="flex flex-col sm:flex-row gap-3 mb-12">
                   <Link href="/signup" className="w-full sm:w-auto">
-                    <Button size="lg" className="w-full sm:w-auto rounded-full text-base h-14 px-9 shadow-xl shadow-primary/30 font-bold" data-testid="button-hero-getstarted">
+                    <Button size="lg" className="w-full sm:w-auto rounded-full text-base h-14 px-9 shadow-xl  font-bold" data-testid="button-hero-getstarted">
                       Open Free Account
                       <ArrowRight className="ml-2 w-5 h-5" />
                     </Button>
@@ -293,7 +293,7 @@ export default function Home() {
                       {/* Header */}
                       <div className="flex items-center justify-between pt-2">
                         <div>
-                          <p className="text-slate-400 text-[10px]">Good morning</p>
+                          <p className="text-slate-400 text-micro">Good morning</p>
                           <p className="text-white text-sm font-bold">Tunde ✌️</p>
                         </div>
                         <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary to-violet-500 flex items-center justify-center text-white text-xs font-bold">T</div>
@@ -303,11 +303,11 @@ export default function Home() {
                         <div className="absolute -top-6 -right-6 w-20 h-20 bg-white/10 rounded-full" />
                         <div className="absolute -bottom-4 -left-4 w-16 h-16 bg-white/5 rounded-full" />
                         <div className="relative">
-                          <p className="text-white/60 text-[9px] uppercase tracking-widest mb-1">Total Balance</p>
+                          <p className="text-white/60 text-micro uppercase tracking-widest mb-1">Total Balance</p>
                           <p className="text-white text-2xl font-extrabold tracking-tight">₦248,750</p>
                           <div className="mt-3 flex gap-2">
-                            <div className="flex-1 bg-white/15 rounded-xl py-1.5 text-center text-[9px] font-bold text-white">+ Add Money</div>
-                            <div className="flex-1 bg-white/15 rounded-xl py-1.5 text-center text-[9px] font-bold text-white">↑ Send</div>
+                            <div className="flex-1 bg-white/15 rounded-xl py-1.5 text-center text-micro font-bold text-white">+ Add Money</div>
+                            <div className="flex-1 bg-white/15 rounded-xl py-1.5 text-center text-micro font-bold text-white">↑ Send</div>
                           </div>
                         </div>
                       </div>
@@ -323,13 +323,13 @@ export default function Home() {
                             <div className={`w-10 h-10 rounded-xl ${color} flex items-center justify-center`}>
                               <Icon className="w-4 h-4" />
                             </div>
-                            <span className="text-[8px] text-slate-400 font-semibold">{label}</span>
+                            <span className="text-micro text-slate-400 font-semibold">{label}</span>
                           </div>
                         ))}
                       </div>
                       {/* Transactions */}
                       <div>
-                        <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest mb-2">Recent</p>
+                        <p className="text-micro font-bold text-slate-500 uppercase tracking-widest mb-2">Recent</p>
                         <div className="space-y-1.5">
                           {[
                             { label: "Transfer to Bello", sub: "Today, 11:42 AM", amount: "−₦15,000", color: "text-red-400", bg: "bg-indigo-500/15", icon: ArrowLeftRight, ic: "text-indigo-400" },
@@ -340,10 +340,10 @@ export default function Home() {
                                 <tx.icon className={`w-3.5 h-3.5 ${tx.ic}`} />
                               </div>
                               <div className="flex-1 min-w-0">
-                                <p className="text-white text-[10px] font-semibold">{tx.label}</p>
-                                <p className="text-slate-500 text-[8px]">{tx.sub}</p>
+                                <p className="text-white text-micro font-semibold">{tx.label}</p>
+                                <p className="text-slate-500 text-micro">{tx.sub}</p>
                               </div>
-                              <p className={`text-[10px] font-bold ${tx.color}`}>{tx.amount}</p>
+                              <p className={`text-micro font-bold ${tx.color}`}>{tx.amount}</p>
                             </div>
                           ))}
                         </div>
@@ -359,7 +359,7 @@ export default function Home() {
                     <CheckCircle2 className="w-4 h-4 text-green-600" />
                   </div>
                   <div>
-                    <p className="text-[10px] text-slate-400">Transfer sent</p>
+                    <p className="text-micro text-slate-400">Transfer sent</p>
                     <p className="text-xs font-bold text-slate-800">₦25,000 ✓</p>
                   </div>
                 </motion.div>
@@ -370,7 +370,7 @@ export default function Home() {
                     <TrendingUp className="w-4 h-4 text-teal-600" />
                   </div>
                   <div>
-                    <p className="text-[10px] text-slate-400">Discipline Vault</p>
+                    <p className="text-micro text-slate-400">Discipline Vault</p>
                     <p className="text-xs font-bold text-slate-800">Funds locked 🔒</p>
                   </div>
                 </motion.div>
@@ -422,7 +422,7 @@ export default function Home() {
                   whileInView={{ opacity: 1, y: 0 }}
                   viewport={{ once: true }}
                   transition={{ duration: 0.4, delay: i * 0.07 }}
-                  className="group bg-white p-7 rounded-2xl border border-slate-100 hover:border-primary/20 hover:shadow-xl hover:shadow-primary/5 transition-all duration-300 cursor-default"
+                  className="group bg-white p-7 rounded-2xl border border-slate-100 hover:border-primary/20 hover:shadow-xl  transition-all duration-300 cursor-default"
                 >
                   <div className={`w-12 h-12 ${f.light} rounded-2xl flex items-center justify-center mb-5 group-hover:scale-110 transition-transform duration-300`}>
                     <f.icon className={`w-6 h-6 ${f.accent}`} />
@@ -457,7 +457,7 @@ export default function Home() {
                   transition={{ duration: 0.4, delay: i * 0.12 }}
                   className="relative bg-slate-50 rounded-2xl p-7 border border-slate-100 text-center"
                 >
-                  <div className="w-12 h-12 rounded-2xl bg-primary text-primary-foreground font-extrabold text-lg flex items-center justify-center mx-auto mb-5 shadow-lg shadow-primary/30">
+                  <div className="w-12 h-12 rounded-2xl bg-primary text-primary-foreground font-extrabold text-lg flex items-center justify-center mx-auto mb-5 shadow-lg ">
                     {String(i + 1).padStart(2, "0")}
                   </div>
                   <h3 className="text-lg font-bold mb-2 text-slate-900">{s.title}</h3>
@@ -726,7 +726,7 @@ export default function Home() {
         {/* ── CTA ── */}
         <section className="py-20 lg:py-24 bg-white">
           <div className="max-w-7xl mx-auto px-5">
-            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-primary via-violet-600 to-violet-700 px-10 py-16 sm:px-16 lg:px-20 text-center shadow-2xl shadow-primary/30">
+            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-primary via-violet-600 to-violet-700 px-10 py-16 sm:px-16 lg:px-20 text-center shadow-2xl ">
               <div className="absolute -top-32 -right-32 w-80 h-80 bg-white/10 rounded-full blur-3xl" />
               <div className="absolute -bottom-32 -left-32 w-80 h-80 bg-white/10 rounded-full blur-3xl" />
               <div className="relative z-10 max-w-xl mx-auto">

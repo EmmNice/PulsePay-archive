@@ -116,7 +116,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
               </button>
             </div>
 
-            <p className="text-[11px] text-slate-400 dark:text-slate-600 mt-1">
+            <p className="text-caption text-slate-400 dark:text-slate-600 mt-1">
               If the problem persists, please contact support.
             </p>
           </div>

@@ -94,7 +94,7 @@ export default function Subscriptions() {
           </div>
           <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
             <DialogTrigger asChild>
-              <Button className="rounded-xl shadow-lg shadow-primary/20 bg-primary">
+              <Button className="rounded-xl shadow-lg  bg-primary">
                 <Plus className="w-4 h-4 mr-2" />
                 Add New
               </Button>

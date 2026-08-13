@@ -43,7 +43,7 @@ interface VirtualCard {
 function CurrencyBadge({ currency }: { currency: string }) {
   const isUsd = currency === "USD";
   return (
-    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isUsd ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" : "bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200"}`}>
+    <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${isUsd ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" : "bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200"}`}>
       {currency}
     </span>
   );
@@ -57,7 +57,7 @@ function StatusBadge({ status }: { status: string }) {
     pending: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
   };
   return (
-    <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wide ${map[status] || "bg-muted text-muted-foreground"}`}>
+    <span className={`text-micro font-bold px-2.5 py-1 rounded-full uppercase tracking-wide ${map[status] || "bg-muted text-muted-foreground"}`}>
       {status}
     </span>
   );
@@ -230,7 +230,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
             >
               PulsePay
             </span>
-            <span className="text-white/40 text-[9px] font-medium tracking-widest uppercase">
+            <span className="text-white/40 text-micro font-medium tracking-widest uppercase">
               {card.currency} · Virtual
             </span>
           </div>
@@ -256,21 +256,21 @@ function CardVisual({ card, showDetails, revealedCard }: {
         <div className="flex items-end justify-between">
           <div className="flex gap-5">
             <div>
-              <p className="text-white/40 text-[8px] uppercase tracking-[0.14em] mb-0.5">Card Holder</p>
+              <p className="text-white/40 text-micro uppercase tracking-[0.14em] mb-0.5">Card Holder</p>
               <p className="text-white text-xs font-semibold tracking-wide truncate max-w-[90px]"
                 style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
                 {card.nameOnCard || "—"}
               </p>
             </div>
             <div>
-              <p className="text-white/40 text-[8px] uppercase tracking-[0.14em] mb-0.5">Expires</p>
+              <p className="text-white/40 text-micro uppercase tracking-[0.14em] mb-0.5">Expires</p>
               <p className="text-white text-xs font-mono font-semibold"
                 style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
                 {expiry}
               </p>
             </div>
             <div>
-              <p className="text-white/40 text-[8px] uppercase tracking-[0.14em] mb-0.5">CVV</p>
+              <p className="text-white/40 text-micro uppercase tracking-[0.14em] mb-0.5">CVV</p>
               <p className="text-white text-xs font-mono font-semibold"
                 style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
                 {cvvDisplay}
@@ -478,7 +478,7 @@ function CardNotifications({ cardId }: { cardId: number }) {
       <div className="flex items-center gap-2 px-4 py-3 border-b border-border/50">
         <Bell className="w-4 h-4 text-primary" />
         <h3 className="font-bold text-sm">Card Notifications</h3>
-        <span className="ml-auto text-[10px] text-muted-foreground">{cardNotifs.length} alert{cardNotifs.length !== 1 ? "s" : ""}</span>
+        <span className="ml-auto text-micro text-muted-foreground">{cardNotifs.length} alert{cardNotifs.length !== 1 ? "s" : ""}</span>
       </div>
       <div className="divide-y divide-border/40 max-h-60 overflow-y-auto">
         {cardNotifs.map((n: any) => (
@@ -489,7 +489,7 @@ function CardNotifications({ cardId }: { cardId: number }) {
             <div className="flex-1 min-w-0">
               <p className="text-xs font-semibold text-foreground leading-snug">{n.title}</p>
               <p className="text-xs text-muted-foreground mt-0.5 leading-snug">{n.body}</p>
-              <p className="text-[10px] text-muted-foreground/70 mt-1">{n.createdAt ? format(new Date(n.createdAt), "MMM d · h:mm a") : ""}</p>
+              <p className="text-micro text-muted-foreground/70 mt-1">{n.createdAt ? format(new Date(n.createdAt), "MMM d · h:mm a") : ""}</p>
             </div>
             {!n.isRead && <div className="w-2 h-2 rounded-full bg-primary shrink-0 mt-1.5" />}
           </div>
@@ -752,11 +752,11 @@ export default function VirtualCards() {
                       <p className="font-semibold text-sm">{token.merchantName}</p>
                       <p className="text-xs text-muted-foreground">{token.category}</p>
                       <div className="flex items-center gap-3 mt-1.5">
-                        <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                        <span className="flex items-center gap-1 text-micro text-muted-foreground">
                           <Calendar className="w-3 h-3" />
                           {daysSinceCharge === 0 ? "Today" : daysSinceCharge === 1 ? "Yesterday" : `${daysSinceCharge}d ago`}
                         </span>
-                        <span className="text-[10px] font-semibold text-foreground">
+                        <span className="text-micro font-semibold text-foreground">
                           ${token.lastChargeAmount.toFixed(2)} {token.currency}
                         </span>
                       </div>
@@ -776,7 +776,7 @@ export default function VirtualCards() {
             </div>
           )}
 
-          <p className="text-center text-[10px] text-muted-foreground px-4">
+          <p className="text-center text-micro text-muted-foreground px-4">
             Revoking a merchant token is logged to our secure audit system for your protection.
           </p>
         </div>
@@ -1091,7 +1091,7 @@ export default function VirtualCards() {
               <div className="flex-1">
                 <p className="font-semibold text-sm">Online Payments</p>
                 <p className="text-xs text-muted-foreground">E-commerce & web purchases</p>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
+                <span className={`text-micro font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
                   onlineEnabled ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" : "bg-red-100 text-red-600"
                 }`}>{onlineEnabled ? "Enabled" : "Blocked"}</span>
               </div>
@@ -1116,7 +1116,7 @@ export default function VirtualCards() {
               <div className="flex-1">
                 <p className="font-semibold text-sm">Contactless / Tap-to-Pay</p>
                 <p className="text-xs text-muted-foreground">NFC & tap payments at POS</p>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
+                <span className={`text-micro font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
                   contactlessOn ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" : "bg-red-100 text-red-600"
                 }`}>{contactlessOn ? "Enabled" : "Blocked"}</span>
               </div>
@@ -1302,7 +1302,7 @@ export default function VirtualCards() {
             <div className="flex items-center gap-2 px-4 py-3 border-b border-border/50">
               <History className="w-4 h-4 text-primary" />
               <h3 className="font-bold text-sm">Card History</h3>
-              <span className="ml-auto text-[10px] text-muted-foreground">This card only</span>
+              <span className="ml-auto text-micro text-muted-foreground">This card only</span>
             </div>
             {cardHistoryLoading ? (
               <div className="divide-y divide-border/40">
@@ -1335,7 +1335,7 @@ export default function VirtualCards() {
                         <p className={`text-sm font-bold ${color}`}>
                           {sign}{tx.currency === "USD" ? "$" : "₦"}{Math.abs(parseFloat(tx.amount)).toFixed(2)}
                         </p>
-                        <p className={`text-[10px] font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>
+                        <p className={`text-micro font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>
                           {tx.status}
                         </p>
                       </div>
@@ -1405,7 +1405,7 @@ export default function VirtualCards() {
                   <div className="flex-1">
                     <div className="flex items-center gap-2">
                       <p className="font-semibold text-sm">Transaction Alerts</p>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${
+                      <span className={`text-micro font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${
                         card.alertsEnabled
                           ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400"
                           : "bg-muted text-muted-foreground"
@@ -1628,11 +1628,11 @@ export default function VirtualCards() {
               </div>
               <div className="relative mt-3 flex items-end gap-8">
                 <div>
-                  <p className="text-[11px] uppercase tracking-wider text-white/50 mb-0.5">Naira</p>
+                  <p className="text-caption uppercase tracking-wider text-white/50 mb-0.5">Naira</p>
                   <p className="text-2xl font-bold leading-none">₦{ngnTotal.toLocaleString()}</p>
                 </div>
                 <div>
-                  <p className="text-[11px] uppercase tracking-wider text-white/50 mb-0.5">Dollar</p>
+                  <p className="text-caption uppercase tracking-wider text-white/50 mb-0.5">Dollar</p>
                   <p className="text-2xl font-bold leading-none">${usdTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
                 </div>
               </div>

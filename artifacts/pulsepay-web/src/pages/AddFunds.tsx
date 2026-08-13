@@ -64,7 +64,7 @@ function AccountCard({ acct, isFirst }: { acct: BankAccount; isFirst: boolean })
           </div>
           <span className="font-semibold text-sm">{acct.bankName}</span>
         </div>
-        {isFirst && <Badge variant="secondary" className="text-[10px]">Primary</Badge>}
+        {isFirst && <Badge variant="secondary" className="text-micro">Primary</Badge>}
       </div>
       <p className="text-xs text-muted-foreground mb-0.5">Account Number</p>
       <div className="flex items-center gap-2">
@@ -171,7 +171,7 @@ function PayWithCard({ walletId }: { walletId?: number }) {
           )}
         </Button>
 
-        <p className="text-[11px] text-center text-muted-foreground">
+        <p className="text-caption text-center text-muted-foreground">
           Secured by Flutterwave · 256-bit SSL encryption
         </p>
       </div>
@@ -194,7 +194,7 @@ export default function AddFunds() {
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       toast({
-        title: "Payment successful! 🎉",
+        title: "Payment successful",
         description: amount
           ? `₦${Number(amount).toLocaleString("en-NG")} has been added to your wallet.`
           : "Your wallet has been funded.",

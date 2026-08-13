@@ -27,10 +27,12 @@ const toastVariants = cva(
   {
     variants: {
       variant: {
-        default:     "border-blue-200   bg-white dark:bg-blue-950   dark:border-blue-800   text-foreground shadow-[0_8px_32px_rgba(59,130,246,0.15)]",
-        destructive: "border-red-200    bg-white dark:bg-red-950    dark:border-red-800    text-foreground shadow-[0_8px_32px_rgba(220,38,38,0.15)]",
-        success:     "border-emerald-200 bg-white dark:bg-emerald-950 dark:border-emerald-800 text-foreground shadow-[0_8px_32px_rgba(16,185,129,0.15)]",
-        warning:     "border-amber-200  bg-white dark:bg-amber-950  dark:border-amber-800  text-foreground shadow-[0_8px_32px_rgba(245,158,11,0.15)]",
+        // Elevation comes from the shared e3 level; the variant is signalled by
+        // a tinted border and the leading icon, not by a coloured glow.
+        default:     "bg-raised border-info/35        text-foreground",
+        destructive: "bg-raised border-destructive/40 text-foreground",
+        success:     "bg-raised border-success/40     text-foreground",
+        warning:     "bg-raised border-warning/40     text-foreground",
       },
     },
     defaultVariants: {
@@ -40,12 +42,12 @@ const toastVariants = cva(
 )
 
 const toastIconMap: Record<string, React.ReactNode> = {
-  default:     <Info          className="h-5 w-5 text-blue-500   shrink-0 mt-0.5" />,
-  info:        <Info          className="h-5 w-5 text-blue-500   shrink-0 mt-0.5" />,
-  success:     <CheckCircle2  className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5" />,
-  warning:     <AlertTriangle className="h-5 w-5 text-amber-500  shrink-0 mt-0.5" />,
-  destructive: <AlertCircle   className="h-5 w-5 text-red-500    shrink-0 mt-0.5" />,
-  alert:       <AlertCircle   className="h-5 w-5 text-red-500    shrink-0 mt-0.5" />,
+  default:     <Info          className="h-5 w-5 text-info        shrink-0 mt-0.5" />,
+  info:        <Info          className="h-5 w-5 text-info        shrink-0 mt-0.5" />,
+  success:     <CheckCircle2  className="h-5 w-5 text-success     shrink-0 mt-0.5" />,
+  warning:     <AlertTriangle className="h-5 w-5 text-warning     shrink-0 mt-0.5" />,
+  destructive: <AlertCircle   className="h-5 w-5 text-destructive shrink-0 mt-0.5" />,
+  alert:       <AlertCircle   className="h-5 w-5 text-destructive shrink-0 mt-0.5" />,
 };
 
 const Toast = React.forwardRef<

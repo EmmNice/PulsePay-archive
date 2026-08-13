@@ -119,8 +119,8 @@ export function PinVerifyModal({
   const getAttemptsWarning = () => {
     if (attemptsLeft === null || attemptsLeft === undefined) return null;
     if (attemptsLeft <= 0) return null;
-    if (attemptsLeft === 1) return "⚠️ 1 attempt remaining before your account is locked for 24 hours!";
-    if (attemptsLeft <= 2) return `⚠️ ${attemptsLeft} attempts remaining before account lockout.`;
+    if (attemptsLeft === 1) return "1 attempt remaining before your account is locked for 24 hours!";
+    if (attemptsLeft <= 2) return `${attemptsLeft} attempts remaining before account lockout.`;
     return null;
   };
 

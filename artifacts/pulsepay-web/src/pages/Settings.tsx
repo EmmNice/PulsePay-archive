@@ -606,7 +606,7 @@ function SettingsRow({
 
 function SectionHeader({ label }: { label: string }) {
   return (
-    <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest px-5 pt-5 pb-2">{label}</p>
+    <p className="text-micro font-bold text-muted-foreground uppercase tracking-widest px-5 pt-5 pb-2">{label}</p>
   );
 }
 
@@ -661,7 +661,7 @@ function ReferralCard() {
             </div>
             <div>
               <p className="text-sm font-bold text-foreground">Refer &amp; Earn</p>
-              <p className="text-[10px] text-muted-foreground">Share your code, earn free transfers</p>
+              <p className="text-micro text-muted-foreground">Share your code, earn free transfers</p>
             </div>
           </div>
           {tokens > 0 && (
@@ -700,7 +700,7 @@ function ReferralCard() {
           Share My Code
         </button>
 
-        <p className="text-[10px] text-muted-foreground text-center mt-2 leading-relaxed">
+        <p className="text-micro text-muted-foreground text-center mt-2 leading-relaxed">
           Invite friends · They verify BVN + fund ₦1,000 · You earn 3 free transfers
         </p>
       </div>
@@ -928,7 +928,7 @@ export default function Settings() {
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {hasPin && (
-                        <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 dark:text-emerald-400 px-2 py-0.5 rounded-full">Active</span>
+                        <span className="text-micro font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 dark:text-emerald-400 px-2 py-0.5 rounded-full">Active</span>
                       )}
                       <ChevronRight className="w-4 h-4 text-muted-foreground" />
                     </div>
@@ -980,7 +980,7 @@ export default function Settings() {
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {isBiometricEnabled && (
-                        <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 dark:text-emerald-400 px-2 py-0.5 rounded-full">Enabled</span>
+                        <span className="text-micro font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 dark:text-emerald-400 px-2 py-0.5 rounded-full">Enabled</span>
                       )}
                       <ChevronRight className="w-4 h-4 text-muted-foreground" />
                     </div>
@@ -1160,7 +1160,7 @@ export default function Settings() {
         {/* ── Close Account ── */}
         {isLocalAuth && <CloseAccountSection />}
 
-        <p className="text-center text-[10px] text-muted-foreground/50 py-6">© 2026 PulsePay. A product of ENICE Group Technology. All rights reserved.</p>
+        <p className="text-center text-micro text-muted-foreground/50 py-6">© 2026 PulsePay. A product of ENICE Group Technology. All rights reserved.</p>
       </div>
     </Layout>
   );
@@ -1310,7 +1310,7 @@ function CloseAccountSection() {
 
           <div className="rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 p-3 mb-4">
             <p className="text-xs text-amber-800 dark:text-amber-300 font-medium leading-relaxed">
-              ⚠️ If you have a remaining balance, please withdraw your funds before closing your account. Lost funds cannot be recovered.
+              If you have a remaining balance, please withdraw your funds before closing your account. Lost funds cannot be recovered.
             </p>
           </div>
 

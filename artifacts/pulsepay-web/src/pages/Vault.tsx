@@ -549,7 +549,7 @@ export default function Vault() {
                     </div>
                     <div className="text-right">
                       <p className="font-bold text-sm text-foreground">₦{parseFloat(v.savedAmount).toLocaleString()}</p>
-                      <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${color}`}>{label}</span>
+                      <span className={`text-micro font-semibold px-2 py-0.5 rounded-full ${color}`}>{label}</span>
                     </div>
                   </div>
 

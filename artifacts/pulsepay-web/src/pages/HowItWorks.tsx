@@ -39,7 +39,7 @@ export default function HowItWorks() {
           <h2 className="text-3xl font-display font-extrabold text-slate-900 mb-4">That's it. You're in control.</h2>
           <p className="text-slate-500 mb-8">Join Nigerians moving money the smarter way.</p>
           <Link href="/signup">
-            <Button size="lg" className="rounded-full h-14 px-9 font-bold shadow-xl shadow-primary/30" data-testid="button-how-cta">
+            <Button size="lg" className="rounded-full h-14 px-9 font-bold shadow-xl " data-testid="button-how-cta">
               Get Started <ArrowRight className="ml-2 w-5 h-5" />
             </Button>
           </Link>

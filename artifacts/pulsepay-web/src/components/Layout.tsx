@@ -293,7 +293,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
             )}
             <div className="flex-1 pl-2.5">
               <p className="text-xs text-muted-foreground leading-none">
-                {new Date().getHours() < 12 ? "Good morning" : new Date().getHours() < 17 ? "Good afternoon" : "Good evening"} 👋
+                {new Date().getHours() < 12 ? "Good morning" : new Date().getHours() < 17 ? "Good afternoon" : "Good evening"}
               </p>
               <p className="font-bold text-sm text-foreground leading-tight truncate">
                 {(user as any)?.firstName ? (user as any).firstName : "Welcome"}
@@ -316,7 +316,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
               >
                 <Bell className="w-5 h-5 text-muted-foreground" />
                 {unreadCount > 0 && (
-                  <span className="absolute top-1.5 right-1.5 w-4 h-4 bg-red-500 rounded-full text-white text-[9px] font-bold flex items-center justify-center leading-none" data-testid="notif-badge">
+                  <span className="absolute top-1.5 right-1.5 w-4 h-4 bg-red-500 rounded-full text-white text-micro font-bold flex items-center justify-center leading-none" data-testid="notif-badge">
                     {unreadCount > 9 ? "9+" : unreadCount}
                   </span>
                 )}
@@ -345,7 +345,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
             >
               <Bell className="w-5 h-5 text-muted-foreground" />
               {unreadCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 w-4 h-4 bg-red-500 rounded-full text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                <span className="absolute top-1.5 right-1.5 w-4 h-4 bg-red-500 rounded-full text-white text-micro font-bold flex items-center justify-center leading-none">
                   {unreadCount > 9 ? "9+" : unreadCount}
                 </span>
               )}
@@ -378,7 +378,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                     <span className="absolute -top-px left-1/2 -translate-x-1/2 w-6 h-0.5 bg-primary rounded-b-full" />
                   )}
                   <tab.icon className={`w-5 h-5 transition-transform ${isActive ? "scale-110" : ""}`} />
-                  <span className="text-[10px] font-semibold">{tab.label}</span>
+                  <span className="text-micro font-semibold">{tab.label}</span>
                 </button>
               </Link>
             );
@@ -396,7 +396,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
               <span className="absolute -top-px left-1/2 -translate-x-1/2 w-6 h-0.5 bg-primary rounded-b-full" />
             )}
             <MoreHorizontal className="w-5 h-5" />
-            <span className="text-[10px] font-semibold">More</span>
+            <span className="text-micro font-semibold">More</span>
           </button>
         </div>
       </nav>
@@ -429,7 +429,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                 </h3>
                 <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-sm border border-white/20">
                   <ShieldCheck className={`w-3.5 h-3.5 ${tierMeta.dot}`} />
-                  <span className="text-[11px] font-semibold text-white">{tierMeta.label}</span>
+                  <span className="text-caption font-semibold text-white">{tierMeta.label}</span>
                 </div>
               </div>
             </div>
@@ -442,7 +442,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                 />
               ))}
             </div>
-            <p className="relative mt-2 text-[11px] text-white/70">{tierMeta.hint}</p>
+            <p className="relative mt-2 text-caption text-white/70">{tierMeta.hint}</p>
           </div>
 
           {/* Menu items */}
@@ -492,7 +492,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                   <div className={`w-11 h-11 rounded-xl ${item.color} flex items-center justify-center`}>
                     <item.icon className="w-5 h-5" />
                   </div>
-                  <span className="text-[10px] font-semibold text-foreground text-center leading-tight">{item.label}</span>
+                  <span className="text-micro font-semibold text-foreground text-center leading-tight">{item.label}</span>
                 </button>
               </Link>
             ))}
@@ -543,7 +543,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
               const groupOrder = ["Transactions", "Services", "Security & Account", "General"];
               return groupOrder.filter(g => groups[g]?.length > 0).map(groupName => (
                 <div key={groupName} className="mb-5">
-                  <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mb-2 px-1">{groupName}</p>
+                  <p className="text-caption font-bold text-muted-foreground uppercase tracking-widest mb-2 px-1">{groupName}</p>
                   <div className="space-y-1">
                     {groups[groupName].map((n: any) => {
                       const style = NOTIF_TYPE_STYLES[n.type] ?? NOTIF_TYPE_STYLES.info;
@@ -564,7 +564,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                               {isUnread && <span className="w-2 h-2 rounded-full bg-primary shrink-0 mt-1" />}
                             </div>
                             <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">{n.body}</p>
-                            <p className="text-[10px] text-muted-foreground/50 mt-1.5">
+                            <p className="text-micro text-muted-foreground/50 mt-1.5">
                               {format(new Date(n.createdAt), "MMM d, h:mm a")}
                             </p>
                           </div>

@@ -282,7 +282,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
           initial={{ scale: 0 }}
           animate={{ scale: 1 }}
           transition={{ delay: 0.2, duration: 0.5, type: "spring", stiffness: 200 }}
-          className="w-24 h-24 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center mx-auto mb-6 shadow-2xl shadow-primary/40"
+          className="w-24 h-24 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center mx-auto mb-6 shadow-2xl "
         >
           <CheckCircle2 className="w-12 h-12 text-white" />
         </motion.div>
@@ -299,7 +299,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
           </div>
 
           <h1 className="text-4xl font-display font-bold text-foreground mb-2">
-            Welcome, {firstName}! 🎉
+            Welcome, {firstName}!
           </h1>
           <p className="text-muted-foreground text-lg mb-8">
             Your PulsePay wallet is ready. Here's what you can do right away:
@@ -330,7 +330,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
           >
             <Button
               onClick={() => navigate("/")}
-              className="w-full h-12 rounded-full text-base font-semibold shadow-lg shadow-primary/25 mb-4"
+              className="w-full h-12 rounded-full text-base font-semibold shadow-lg  mb-4"
             >
               Go to my Dashboard
               <ArrowRight className="ml-2 w-4 h-4" />
@@ -622,7 +622,7 @@ export default function Signup() {
 
                 <Button
                   type="submit"
-                  className="w-full h-12 rounded-full text-base font-semibold shadow-lg shadow-primary/20"
+                  className="w-full h-12 rounded-full text-base font-semibold shadow-lg "
                   disabled={signupMutation.isPending}
                   data-testid="button-signup-submit"
                 >

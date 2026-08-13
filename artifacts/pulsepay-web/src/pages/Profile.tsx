@@ -14,11 +14,22 @@ import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-const TIER_CONFIG: Record<number, { label: string; badge: string; desc: string; badgeColor: string; ring: string; icon: string }> = {
-  0: { label: "Unverified",      badge: "Tier 0", desc: "Verify your BVN to unlock transfers", badgeColor: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400", ring: "ring-amber-200 dark:ring-amber-800/40", icon: "⚠" },
-  1: { label: "BVN Verified",    badge: "Tier 1", desc: "Verify NIN to unlock higher limits",   badgeColor: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400", ring: "ring-emerald-200 dark:ring-emerald-800/40", icon: "✓" },
-  2: { label: "Full KYC",        badge: "Tier 2", desc: "All limits unlocked",                  badgeColor: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400", ring: "ring-blue-200 dark:ring-blue-800/40", icon: "✦" },
-  3: { label: "Premium",         badge: "Tier 3", desc: "Maximum access — premium member",      badgeColor: "bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400", ring: "ring-violet-200 dark:ring-violet-800/40", icon: "★" },
+/**
+ * KYC tier presentation.
+ *
+ * Colours come from the design-system status tokens rather than raw Tailwind
+ * palette shades, so the tiers stay legible in dark mode and match the tone
+ * used for the same concept elsewhere in the product:
+ *   Tier 0 - action needed  -> warning
+ *   Tier 1 - part-way       -> info
+ *   Tier 2 - fully verified -> success
+ *   Tier 3 - premium        -> brand
+ */
+const TIER_CONFIG: Record<number, { label: string; badge: string; desc: string; badgeColor: string; ring: string }> = {
+  0: { label: "Unverified",   badge: "Tier 0", desc: "Verify your BVN to unlock transfers", badgeColor: "bg-warning-surface text-warning", ring: "ring-warning/30" },
+  1: { label: "BVN Verified", badge: "Tier 1", desc: "Verify NIN to unlock higher limits",  badgeColor: "bg-info-surface text-info",       ring: "ring-info/30" },
+  2: { label: "Full KYC",     badge: "Tier 2", desc: "All limits unlocked",                 badgeColor: "bg-success-surface text-success", ring: "ring-success/30" },
+  3: { label: "Premium",      badge: "Tier 3", desc: "Maximum access, premium member",      badgeColor: "bg-primary-surface text-accent-foreground", ring: "ring-primary/30" },
 };
 
 function InfoRow({ label, value, verified }: { label: string; value: string; verified?: boolean }) {
@@ -156,7 +167,7 @@ export default function Profile() {
 
           <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4">
             <div className="px-5 pt-4 pb-1">
-              <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider mb-1">Personal Information</p>
+              <p className="text-caption font-bold text-muted-foreground uppercase tracking-wider mb-1">Personal Information</p>
             </div>
             <div className="px-5 pb-3">
               <InfoRow label="Full Name" value={fullName} />
@@ -193,7 +204,7 @@ export default function Profile() {
                     onClick={() => updateMutation.mutate({ firstName: editFirstName.trim(), middleName: editMiddleName.trim(), lastName: editLastName.trim() })}>
                     {updateMutation.isPending ? "Saving..." : "Save Name"}
                   </button>
-                  <p className="text-[11px] text-muted-foreground text-center">Permission auto-expires after saving.</p>
+                  <p className="text-caption text-muted-foreground text-center">Permission auto-expires after saving.</p>
                 </div>
               )}
             </div>
@@ -209,7 +220,7 @@ export default function Profile() {
       <div className="max-w-md mx-auto pb-10 select-none">
 
         {/* Hero card */}
-        <div className="relative rounded-3xl bg-gradient-to-br from-primary via-primary/90 to-primary/75 text-primary-foreground p-6 mb-5 overflow-hidden shadow-xl shadow-primary/20">
+        <div className="relative rounded-3xl bg-gradient-to-br from-primary via-primary/90 to-primary/75 text-primary-foreground p-6 mb-5 overflow-hidden shadow-xl ">
           {/* Subtle pattern */}
           <div className="absolute inset-0 opacity-[0.04]" style={{backgroundImage:"radial-gradient(circle at 30% 20%, white 1px, transparent 1px), radial-gradient(circle at 70% 80%, white 1px, transparent 1px)", backgroundSize:"40px 40px"}} />
 
@@ -236,7 +247,7 @@ export default function Profile() {
               <p className="font-black text-xl text-white leading-tight truncate">{fullName}</p>
               <p className="text-white/70 text-sm mt-0.5 truncate">{user?.email || ""}</p>
               <div className="flex items-center gap-2 mt-2.5 flex-wrap">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/20 backdrop-blur-sm text-[11px] font-bold text-white">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/20 backdrop-blur-sm text-caption font-bold text-white">
                   <BadgeCheck className="w-3 h-3" />
                   {tierCfg.badge} · {tierCfg.label}
                 </span>
@@ -249,13 +260,13 @@ export default function Profile() {
             <div className="relative mt-4 pt-4 border-t border-white/15">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-[10px] text-white/60 uppercase tracking-widest font-semibold">Account Number</p>
+                  <p className="text-micro text-white/60 uppercase tracking-widest font-semibold">Account Number</p>
                   <p className="font-mono font-bold text-lg text-white tracking-widest mt-0.5">
                     {(user as any).accountNumber}
                   </p>
                 </div>
                 <div className="text-right">
-                  <p className="text-[10px] text-white/60 uppercase tracking-widest font-semibold">Bank</p>
+                  <p className="text-micro text-white/60 uppercase tracking-widest font-semibold">Bank</p>
                   <p className="text-sm font-bold text-white mt-0.5">PulsePay</p>
                 </div>
               </div>
@@ -282,7 +293,7 @@ export default function Profile() {
                 <div className={`w-4 h-4 rounded-full flex items-center justify-center ${i < kycTier ? "bg-primary" : i === kycTier ? "bg-primary/30" : "bg-muted"}`}>
                   {i < kycTier && <svg className="w-2.5 h-2.5 text-primary-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>}
                 </div>
-                <span className="text-[9px] text-muted-foreground font-medium">{s}</span>
+                <span className="text-micro text-muted-foreground font-medium">{s}</span>
               </div>
             ))}
           </div>

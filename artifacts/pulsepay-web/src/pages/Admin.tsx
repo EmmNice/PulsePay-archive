@@ -74,14 +74,14 @@ function StatCard({ icon: Icon, label, value, color, sub, trend }: { icon: any; 
           <Icon className="w-4 h-4 text-white" />
         </div>
         {trend && (
-          <span className={["text-[10px] font-semibold px-2 py-0.5 rounded-full", trend === "up" ? "bg-emerald-500/10 text-emerald-600" : trend === "down" ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground"].join(" ")}>
+          <span className={["text-micro font-semibold px-2 py-0.5 rounded-full", trend === "up" ? "bg-emerald-500/10 text-emerald-600" : trend === "down" ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground"].join(" ")}>
             {trend === "up" ? "↑" : trend === "down" ? "↓" : "—"} Live
           </span>
         )}
       </div>
       <p className="text-xs font-medium text-muted-foreground mb-1">{label}</p>
       <p className="text-2xl font-bold text-foreground tracking-tight leading-none">{value}</p>
-      {sub && <p className="text-[11px] text-muted-foreground mt-2">{sub}</p>}
+      {sub && <p className="text-caption text-muted-foreground mt-2">{sub}</p>}
     </div>
   );
 }
@@ -124,7 +124,7 @@ function AdminProfilePanel({ user }: { user: any }) {
           <p className="font-semibold text-foreground text-sm leading-tight">{fullName}</p>
           <p className="text-xs text-muted-foreground truncate">{user?.email}</p>
         </div>
-        <span className="shrink-0 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-primary/10 text-primary border border-primary/20">
+        <span className="shrink-0 text-caption font-semibold px-2.5 py-1 rounded-full bg-primary/10 text-primary border border-primary/20">
           {roleLabel}
         </span>
         <button
@@ -206,7 +206,7 @@ function GatewayInflowPanel() {
         <div className="flex gap-1.5 ml-auto">
           {[7, 30, 90].map(d => (
             <button key={d} onClick={() => { setDays(d); setTimeout(refetch, 50); }}
-              className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors ${days === d ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border hover:bg-muted"}`}
+              className={`px-2.5 py-1 rounded-lg text-micro font-semibold border transition-colors ${days === d ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border hover:bg-muted"}`}
               data-testid={`inflow-days-${d}`}
             >{d}d</button>
           ))}
@@ -224,7 +224,7 @@ function GatewayInflowPanel() {
             ].map(({ label, value, color }) => (
               <div key={label} className="bg-muted/40 rounded-xl p-3 text-center">
                 <p className={`text-lg font-bold ${color}`}>{value}</p>
-                <p className="text-[10px] text-muted-foreground mt-0.5">{label}</p>
+                <p className="text-micro text-muted-foreground mt-0.5">{label}</p>
               </div>
             ))}
           </div>
@@ -239,7 +239,7 @@ function GatewayInflowPanel() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-xs font-medium truncate">{t.note || t.type}</p>
-                        <p className="text-[10px] text-muted-foreground">{t.createdAt ? format(new Date(t.createdAt), "MMM d, HH:mm") : ""} · User {t.userId}</p>
+                        <p className="text-micro text-muted-foreground">{t.createdAt ? format(new Date(t.createdAt), "MMM d, HH:mm") : ""} · User {t.userId}</p>
                       </div>
                       <span className="text-xs font-bold text-green-600 shrink-0">+₦{parseFloat(t.amount).toLocaleString()}</span>
                     </div>
@@ -283,11 +283,11 @@ function FloatMonitorPanel() {
         <Wallet className="w-4 h-4 text-blue-500" />
         <h3 className="font-bold text-sm">Provider Float Monitor</h3>
         {isLow && (
-          <span className="text-[10px] px-2 py-0.5 bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 rounded-full font-bold animate-pulse ml-1">
+          <span className="text-micro px-2 py-0.5 bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 rounded-full font-bold animate-pulse ml-1">
             ⚠ LOW BALANCE
           </span>
         )}
-        <span className="text-[10px] px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-semibold ml-auto">Super Admin</span>
+        <span className="text-micro px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-semibold ml-auto">Super Admin</span>
         <button onClick={() => refetch()} className="p-1 hover:bg-muted rounded-lg transition-colors" title="Refresh" data-testid="btn-float-refresh">
           <RefreshCw className="w-3.5 h-3.5 text-muted-foreground" />
         </button>
@@ -315,7 +315,7 @@ function FloatMonitorPanel() {
             ].map(({ label, value, color, bg }) => (
               <div key={label} className={`${bg} rounded-xl p-3`}>
                 <p className={`text-base font-bold ${color}`}>{value}</p>
-                <p className="text-[10px] text-muted-foreground mt-0.5">{label}</p>
+                <p className="text-micro text-muted-foreground mt-0.5">{label}</p>
               </div>
             ))}
           </div>
@@ -338,9 +338,9 @@ function FloatMonitorPanel() {
                 {saving ? "Saving…" : "Save"}
               </Button>
             </div>
-            <p className="text-[10px] text-muted-foreground">Alerts sent every 4 hours when float is below this amount</p>
+            <p className="text-micro text-muted-foreground">Alerts sent every 4 hours when float is below this amount</p>
           </div>
-          <p className="text-[10px] text-muted-foreground text-right">
+          <p className="text-micro text-muted-foreground text-right">
             {data.walletCount} wallets · as of {data.timestamp ? format(new Date(data.timestamp), "HH:mm:ss") : "—"}
           </p>
         </div>
@@ -367,7 +367,7 @@ function ReconciliationPanel() {
       <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
         <CheckSquare className="w-4 h-4 text-purple-500" />
         <h3 className="font-bold text-sm">Ledger Reconciliation Reports</h3>
-        <span className="text-[10px] px-2 py-0.5 bg-purple-100 text-purple-700 rounded-full font-semibold ml-auto">Super Admin</span>
+        <span className="text-micro px-2 py-0.5 bg-purple-100 text-purple-700 rounded-full font-semibold ml-auto">Super Admin</span>
         <button onClick={() => refetch()} className="p-1 hover:bg-muted rounded-lg transition-colors" title="Refresh" data-testid="btn-reconcile-refresh">
           <RefreshCw className="w-3.5 h-3.5 text-muted-foreground" />
         </button>
@@ -384,7 +384,7 @@ function ReconciliationPanel() {
           <div className="space-y-2">
             {reports.map((r: any) => (
               <div key={r.id} className="flex items-start gap-3 p-3 bg-muted/30 rounded-xl" data-testid={`reconcile-report-${r.id}`}>
-                <div className={`mt-0.5 text-[10px] px-2 py-0.5 rounded-full font-bold whitespace-nowrap ${statusColor(r.status)}`}>
+                <div className={`mt-0.5 text-micro px-2 py-0.5 rounded-full font-bold whitespace-nowrap ${statusColor(r.status)}`}>
                   {r.status.toUpperCase()}
                 </div>
                 <div className="flex-1 min-w-0">
@@ -399,17 +399,17 @@ function ReconciliationPanel() {
                       <span className="text-green-600">Clean ✓</span>
                     )}
                   </p>
-                  {r.notes && <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{r.notes}</p>}
+                  {r.notes && <p className="text-micro text-muted-foreground mt-0.5 truncate">{r.notes}</p>}
                 </div>
                 <div className="text-right shrink-0">
                   <p className="text-xs font-semibold">₦{parseFloat(r.totalInflowWallet || "0").toLocaleString()}</p>
-                  <p className="text-[10px] text-muted-foreground">wallet credits</p>
+                  <p className="text-micro text-muted-foreground">wallet credits</p>
                 </div>
               </div>
             ))}
           </div>
         )}
-        <p className="text-[10px] text-muted-foreground mt-3 text-center">Compares gateway webhook events vs wallet transactions · daily cron at 23:59</p>
+        <p className="text-micro text-muted-foreground mt-3 text-center">Compares gateway webhook events vs wallet transactions · daily cron at 23:59</p>
       </div>
     </div>
   );
@@ -443,7 +443,7 @@ function VelocityLimitsPanel() {
       <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
         <SlidersHorizontal className="w-4 h-4 text-amber-500" />
         <h3 className="font-bold text-sm">Velocity Limits</h3>
-        <span className="text-[10px] px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full font-semibold ml-auto">Super Admin</span>
+        <span className="text-micro px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full font-semibold ml-auto">Super Admin</span>
       </div>
       <div className="p-4 space-y-3">
         {velLoading ? (
@@ -458,7 +458,7 @@ function VelocityLimitsPanel() {
                 <div className="flex-1 min-w-0">
                   <p className="font-semibold text-sm">{info.label}</p>
                   <p className="text-xs text-muted-foreground">{info.hint}</p>
-                  {ctrl.updatedAt && <p className="text-[10px] text-muted-foreground">Updated {format(new Date(ctrl.updatedAt), "MMM d, yyyy HH:mm")}</p>}
+                  {ctrl.updatedAt && <p className="text-micro text-muted-foreground">Updated {format(new Date(ctrl.updatedAt), "MMM d, yyyy HH:mm")}</p>}
                 </div>
                 <input
                   type="number"
@@ -507,7 +507,7 @@ function StatusBadge({ status }: { status: string }) {
     failed: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
   };
   return (
-    <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold uppercase tracking-wide ${map[status] || "bg-muted text-muted-foreground"}`}>
+    <span className={`text-micro px-2 py-0.5 rounded-full font-semibold uppercase tracking-wide ${map[status] || "bg-muted text-muted-foreground"}`}>
       {status}
     </span>
   );
@@ -709,7 +709,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
                   ) : (
                     <span className="text-xs text-muted-foreground font-medium">Hidden</span>
                   )}
-                  {banner.ctaUrl && <span className="text-[10px] text-muted-foreground truncate max-w-[120px]">{banner.ctaUrl}</span>}
+                  {banner.ctaUrl && <span className="text-micro text-muted-foreground truncate max-w-[120px]">{banner.ctaUrl}</span>}
                 </div>
                 <div className="flex gap-2">
                   {!banner.isActive && (
@@ -831,11 +831,11 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                       {!u.firstName && !u.lastName && <span className="text-muted-foreground">(No name)</span>}
                     </p>
                     <p className="text-xs text-muted-foreground truncate">{u.email}</p>
-                    <p className="text-[10px] text-muted-foreground mt-0.5">
+                    <p className="text-micro text-muted-foreground mt-0.5">
                       Submitted {u.updatedAt ? format(new Date(u.updatedAt), "d MMM yyyy, h:mm a") : "—"}
                     </p>
                   </div>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 font-bold shrink-0">
+                  <span className="text-micro px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 font-bold shrink-0">
                     PENDING
                   </span>
                 </div>
@@ -877,7 +877,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                       { label: "Submitted", value: selected.updatedAt ? format(new Date(selected.updatedAt), "d MMM yyyy") : "—" },
                     ].map(({ label, value }) => (
                       <div key={label} className="bg-muted/40 rounded-lg p-2">
-                        <p className="text-[10px] text-muted-foreground uppercase tracking-wide">{label}</p>
+                        <p className="text-micro text-muted-foreground uppercase tracking-wide">{label}</p>
                         <p className="font-semibold mt-0.5 truncate">{value}</p>
                       </div>
                     ))}
@@ -890,7 +890,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                       <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-center">
                         <AlertTriangle className="w-6 h-6 text-amber-500 mx-auto mb-1" />
                         <p className="text-xs text-amber-700 dark:text-amber-400 font-medium">No document uploaded yet</p>
-                        <p className="text-[10px] text-amber-600/80 dark:text-amber-500/80 mt-0.5">User submitted address but has not uploaded a document.</p>
+                        <p className="text-micro text-amber-600/80 dark:text-amber-500/80 mt-0.5">User submitted address but has not uploaded a document.</p>
                       </div>
                     ) : loadingDoc ? (
                       <div className="p-6 rounded-xl border border-border/50 flex items-center justify-center gap-2 text-muted-foreground">
@@ -971,7 +971,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                         Reject Submission
                       </Button>
                     </div>
-                    <p className="text-[10px] text-muted-foreground text-center">
+                    <p className="text-micro text-muted-foreground text-center">
                       Approved users are upgraded to Tier 3 and notified via email.
                       Rejected users receive your reason and can resubmit.
                     </p>
@@ -1057,8 +1057,8 @@ function GuestChatPanel() {
                 <p className="text-xs font-bold text-foreground truncate">{t.guestEmail || t.guestName || "Visitor"}</p>
                 {t.unreadCount > 0 && <span className="w-2 h-2 bg-red-500 rounded-full shrink-0" />}
               </div>
-              <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{t.lastMessage?.message?.slice(0,60)}…</p>
-              <p className="text-[10px] text-muted-foreground/70 mt-0.5">{fmtDate(t.createdAt)}</p>
+              <p className="text-micro text-muted-foreground mt-0.5 truncate">{t.lastMessage?.message?.slice(0,60)}…</p>
+              <p className="text-micro text-muted-foreground/70 mt-0.5">{fmtDate(t.createdAt)}</p>
             </button>
           ))}
         </div>
@@ -1070,9 +1070,9 @@ function GuestChatPanel() {
           ) : (
             <>
               <div className="px-5 py-4 border-b border-border bg-muted/30">
-                <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide">From</p>
+                <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide">From</p>
                 <p className="font-bold text-sm text-foreground">{selectedThread.guestEmail || "Unknown sender"}</p>
-                <p className="text-[11px] text-muted-foreground mt-0.5">{selectedThread.guestName} · {fmtDate(selectedThread.createdAt)}</p>
+                <p className="text-caption text-muted-foreground mt-0.5">{selectedThread.guestName} · {fmtDate(selectedThread.createdAt)}</p>
               </div>
               <div className="flex-1 overflow-y-auto p-5">
                 <p className="text-sm text-foreground whitespace-pre-wrap leading-relaxed">
@@ -1134,7 +1134,7 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
         <div className="flex gap-1 flex-wrap">
           {categories.map(c => (
             <button key={c} onClick={() => setCategory(c)}
-              className={`px-2 py-1 rounded-lg text-[10px] font-semibold border transition-all ${category === c ? "bg-primary text-primary-foreground border-primary" : "border-border text-muted-foreground hover:bg-accent"}`}>
+              className={`px-2 py-1 rounded-lg text-micro font-semibold border transition-all ${category === c ? "bg-primary text-primary-foreground border-primary" : "border-border text-muted-foreground hover:bg-accent"}`}>
               {c}
             </button>
           ))}
@@ -1162,9 +1162,9 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
                 <tr key={log.id} className="hover:bg-muted/30 transition-colors">
                   <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">{new Date(log.createdAt).toLocaleString("en-NG", {dateStyle:"short",timeStyle:"short"})}</td>
                   <td className="px-4 py-3 font-medium text-foreground truncate max-w-[120px]">{log.adminEmail?.split("@")[0]}</td>
-                  <td className="px-4 py-3"><span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary font-semibold text-[10px]">{log.adminRole}</span></td>
+                  <td className="px-4 py-3"><span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary font-semibold text-micro">{log.adminRole}</span></td>
                   <td className="px-4 py-3 font-semibold text-foreground">{log.action.replace(/_/g," ")}</td>
-                  <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${categoryColors[log.category] || "bg-muted text-muted-foreground"}`}>{log.category}</span></td>
+                  <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-micro font-semibold ${categoryColors[log.category] || "bg-muted text-muted-foreground"}`}>{log.category}</span></td>
                   <td className="px-4 py-3 text-muted-foreground truncate max-w-[100px]">{log.targetId || "—"}</td>
                 </tr>
               ))}
@@ -2188,7 +2188,7 @@ export default function Admin() {
             </div>
             <div>
               <p className="text-sm font-bold text-foreground">PulsePay</p>
-              <p className="text-[10px] font-semibold text-primary uppercase tracking-widest">Admin Console</p>
+              <p className="text-micro font-semibold text-primary uppercase tracking-widest">Admin Console</p>
             </div>
           </div>
           <div className="mt-3 flex items-center gap-2 px-3 py-2 rounded-xl bg-muted border border-border">
@@ -2213,7 +2213,7 @@ export default function Admin() {
               <t.icon className="w-4 h-4 shrink-0" />
               <span className="flex-1 text-left">{t.label}</span>
               {t.count !== undefined && (
-                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold min-w-[1.4rem] text-center ${tab === t.key ? "bg-primary/20 text-primary" : "bg-muted text-muted-foreground"}`}>
+                <span className={`text-micro px-2 py-0.5 rounded-full font-bold min-w-[1.4rem] text-center ${tab === t.key ? "bg-primary/20 text-primary" : "bg-muted text-muted-foreground"}`}>
                   {t.count}
                 </span>
               )}
@@ -2242,7 +2242,7 @@ export default function Admin() {
                 <p className="text-xs font-bold text-foreground truncate">{user?.firstName || "Admin"}</p>
                 {isSuperAdmin && <Crown className="w-3 h-3 text-yellow-400 shrink-0" />}
               </div>
-              <p className="text-[10px] text-muted-foreground truncate">{user?.email}</p>
+              <p className="text-micro text-muted-foreground truncate">{user?.email}</p>
             </div>
           </div>
         </div>
@@ -2254,10 +2254,10 @@ export default function Admin() {
         <div className="flex items-center justify-between px-6 py-4 border-b border-border/60 bg-card/95 backdrop-blur-sm shrink-0">
           <div>
             <h2 className="font-bold text-base text-foreground capitalize leading-tight">{tab.replace(/-/g, " ")}</h2>
-            <p className="text-[11px] text-muted-foreground font-medium">PulsePay Admin Console</p>
+            <p className="text-caption text-muted-foreground font-medium">PulsePay Admin Console</p>
           </div>
           <div className="flex items-center gap-3">
-            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700">
+            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-caption font-semibold text-emerald-700">
               <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               Live
             </div>
@@ -2265,7 +2265,7 @@ export default function Admin() {
             <button
               onClick={() => logout()}
               data-testid="btn-admin-header-logout"
-              className="lg:hidden flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-600 text-[11px] font-semibold hover:bg-red-100 transition-colors"
+              className="lg:hidden flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-600 text-caption font-semibold hover:bg-red-100 transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
               Sign out
@@ -2335,7 +2335,7 @@ export default function Admin() {
                         )}
                         <div className="flex-1 min-w-0">
                           <p className="text-xs font-semibold truncate">{u.firstName}</p>
-                          <p className="text-[10px] text-muted-foreground truncate">{u.email}</p>
+                          <p className="text-micro text-muted-foreground truncate">{u.email}</p>
                         </div>
                         {(u.isAdmin || u.id === SUPER_ADMIN_ID) && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
                       </button>
@@ -2361,7 +2361,7 @@ export default function Admin() {
                           </div>
                           <div className="flex-1 min-w-0">
                             <p className="text-xs font-semibold capitalize truncate">{tx.type}</p>
-                            <p className="text-[10px] text-muted-foreground truncate">{tx.note}</p>
+                            <p className="text-micro text-muted-foreground truncate">{tx.note}</p>
                           </div>
                           <StatusBadge status={tx.status} />
                         </div>
@@ -2633,7 +2633,7 @@ export default function Admin() {
                               <div key={key} className="flex items-center justify-between p-2 rounded-lg bg-muted/50">
                                 <div>
                                   <p className="text-xs font-semibold">{label}</p>
-                                  <p className="text-[10px] text-muted-foreground">{desc}</p>
+                                  <p className="text-micro text-muted-foreground">{desc}</p>
                                 </div>
                                 <button
                                   onClick={() => rbacMutation.mutate({ userId: userDetail.user.id, updates: { [key]: !userDetail.user[key] } })}
@@ -2703,10 +2703,10 @@ export default function Admin() {
                                 <div className="flex-1 min-w-0">
                                   <div className="flex items-center gap-2">
                                     <p className="text-xs font-semibold capitalize">{tx.type}</p>
-                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-mono">#{tx.id}</span>
+                                    <span className="text-micro px-2 py-0.5 rounded-full bg-primary/10 text-primary font-mono">#{tx.id}</span>
                                   </div>
-                                  <p className="text-[10px] text-muted-foreground truncate">{tx.note}</p>
-                                  <p className="text-[10px] text-muted-foreground mt-0.5">{txDate}</p>
+                                  <p className="text-micro text-muted-foreground truncate">{tx.note}</p>
+                                  <p className="text-micro text-muted-foreground mt-0.5">{txDate}</p>
                                 </div>
                                 <div className="text-right shrink-0">
                                   <p className="text-xs font-bold">₦{parseFloat(tx.amount).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
@@ -2785,7 +2785,7 @@ export default function Admin() {
                     </div>
                   ))}
                 </div>
-                <p className="text-[11px] text-amber-700/80">Flagging never moves money — it only sends the transfer to “Refund approvals” below for a finance admin to approve.</p>
+                <p className="text-caption text-amber-700/80">Flagging never moves money — it only sends the transfer to “Refund approvals” below for a finance admin to approve.</p>
               </div>
             )}
 
@@ -2817,7 +2817,7 @@ export default function Admin() {
                     </div>
                   ))}
                 </div>
-                <p className="text-[11px] text-emerald-700/80">Approving is the only action that credits a wallet, and each refund can be approved once.</p>
+                <p className="text-caption text-emerald-700/80">Approving is the only action that credits a wallet, and each refund can be approved once.</p>
               </div>
             )}
             <div className="flex items-center gap-2">
@@ -2918,8 +2918,8 @@ export default function Admin() {
                         <div className="p-4 flex items-start justify-between gap-4">
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-2 mb-1.5">
-                              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wide bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 shrink-0">Public Message</span>
-                              <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold shrink-0 uppercase tracking-wide ${m.status === "open" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400" : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"}`}>{m.status}</span>
+                              <span className="text-micro px-2 py-0.5 rounded-full font-bold uppercase tracking-wide bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 shrink-0">Public Message</span>
+                              <span className={`text-micro px-2.5 py-0.5 rounded-full font-bold shrink-0 uppercase tracking-wide ${m.status === "open" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400" : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"}`}>{m.status}</span>
                             </div>
                             <p className="text-sm font-bold truncate mb-1">{m.subject}</p>
                             <p className="text-xs text-muted-foreground mb-1">{m.name || "Anonymous"} · <a href={`mailto:${m.email}`} className="hover:underline">{m.email}</a>{m.phone && <> · {m.phone}</>}</p>
@@ -3027,26 +3027,26 @@ export default function Admin() {
                                 </div>
                                 <div className="flex-1 min-w-0">
                                   <div className="flex items-center gap-2 flex-wrap mb-0.5">
-                                    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wide bg-primary/10 text-primary dark:bg-primary/10 dark:text-primary">Live Chat Ticket</span>
-                                    <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wide ${
+                                    <span className="text-micro px-2 py-0.5 rounded-full font-bold uppercase tracking-wide bg-primary/10 text-primary dark:bg-primary/10 dark:text-primary">Live Chat Ticket</span>
+                                    <span className={`text-micro px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wide ${
                                       ticketStatus === "resolved" ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
                                       : ticketStatus === "pending" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400"
                                       : ticketStatus === "reopened" ? "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400"
                                       : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
                                     }`}>{ticketStatus}</span>
                                     {room.unreadCount > 0 && (
-                                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400">{room.unreadCount} unread</span>
+                                      <span className="text-micro px-2 py-0.5 rounded-full font-bold bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400">{room.unreadCount} unread</span>
                                     )}
                                   </div>
                                   <div className="flex items-center gap-2">
                                     <p className="text-sm font-semibold truncate">{name}</p>
                                     {room.userId && (
-                                      <button onClick={(e) => { e.stopPropagation(); navigateToUser(room.userId); }} className="text-[10px] text-primary hover:underline shrink-0" data-testid={`admin-ticket-profile-${room.id}`}>Profile →</button>
+                                      <button onClick={(e) => { e.stopPropagation(); navigateToUser(room.userId); }} className="text-micro text-primary hover:underline shrink-0" data-testid={`admin-ticket-profile-${room.id}`}>Profile →</button>
                                     )}
                                   </div>
                                   {room.email && <p className="text-xs text-muted-foreground truncate">{room.email}</p>}
                                   {lastMsg && <p className="text-xs text-muted-foreground truncate mt-1 italic">"{lastMsg}"</p>}
-                                  {room.updatedAt && <p className="text-[10px] text-muted-foreground/60 mt-0.5">{format(new Date(room.updatedAt), "MMM d, yyyy · h:mm a")}</p>}
+                                  {room.updatedAt && <p className="text-micro text-muted-foreground/60 mt-0.5">{format(new Date(room.updatedAt), "MMM d, yyyy · h:mm a")}</p>}
                                 </div>
                               </div>
                               <div className="flex flex-col gap-1.5 shrink-0">
@@ -3063,7 +3063,7 @@ export default function Admin() {
                                   key={s}
                                   size="sm"
                                   variant={ticketStatus === s ? "default" : "outline"}
-                                  className={`h-6 px-2.5 text-[11px] ${s === "reopened" && ticketStatus !== "reopened" ? "border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400" : ""}`}
+                                  className={`h-6 px-2.5 text-caption ${s === "reopened" && ticketStatus !== "reopened" ? "border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400" : ""}`}
                                   onClick={() => chatRoomStatusMutation.mutate({ roomId: room.id, status: s })}
                                   disabled={chatRoomStatusMutation.isPending}
                                   data-testid={`admin-chat-status-${s}-${room.id}`}
@@ -3290,7 +3290,7 @@ export default function Admin() {
                   <div className="flex items-center gap-2">
                     <MessageCircle className="w-4 h-4 text-primary" />
                     <span className="font-bold text-sm">Conversations</span>
-                    {totalUnread > 0 && <span className="w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">{totalUnread}</span>}
+                    {totalUnread > 0 && <span className="w-5 h-5 bg-red-500 text-white text-micro font-bold rounded-full flex items-center justify-center">{totalUnread}</span>}
                   </div>
                 </div>
                 <div className="flex-1 overflow-y-auto divide-y divide-border/40">
@@ -3308,15 +3308,15 @@ export default function Admin() {
                           <div className="flex items-center justify-between gap-1">
                             <p className={`text-sm truncate font-semibold ${isSelected ? "text-primary" : "text-foreground"}`}>{name}</p>
                             <div className="flex items-center gap-1 shrink-0">
-                              {room.status === "reopened" && <span className="text-[9px] px-1.5 py-0.5 rounded-full font-bold bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400">REOPENED</span>}
-                              {room.unreadCount > 0 && <span className="w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">{room.unreadCount}</span>}
+                              {room.status === "reopened" && <span className="text-micro px-1.5 py-0.5 rounded-full font-bold bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400">REOPENED</span>}
+                              {room.unreadCount > 0 && <span className="w-5 h-5 bg-red-500 text-white text-micro font-bold rounded-full flex items-center justify-center">{room.unreadCount}</span>}
                             </div>
                           </div>
-                          <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                          <p className="text-caption text-muted-foreground truncate mt-0.5">
                             {room.lastMessage ? (typeof room.lastMessage === 'string' ? room.lastMessage : (room.lastMessage as any).message) : "No messages yet"}
                           </p>
                           {room.updatedAt && (
-                            <p className="text-[10px] text-muted-foreground/60 mt-0.5">
+                            <p className="text-micro text-muted-foreground/60 mt-0.5">
                               {format(new Date(room.updatedAt), "MMM d · h:mm a")}
                             </p>
                           )}
@@ -3351,7 +3351,7 @@ export default function Admin() {
                             {selectedRoom.userId && (
                               <button
                                 onClick={() => navigateToUser(selectedRoom.userId)}
-                                className="text-[10px] text-primary hover:underline shrink-0"
+                                className="text-micro text-primary hover:underline shrink-0"
                                 data-testid={`admin-chat-view-profile-${selectedRoom.id}`}
                               >
                                 View profile →
@@ -3359,7 +3359,7 @@ export default function Admin() {
                             )}
                           </div>
                           <div className="flex items-center gap-1.5 mt-0.5">
-                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wide ${
+                            <span className={`text-micro px-2 py-0.5 rounded-full font-bold uppercase tracking-wide ${
                               selectedRoom.status === "resolved" ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
                               : selectedRoom.status === "pending" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400"
                               : selectedRoom.status === "reopened" ? "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400"
@@ -3374,7 +3374,7 @@ export default function Admin() {
                             key={s}
                             size="sm"
                             variant={(selectedRoom.status || "open") === s ? "default" : "outline"}
-                            className="h-7 px-2.5 text-[11px]"
+                            className="h-7 px-2.5 text-caption"
                             onClick={() => chatRoomStatusMutation.mutate({ roomId: selectedRoom.id, status: s })}
                             disabled={chatRoomStatusMutation.isPending}
                             data-testid={`admin-chat-header-status-${s}`}
@@ -3547,7 +3547,7 @@ export default function Admin() {
                               Save
                             </button>
                           </div>
-                          {ctrl.updatedAt && <p className="text-[10px] text-muted-foreground mt-2">Last updated {format(new Date(ctrl.updatedAt), "MMM d, HH:mm")}</p>}
+                          {ctrl.updatedAt && <p className="text-micro text-muted-foreground mt-2">Last updated {format(new Date(ctrl.updatedAt), "MMM d, HH:mm")}</p>}
                         </div>
                       ))}
                     </div>
@@ -3593,7 +3593,7 @@ export default function Admin() {
               </div>
               <div className="flex items-center gap-2 px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-xl">
                 <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
-                <p className="text-[10px] font-semibold text-amber-700">PCI DSS • CBN Compliant</p>
+                <p className="text-micro font-semibold text-amber-700">PCI DSS • CBN Compliant</p>
               </div>
             </div>
 
@@ -3602,7 +3602,7 @@ export default function Admin() {
               <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
                 <Search className="w-4 h-4 text-muted-foreground" />
                 <h3 className="font-bold text-sm">Complaint / Transaction Lookup</h3>
-                <span className="text-[10px] px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-semibold ml-auto">No raw card number search</span>
+                <span className="text-micro px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-semibold ml-auto">No raw card number search</span>
               </div>
               <div className="p-5 space-y-3">
                 <div className="flex gap-2 flex-wrap">
@@ -3657,11 +3657,11 @@ export default function Admin() {
                                   <CreditCard className={`w-5 h-5 shrink-0 ${card.status === "frozen" ? "text-blue-500" : "text-green-500"}`} />
                                   <div className="flex-1 min-w-0">
                                     <p className="text-xs font-semibold font-mono tracking-wide">{card.maskedNumber}</p>
-                                    <p className="text-[10px] text-muted-foreground">{card.currency} · {card.cardType} · Exp {card.expiryMonth}/{card.expiryYear} · {card.nameOnCard}</p>
+                                    <p className="text-micro text-muted-foreground">{card.currency} · {card.cardType} · Exp {card.expiryMonth}/{card.expiryYear} · {card.nameOnCard}</p>
                                   </div>
                                   <div className="flex items-center gap-2">
                                     <span className="text-xs font-semibold">{card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance || "0").toFixed(2)}</span>
-                                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${card.status === "frozen" ? "bg-blue-100 text-blue-700" : card.status === "active" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                                    <span className={`text-micro px-2 py-0.5 rounded-full font-semibold ${card.status === "frozen" ? "bg-blue-100 text-blue-700" : card.status === "active" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
                                       {card.status.toUpperCase()}
                                     </span>
                                   </div>
@@ -3686,22 +3686,22 @@ export default function Admin() {
                                   <div className="flex-1 min-w-0">
                                     <div className="flex items-center gap-2 flex-wrap">
                                       <p className="text-xs font-semibold truncate">{tx.description || tx.type}</p>
-                                      <span className="text-[10px] px-1.5 py-0.5 bg-muted rounded font-mono">#{tx.id}</span>
+                                      <span className="text-micro px-1.5 py-0.5 bg-muted rounded font-mono">#{tx.id}</span>
                                     </div>
                                     <div className="flex items-center gap-3 mt-0.5">
-                                      <p className="text-[10px] text-muted-foreground">{tx.createdAt ? format(new Date(tx.createdAt), "MMM d, HH:mm") : "—"}</p>
-                                      {tx.providerRef && <p className="text-[10px] font-mono text-muted-foreground">RRN: {tx.providerRef}</p>}
+                                      <p className="text-micro text-muted-foreground">{tx.createdAt ? format(new Date(tx.createdAt), "MMM d, HH:mm") : "—"}</p>
+                                      {tx.providerRef && <p className="text-micro font-mono text-muted-foreground">RRN: {tx.providerRef}</p>}
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-2 shrink-0">
                                     <div className="text-right">
                                       <p className="text-sm font-bold">{tx.currency === "USD" ? "$" : "₦"}{parseFloat(tx.amount).toFixed(2)}</p>
-                                      <p className={`text-[10px] font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>{tx.status}</p>
+                                      <p className={`text-micro font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>{tx.status}</p>
                                     </div>
                                     <div className="flex flex-col gap-1">
                                       <button
                                         onClick={() => { setChargebackTxId(tx.id); setChargebackCardId(tx.cardId); setChargebackUserId(tx.userId); setChargebackRrn(tx.providerRef || ""); setShowChargebackDialog(true); }}
-                                        className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-amber-100 text-amber-700 hover:bg-amber-200 transition-colors whitespace-nowrap"
+                                        className="px-2 py-1 rounded-lg text-micro font-semibold bg-amber-100 text-amber-700 hover:bg-amber-200 transition-colors whitespace-nowrap"
                                         data-testid={`btn-chargeback-${tx.id}`}
                                       >
                                         Dispute
@@ -3709,7 +3709,7 @@ export default function Admin() {
                                       {(isSuperAdmin || user?.isFinanceAdmin) && tx.type === "DEBIT" && tx.status === "SUCCESS" && (
                                         <button
                                           onClick={() => { setReversalTxTarget(tx); setShowReversalConfirm(true); }}
-                                          className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-purple-100 text-purple-700 hover:bg-purple-200 transition-colors whitespace-nowrap"
+                                          className="px-2 py-1 rounded-lg text-micro font-semibold bg-purple-100 text-purple-700 hover:bg-purple-200 transition-colors whitespace-nowrap"
                                           data-testid={`btn-reverse-${tx.id}`}
                                         >
                                           Reverse
@@ -3733,9 +3733,9 @@ export default function Admin() {
                                   <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
                                   <div className="flex-1 min-w-0">
                                     <p className="text-xs font-semibold truncate">{d.reason}</p>
-                                    <p className="text-[10px] text-muted-foreground">Tx#{d.txId} · RRN: {d.rrn || "—"} · by {d.adminEmail || d.adminId}</p>
+                                    <p className="text-micro text-muted-foreground">Tx#{d.txId} · RRN: {d.rrn || "—"} · by {d.adminEmail || d.adminId}</p>
                                   </div>
-                                  <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold shrink-0 ${d.status === "RESOLVED" ? "bg-green-100 text-green-700" : d.status === "INVESTIGATING" ? "bg-blue-100 text-blue-700" : d.status === "REJECTED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
+                                  <span className={`text-micro px-2 py-0.5 rounded-full font-semibold shrink-0 ${d.status === "RESOLVED" ? "bg-green-100 text-green-700" : d.status === "INVESTIGATING" ? "bg-blue-100 text-blue-700" : d.status === "REJECTED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
                                     {d.status}
                                   </span>
                                 </div>
@@ -3758,7 +3758,7 @@ export default function Admin() {
                 <div className="flex gap-1.5 ml-auto flex-wrap">
                   {["ALL", "OPEN", "INVESTIGATING", "RESOLVED", "REJECTED"].map(s => (
                     <button key={s} onClick={() => setCardDisputeFilter(s)}
-                      className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors ${cardDisputeFilter === s ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border hover:bg-muted"}`}
+                      className={`px-2.5 py-1 rounded-lg text-micro font-semibold border transition-colors ${cardDisputeFilter === s ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border hover:bg-muted"}`}
                       data-testid={`filter-dispute-${s}`}>
                       {s}
                     </button>
@@ -3781,23 +3781,23 @@ export default function Admin() {
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
                               <p className="text-xs font-bold">Dispute #{d.id}</p>
-                              {d.txId && <span className="text-[10px] font-mono bg-muted px-1.5 py-0.5 rounded">Tx#{d.txId}</span>}
-                              {d.rrn && <span className="text-[10px] font-mono bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded">RRN: {d.rrn}</span>}
+                              {d.txId && <span className="text-micro font-mono bg-muted px-1.5 py-0.5 rounded">Tx#{d.txId}</span>}
+                              {d.rrn && <span className="text-micro font-mono bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded">RRN: {d.rrn}</span>}
                             </div>
                             <p className="text-xs text-muted-foreground mt-0.5 truncate">{d.reason}</p>
-                            <p className="text-[10px] text-muted-foreground">User: {d.userId} · by {d.adminEmail || d.adminId} · {d.createdAt ? format(new Date(d.createdAt), "MMM d, yyyy HH:mm") : "—"}</p>
+                            <p className="text-micro text-muted-foreground">User: {d.userId} · by {d.adminEmail || d.adminId} · {d.createdAt ? format(new Date(d.createdAt), "MMM d, yyyy HH:mm") : "—"}</p>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${d.status === "RESOLVED" ? "bg-green-100 text-green-700" : d.status === "INVESTIGATING" ? "bg-blue-100 text-blue-700" : d.status === "REJECTED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
+                            <span className={`text-micro px-2 py-0.5 rounded-full font-semibold ${d.status === "RESOLVED" ? "bg-green-100 text-green-700" : d.status === "INVESTIGATING" ? "bg-blue-100 text-blue-700" : d.status === "REJECTED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
                               {d.status}
                             </span>
                           </div>
                         </div>
-                        {d.notes && <p className="text-[10px] bg-muted/60 rounded-lg px-3 py-2 text-muted-foreground">{d.notes}</p>}
+                        {d.notes && <p className="text-micro bg-muted/60 rounded-lg px-3 py-2 text-muted-foreground">{d.notes}</p>}
                         <div className="flex gap-1.5 flex-wrap">
-                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "INVESTIGATING", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-blue-100 text-blue-700 hover:bg-blue-200 transition-colors" data-testid={`dispute-investigate-${d.id}`}>Mark Investigating</button>}
-                          {d.status !== "RESOLVED" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "RESOLVED", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-green-100 text-green-700 hover:bg-green-200 transition-colors" data-testid={`dispute-resolve-${d.id}`}>Mark Resolved</button>}
-                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "REJECTED", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-red-100 text-red-700 hover:bg-red-200 transition-colors" data-testid={`dispute-reject-${d.id}`}>Reject</button>}
+                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "INVESTIGATING", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-micro font-semibold bg-blue-100 text-blue-700 hover:bg-blue-200 transition-colors" data-testid={`dispute-investigate-${d.id}`}>Mark Investigating</button>}
+                          {d.status !== "RESOLVED" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "RESOLVED", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-micro font-semibold bg-green-100 text-green-700 hover:bg-green-200 transition-colors" data-testid={`dispute-resolve-${d.id}`}>Mark Resolved</button>}
+                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "REJECTED", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-micro font-semibold bg-red-100 text-red-700 hover:bg-red-200 transition-colors" data-testid={`dispute-reject-${d.id}`}>Reject</button>}
                         </div>
                       </div>
                     ))}
@@ -3832,7 +3832,7 @@ export default function Admin() {
                             <p className="font-semibold text-sm">{labelMap[setting.key] || setting.key}</p>
                             <p className="text-xs text-muted-foreground font-mono mt-0.5">{setting.key}</p>
                             {setting.description && <p className="text-xs text-muted-foreground mt-0.5">{setting.description}</p>}
-                            {setting.updatedAt && <p className="text-[10px] text-muted-foreground mt-1">Last updated: {format(new Date(setting.updatedAt), "MMM d, yyyy HH:mm")}</p>}
+                            {setting.updatedAt && <p className="text-micro text-muted-foreground mt-1">Last updated: {format(new Date(setting.updatedAt), "MMM d, yyyy HH:mm")}</p>}
                           </div>
                           {isBool ? (
                             <button onClick={() => cardSettingMutation.mutate({ key: setting.key, value: String(!boolVal) })} disabled={cardSettingMutation.isPending} className="shrink-0" data-testid={`toggle-card-${setting.key}`}>
@@ -4174,7 +4174,7 @@ export default function Admin() {
                                 {expired ? "Expired" : inv.isUsed ? "Claimed — device locked" : "Active"} · expires {format(new Date(inv.expiresAt), "MMM d, HH:mm")}
                               </p>
                             </div>
-                            <span className={`shrink-0 text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full select-none ${expired ? "bg-muted text-muted-foreground" : inv.isUsed ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400" : "bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400"}`}>
+                            <span className={`shrink-0 text-micro font-bold uppercase tracking-wide px-2 py-0.5 rounded-full select-none ${expired ? "bg-muted text-muted-foreground" : inv.isUsed ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400" : "bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400"}`}>
                               {expired ? "Expired" : inv.isUsed ? "Claimed" : "Active"}
                             </span>
                             <button
@@ -4314,12 +4314,12 @@ export default function Admin() {
                       <div key={sev} className="space-y-1.5">
                         {sevFindings.map((f: any, i: number) => (
                           <div key={i} className={`flex items-start gap-3 px-3 py-2.5 rounded-xl border text-sm ${sevColors[sev]}`} data-testid={`audit-finding-${sev}-${i}`}>
-                            <span className={`text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${badgeColors[sev]}`}>{sev}</span>
+                            <span className={`text-micro font-bold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${badgeColors[sev]}`}>{sev}</span>
                             <div className="flex-1 min-w-0">
                               <p className="font-medium text-xs">{f.check}</p>
-                              <p className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">{f.details}</p>
+                              <p className="text-caption text-muted-foreground mt-0.5 leading-relaxed">{f.details}</p>
                             </div>
-                            <span className="text-[10px] text-muted-foreground shrink-0 mt-0.5 uppercase">{f.category}</span>
+                            <span className="text-micro text-muted-foreground shrink-0 mt-0.5 uppercase">{f.category}</span>
                           </div>
                         ))}
                       </div>
@@ -4336,7 +4336,7 @@ export default function Admin() {
                           <CheckCircle2 className="w-3.5 h-3.5 text-green-500 shrink-0 mt-0.5" />
                           <div className="flex-1 min-w-0">
                             <p className="font-medium text-xs">{f.check}</p>
-                            <p className="text-[11px] text-muted-foreground mt-0.5">{f.details}</p>
+                            <p className="text-caption text-muted-foreground mt-0.5">{f.details}</p>
                           </div>
                         </div>
                       ))}
@@ -4366,18 +4366,18 @@ export default function Admin() {
                       "bg-muted text-muted-foreground";
                     return (
                       <div key={ev.id} className="bg-background border border-border/40 rounded-xl px-3 py-2.5 flex items-start gap-3" data-testid={`security-event-${ev.id}`}>
-                        <span className={`text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${severityColor}`}>{ev.severity}</span>
+                        <span className={`text-micro font-bold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${severityColor}`}>{ev.severity}</span>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-xs font-mono font-semibold">{ev.type}</span>
-                            {ev.endpoint && <span className="text-[10px] text-muted-foreground">{ev.endpoint}</span>}
+                            {ev.endpoint && <span className="text-micro text-muted-foreground">{ev.endpoint}</span>}
                           </div>
-                          <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
+                          <p className="text-micro text-muted-foreground mt-0.5 truncate">
                             {ev.ipAddress && <>{ev.ipAddress} · </>}
                             {ev.details ?? "No details"}
                           </p>
                         </div>
-                        <p className="text-[10px] text-muted-foreground shrink-0 whitespace-nowrap">{format(new Date(ev.createdAt), "MMM d HH:mm")}</p>
+                        <p className="text-micro text-muted-foreground shrink-0 whitespace-nowrap">{format(new Date(ev.createdAt), "MMM d HH:mm")}</p>
                       </div>
                     );
                   })}
@@ -4503,7 +4503,7 @@ export default function Admin() {
                   onChange={e => setNotifBody(e.target.value)}
                   data-testid="input-notif-body"
                 />
-                <p className="text-[10px] text-muted-foreground text-right">{notifBody.length}/500</p>
+                <p className="text-micro text-muted-foreground text-right">{notifBody.length}/500</p>
               </div>
 
               <Button
@@ -4554,12 +4554,12 @@ export default function Admin() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-start justify-between gap-2">
                           <p className="text-sm font-semibold text-foreground">{n.title}</p>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 mt-0.5 ${n.target === "all" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
+                          <span className={`text-micro font-bold px-2 py-0.5 rounded-full shrink-0 mt-0.5 ${n.target === "all" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
                             {n.target === "all" ? "All users" : "Specific"}
                           </span>
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed line-clamp-2">{n.body}</p>
-                        <p className="text-[10px] text-muted-foreground/50 mt-1">
+                        <p className="text-micro text-muted-foreground/50 mt-1">
                           {n.target !== "all" && (n.recipientEmail || n.userId) && <span className="mr-2">→ {n.recipientEmail || n.userId}</span>}
                           {n.createdAt && new Date(n.createdAt).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
                         </p>
@@ -4623,7 +4623,7 @@ export default function Admin() {
             ) : (
               <div className="bg-card border border-border/50 rounded-2xl overflow-hidden">
                 {/* Table header */}
-                <div className="hidden md:grid grid-cols-6 px-4 py-2.5 bg-muted/50 border-b border-border/40 text-[10px] font-bold text-muted-foreground uppercase tracking-wider gap-3">
+                <div className="hidden md:grid grid-cols-6 px-4 py-2.5 bg-muted/50 border-b border-border/40 text-micro font-bold text-muted-foreground uppercase tracking-wider gap-3">
                   <span className="col-span-2">Reference / User</span>
                   <span>Issue</span>
                   <span>Amount</span>
@@ -4640,7 +4640,7 @@ export default function Admin() {
                   >
                     <div className="col-span-2 md:col-span-2">
                       <p className="text-xs font-mono font-bold text-foreground truncate">{d.transactionRef}</p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5">{d.userFirstName} {d.userLastName} · {d.userEmail}</p>
+                      <p className="text-caption text-muted-foreground mt-0.5">{d.userFirstName} {d.userLastName} · {d.userEmail}</p>
                     </div>
                     <div className="hidden md:block">
                       <p className="text-xs font-semibold text-foreground">{d.issueType?.replace(/_/g, " ")}</p>
@@ -4649,7 +4649,7 @@ export default function Admin() {
                       <p className="text-xs font-bold text-foreground">₦{parseFloat(d.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
                     </div>
                     <div>
-                      <span className={`inline-flex text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                      <span className={`inline-flex text-micro font-bold px-2 py-0.5 rounded-full ${
                         d.status === "PENDING" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
                         : d.status === "INVESTIGATING" ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
                         : d.status === "RESOLUTION_PENDING" ? "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400"
@@ -4657,7 +4657,7 @@ export default function Admin() {
                       }`}>{d.status}</span>
                     </div>
                     <div className="hidden md:block">
-                      <p className="text-[11px] text-muted-foreground">{d.createdAt ? new Date(d.createdAt).toLocaleDateString("en-NG", { day: "2-digit", month: "short", year: "numeric" }) : "-"}</p>
+                      <p className="text-caption text-muted-foreground">{d.createdAt ? new Date(d.createdAt).toLocaleDateString("en-NG", { day: "2-digit", month: "short", year: "numeric" }) : "-"}</p>
                     </div>
                   </button>
                 ))}
@@ -4700,7 +4700,7 @@ export default function Admin() {
                 <div className="bg-muted/40 rounded-2xl border border-border/40 overflow-hidden">
                   <div className="bg-gradient-to-r from-primary to-primary/70 px-4 py-2.5 flex items-center justify-between">
                     <p className="text-xs font-bold text-white uppercase tracking-wide">Transaction Receipt</p>
-                    <span className="text-[10px] text-white/80 font-semibold bg-white/20 px-2 py-0.5 rounded-full">{selectedDispute.transactionType?.toUpperCase()}</span>
+                    <span className="text-micro text-white/80 font-semibold bg-white/20 px-2 py-0.5 rounded-full">{selectedDispute.transactionType?.toUpperCase()}</span>
                   </div>
                   <div className="px-4 py-3 space-y-2">
                     {[
@@ -4711,8 +4711,8 @@ export default function Admin() {
                       ["Filed", selectedDispute.createdAt ? new Date(selectedDispute.createdAt).toLocaleString("en-NG") : "—"],
                     ].map(([label, value]) => (
                       <div key={label} className="flex items-start justify-between gap-4">
-                        <span className="text-[11px] text-muted-foreground shrink-0">{label}</span>
-                        <span className="text-[11px] font-semibold text-foreground text-right break-words max-w-[60%]">{value}</span>
+                        <span className="text-caption text-muted-foreground shrink-0">{label}</span>
+                        <span className="text-caption font-semibold text-foreground text-right break-words max-w-[60%]">{value}</span>
                       </div>
                     ))}
                   </div>
@@ -4723,7 +4723,7 @@ export default function Admin() {
                   <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">User Report</p>
                   <div className="bg-muted/30 rounded-xl p-3.5 space-y-2">
                     <div className="flex items-center gap-2">
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                      <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${
                         selectedDispute.issueType === "FAILED_TRANSFER" ? "bg-red-100 text-red-700"
                         : selectedDispute.issueType === "DOUBLE_DEBIT" ? "bg-orange-100 text-orange-700"
                         : "bg-muted text-muted-foreground"
@@ -4762,7 +4762,7 @@ export default function Admin() {
                     <ChevronDown className="absolute right-3 top-3 w-4 h-4 text-muted-foreground pointer-events-none" />
                   </div>
                   {(disputeNewStatus === "INVESTIGATING" || disputeNewStatus === "RESOLVED") && (
-                    <p className="text-[11px] text-blue-600 dark:text-blue-400 font-medium flex items-center gap-1">
+                    <p className="text-caption text-blue-600 dark:text-blue-400 font-medium flex items-center gap-1">
                       <Bell className="w-3 h-3" /> User will be notified via in-app notification and email.
                     </p>
                   )}
@@ -4793,19 +4793,19 @@ export default function Admin() {
             {referralData && (
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="bg-card border border-border/60 rounded-2xl p-4">
-                  <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide mb-1">Total Referrals</p>
+                  <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Total Referrals</p>
                   <p className="text-2xl font-bold">{(referralData.referrals ?? []).length}</p>
                 </div>
                 <div className="bg-card border border-border/60 rounded-2xl p-4">
-                  <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide mb-1">Completed</p>
+                  <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Completed</p>
                   <p className="text-2xl font-bold text-emerald-600">{(referralData.referrals ?? []).filter((r: any) => r.status === "completed").length}</p>
                 </div>
                 <div className="bg-card border border-border/60 rounded-2xl p-4">
-                  <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide mb-1">Tokens Awarded</p>
+                  <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Tokens Awarded</p>
                   <p className="text-2xl font-bold">{referralData.tokensAwarded ?? 0}</p>
                 </div>
                 <div className="bg-card border border-border/60 rounded-2xl p-4">
-                  <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide mb-1">Budget Cap</p>
+                  <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Budget Cap</p>
                   <p className="text-2xl font-bold">{referralData.budgetCap ?? 10000}</p>
                   <div className="w-full bg-muted rounded-full h-1.5 mt-2">
                     <div className="bg-primary h-1.5 rounded-full transition-all" style={{ width: `${Math.min(100, ((referralData.tokensAwarded ?? 0) / (referralData.budgetCap || 1)) * 100)}%` }} />
@@ -4835,27 +4835,27 @@ export default function Admin() {
                   <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-3">{editingTier ? "Edit Tier" : "New Tier"}</p>
                   <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
                     <div>
-                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Label</label>
+                      <label className="text-micro font-bold text-muted-foreground uppercase">Label</label>
                       <input value={tierForm.label} onChange={e => setTierForm(f => ({ ...f, label: e.target.value }))} placeholder="e.g. Standard" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
                     </div>
                     <div>
-                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Min Amount (₦)</label>
+                      <label className="text-micro font-bold text-muted-foreground uppercase">Min Amount (₦)</label>
                       <input type="number" value={tierForm.minAmount} onChange={e => setTierForm(f => ({ ...f, minAmount: e.target.value }))} placeholder="0" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
                     </div>
                     <div>
-                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Max Amount (₦, blank = unlimited)</label>
+                      <label className="text-micro font-bold text-muted-foreground uppercase">Max Amount (₦, blank = unlimited)</label>
                       <input type="number" value={tierForm.maxAmount} onChange={e => setTierForm(f => ({ ...f, maxAmount: e.target.value }))} placeholder="Unlimited" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
                     </div>
                     <div>
-                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Standard Fee (₦)</label>
+                      <label className="text-micro font-bold text-muted-foreground uppercase">Standard Fee (₦)</label>
                       <input type="number" value={tierForm.standardFee} onChange={e => setTierForm(f => ({ ...f, standardFee: e.target.value }))} placeholder="50" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
                     </div>
                     <div>
-                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Token Fee (₦)</label>
+                      <label className="text-micro font-bold text-muted-foreground uppercase">Token Fee (₦)</label>
                       <input type="number" value={tierForm.tokenFee} onChange={e => setTierForm(f => ({ ...f, tokenFee: e.target.value }))} placeholder="25" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
                     </div>
                     <div>
-                      <label className="text-[10px] font-bold text-muted-foreground uppercase">Sort Order</label>
+                      <label className="text-micro font-bold text-muted-foreground uppercase">Sort Order</label>
                       <input type="number" value={tierForm.sortOrder} onChange={e => setTierForm(f => ({ ...f, sortOrder: e.target.value }))} className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
                     </div>
                   </div>
@@ -4892,7 +4892,7 @@ export default function Admin() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-semibold text-sm">{tier.label}</span>
-                          {!tier.isActive && <span className="text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full font-bold">Inactive</span>}
+                          {!tier.isActive && <span className="text-micro bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full font-bold">Inactive</span>}
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">
                           ₦{parseFloat(tier.minAmount).toLocaleString()} – {tier.maxAmount ? `₦${parseFloat(tier.maxAmount).toLocaleString()}` : "unlimited"}
@@ -4918,15 +4918,15 @@ export default function Admin() {
               <p className="text-xs text-muted-foreground mb-4">Add or remove free-transfer tokens from a user. Use positive delta to add, negative to remove.</p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="text-[10px] font-bold text-muted-foreground uppercase">User ID</label>
+                  <label className="text-micro font-bold text-muted-foreground uppercase">User ID</label>
                   <input value={tokenAdjustUserId} onChange={e => setTokenAdjustUserId(e.target.value)} placeholder="User ID" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-muted-foreground uppercase">Delta (e.g. +3 or -1)</label>
+                  <label className="text-micro font-bold text-muted-foreground uppercase">Delta (e.g. +3 or -1)</label>
                   <input type="number" value={tokenAdjustDelta} onChange={e => setTokenAdjustDelta(e.target.value)} placeholder="3" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-muted-foreground uppercase">Reason</label>
+                  <label className="text-micro font-bold text-muted-foreground uppercase">Reason</label>
                   <input value={tokenAdjustReason} onChange={e => setTokenAdjustReason(e.target.value)} placeholder="e.g. Compensation" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
                 </div>
               </div>
@@ -4953,11 +4953,11 @@ export default function Admin() {
                     <div key={r.id} className="flex items-center gap-3 px-5 py-3 hover:bg-muted/20 transition-colors">
                       <div className="flex-1 min-w-0">
                         <p className="text-xs font-semibold truncate">{r.referrer_first} {r.referrer_last} <span className="text-muted-foreground font-normal">→</span> {r.referee_first} {r.referee_last}</p>
-                        <p className="text-[10px] text-muted-foreground">{r.referrer_email} · Code: {r.referral_code}</p>
+                        <p className="text-micro text-muted-foreground">{r.referrer_email} · Code: {r.referral_code}</p>
                       </div>
                       <div className="text-right shrink-0">
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${r.status === "completed" ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" : "bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"}`}>{r.status}</span>
-                        {r.tokens_awarded > 0 && <p className="text-[10px] text-muted-foreground mt-0.5">+{r.tokens_awarded} tokens</p>}
+                        <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${r.status === "completed" ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" : "bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"}`}>{r.status}</span>
+                        {r.tokens_awarded > 0 && <p className="text-micro text-muted-foreground mt-0.5">+{r.tokens_awarded} tokens</p>}
                       </div>
                     </div>
                   ))}
@@ -5042,7 +5042,7 @@ export default function Admin() {
                           {trail.ipAddress && <> · {trail.ipAddress}</>}
                         </p>
                         {parsedDetails && Object.keys(parsedDetails).length > 0 && (
-                          <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
+                          <p className="text-micro text-muted-foreground mt-0.5 truncate">
                             {Object.entries(parsedDetails)
                               .filter(([k]) => !STRIP_KEYS.includes(k))
                               .map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`)
@@ -5050,7 +5050,7 @@ export default function Admin() {
                           </p>
                         )}
                       </div>
-                      <p className="text-[10px] text-muted-foreground shrink-0 whitespace-nowrap">{format(new Date(trail.createdAt), "MMM d HH:mm")}</p>
+                      <p className="text-micro text-muted-foreground shrink-0 whitespace-nowrap">{format(new Date(trail.createdAt), "MMM d HH:mm")}</p>
                     </div>
                   );
                 })}

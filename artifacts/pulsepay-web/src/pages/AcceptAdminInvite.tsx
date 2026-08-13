@@ -55,7 +55,7 @@ export default function AcceptAdminInvite() {
       <div className="w-full max-w-sm">
 
         <div className="flex flex-col items-center mb-8">
-          <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg shadow-indigo-900/40">
+          <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg ">
             <Shield className="w-7 h-7 text-white" />
           </div>
           <h1 className="text-white text-xl font-bold tracking-tight">PulsePay Admin</h1>
