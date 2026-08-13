@@ -78,7 +78,10 @@ export const bankTransfers = pgTable("bank_transfers", {
   userId: varchar("user_id").notNull().references(() => users.id),
   walletId: integer("wallet_id").notNull().references(() => wallets.id),
   amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
-  fee: numeric("fee", { precision: 10, scale: 2 }).default("10.00").notNull(),
+  // No meaningful column default: the fee is ALWAYS computed per-transfer by
+  // pricing.applyTransferFee() and supplied explicitly on insert. A non-zero
+  // default here would silently invent a fee for any writer that forgot to.
+  fee: numeric("fee", { precision: 10, scale: 2 }).default("0.00").notNull(),
   recipientBankCode: text("recipient_bank_code").notNull(),
   recipientBankName: text("recipient_bank_name").notNull(),
   recipientAccountNumber: text("recipient_account_number").notNull(),
@@ -142,7 +145,17 @@ export const vaultSavings = pgTable("vault_savings", {
 export const platformRevenue = pgTable("platform_revenue", {
   id: serial("id").primaryKey(),
   type: text("type").notNull(), // transfer_margin | fx_spread | vtu_margin | vault_break_penalty
+  // Gross fee charged to the user (revenue before provider cost).
   amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  // What the provider (e.g. 9PSB) charges US to execute this operation.
+  // Nullable: rows written before this column existed, and revenue types that
+  // carry no provider cost, legitimately have no wholesale cost.
+  wholesaleCost: numeric("wholesale_cost", { precision: 10, scale: 2 }),
+  // amount − wholesaleCost. Stored (not derived on read) so historical margin
+  // survives future changes to the provider rate card. MAY BE NEGATIVE when a
+  // zero-fee/token transfer still incurs a provider cost — that is a real loss
+  // and must stay visible rather than being rounded up to zero.
+  netMargin: numeric("net_margin", { precision: 10, scale: 2 }),
   referenceId: text("reference_id"),
   description: text("description"),
   createdAt: timestamp("created_at").defaultNow(),

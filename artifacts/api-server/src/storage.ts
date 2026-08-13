@@ -121,7 +121,13 @@ export interface IStorage {
   refundTransaction(txId: number): Promise<{ refundTransaction: Transaction; amount: string } | null>;
 
   // Platform Revenue
-  recordRevenue(type: string, amount: number, referenceId?: string, description?: string): Promise<void>;
+  recordRevenue(
+    type: string,
+    amount: number,
+    referenceId?: string,
+    description?: string,
+    margin?: { wholesaleCost: number; netMargin: number },
+  ): Promise<void>;
 
   // Admin
   getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; phone: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean; isSuspended: boolean; suspendedReason: string | null; kycTier: number; bvnVerified: boolean }[]>;
@@ -765,8 +771,21 @@ export class DatabaseStorage implements IStorage {
 
   // ── Platform Revenue ───────────────────────────────────────────────────────
 
-  async recordRevenue(type: string, amount: number, referenceId?: string, description?: string): Promise<void> {
-    await db.insert(platformRevenue).values({ type, amount: amount.toFixed(2), referenceId, description });
+  async recordRevenue(
+    type: string,
+    amount: number,
+    referenceId?: string,
+    description?: string,
+    margin?: { wholesaleCost: number; netMargin: number },
+  ): Promise<void> {
+    await db.insert(platformRevenue).values({
+      type,
+      amount: amount.toFixed(2),
+      referenceId,
+      description,
+      wholesaleCost: margin ? margin.wholesaleCost.toFixed(2) : null,
+      netMargin: margin ? margin.netMargin.toFixed(2) : null,
+    });
   }
 
   // ── Admin ──────────────────────────────────────────────────────────────────

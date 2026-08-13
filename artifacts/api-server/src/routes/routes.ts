@@ -31,9 +31,9 @@ import {
   logInboundWebhookStatus,
 } from "../webhooks/registry";
 import { registerChatRoutes } from "../integrations/chat";
-import { getControlBool, getControlNumber, seedDefaultControls } from "../controls";
-import { applyTransferFee, previewTransferFee, getPricingTiers } from "../pricing";
-import { computeInboundFee, psbDisbursementCost, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
+import { getControlBool, getControlNumber, seedDefaultControls, isControlKey, validateControlValue, CONTROL_KEYS } from "../controls";
+import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers } from "../pricing";
+import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { checkAndProcessMilestone } from "../referral";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
@@ -302,6 +302,9 @@ export async function registerRoutes(
 
   // Seed default bank controls (no-op if already seeded)
   seedDefaultControls().catch(e => console.error("[Controls] Seed error:", e));
+  // Seed default transfer fee tiers (no-op unless admin_pricing_tiers is empty).
+  // Without this, a fresh DB had no tiers and every transfer was charged ₦0.
+  seedDefaultPricingTiers().catch(e => console.error("[Pricing] Tier seed error:", e));
 
   // ── Audit log helper ─────────────────────────────────────────────────────────
   const auditLog = async (req: any, action: string, targetType?: string, targetId?: string, details?: any) => {
@@ -441,7 +444,11 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
       const amount = parseFloat(input.amount);
-      const discountedAmount = parseFloat((amount * 0.95).toFixed(2));
+      // Commission % is admin-managed (bank_controls.airtime_commission_percent,
+      // default 5 — previously a hardcoded 0.95 multiplier). The user is debited
+      // the discounted amount and the FULL face value is delivered.
+      const airtimeCommissionPct = await getControlNumber("airtime_commission_percent");
+      const discountedAmount = parseFloat((amount * (1 - airtimeCommissionPct / 100)).toFixed(2));
 
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical phone + amount within 120 s
@@ -475,7 +482,14 @@ export async function registerRoutes(
       // Not refunded → money committed. Record commission (the discount margin) + notify.
       const airtimeCommission = parseFloat((amount - discountedAmount).toFixed(2));
       if (airtimeCommission > 0) {
-        storage.recordRevenue("airtime_commission", airtimeCommission, String(transaction.id), `Airtime commission (${input.network}) for user ${userId}`).catch(() => {});
+        // Face value delivered is our wholesale cost; the discount is the margin.
+        storage.recordRevenue(
+          "airtime_commission",
+          airtimeCommission,
+          String(transaction.id),
+          `Airtime commission ${airtimeCommissionPct}% (${input.network}) for user ${userId}`,
+          { wholesaleCost: discountedAmount, netMargin: airtimeCommission },
+        ).catch(() => {});
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
       if (u?.email) {
@@ -497,15 +511,19 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
       const amount = parseFloat(input.amount);
+      // Data margin, same model as airtime. Defaults to 0% so behaviour is
+      // unchanged until an admin sets bank_controls.data_commission_percent.
+      const dataCommissionPct = await getControlNumber("data_commission_percent");
+      const dataChargeAmount = parseFloat((amount * (1 - dataCommissionPct / 100)).toFixed(2));
 
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical phone + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, amount, input.phoneNumber, "data")) {
+      if (await checkDuplicateUtilityTx(wallet.id, dataChargeAmount, input.phoneNumber, "data")) {
         { res.status(429).json(DUPLICATE_RESPONSE); return; }
       }
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
-        amount,
+        dataChargeAmount,
         `Data bundle (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
         "data",
       );
@@ -515,9 +533,9 @@ export async function registerRoutes(
         transactionId: transaction.id,
         productKey: `${input.network}:${input.planId}`,
         customerId: input.phoneNumber,
-        amount,
+        amount, // deliver full face value; the discount (if any) is our margin
         walletId: wallet.id,
-        refundAmount: amount,
+        refundAmount: dataChargeAmount, // refund exactly what was debited
         refundNote: `Refund: data (${input.network} - ${input.planId}) for ${input.phoneNumber} failed`,
         needsValidation: false,
         emailAddress: u?.email || undefined,
@@ -526,12 +544,23 @@ export async function registerRoutes(
       if (delivery.status === "refunded") {
         { res.status(502).json({ message: delivery.message || "Data bundle could not be delivered. You have been refunded.", refunded: true }); return; }
       }
+      // Not refunded → money committed. Record commission margin if configured.
+      const dataCommission = parseFloat((amount - dataChargeAmount).toFixed(2));
+      if (dataCommission > 0) {
+        storage.recordRevenue(
+          "data_commission",
+          dataCommission,
+          String(transaction.id),
+          `Data commission ${dataCommissionPct}% (${input.network} - ${input.planId}) for user ${userId}`,
+          { wholesaleCost: dataChargeAmount, netMargin: dataCommission },
+        ).catch(() => {});
+      }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
       if (u?.email) {
         sendEmail({
           to: u.email,
-          subject: `📶 Data Purchase of ${formatAmount(amount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📶", type: "Data", amount, description: `${input.network} data for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
+          subject: `📶 Data Purchase of ${formatAmount(dataChargeAmount)} Successful`,
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📶", type: "Data", amount: dataChargeAmount, description: `${input.network} data for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
       res.status(201).json({ ...transaction, providerStatus });
@@ -3334,18 +3363,19 @@ export async function registerRoutes(
           status: "pending",
         }).returning();
 
-        // Record fee as platform revenue (0 when token_fee = 0, that's fine).
-        // Module 1: log the wholesale margin split (fee charged − provider cost).
-        if (TRANSFER_FEE > 0) {
-          const wholesaleCost = psbDisbursementCost(parsed);
-          const netMargin = parseFloat((TRANSFER_FEE - wholesaleCost).toFixed(2));
-          await tx.insert(platformRevenue).values({
-            type: "transfer_margin",
-            amount: TRANSFER_FEE.toFixed(2),
-            referenceId: String(t.id),
-            description: `Transfer fee (${feeType}) from user ${userId} | wholesaleCost=₦${wholesaleCost} netMargin=₦${netMargin}`,
-          });
-        }
+        // Module 1: record the margin split on EVERY transfer, including
+        // zero-fee/token ones. 9PSB charges us ₦10–₦40 regardless, so skipping
+        // the ₦0-fee case (as this previously did) hid real losses from the
+        // ledger entirely. wholesale_cost / net_margin are numeric columns so
+        // margin is aggregatable in SQL rather than parsed out of a string.
+        await tx.insert(platformRevenue).values({
+          type: "transfer_margin",
+          amount: TRANSFER_FEE.toFixed(2),
+          wholesaleCost: feeResult.wholesaleCost.toFixed(2),
+          netMargin: feeResult.netMargin.toFixed(2),
+          referenceId: String(t.id),
+          description: `Transfer fee (${feeType}, tier: ${feeResult.tierLabel}) from user ${userId}`,
+        });
         return t;
       });
 
@@ -4326,8 +4356,23 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   app.get("/api/admin/revenue", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
       const rows = await db.select().from(platformRevenue).orderBy(desc(platformRevenue.createdAt)).limit(200);
+      // `total` is GROSS fees collected. It overstates profit, because we also
+      // pay the provider per transaction — so report cost and net alongside it.
       const total = rows.reduce((sum, r) => sum + parseFloat(r.amount), 0);
-      res.json({ rows, total: total.toFixed(2) });
+      const totalWholesaleCost = rows.reduce((sum, r) => sum + parseFloat(r.wholesaleCost || "0"), 0);
+      const totalNetMargin = rows.reduce(
+        // Rows predating the margin columns have no recorded cost; treat their
+        // gross fee as net rather than silently counting them as zero profit.
+        (sum, r) => sum + (r.netMargin != null ? parseFloat(r.netMargin) : parseFloat(r.amount)),
+        0,
+      );
+      res.json({
+        rows,
+        total: total.toFixed(2),
+        totalGross: total.toFixed(2),
+        totalWholesaleCost: totalWholesaleCost.toFixed(2),
+        totalNetMargin: totalNetMargin.toFixed(2),
+      });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -4374,10 +4419,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
       // Platform revenue (fees)
       const revenueRows = await db
-        .select({ amount: platformRevenue.amount })
+        .select({ amount: platformRevenue.amount, wholesaleCost: platformRevenue.wholesaleCost, netMargin: platformRevenue.netMargin })
         .from(platformRevenue)
         .where(gte(platformRevenue.createdAt, thirtyDaysAgo));
       const totalRevenue = revenueRows.reduce((sum, r) => sum + parseFloat(r.amount || "0"), 0);
+      const totalProviderCost = revenueRows.reduce((sum, r) => sum + parseFloat(r.wholesaleCost || "0"), 0);
+      const totalProfit = revenueRows.reduce(
+        (sum, r) => sum + (r.netMargin != null ? parseFloat(r.netMargin) : parseFloat(r.amount || "0")),
+        0,
+      );
 
       res.json({
         daily: Object.values(dailyMap),
@@ -4385,7 +4435,9 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         summary: {
           totalVolume: Math.round(totalVolume),
           totalCount,
-          totalRevenue: Math.round(totalRevenue),
+          totalRevenue: Math.round(totalRevenue),      // gross fees charged
+          totalProviderCost: Math.round(totalProviderCost), // what we paid providers
+          totalProfit: Math.round(totalProfit),        // true net margin
           avgTransaction: totalCount > 0 ? Math.round(totalVolume / totalCount) : 0,
         },
       });
@@ -4410,9 +4462,20 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const { key } = req.params;
       const { value, description } = req.body;
       if (value === undefined || value === null) { res.status(400).json({ message: "value is required" }); return; }
+      // Reject unknown keys: previously any typo'd key was happily written and
+      // then silently ignored by the fee engine, so an admin could believe a fee
+      // was live when nothing had changed.
+      if (!isControlKey(key)) {
+        res.status(400).json({ message: `Unknown control key "${key}"`, validKeys: CONTROL_KEYS });
+        return;
+      }
+      // Type-check against the key's declared type (money keys must be numbers,
+      // toggles must be booleans) so bad input can't corrupt fee arithmetic.
+      const validated = validateControlValue(key, value);
+      if (!validated.ok) { res.status(400).json({ message: validated.error }); return; }
       const adminId = getUserId(req);
-      const updated = await storage.upsertControl(key, String(value), description, adminId);
-      await auditLog(req, "CONTROL_UPDATE", "control", key, { key, value, description });
+      const updated = await storage.upsertControl(key, validated.value, description, adminId);
+      await auditLog(req, "CONTROL_UPDATE", "control", key, { key, value: validated.value, description });
       res.json(updated);
     } catch (e: any) {
       res.status(500).json({ message: e.message });
@@ -5501,12 +5564,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // ── Notifications ──────────────────────────────────────────────────────────
 
   // Public: transfer fee % for frontend display (read from admin controls — legacy compat)
-  app.get("/api/controls/transfer-fee", async (_req, res) => {
-    try {
-      const fee = await getControlNumber("transfer_fee_percent");
-      res.json({ fee });
-    } catch { res.json({ fee: 0 }); }
-  });
+  // NOTE: GET /api/controls/transfer-fee was removed. It served the legacy
+  // `transfer_fee_percent` control, which no fee calculation ever read — so the
+  // value it returned could diverge from the fee actually charged. The real
+  // per-amount fee comes from GET /api/pricing/fee-preview?amount= (tier engine).
 
   // ── Pricing Tiers (public read, admin write) ────────────────────────────────
 

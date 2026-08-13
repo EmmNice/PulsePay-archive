@@ -13,6 +13,7 @@ import {
 } from "./security";
 import { runMigrations } from "./migrate_security";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
+import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -98,6 +99,14 @@ app.use("/api/", generalApiLimiter);
     await runProviderRenameMigrations();
   } catch (e) {
     logger.error({ err: e }, "Provider rename migration FAILED — ledger columns may be inconsistent");
+  }
+  // Revenue margin columns + fee-engine tables. Deploys do not run
+  // `drizzle-kit push`, so these must be ensured here or the transfer path
+  // writes to columns that do not exist. Logged loudly for the same reason.
+  try {
+    await runRevenueMarginMigrations();
+  } catch (e) {
+    logger.error({ err: e }, "Revenue margin migration FAILED — transfer fee logging may be broken");
   }
   try {
     await runMigrations();

@@ -18,6 +18,8 @@ import { db } from "./db";
 import { adminPricingTiers } from "@workspace/db";
 import { users } from "@workspace/db";
 import { eq, and, asc, sql } from "drizzle-orm";
+import { psbDisbursementCost } from "./fees";
+import { getControlNumber } from "./controls";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -39,13 +41,25 @@ export interface FeeResult {
   tierId: number | null;
   tierLabel: string;
   feeType: "standard" | "token" | "none";
+  /** What 9PSB charges us to execute this disbursement (₦10/₦20/₦40). */
+  wholesaleCost: number;
+  /** fee − wholesaleCost. Negative means this transfer loses money. */
+  netMargin: number;
 }
 
 // ─── Tier Loading ──────────────────────────────────────────────────────────────
 
-/** Load all active pricing tiers ordered by amount range. Cached per-request. */
-export async function getPricingTiers(): Promise<FeeTier[]> {
-  const rows = await db
+/**
+ * Load all active pricing tiers ordered by amount range.
+ *
+ * NOT cached — every call hits the DB, which is what makes an admin's fee change
+ * take effect immediately with no redeploy.
+ *
+ * Pass `tx` when calling from inside a transaction; see the note on Executor in
+ * controls.ts for why borrowing a second pool connection there is dangerous.
+ */
+export async function getPricingTiers(exec: Pick<typeof db, "select"> = db): Promise<FeeTier[]> {
+  const rows = await exec
     .select()
     .from(adminPricingTiers)
     .where(eq(adminPricingTiers.isActive, true))
@@ -74,6 +88,50 @@ export function getTierForAmount(amount: number, tiers: FeeTier[]): FeeTier | nu
   return null;
 }
 
+// ─── Fallback pricing (no tier matched) ───────────────────────────────────────
+
+/**
+ * Fee to use when NO active tier covers the amount.
+ *
+ * This exists because the previous behaviour was to charge ₦0, which meant an
+ * empty or misconfigured `admin_pricing_tiers` table made every bank transfer
+ * free to the user while PulsePay still paid 9PSB ₦10–₦40 per disbursement —
+ * a silent, unbounded loss with no ledger entry.
+ *
+ *   standard → `outbound_fee_flat_rate` control (spec default ₦50)
+ *   token    → break-even, i.e. exactly the 9PSB wholesale cost, so a free
+ *              transfer token can never put the platform underwater.
+ */
+async function getFallbackTierFees(
+  amount: number,
+  exec: Pick<typeof db, "select"> = db,
+): Promise<{ standardFee: number; tokenFee: number }> {
+  const flat = await getControlNumber("outbound_fee_flat_rate", exec);
+  const breakEven = psbDisbursementCost(amount);
+  // Never quote below break-even, even if an admin sets the flat rate very low.
+  return { standardFee: Math.max(flat, breakEven), tokenFee: breakEven };
+}
+
+/**
+ * Seed the three default pricing tiers, but ONLY when the table is empty.
+ * Existing rows (including admin edits and deactivations) are never touched.
+ *
+ * Bands mirror 9PSB's wholesale rate card so `token_fee` is genuinely
+ * break-even; `standard_fee` starts at the ₦50 spec default and is fully
+ * admin-editable afterwards via /api/admin/pricing-tiers.
+ */
+export async function seedDefaultPricingTiers(): Promise<void> {
+  const existing = await db.select({ id: adminPricingTiers.id }).from(adminPricingTiers).limit(1);
+  if (existing.length > 0) return; // admin owns this table from here on
+
+  await db.insert(adminPricingTiers).values([
+    { label: "Nano (under ₦10,000)",     minAmount: "0.00",     maxAmount: "9999.99",  standardFee: "50.00", tokenFee: "10.00", sortOrder: 1 },
+    { label: "Standard (₦10k – ₦49,999)", minAmount: "10000.00", maxAmount: "49999.99", standardFee: "50.00", tokenFee: "20.00", sortOrder: 2 },
+    { label: "Large (₦50,000 and above)", minAmount: "50000.00", maxAmount: null,       standardFee: "50.00", tokenFee: "40.00", sortOrder: 3 },
+  ]);
+  console.log("[Pricing] Seeded 3 default transfer fee tiers (table was empty).");
+}
+
 // ─── Fee Calculator ───────────────────────────────────────────────────────────
 
 /**
@@ -83,10 +141,7 @@ export function getTierForAmount(amount: number, tiers: FeeTier[]): FeeTier | nu
 export async function previewTransferFee(userId: string, amount: number): Promise<FeeResult> {
   const tiers = await getPricingTiers();
   const tier = getTierForAmount(amount, tiers);
-
-  if (!tier) {
-    return { fee: 0, usedToken: false, tokensRemaining: 0, tierId: null, tierLabel: "Free", feeType: "none" };
-  }
+  const fallback = tier ? null : await getFallbackTierFees(amount);
 
   const [userRow] = await db
     .select({ freeTransferTokens: users.freeTransferTokens })
@@ -96,13 +151,20 @@ export async function previewTransferFee(userId: string, amount: number): Promis
   const tokens = userRow?.freeTransferTokens ?? 0;
   const hasToken = tokens > 0;
 
+  const standardFee = tier ? tier.standardFee : fallback!.standardFee;
+  const tokenFee = tier ? tier.tokenFee : fallback!.tokenFee;
+  const fee = hasToken ? tokenFee : standardFee;
+  const wholesaleCost = psbDisbursementCost(amount);
+
   return {
-    fee: hasToken ? tier.tokenFee : tier.standardFee,
+    fee,
     usedToken: hasToken, // preview only — token NOT consumed yet
     tokensRemaining: tokens,
-    tierId: tier.id,
-    tierLabel: tier.label,
+    tierId: tier?.id ?? null,
+    tierLabel: tier ? tier.label : "Standard (flat fallback)",
     feeType: hasToken ? "token" : "standard",
+    wholesaleCost,
+    netMargin: parseFloat((fee - wholesaleCost).toFixed(2)),
   };
 }
 
@@ -117,11 +179,17 @@ export async function previewTransferFee(userId: string, amount: number): Promis
  * @param tx      - Drizzle transaction context from db.transaction()
  */
 export async function applyTransferFee(userId: string, amount: number, tx: any): Promise<FeeResult> {
-  const tiers = await getPricingTiers();
+  // Read tiers and controls through `tx`, never the global pool — see the
+  // Executor note in controls.ts (avoids a two-connections-per-transfer deadlock).
+  const tiers = await getPricingTiers(tx);
   const tier = getTierForAmount(amount, tiers);
-
+  // No matching tier is a MISCONFIGURATION, not a licence to transfer for free.
+  const fallback = tier ? null : await getFallbackTierFees(amount, tx);
   if (!tier) {
-    return { fee: 0, usedToken: false, tokensRemaining: 0, tierId: null, tierLabel: "Free", feeType: "none" };
+    console.warn(
+      `[Pricing] No active tier covers ₦${amount}; falling back to flat ₦${fallback!.standardFee} ` +
+      `(token ₦${fallback!.tokenFee}). Configure admin_pricing_tiers to remove this warning.`,
+    );
   }
 
   // Atomically decrement token if available (GREATEST prevents going below 0)
@@ -133,14 +201,19 @@ export async function applyTransferFee(userId: string, amount: number, tx: any):
 
   const usedToken = !!updated;
   const tokensRemaining = updated?.freeTransferTokens ?? 0;
-  const fee = usedToken ? tier.tokenFee : tier.standardFee;
+  const standardFee = tier ? tier.standardFee : fallback!.standardFee;
+  const tokenFee = tier ? tier.tokenFee : fallback!.tokenFee;
+  const fee = usedToken ? tokenFee : standardFee;
+  const wholesaleCost = psbDisbursementCost(amount);
 
   return {
     fee,
     usedToken,
     tokensRemaining,
-    tierId: tier.id,
-    tierLabel: tier.label,
+    tierId: tier?.id ?? null,
+    tierLabel: tier ? tier.label : "Standard (flat fallback)",
     feeType: usedToken ? "token" : "standard",
+    wholesaleCost,
+    netMargin: parseFloat((fee - wholesaleCost).toFixed(2)),
   };
 }

@@ -3452,12 +3452,25 @@ export default function Admin() {
                 vault_enabled: "Enable the savings vault feature",
                 wallet_funding_enabled: "Allow users to add funds to wallet",
                 maintenance_mode: "Take the entire app offline for maintenance",
-                transfer_fee_percent: "Fee charged per bank transfer (%)",
                 max_daily_transfer_ngn: "Maximum total transfers per user per day (₦)",
                 max_single_transfer_ngn: "Maximum single transfer amount (₦)",
                 min_transfer_ngn: "Minimum transfer amount (₦)",
                 max_add_funds_daily_ngn: "Maximum wallet funding per user per day (₦)",
                 float_alert_threshold_usd: "Alert threshold for card provider float (USD)",
+                // Per-amount transfer pricing lives in the Pricing Tiers table.
+                // This flat rate is only the fallback when no tier matches.
+                outbound_fee_flat_rate: "Fallback bank transfer fee when no pricing tier matches (₦)",
+                inbound_fee_enabled: "Charge a fee on wallet deposits",
+                inbound_fee_type: "Deposit fee model: 'flat' or 'percentage'",
+                inbound_flat_rate: "Deposit fee when model is flat (₦)",
+                inbound_percentage_rate: "Deposit fee when model is percentage (%)",
+                inbound_cap: "Maximum deposit fee, 0 = uncapped (₦)",
+                vas_convenience_fee_enabled: "Charge a convenience fee on electricity & cable",
+                utility_convenience_fee: "Electricity/cable convenience fee (₦)",
+                absorb_kyc_costs: "Platform pays BVN/NIN lookup costs instead of the user",
+                kyc_lookup_fee: "BVN/NIN lookup fee charged when not absorbed (₦)",
+                airtime_commission_percent: "Airtime margin — user is billed face value minus this (%)",
+                data_commission_percent: "Data margin — user is billed face value minus this (%)",
               };
 
               return (
