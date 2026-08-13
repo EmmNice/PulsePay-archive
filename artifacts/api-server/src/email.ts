@@ -808,6 +808,160 @@ export function largeTxAlertEmailHtml(opts: { firstName: string; amount: number;
   </td></tr>`);
 }
 
+// ─── Account Statement Email Template ─────────────────────────────────────────
+
+export function accountStatementEmailHtml(opts: {
+  firstName: string;
+  monthName: string;
+  year: number;
+  transactions: Array<{
+    type: string;
+    amount: number | string;
+    note?: string | null;
+    status?: string | null;
+    createdAt?: Date | string | null;
+    fromWalletId?: number | null;
+    toWalletId?: number | null;
+  }>;
+  walletId: number;
+  accountEmail: string;
+}): string {
+  const { firstName, monthName, year, transactions: txns, walletId, accountEmail } = opts;
+
+  // Helper to format transaction type labels
+  function formatTxType(type: string): string {
+    return type
+      .replace(/_/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
+  // Determine if a transaction is incoming (credit)
+  function isCredit(t: typeof txns[number]): boolean {
+    if (t.type === "topup" || t.type === "credit" || t.type === "deposit") return true;
+    if (t.type === "transfer_in") return true;
+    if (t.toWalletId === walletId && t.fromWalletId !== walletId) return true;
+    return false;
+  }
+
+  // Calculate totals
+  let totalCredits = 0;
+  let totalDebits = 0;
+  txns.forEach((t) => {
+    const amt = parseFloat(String(t.amount));
+    if (isCredit(t)) {
+      totalCredits += amt;
+    } else {
+      totalDebits += amt;
+    }
+  });
+  const netChange = totalCredits - totalDebits;
+
+  // Build transaction rows
+  const rows = txns.map((t, i) => {
+    const incoming = isCredit(t);
+    const amt = parseFloat(String(t.amount));
+    const sign = incoming ? "+" : "-";
+    const amountColor = incoming ? "#16a34a" : "#dc2626";
+    const dateStr = t.createdAt ? new Date(t.createdAt as string).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" }) : "";
+    const statusLabel = (t.status || "completed").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+    return `<tr style="border-bottom:1px solid #f3f4f6;">
+      <td style="padding:12px 8px;font-size:12px;color:#6b7280;text-align:center;">${i + 1}</td>
+      <td style="padding:12px 8px;font-size:12px;color:#374151;">${dateStr}</td>
+      <td style="padding:12px 8px;font-size:12px;color:#374151;font-weight:500;">${formatTxType(t.type)}</td>
+      <td style="padding:12px 8px;font-size:12px;color:#6b7280;">${t.note || "-"}</td>
+      <td style="padding:12px 8px;font-size:13px;color:${amountColor};font-weight:700;text-align:right;">${sign}${formatNaira(amt)}</td>
+      <td style="padding:12px 8px;font-size:11px;text-align:center;">
+        <span style="display:inline-block;padding:2px 8px;border-radius:12px;background:${statusLabel.toLowerCase() === "completed" || statusLabel.toLowerCase() === "success" ? "#dcfce7" : "#fef3c7"};color:${statusLabel.toLowerCase() === "completed" || statusLabel.toLowerCase() === "success" ? "#166534" : "#92400e"};font-weight:600;font-size:10px;text-transform:uppercase;">${statusLabel}</span>
+      </td>
+    </tr>`;
+  }).join("");
+
+  const emptyState = `<tr><td colspan="6" style="padding:40px 8px;text-align:center;color:#9ca3af;font-size:14px;">No transactions found for this period.</td></tr>`;
+
+  const content = `
+  <tr><td style="padding:40px 48px 24px;">
+    <div style="display:inline-flex;align-items:center;gap:8px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
+      <span style="font-size:13px;">📊</span>
+      <span style="font-size:12px;font-weight:700;color:#1e40af;text-transform:uppercase;letter-spacing:0.05em;">Account Statement</span>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Statement for ${monthName} ${year}</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Hi ${firstName}, here is your account statement for the requested period.
+    </p>
+
+    <!-- Account details -->
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;background:#f8fafc;border-radius:10px;padding:4px;">
+      <tr>
+        <td style="padding:12px 16px;font-size:13px;color:#6b7280;">Account Holder</td>
+        <td style="padding:12px 16px;font-size:13px;font-weight:600;color:#111827;text-align:right;">${firstName}</td>
+      </tr>
+      <tr>
+        <td style="padding:12px 16px;font-size:13px;color:#6b7280;border-top:1px solid #e2e8f0;">Email</td>
+        <td style="padding:12px 16px;font-size:13px;color:#111827;text-align:right;border-top:1px solid #e2e8f0;">${accountEmail}</td>
+      </tr>
+      <tr>
+        <td style="padding:12px 16px;font-size:13px;color:#6b7280;border-top:1px solid #e2e8f0;">Period</td>
+        <td style="padding:12px 16px;font-size:13px;font-weight:600;color:#111827;text-align:right;border-top:1px solid #e2e8f0;">${monthName} ${year}</td>
+      </tr>
+      <tr>
+        <td style="padding:12px 16px;font-size:13px;color:#6b7280;border-top:1px solid #e2e8f0;">Generated</td>
+        <td style="padding:12px 16px;font-size:13px;color:#111827;text-align:right;border-top:1px solid #e2e8f0;">${formatDate()}</td>
+      </tr>
+    </table>
+
+    <!-- Summary badges -->
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
+      <tr>
+        <td width="33%" style="padding:0 4px 0 0;">
+          <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:16px;text-align:center;">
+            <div style="font-size:11px;color:#166534;font-weight:600;text-transform:uppercase;margin-bottom:4px;">Total Credits</div>
+            <div style="font-size:16px;font-weight:800;color:#16a34a;">${formatNaira(totalCredits)}</div>
+          </div>
+        </td>
+        <td width="33%" style="padding:0 4px;">
+          <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:16px;text-align:center;">
+            <div style="font-size:11px;color:#991b1b;font-weight:600;text-transform:uppercase;margin-bottom:4px;">Total Debits</div>
+            <div style="font-size:16px;font-weight:800;color:#dc2626;">${formatNaira(totalDebits)}</div>
+          </div>
+        </td>
+        <td width="33%" style="padding:0 0 0 4px;">
+          <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:16px;text-align:center;">
+            <div style="font-size:11px;color:#1e40af;font-weight:600;text-transform:uppercase;margin-bottom:4px;">Net Change</div>
+            <div style="font-size:16px;font-weight:800;color:${netChange >= 0 ? "#16a34a" : "#dc2626"};">${netChange >= 0 ? "+" : "-"}${formatNaira(Math.abs(netChange))}</div>
+          </div>
+        </td>
+      </tr>
+    </table>
+
+    <!-- Transactions table -->
+    <div style="border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;">
+      <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+        <thead>
+          <tr style="background:#f8fafc;">
+            <th style="padding:12px 8px;text-align:center;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">#</th>
+            <th style="padding:12px 8px;text-align:left;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Date</th>
+            <th style="padding:12px 8px;text-align:left;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Type</th>
+            <th style="padding:12px 8px;text-align:left;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Description</th>
+            <th style="padding:12px 8px;text-align:right;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Amount</th>
+            <th style="padding:12px 8px;text-align:center;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${txns.length === 0 ? emptyState : rows}
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Transaction count -->
+    <p style="margin:16px 0 0;font-size:12px;color:#9ca3af;text-align:right;">
+      Total transactions: <strong>${txns.length}</strong>
+    </p>
+  </td></tr>`;
+
+  return emailWrapper(content);
+}
+
 /** Fire-and-forget email — does not block the event loop. */
 export function sendEmailAsync(to: string, subject: string, html: string): void {
   setImmediate(() => {
