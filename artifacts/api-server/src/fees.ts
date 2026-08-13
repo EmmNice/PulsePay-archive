@@ -9,6 +9,7 @@
  * so wiring these into money paths is a no-op until an admin turns it on.
  */
 import { getControl, getControlBool, getControlNumber } from "./controls";
+import { toKobo, koboToNumber, percentOfKobo } from "./money";
 
 /**
  * Compute the inbound (deposit) funding fee for a credited amount.
@@ -20,20 +21,25 @@ export async function computeInboundFee(amount: number): Promise<number> {
   const enabled = await getControlBool("inbound_fee_enabled");
   if (!enabled) return 0;
 
+  // Module 5A: all of this is integer kobo. The percentage branch previously did
+  // `(amount * pct) / 100` in floating point and then `.toFixed(2)`, which can
+  // round a half-kobo the wrong way — `(1.005).toFixed(2)` is "1.00", losing a
+  // kobo on every affected deposit.
+  const amountKobo = toKobo(amount);
   const type = (await getControl("inbound_fee_type")) || "flat";
-  const cap = await getControlNumber("inbound_cap");
+  const capKobo = toKobo(await getControlNumber("inbound_cap"));
 
-  let fee = 0;
+  let feeKobo: number;
   if (type === "percentage") {
     const pct = await getControlNumber("inbound_percentage_rate");
-    fee = (amount * pct) / 100;
+    feeKobo = percentOfKobo(amountKobo, pct);
   } else {
-    fee = await getControlNumber("inbound_flat_rate");
+    feeKobo = toKobo(await getControlNumber("inbound_flat_rate"));
   }
 
-  if (cap > 0) fee = Math.min(fee, cap);
-  fee = Math.min(fee, amount); // never charge more than what came in
-  return Math.max(0, parseFloat(fee.toFixed(2)));
+  if (capKobo > 0) feeKobo = Math.min(feeKobo, capKobo);
+  feeKobo = Math.min(feeKobo, amountKobo); // never charge more than what came in
+  return koboToNumber(Math.max(0, feeKobo));
 }
 
 /**
@@ -63,7 +69,9 @@ export async function computeUtilityConvenienceFee(): Promise<number> {
   const enabled = await getControlBool("vas_convenience_fee_enabled");
   if (!enabled) return 0;
   const fee = await getControlNumber("utility_convenience_fee");
-  return Math.max(0, parseFloat((fee || 0).toFixed(2)));
+  // Normalise through kobo so an admin value like 100.005 cannot become a
+  // fractional-kobo fee that later rounds unpredictably.
+  return koboToNumber(Math.max(0, toKobo(fee || 0)));
 }
 
 /**
@@ -74,5 +82,5 @@ export async function computeKycLookupFee(): Promise<number> {
   const absorb = await getControlBool("absorb_kyc_costs");
   if (absorb) return 0;
   const fee = await getControlNumber("kyc_lookup_fee");
-  return Math.max(0, parseFloat((fee || 0).toFixed(2)));
+  return koboToNumber(Math.max(0, toKobo(fee || 0)));
 }

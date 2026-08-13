@@ -41,6 +41,7 @@
  */
 
 import crypto from "crypto";
+import { toKobo as moneyToKobo } from "./money";
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -154,13 +155,19 @@ async function flwRequest<T = any>(
  * Uses string parsing rather than `* 100` so 24900.07 can never become
  * 2490006.9999. Throws on malformed input rather than silently coercing.
  */
+/**
+ * Kobo conversion, delegated to the shared money module (Module 5A) so there is
+ * exactly ONE definition of how naira becomes an exact integer.
+ *
+ * The wrapper survives only to preserve the FlutterwaveError type that this
+ * module's callers already handle.
+ */
 export function toKobo(value: number | string): number {
-  const s = typeof value === "number" ? value.toFixed(2) : String(value).trim();
-  const m = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(s);
-  if (!m) throw new FlutterwaveError(`Cannot convert "${value}" to kobo — not a 2dp decimal`, 0);
-  const [, sign, whole, frac = ""] = m;
-  const kobo = Number(whole) * 100 + Number(frac.padEnd(2, "0"));
-  return sign === "-" ? -kobo : kobo;
+  try {
+    return moneyToKobo(value);
+  } catch (e: any) {
+    throw new FlutterwaveError(e?.message ?? `Cannot convert "${value}" to kobo`, 0);
+  }
 }
 
 /** Exact settled-amount check in integer kobo. Never uses float equality. */

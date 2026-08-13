@@ -36,6 +36,7 @@ import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPrici
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { checkAndProcessMilestone } from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
+import { toKobo, koboToNumber, subKobo, sumKobo, percentOfKobo } from "../money";
 import { issueAdminToken, verifyAdminToken } from "../admin-token";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
@@ -495,7 +496,10 @@ export async function registerRoutes(
       // default 5 — previously a hardcoded 0.95 multiplier). The user is debited
       // the discounted amount and the FULL face value is delivered.
       const airtimeCommissionPct = await getControlNumber("airtime_commission_percent");
-      const discountedAmount = parseFloat((amount * (1 - airtimeCommissionPct / 100)).toFixed(2));
+      // Module 5A: derive the margin in kobo and subtract, rather than scaling by
+      // (1 - pct/100) in floating point where the .toFixed(2) can drop a kobo.
+      const airtimeCommissionKobo = percentOfKobo(toKobo(amount), airtimeCommissionPct);
+      const discountedAmount = koboToNumber(subKobo(toKobo(amount), airtimeCommissionKobo));
 
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical phone + amount within 120 s
@@ -527,7 +531,7 @@ export async function registerRoutes(
         { res.status(502).json({ message: delivery.message || "Airtime could not be delivered. You have been refunded.", refunded: true }); return; }
       }
       // Not refunded → money committed. Record commission (the discount margin) + notify.
-      const airtimeCommission = parseFloat((amount - discountedAmount).toFixed(2));
+      const airtimeCommission = koboToNumber(airtimeCommissionKobo);
       if (airtimeCommission > 0) {
         // Face value delivered is our wholesale cost; the discount is the margin.
         storage.recordRevenue(
@@ -561,7 +565,8 @@ export async function registerRoutes(
       // Data margin, same model as airtime. Defaults to 0% so behaviour is
       // unchanged until an admin sets bank_controls.data_commission_percent.
       const dataCommissionPct = await getControlNumber("data_commission_percent");
-      const dataChargeAmount = parseFloat((amount * (1 - dataCommissionPct / 100)).toFixed(2));
+      const dataCommissionKobo = percentOfKobo(toKobo(amount), dataCommissionPct);
+      const dataChargeAmount = koboToNumber(subKobo(toKobo(amount), dataCommissionKobo));
 
       const wallet = await getOrCreateWallet(userId);
       // Duplicate guard: block identical phone + amount within 120 s
@@ -592,7 +597,7 @@ export async function registerRoutes(
         { res.status(502).json({ message: delivery.message || "Data bundle could not be delivered. You have been refunded.", refunded: true }); return; }
       }
       // Not refunded → money committed. Record commission margin if configured.
-      const dataCommission = parseFloat((amount - dataChargeAmount).toFixed(2));
+      const dataCommission = koboToNumber(dataCommissionKobo);
       if (dataCommission > 0) {
         storage.recordRevenue(
           "data_commission",
@@ -4421,13 +4426,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const rows = await db.select().from(platformRevenue).orderBy(desc(platformRevenue.createdAt)).limit(200);
       // `total` is GROSS fees collected. It overstates profit, because we also
       // pay the provider per transaction — so report cost and net alongside it.
-      const total = rows.reduce((sum, r) => sum + parseFloat(r.amount), 0);
-      const totalWholesaleCost = rows.reduce((sum, r) => sum + parseFloat(r.wholesaleCost || "0"), 0);
-      const totalNetMargin = rows.reduce(
-        // Rows predating the margin columns have no recorded cost; treat their
-        // gross fee as net rather than silently counting them as zero profit.
-        (sum, r) => sum + (r.netMargin != null ? parseFloat(r.netMargin) : parseFloat(r.amount)),
-        0,
+      // Module 5A: exact kobo sums. Adding NUMERIC strings as floats compounds a
+      // little representation error per row, so large ledgers report skewed totals.
+      const total = koboToNumber(sumKobo(rows.map((r) => r.amount)));
+      const totalWholesaleCost = koboToNumber(sumKobo(rows.map((r) => r.wholesaleCost)));
+      // Rows predating the margin columns have no recorded cost; treat their
+      // gross fee as net rather than silently counting them as zero profit.
+      const totalNetMargin = koboToNumber(
+        sumKobo(rows.map((r) => (r.netMargin != null ? r.netMargin : r.amount))),
       );
       res.json({
         rows,
@@ -4485,11 +4491,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         .select({ amount: platformRevenue.amount, wholesaleCost: platformRevenue.wholesaleCost, netMargin: platformRevenue.netMargin })
         .from(platformRevenue)
         .where(gte(platformRevenue.createdAt, thirtyDaysAgo));
-      const totalRevenue = revenueRows.reduce((sum, r) => sum + parseFloat(r.amount || "0"), 0);
-      const totalProviderCost = revenueRows.reduce((sum, r) => sum + parseFloat(r.wholesaleCost || "0"), 0);
-      const totalProfit = revenueRows.reduce(
-        (sum, r) => sum + (r.netMargin != null ? parseFloat(r.netMargin) : parseFloat(r.amount || "0")),
-        0,
+      const totalRevenue = koboToNumber(sumKobo(revenueRows.map((r) => r.amount)));
+      const totalProviderCost = koboToNumber(sumKobo(revenueRows.map((r) => r.wholesaleCost)));
+      const totalProfit = koboToNumber(
+        sumKobo(revenueRows.map((r) => (r.netMargin != null ? r.netMargin : r.amount))),
       );
 
       res.json({
@@ -6144,7 +6149,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .orderBy(desc(transactions.createdAt))
         .limit(200);
 
-      const totalInflow = inflows.reduce((s, t) => s + parseFloat(t.amount), 0);
+      const totalInflow = koboToNumber(sumKobo(inflows.map((t) => t.amount)));
       const uniqueUsers = 0; // transactions table uses wallet IDs, not userId directly
 
       res.json({ inflows, summary: { total: totalInflow, count: inflows.length, uniqueUsers, days } });
@@ -6206,22 +6211,26 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       // Total funds users hold across all wallets
       const walletRows = await db.select({ balance: wallets.balance }).from(wallets);
-      const totalUserFunds = walletRows.reduce((s, w) => s + parseFloat(w.balance), 0);
+      // Exact kobo: this is the platform's total liability to customers, so a
+      // drifting float here misstates the reserve position.
+      const totalUserFunds = koboToNumber(sumKobo(walletRows.map((w) => w.balance)));
 
       // Total inflows (funding) vs outflows (transfers out) in the last 30 days
       const since30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
       const recentTxs = await db.select({ type: transactions.type, amount: transactions.amount }).from(transactions).where(and(gte(transactions.createdAt, since30), eq(transactions.status, "completed")));
 
-      const totalInflows30d = recentTxs.filter(t => ["funding", "topup"].includes(t.type)).reduce((s, t) => s + parseFloat(t.amount), 0);
-      const totalOutflows30d = recentTxs.filter(t => ["transfer_out", "withdrawal"].includes(t.type)).reduce((s, t) => s + parseFloat(t.amount), 0);
-      const cardFees30d = recentTxs.filter(t => t.type === "card_maintenance_fee").reduce((s, t) => s + parseFloat(t.amount), 0);
+      const sumOfTypes = (types: string[]) =>
+        koboToNumber(sumKobo(recentTxs.filter((t) => types.includes(t.type)).map((t) => t.amount)));
+      const totalInflows30d = sumOfTypes(["funding", "topup"]);
+      const totalOutflows30d = sumOfTypes(["transfer_out", "withdrawal"]);
+      const cardFees30d = sumOfTypes(["card_maintenance_fee"]);
 
       // Total wallet balances by currency
       const userWallets = await db.select({ balance: wallets.balance, currency: wallets.currency }).from(wallets);
       const ngnWallets = userWallets.filter(w => w.currency !== "USD");
       const usdWallets = userWallets.filter(w => w.currency === "USD");
-      const totalNGN = ngnWallets.reduce((s, w) => s + parseFloat(w.balance), 0);
-      const totalUSD = usdWallets.reduce((s, w) => s + parseFloat(w.balance), 0);
+      const totalNGN = koboToNumber(sumKobo(ngnWallets.map((w) => w.balance)));
+      const totalUSD = koboToNumber(sumKobo(usdWallets.map((w) => w.balance)));
 
       res.json({
         totalUserFunds,
@@ -6230,7 +6239,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         totalInflows30d,
         totalOutflows30d,
         cardFees30d,
-        netFlow30d: totalInflows30d - totalOutflows30d,
+        netFlow30d: koboToNumber(subKobo(toKobo(totalInflows30d), toKobo(totalOutflows30d))),
         walletCount: walletRows.length,
         timestamp: new Date().toISOString(),
       });
@@ -6245,8 +6254,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // Use existing float data: USD wallets act as our float proxy in dev mode.
         // In production, replace with real card provider API balance call.
         const usdWallets = await db.select({ balance: wallets.balance }).from(wallets);
-        const totalUsd = usdWallets.reduce((s, w) => s + parseFloat(w.balance), 0);
-        if (totalUsd < thresholdUsd) {
+        // Exact kobo sum, then an exact comparison: this decides whether a
+        // low-float alert fires, so a drifting total could suppress or spuriously
+        // trigger it right at the threshold.
+        const totalUsd = koboToNumber(sumKobo(usdWallets.map((w) => w.balance)));
+        if (toKobo(totalUsd) < toKobo(thresholdUsd)) {
           console.warn(`[FloatMonitor] ⚠ Provider float $${totalUsd.toFixed(2)} is below alert threshold $${thresholdUsd.toFixed(2)}`);
           // Get all admin emails and send alert
           const admins = await db.select({ email: users.email, firstName: users.firstName })
@@ -6307,7 +6319,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         const webhookCount = todayWebhooks.length;
         const txCount = todayFunding.length;
         const webhookTotal = 0; // We don't store amounts in webhook_logs — use tx total as proxy
-        const txTotal = todayFunding.reduce((s, t) => s + parseFloat(t.amount), 0);
+        const txTotal = koboToNumber(sumKobo(todayFunding.map((t) => t.amount)));
 
         // Simple match: counts should be equal for clean reconciliation
         const discrepancyCount = Math.abs(webhookCount - txCount);

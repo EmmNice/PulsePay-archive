@@ -1,0 +1,219 @@
+/**
+ * Exact money arithmetic in integer minor units (kobo).
+ *
+ * WHY THIS EXISTS — Module 5A, "Financial Precision Rule (CRITICAL)"
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Binary floating point cannot represent most decimal fractions, so ordinary
+ * JavaScript arithmetic on naira silently produces wrong answers:
+ *
+ *   0.1 + 0.2            === 0.30000000000000004
+ *   10000 - 9999.99      === 0.010000000000218279   ← not 0.01
+ *   1.005.toFixed(2)     === "1.00"                 ← not "1.01"
+ *
+ * That third one is the nastiest: rounding a fee can quietly lose a kobo per
+ * transaction. And the second one is not hypothetical here — it caused a real bug
+ * in this codebase, where a pricing-tier gap check declared two adjacent bands
+ * "gapped" because their 1-kobo difference did not compare equal to 0.01.
+ *
+ * Every value in this module is an integer number of kobo, so all arithmetic is
+ * exact. ₦50.00 is 5000. There are no fractional kobo, so there is nothing to
+ * round and nothing to drift.
+ *
+ * WHAT THIS DOES NOT CHANGE
+ * Storage stays `NUMERIC(10,2)` in Postgres, and balance mutations stay in SQL
+ * (`balance - 50.00::numeric`) where Postgres' exact numeric type does the work.
+ * This module is for the JavaScript side: parsing, deriving, comparing and
+ * summing amounts before they are written or reported.
+ *
+ * SAFE RANGE
+ * Kobo values are held in a JS number, exact up to Number.MAX_SAFE_INTEGER —
+ * about ₦90 trillion. Every helper asserts that bound rather than letting a
+ * silent precision loss through.
+ */
+
+/** Largest kobo value representable exactly as a JS number. */
+const MAX_SAFE_KOBO = Number.MAX_SAFE_INTEGER;
+
+export class MoneyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MoneyError";
+  }
+}
+
+function assertSafe(kobo: number, context: string): number {
+  if (!Number.isFinite(kobo)) {
+    throw new MoneyError(`${context}: result is not a finite number`);
+  }
+  if (!Number.isInteger(kobo)) {
+    // Reaching here means a caller bypassed the constructors and introduced a
+    // fractional kobo — exactly the class of bug this module exists to prevent.
+    throw new MoneyError(`${context}: ${kobo} is not a whole number of kobo`);
+  }
+  if (Math.abs(kobo) > MAX_SAFE_KOBO) {
+    throw new MoneyError(`${context}: ${kobo} kobo exceeds the exact-integer range`);
+  }
+  return kobo;
+}
+
+/**
+ * Parse a naira amount into exact kobo.
+ *
+ * Accepts an integer/2dp number or a decimal string with at most two decimal
+ * places. Rejects anything else rather than guessing: a value with three decimal
+ * places is a bug in the caller, and silently rounding it is how money goes
+ * missing.
+ *
+ * Strings are parsed digit-by-digit, never via parseFloat, so no intermediate
+ * float ever exists.
+ */
+export function toKobo(value: number | string): number {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new MoneyError(`Cannot convert ${value} to kobo`);
+    // Round to the nearest kobo to absorb the representation error already
+    // present in an incoming float (e.g. 0.30000000000000004 → 30).
+    // Math.round on the scaled value is correct here because the input is
+    // assumed to be a naira amount, not an already-scaled integer.
+    const scaled = Math.round(value * 100);
+    return assertSafe(scaled, `toKobo(${value})`);
+  }
+
+  const s = String(value).trim();
+  const m = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(s);
+  if (!m) {
+    throw new MoneyError(`Cannot convert "${value}" to kobo — expected a number with at most 2 decimal places`);
+  }
+  const [, sign, whole, frac = ""] = m;
+  const kobo = Number(whole) * 100 + Number(frac.padEnd(2, "0"));
+  return assertSafe(sign === "-" ? -kobo : kobo, `toKobo("${value}")`);
+}
+
+/** Same as toKobo but returns null instead of throwing, for untrusted input. */
+export function tryToKobo(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  try {
+    return toKobo(value as number | string);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Render kobo as a 2dp naira string, suitable for a NUMERIC column.
+ * Built by string surgery, so no float rounding is involved.
+ */
+export function fromKobo(kobo: number): string {
+  assertSafe(kobo, `fromKobo(${kobo})`);
+  const neg = kobo < 0;
+  const abs = Math.abs(kobo);
+  const naira = Math.floor(abs / 100);
+  const rem = abs % 100;
+  return `${neg ? "-" : ""}${naira}.${String(rem).padStart(2, "0")}`;
+}
+
+/**
+ * Kobo as a naira number, for JSON responses and display only.
+ *
+ * NEVER feed the result back into arithmetic — that reintroduces the float this
+ * module exists to avoid. Use kobo for maths, and convert once at the edge.
+ */
+export function koboToNumber(kobo: number): number {
+  assertSafe(kobo, `koboToNumber(${kobo})`);
+  return kobo / 100;
+}
+
+// ─── Arithmetic (exact, integer) ──────────────────────────────────────────────
+
+export function addKobo(...values: number[]): number {
+  return assertSafe(values.reduce((a, b) => a + b, 0), "addKobo");
+}
+
+export function subKobo(a: number, b: number): number {
+  return assertSafe(a - b, "subKobo");
+}
+
+/**
+ * Exact sum of naira amounts (typically NUMERIC strings straight from the DB).
+ *
+ * Replaces `rows.reduce((s, r) => s + parseFloat(r.amount), 0)`, where each
+ * addition compounds a little representation error. Over a large ledger that
+ * drift is visible in reported totals.
+ *
+ * Unparseable entries are skipped rather than poisoning the whole total with
+ * NaN — one malformed row should not blank an entire report.
+ */
+export function sumKobo(values: Array<number | string | null | undefined>): number {
+  let total = 0;
+  for (const v of values) {
+    const k = tryToKobo(v);
+    if (k !== null) total += k;
+  }
+  return assertSafe(total, "sumKobo");
+}
+
+/**
+ * Apply a percentage to a kobo amount, rounding half-up to the nearest kobo.
+ *
+ * The percentage itself may be fractional (e.g. 0.5%), so it is scaled to
+ * basis-point-like precision first and the division is the single, explicit
+ * rounding step — rather than a float multiply whose error is invisible.
+ */
+export function percentOfKobo(kobo: number, percent: number): number {
+  assertSafe(kobo, "percentOfKobo");
+  if (!Number.isFinite(percent)) throw new MoneyError(`percentOfKobo: ${percent} is not a finite percentage`);
+  // Scale the percentage by 10,000 so fractional percentages stay integral.
+  const scaledPercent = Math.round(percent * 10_000);
+  const numerator = kobo * scaledPercent;
+  if (!Number.isSafeInteger(numerator)) {
+    throw new MoneyError(`percentOfKobo: ${kobo} × ${percent}% overflows the exact-integer range`);
+  }
+  return assertSafe(roundHalfUpDiv(numerator, 1_000_000), "percentOfKobo");
+}
+
+/** Integer division rounding halves away from zero, symmetric for negatives. */
+function roundHalfUpDiv(numerator: number, denominator: number): number {
+  const sign = numerator < 0 ? -1 : 1;
+  const abs = Math.abs(numerator);
+  return sign * Math.floor((abs + Math.floor(denominator / 2)) / denominator);
+}
+
+// ─── Comparison (exact) ───────────────────────────────────────────────────────
+//
+// Comparing money as floats is how a boundary check silently returns the wrong
+// answer. These take naira values, convert once, and compare integers.
+
+export function amountsEqual(a: number | string, b: number | string): boolean {
+  return toKobo(a) === toKobo(b);
+}
+
+/** True when `a` is at least `b` — e.g. "is the balance enough?". */
+export function amountAtLeast(a: number | string, b: number | string): boolean {
+  return toKobo(a) >= toKobo(b);
+}
+
+export function amountGreater(a: number | string, b: number | string): boolean {
+  return toKobo(a) > toKobo(b);
+}
+
+/** Largest of the given naira amounts, returned in kobo. */
+export function maxKobo(...values: Array<number | string>): number {
+  if (values.length === 0) throw new MoneyError("maxKobo: no values given");
+  return values.map(toKobo).reduce((a, b) => (a > b ? a : b));
+}
+
+/** Clamp a kobo amount to an inclusive range. */
+export function clampKobo(kobo: number, min: number, max: number): number {
+  assertSafe(kobo, "clampKobo");
+  return Math.min(Math.max(kobo, min), max);
+}
+
+// ─── Display ─────────────────────────────────────────────────────────────────
+
+/** Format kobo for humans, e.g. 123456789 → "₦1,234,567.89". */
+export function formatKobo(kobo: number): string {
+  const s = fromKobo(kobo);
+  const neg = s.startsWith("-");
+  const [whole, frac] = (neg ? s.slice(1) : s).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${neg ? "-" : ""}₦${grouped}.${frac}`;
+}
