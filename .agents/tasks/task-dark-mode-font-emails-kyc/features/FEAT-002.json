@@ -1,0 +1,30 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "Upgrade all email notification templates to professional branded HTML with PulsePay brand colors (#0052FF blue), Inter font, clean layout. Covers: device verification OTP, login alerts, debit/credit alerts, large transaction alerts. These templates currently use basic layouts - upgrade them to match the professional standard of the already-good templates (welcome, bill paid, transfer, statement).",
+  "status": "in_progress",
+  "steps": [
+    "In artifacts/api-server/src/email.ts: Update the emailWrapper function header gradient to use the brand primary color #0052FF (instead of current #1d4ed8). Update font-family references from Segoe UI to Inter. This single change upgrades ALL templates that use the wrapper.",
+    "Update loginAlertEmailHtml() - currently a basic layout. Upgrade to use a warning-themed header badge, clear device/IP info table using detailRow(), and a prominent 'Report Suspicious Activity' CTA button. Follow the pattern of bvnVerifiedEmailHtml.",
+    "Update passwordChangedEmailHtml() - upgrade to use a success-themed badge, clear info table, and security advice section.",
+    "Update accountLockedEmailHtml() - upgrade to use a red alert-themed badge, clear reason display, and support CTA.",
+    "Update debitAlertEmailHtml() - currently minimal. Add proper greeting, detail table with transaction info (description, balance, time), and security note.",
+    "Update creditAlertEmailHtml() - same pattern as debit but with green branding.",
+    "Update largeTxAlertEmailHtml() - add urgency indicator and prominent security CTA.",
+    "In the emailWrapper footer, ensure it does NOT claim PulsePay is a bank or CBN licensed. Current footer just says 'automated notification from PulsePay' which is fine.",
+    "Run typecheck and API build to confirm no errors."
+  ],
+  "acceptance_criteria": [
+    "emailWrapper uses #0052FF as primary brand color and Inter as font-family",
+    "All alert email templates (login, password changed, account locked, debit, credit, large tx) have professional branded HTML with proper tables, badges, and CTAs",
+    "No email template claims PulsePay is a bank or mentions CBN/NDIC licensing",
+    "pnpm run typecheck passes with 0 errors",
+    "pnpm --filter @workspace/api-server run build succeeds"
+  ],
+  "verification": [
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm --filter @workspace/api-server run build"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}
