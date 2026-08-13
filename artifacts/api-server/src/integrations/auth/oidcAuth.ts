@@ -1,4 +1,5 @@
 import * as client from "openid-client";
+import { isProduction as isProductionEnv } from "../../env";
 import { Strategy, type VerifyFunction } from "openid-client/passport";
 
 import passport from "passport";
@@ -33,7 +34,10 @@ export function getSession() {
   });
   // The frontend (Vercel) and backend (Railway) are on different domains in production.
   // SameSite=None + Secure is REQUIRED for cross-origin credentialed cookies.
-  const isProduction = process.env.NODE_ENV === "production";
+  // Trimmed comparison: NODE_ENV was literally "production " (trailing space),
+  // which silently left cookies non-Secure and SameSite=Lax on a live deployment,
+  // breaking the cross-origin admin portal. See env.ts.
+  const isProduction = isProductionEnv;
   return session({
     secret: process.env.SESSION_SECRET ?? "pulsepay-dev-secret-change-in-prod",
     store: sessionStore,

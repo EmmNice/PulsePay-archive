@@ -8,6 +8,7 @@
  */
 
 import rateLimit from "express-rate-limit";
+import { isProduction as isProductionEnv } from "./env";
 import crypto from "crypto";
 import type { Request, Response, NextFunction } from "express";
 import { db } from "./db";
@@ -262,7 +263,7 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   // Content Security Policy
   res.setHeader("Content-Security-Policy", buildCsp());
   // Force HTTPS for 2 years in production
-  if (process.env.NODE_ENV === "production") {
+  if (isProductionEnv) {
     res.setHeader("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
   }
   next();

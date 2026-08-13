@@ -16,6 +16,17 @@ interface EnvCheck {
 }
 
 function check(): void {
+  // NOTE: deliberately reads the RAW value, unlike the trimmed `isProduction`
+  // helper in env.ts used by the security controls.
+  //
+  // A production run here calls process.exit(1) when SESSION_SECRET is missing or
+  // under 32 chars. Switching this to the trimmed comparison would turn an
+  // unrelated cleanup (NODE_ENV was "production " with a trailing space) into an
+  // immediate crash-loop on any deployment whose secret happens to be short —
+  // taking a working service down as a side effect of a config tidy-up.
+  //
+  // So fail-fast stays keyed to the literal value: it activates when the operator
+  // corrects NODE_ENV, which is a deliberate, observable action they control.
   const isProd = process.env.NODE_ENV === "production";
 
   const checks: EnvCheck[] = [
