@@ -1,25 +1,22 @@
 {
   "id": "FEAT-001",
-  "type": "feat",
-  "description": "Add admin bulk-delete endpoint for non-admin users and wire it into the Admin panel UI. This allows admins to purge old non-admin users from the database while preserving all admin accounts. The endpoint must cascade-delete all related records (wallets, transactions, virtual_accounts, virtual_cards, card_transactions, subscriptions, saved_beneficiaries, chat_rooms, chat_messages, support_messages, active_sessions, notifications, security_events, push_subscriptions, disputes, referrals, otpVerifications, passwordResetTokens, bankTransfers, vaultSavings) for each deleted user.",
+  "type": "fix",
+  "description": "Fix the Naira symbol rendering bug across all payment pages. The literal text \\u20A6 appears in JSX content between tags instead of the actual Naira character. In Transfer.tsx the pattern is bare \\u20A6 between JSX tags (not inside a JS expression). In Airtime.tsx, DataTopup.tsx, Electricity.tsx, CableTV.tsx the pattern is already wrapped in {\"\\u20A6\"} expressions (which works correctly) BUT there are a few cases in string literals (like setValidationError) that use bare \\u20A6 inside template strings which IS correct JS. Focus specifically on Transfer.tsx which has bare \\u20A6 in JSX text positions (lines 807, 813, 848, 859, 894, 899, 904, 972, 977, 982, 1002).",
   "status": "completed",
   "steps": [
-    "In artifacts/api-server/src/routes/routes.ts, add a new endpoint: DELETE /api/admin/users/bulk-delete (protected by isAuthenticated + isSuperAdminMiddleware). It should accept a JSON body with { userIds: string[] } OR { deleteAllNonAdmin: true, excludeIds?: string[] }. The endpoint must: 1) Filter out any user with isAdmin=true, isSuperAdmin=true, isFinanceAdmin=true, isSupportAdmin=true, or isCardAdmin=true. 2) Delete all related records in dependent tables (wallets, transactions referencing those wallets, virtualAccounts, virtualCards, cardTransactions, bankTransfers, subscriptions, savedBeneficiaries, chatRooms, chatMessages, supportMessages, activeSessions, notifications, securityEvents, pushSubscriptions, disputes, referrals, otpVerifications, passwordResetTokens, vaultSavings) then delete the users. 3) Return { deleted: number, skippedAdmins: string[] }. 4) Create an audit log entry.",
-    "In artifacts/pulsepay-web/src/pages/Admin.tsx, add a 'Purge Non-Admin Users' button/section in the Users tab (visible only to super admins). It should show a confirmation dialog explaining what will be deleted, call the bulk-delete endpoint, and show a toast with the result.",
-    "Ensure the endpoint handles edge cases: empty userIds array returns 0 deleted, non-existent user IDs are silently skipped, and the request is rejected if no super admin privileges."
+    "In artifacts/pulsepay-web/src/pages/Transfer.tsx, replace all bare \\u20A6 in JSX text content positions with the actual Unicode Naira character. There are 11 occurrences on lines 807, 813, 848, 859, 894, 899, 904, 972, 977, 982, 1002. The fix: replace literal text \\u20A6 between JSX tags with the actual character (copy from NAIRA constant in lib/format.ts which uses the real Unicode codepoint). Inside template literal strings like `\\u20A6${...}` the escape works correctly, so those should use {`\\u20A6${...}`} wrapping or just the actual character.",
+    "Verify that Airtime.tsx, DataTopup.tsx, Electricity.tsx, CableTV.tsx use the correct {\"\\u20A6\"} JSX expression pattern. Check for any bare \\u20A6 in JSX text content (not in JS strings). The grep showed these files already use the {\"\\u20A6\"} pattern which renders correctly. However check setValidationError calls in Airtime (line 312) and Electricity (line 320) which have \\u20A6 inside JS string literals - these are correct and should be left alone.",
+    "Run typecheck to verify no type errors were introduced"
   ],
   "acceptance_criteria": [
-    "TypeScript compiles with zero errors (pnpm run typecheck passes)",
-    "The DELETE /api/admin/users/bulk-delete endpoint exists and is protected by isSuperAdminMiddleware",
-    "Admin users (any admin flag = true) are never deleted even if explicitly passed in userIds",
-    "The Admin UI has a visible 'Purge Users' action in the users tab for super admins",
-    "An audit log entry is created for the bulk delete action"
+    "Transfer.tsx has no bare \\u20A6 text between JSX tags - all replaced with the actual Naira symbol character or {\"\\u20A6\"} expressions",
+    "pnpm run typecheck passes with 0 errors",
+    "pnpm --filter @workspace/pulsepay-web run build succeeds"
   ],
   "verification": [
-    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
-    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm --filter @workspace/api-server run build",
-    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build"
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build"
   ],
   "blocked_reason": null,
-  "findings": "Successfully implemented. Added `or` to drizzle-orm imports and `pushSubscriptions`, `passwordResetTokens` to @workspace/db imports. The endpoint handles cascade deletion in the correct FK dependency order. All builds pass cleanly (typecheck, api-server build, pulsepay-web build, design-lint). The `or` operator from drizzle-orm is available and works fine for combining inArray conditions on transactions and referrals tables."
+  "findings": "All 11 bare \\u20A6 occurrences in Transfer.tsx JSX text content replaced with actual Unicode Naira character. Typecheck and web build both pass cleanly. Other files (Airtime.tsx, DataTopup.tsx, Electricity.tsx, CableTV.tsx) already use the correct {\"\\u20A6\"} JSX expression pattern and needed no changes."
 }

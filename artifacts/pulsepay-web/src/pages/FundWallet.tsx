@@ -240,13 +240,21 @@ export default function FundWallet() {
 
       {/* ── Card Funding Modal ──────────────────────────────────────────────── */}
       <Dialog open={showCardModal} onOpenChange={(o) => { if (!o) closeCardModal(); }}>
-        <DialogContent className="rounded-3xl max-w-sm mx-auto" data-testid="card-funding-modal">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base font-bold">
-              <CreditCard className="w-4 h-4 text-primary" />
-              Fund via Card
-            </DialogTitle>
-          </DialogHeader>
+        <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden" data-testid="card-funding-modal">
+          {/* Premium colored header */}
+          <div className="bg-gradient-to-br from-primary to-primary/80 px-6 pt-8 pb-10 text-primary-foreground text-center">
+            <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
+              <CreditCard className="w-9 h-9" />
+            </div>
+            <DialogHeader>
+              <DialogTitle className="text-primary-foreground text-xl font-bold text-center">
+                Fund via Card
+              </DialogTitle>
+            </DialogHeader>
+            <p className="text-primary-foreground/80 text-sm mt-1">Add money using your debit card</p>
+          </div>
+
+          <div className="px-6 py-6 -mt-4 bg-card rounded-t-3xl">
 
           {/* Step: Enter Amount */}
           {(cardStep === "enter" || initMutation.isPending) && (
@@ -397,6 +405,7 @@ export default function FundWallet() {
             </div>
           )}
 
+          </div>
         </DialogContent>
       </Dialog>
     </Layout>

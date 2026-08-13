@@ -804,13 +804,13 @@ export default function Transfer() {
             <div>
               <h2 className="text-xl font-bold">Enter Amount</h2>
               <p className="text-sm text-muted-foreground mt-0.5">
-                Balance: \u20A6{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+                Balance: ₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
               </p>
             </div>
 
             <div className="space-y-2">
               <div className="relative flex items-center">
-                <span className="absolute left-3 text-2xl font-bold text-muted-foreground pointer-events-none select-none">\u20A6</span>
+                <span className="absolute left-3 text-2xl font-bold text-muted-foreground pointer-events-none select-none">₦</span>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -845,7 +845,7 @@ export default function Transfer() {
                       numericAmount === amt ? "bg-primary text-white border-primary" : "border-border/60 hover:bg-accent hover:border-primary/40"
                     }`}
                   >
-                    \u20A6{amt.toLocaleString()}
+                    ₦{amt.toLocaleString()}
                   </button>
                 ))}
               </div>
@@ -856,7 +856,7 @@ export default function Transfer() {
               <div className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs ${feePreview.feeType === "token" ? "bg-success-surface border border-success/20 text-success" : "bg-muted border border-border/60 text-muted-foreground"}`}>
                 <span>{feePreview.tierLabel} - {feePreview.feeType === "token" ? "Token applied" : "Transfer fee"}</span>
                 <span className="font-semibold">
-                  {feePreview.fee === 0 ? "Free" : `\u20A6${feePreview.fee.toLocaleString()}`}
+                  {feePreview.fee === 0 ? "Free" : `₦${feePreview.fee.toLocaleString()}`}
                   {feePreview.feeType === "token" && feePreview.tokensRemaining > 0 && <span className="ml-1 opacity-70">({feePreview.tokensRemaining} left)</span>}
                 </span>
               </div>
@@ -891,17 +891,17 @@ export default function Transfer() {
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-2">
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Amount</span>
-                  <span className="font-semibold">\u20A6{numericAmount.toLocaleString()}</span>
+                  <span className="font-semibold">₦{numericAmount.toLocaleString()}</span>
                 </div>
                 {fee > 0 && (
                   <div className="flex justify-between text-sm">
                     <span className="text-muted-foreground">Fee</span>
-                    <span className="font-semibold">\u20A6{fee.toLocaleString()}</span>
+                    <span className="font-semibold">₦{fee.toLocaleString()}</span>
                   </div>
                 )}
                 <div className="border-t border-border/50 pt-2 flex justify-between">
                   <span className="font-bold text-foreground">Total</span>
-                  <span className="font-bold text-lg text-primary">\u20A6{totalDebit.toLocaleString()}</span>
+                  <span className="font-bold text-lg text-primary">₦{totalDebit.toLocaleString()}</span>
                 </div>
                 {insufficient && <p className="text-xs text-destructive font-medium">Insufficient balance</p>}
               </div>
@@ -969,17 +969,17 @@ export default function Transfer() {
                 <div className="border-t border-border/40 pt-3 space-y-2">
                   <div className="flex items-start justify-between gap-4">
                     <span className="text-xs text-muted-foreground shrink-0">Amount</span>
-                    <span className="text-sm font-semibold text-foreground">\u20A6{numericAmount.toLocaleString()}</span>
+                    <span className="text-sm font-semibold text-foreground">₦{numericAmount.toLocaleString()}</span>
                   </div>
                   {fee > 0 && (
                     <div className="flex items-start justify-between gap-4">
                       <span className="text-xs text-muted-foreground shrink-0">Fee</span>
-                      <span className="text-sm font-semibold text-foreground">\u20A6{fee.toLocaleString()}</span>
+                      <span className="text-sm font-semibold text-foreground">₦{fee.toLocaleString()}</span>
                     </div>
                   )}
                   <div className="flex items-start justify-between gap-4 border-t border-border/40 pt-2">
                     <span className="text-xs font-bold text-foreground shrink-0">Total</span>
-                    <span className="text-base font-black text-primary">\u20A6{totalDebit.toLocaleString()}</span>
+                    <span className="text-base font-black text-primary">₦{totalDebit.toLocaleString()}</span>
                   </div>
                 </div>
 
@@ -999,7 +999,7 @@ export default function Transfer() {
               className="w-full h-14 rounded-2xl text-base font-bold"
               onClick={handleConfirmTransfer}
             >
-              Confirm & Send \u20A6{numericAmount.toLocaleString()}
+              Confirm & Send ₦{numericAmount.toLocaleString()}
             </Button>
           </div>
         )}
