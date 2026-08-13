@@ -2,7 +2,7 @@
   "id": "FEAT-003",
   "type": "feat",
   "description": "Redesign the Admin panel (Admin.tsx and AdminLogin.tsx) to have a completely different visual identity from the consumer app. It should be unmistakably a back-office tool with a dark sidebar navigation, professional data-heavy layout, and distinct chrome. The admin panel lives at /admin and /admin-login routes on the same domain.",
-  "status": "in_progress",
+  "status": "completed",
   "steps": [
     "Redesign AdminLogin.tsx (artifacts/pulsepay-web/src/pages/AdminLogin.tsx): Create a distinct admin login experience. 1) Dark/slate background (not the consumer's light grey). 2) Shield/admin branding instead of consumer PulsePay branding. 3) 'Admin Portal' or 'Command Center' title styling. 4) Keep all existing OTP flow, forgot password, and authentication logic intact. Use the existing adminFetch pattern for cross-origin calls.",
     "Redesign Admin.tsx layout/chrome (artifacts/pulsepay-web/src/pages/Admin.tsx): Replace the current layout with a professional admin panel design. 1) Permanent dark sidebar (slate-900/950 background) with icon + label navigation for all tabs. 2) Collapsible sidebar on mobile. 3) Top header bar with admin profile, search, and quick actions. 4) Main content area with proper padding and max-width constraints. 5) The sidebar should group tabs logically: Dashboard (overview), Users Management (users, admin-members, kyc), Financial (transactions, revenue, pricing, cards), Operations (support, chat, guest-chat, disputes), System (controls, banners, notifications, security, audit-log, compliance, tx-monitor, doc-vault, str-report). Keep ALL existing tab content/logic intact - only change the wrapper/chrome/navigation.",
@@ -24,5 +24,5 @@
     "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay/artifacts/pulsepay-web && node scripts/design-lint.mjs --update"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "Successfully redesigned admin panel. AdminLogin.tsx now has institutional dark slate design with security branding (shield/lock icons, Command Center title, security footer with 2FA/TLS/Audit badges, card-based form with bg-[hsl(222,28%,12%)] container). Admin.tsx sidebar converted from consumer-matching bg-card to dark sidebar tokens (bg-sidebar, text-sidebar-foreground, border-sidebar-border). Navigation grouped into Dashboard/Users/Financial/Operations/System sections with section labels. Mobile uses hamburger toggle with slide-over sidebar instead of horizontal scroll tab bar. Added admin-specific CSS variables (--admin-header, --admin-content, --admin-muted, --admin-badge) to index.css for both light and dark themes, and mapped them in tailwind.config.ts. Design-lint baseline updated to 817 total (up from 734 due to AdminLogin decorative patterns). All builds pass zero TS errors."
 }
