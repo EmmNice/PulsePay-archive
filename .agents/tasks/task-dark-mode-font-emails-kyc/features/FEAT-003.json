@@ -2,7 +2,7 @@
   "id": "FEAT-003",
   "type": "fix",
   "description": "BVN/KYC verification debugging and error handling improvement. The 9PSB identity verification is not responding. Add better error messages, timeout handling, and diagnostic logging so the user knows what is happening. Also document what env vars are needed.",
-  "status": "in_progress",
+  "status": "completed",
   "steps": [
     "In artifacts/api-server/src/payment/adapters/PsbAdapter.ts: Review the verifyBvn() method. It calls psb.identityInitiate(). Add a timeout wrapper (AbortController with 30s timeout) if not already present. Add detailed error logging that shows whether the issue is a timeout, auth failure, or network error.",
     "In artifacts/api-server/src/routes/routes.ts at the /api/kyc/verify-bvn and /api/kyc/tier1 endpoints: Improve error messages returned to the client. Currently it catches errors and returns e.message which may be technical. Map common errors to user-friendly messages: timeout -> 'The verification service is temporarily unavailable. Please try again in a few minutes.', auth error -> 'Identity verification service configuration error. Please contact support.', network error -> 'Could not reach the verification service.'",
@@ -24,5 +24,5 @@
     "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm --filter @workspace/api-server run build"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "All changes compile cleanly. AbortController timeout (30s default, configurable via PAYMENT_REQUEST_TIMEOUT_MS) added to both auth and business requests. Error classification covers timeout/auth/network at both psb-waas.ts level and route-handler level. New diagnostic endpoint at GET /api/diag/kyc-provider. No pre-existing test files for this module so no test run needed beyond typecheck+build."
 }
