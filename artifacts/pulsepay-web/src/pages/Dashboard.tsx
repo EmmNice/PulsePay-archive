@@ -63,14 +63,14 @@ function AnimatedNumber({ from, to, prefix = "", suffix = "", decimals = 2 }: {
 }
 
 const quickActions = [
-  { href: "/airtime",    label: "Airtime",     icon: Smartphone,   bg: "bg-orange-50 dark:bg-orange-900/20",   color: "text-orange-500" },
-  { href: "/data",       label: "Data",        icon: Wifi,         bg: "bg-blue-50 dark:bg-blue-900/20",       color: "text-blue-500" },
-  { href: "/transfer",   label: "Transfer",    icon: ArrowLeftRight, bg: "bg-indigo-50 dark:bg-indigo-900/20", color: "text-indigo-500" },
-  { href: "/add-funds",  label: "Add Funds",   icon: Wallet,       bg: "bg-green-50 dark:bg-green-900/20",    color: "text-green-600" },
-  { href: "/electricity",label: "Electricity", icon: Zap,          bg: "bg-yellow-50 dark:bg-yellow-900/20",  color: "text-yellow-600" },
-  { href: "/cable",      label: "Cable TV",    icon: Tv,           bg: "bg-purple-50 dark:bg-purple-900/20",  color: "text-purple-500" },
-  { href: "/vault",      label: "Vault",       icon: PiggyBank,    bg: "bg-teal-50 dark:bg-teal-900/20",      color: "text-teal-600" },
-  { href: "/cards",      label: "Cards",       icon: CreditCard,   bg: "bg-rose-50 dark:bg-rose-900/20",      color: "text-rose-500" },
+  { href: "/airtime",    label: "Airtime",     icon: Smartphone,   bg: "bg-warning-surface",   color: "text-warning" },
+  { href: "/data",       label: "Data",        icon: Wifi,         bg: "bg-info-surface",       color: "text-info" },
+  { href: "/transfer",   label: "Transfer",    icon: ArrowLeftRight, bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/add-funds",  label: "Add Funds",   icon: Wallet,       bg: "bg-success-surface",    color: "text-success" },
+  { href: "/electricity",label: "Electricity", icon: Zap,          bg: "bg-pending-surface",  color: "text-pending" },
+  { href: "/cable",      label: "Cable TV",    icon: Tv,           bg: "bg-primary-surface",  color: "text-primary" },
+  { href: "/vault",      label: "Vault",       icon: PiggyBank,    bg: "bg-success-surface",      color: "text-success" },
+  { href: "/cards",      label: "Cards",       icon: CreditCard,   bg: "bg-destructive-surface",      color: "text-destructive" },
 ];
 
 function getTxIcon(type: string) {
@@ -159,12 +159,12 @@ function BannerCarousel({ banners }: { banners: any[] }) {
               draggable={false}
             />
             {(b.title || b.ctaText) && (
-              <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent flex flex-col justify-end p-4">
+              <div className="absolute inset-0 bg-black/60 flex flex-col justify-end p-4">
                 {b.title && <p className="text-white font-bold text-sm drop-shadow">{b.title}</p>}
                 {b.message && <p className="text-white/80 text-xs mt-0.5 drop-shadow">{b.message}</p>}
                 {b.ctaText && b.ctaUrl && (
                   <a href={b.ctaUrl} target="_blank" rel="noopener noreferrer"
-                    className="inline-block mt-2 text-xs font-bold text-white bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full hover:bg-white/30 transition-colors self-start">
+                    className="inline-block mt-2 text-xs font-bold text-white bg-white/20 px-3 py-1 rounded-full hover:bg-white/30 transition-colors self-start">
                     {b.ctaText} →
                   </a>
                 )}
@@ -275,17 +275,17 @@ export default function Dashboard() {
         {!((user as any)?.bvnVerified || ((user as any)?.kycTier ?? 0) >= 1) && (
           <Link href="/kyc">
             <div
-              className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-800/40 p-4 cursor-pointer hover:bg-amber-100/70 dark:hover:bg-amber-900/30 transition-colors"
+              className="flex items-center gap-3 rounded-2xl border border-warning/20 bg-warning-surface p-4 cursor-pointer hover:bg-warning-surface/80 transition-colors"
               data-testid="banner-kyc-verify"
             >
-              <div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-800/40 flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+              <div className="w-10 h-10 rounded-full bg-warning-surface flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5 text-warning" />
               </div>
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-bold text-amber-800 dark:text-amber-300">Verify your identity to start transacting</p>
-                <p className="text-xs text-amber-700/80 dark:text-amber-400/80 mt-0.5">Add your BVN to send money, buy airtime and pay bills. Takes about a minute.</p>
+                <p className="text-sm font-bold text-warning">Verify your identity to start transacting</p>
+                <p className="text-xs text-warning/80 mt-0.5">Add your BVN to send money, buy airtime and pay bills. Takes about a minute.</p>
               </div>
-              <ChevronRight className="w-5 h-5 text-amber-500 shrink-0" />
+              <ChevronRight className="w-5 h-5 text-warning shrink-0" />
             </div>
           </Link>
         )}
@@ -296,12 +296,12 @@ export default function Dashboard() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, delay: 0.06 }}
         >
-          <div className="relative overflow-hidden rounded-3xl p-6 text-white shadow-2xl
-            bg-gradient-to-br from-blue-700 via-blue-600 to-violet-600 
-            dark:from-[#111827] dark:via-[#1a2236] dark:to-[#111827] dark:shadow-black/40 dark:border dark:border-white/[0.06]">
+          <div className="relative overflow-hidden rounded-3xl p-6 text-white shadow-e3
+            bg-primary 
+            dark:bg-card dark:shadow-black/40 dark:border dark:border-border">
 
-            <div className="absolute -top-12 -right-12 w-48 h-48 bg-white/[0.07] rounded-full pointer-events-none" />
-            <div className="absolute -bottom-10 -left-10 w-36 h-36 bg-white/[0.05] rounded-full pointer-events-none" />
+            <div className="absolute -top-12 -right-12 w-48 h-48 bg-primary-foreground/5 rounded-full pointer-events-none" />
+            <div className="absolute -bottom-10 -left-10 w-36 h-36 bg-primary-foreground/5 rounded-full pointer-events-none" />
 
             <div className="relative z-10">
               <div className="flex items-start justify-between mb-5">
@@ -311,7 +311,7 @@ export default function Dashboard() {
                 </div>
                 <button
                   onClick={() => setShowBalance(!showBalance)}
-                  className="p-2 rounded-full bg-white/15 hover:bg-white/25 transition-colors shrink-0 backdrop-blur-sm"
+                  className="p-2 rounded-full bg-white/15 hover:bg-white/25 transition-colors shrink-0"
                   data-testid="button-toggle-balance"
                   aria-label="Toggle balance visibility"
                 >
@@ -338,13 +338,13 @@ export default function Dashboard() {
               {virtualAccount ? (
                 <button
                   onClick={copyAccount}
-                  className="inline-flex items-center gap-1.5 bg-white/[0.12] hover:bg-white/20 border border-white/20 rounded-full px-3 py-1 text-caption text-white/70 font-mono transition-colors mb-5 backdrop-blur-sm"
+                  className="inline-flex items-center gap-1.5 bg-white/[0.12] hover:bg-white/20 border border-white/20 rounded-full px-3 py-1 text-caption text-white/70 font-mono transition-colors mb-5"
                   data-testid="button-copy-account"
                   title="Tap to copy account number"
                 >
                   {bankName} · {accountNumber}
                   {copied
-                    ? <Check className="w-3 h-3 text-green-300 ml-0.5" />
+                    ? <Check className="w-3 h-3 text-success ml-0.5" />
                     : <Copy className="w-2.5 h-2.5 opacity-60 ml-0.5" />}
                 </button>
               ) : (
@@ -354,7 +354,7 @@ export default function Dashboard() {
               <div className="flex gap-3">
                 <Link href="/add-funds" className="flex-1">
                   <button
-                    className="w-full flex items-center justify-center gap-2 bg-white/[0.14] hover:bg-white/[0.22] border border-white/25 rounded-2xl px-4 py-3 text-sm font-semibold transition-all active:scale-95 backdrop-blur-sm"
+                    className="w-full flex items-center justify-center gap-2 bg-white/[0.14] hover:bg-white/[0.22] border border-white/25 rounded-2xl px-4 py-3 text-sm font-semibold transition-all active:scale-95"
                     data-testid="button-add-money"
                   >
                     <PlusCircle className="w-4 h-4" />
@@ -363,7 +363,7 @@ export default function Dashboard() {
                 </Link>
                 <Link href="/transfer" className="flex-1">
                   <button
-                    className="w-full flex items-center justify-center gap-2 bg-white dark:bg-white/[0.12] text-blue-700 dark:text-white rounded-2xl px-4 py-3 text-sm font-bold transition-all active:scale-95 hover:bg-white/95 dark:hover:bg-white/[0.18] shadow-lg shadow-black/15 dark:border dark:border-white/20"
+                    className="w-full flex items-center justify-center gap-2 bg-white dark:bg-white/[0.12] text-primary dark:text-white rounded-2xl px-4 py-3 text-sm font-bold transition-all active:scale-95 hover:bg-white/95 dark:hover:bg-white/[0.18] shadow-e2 shadow-black/15 dark:border dark:border-white/20"
                     data-testid="button-send"
                   >
                     <ArrowUpRight className="w-4 h-4" />
@@ -411,7 +411,7 @@ export default function Dashboard() {
                     className="flex flex-col items-center gap-2 p-3 rounded-2xl bg-card border border-border/60 hover:border-primary/20 hover:shadow-sm transition-all active:scale-95 cursor-pointer"
                     data-testid={`action-${action.label.toLowerCase().replace(/\s/g, "-")}`}
                   >
-                    <div className={`w-11 h-11 rounded-[14px] ${action.bg} flex items-center justify-center`}>
+                    <div className={`w-11 h-11 rounded-lg ${action.bg} flex items-center justify-center`}>
                       <action.icon className={`w-[19px] h-[19px] ${action.color}`} strokeWidth={1.8} />
                     </div>
                     <span className="text-micro font-semibold text-foreground text-center leading-tight">{action.label}</span>
@@ -476,7 +476,7 @@ export default function Dashboard() {
                     >
                       <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
                         incoming
-                          ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-900/25 dark:text-emerald-400"
+                          ? "bg-money-in-surface text-money-in"
                           : "bg-muted/60 text-muted-foreground"
                       }`}>
                         <TxIcon className="w-[18px] h-[18px]" strokeWidth={1.8} />
@@ -488,7 +488,7 @@ export default function Dashboard() {
                         <div className="flex items-center gap-1.5 mt-0.5">
                           <span className="text-micro text-muted-foreground capitalize">{t.type?.replace(/_/g, " ")}</span>
                           {t.status && t.status !== "completed" && (
-                            <span className={`text-micro font-bold px-1.5 py-0.5 rounded-full ${t.status === "pending" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400" : "bg-red-100 text-red-500"}`}>
+                            <span className={`text-micro font-bold px-1.5 py-0.5 rounded-full ${t.status === "pending" ? "bg-pending-surface text-pending" : "bg-destructive-surface text-destructive"}`}>
                               {t.status}
                             </span>
                           )}
@@ -498,10 +498,10 @@ export default function Dashboard() {
                         </p>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className={`font-bold text-sm ${incoming ? "text-emerald-600 dark:text-emerald-400" : "text-foreground"}`}>
+                        <p className={`font-bold text-sm ${incoming ? "text-money-in" : "text-foreground"}`}>
                           {incoming ? "+" : "−"}₦{Number(t.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
                         </p>
-                        <p className={`text-micro font-semibold mt-0.5 ${incoming ? "text-emerald-600/70 dark:text-emerald-400/70" : "text-muted-foreground"}`}>
+                        <p className={`text-micro font-semibold mt-0.5 ${incoming ? "text-money-in/70" : "text-muted-foreground"}`}>
                           {incoming ? "Credit" : "Debit"}
                         </p>
                       </div>

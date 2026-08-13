@@ -1,0 +1,7 @@
+{
+  "task_id": "task-phase5-dashboard",
+  "task_description": "Phase 5: Dashboard tokenisation and polish - balance hero, quick actions, recent activity, alerts. Replace all DS violations with semantic tokens.",
+  "status": "in_progress",
+  "feature_order": ["FEAT-001"],
+  "blocked_reason": null
+}
