@@ -109,12 +109,19 @@ const Money = React.forwardRef<HTMLSpanElement, MoneyProps>(
       );
     }
 
+    // Build a screen-reader-friendly label: "1,250.00 Naira" or "1,250.00 Naira debit"
+    const srAmount = formatAmount(Math.abs(amount), kobo);
+    const srDirection = resolvedDirection === "out" ? " debit" : resolvedDirection === "in" ? " credit" : "";
+    const srLabel = `${srAmount} Naira${srDirection}`;
+
     if (compact) {
       const text = formatNairaCompact(amount);
       return (
-        <span ref={ref} className={base} data-numeric {...props}>
-          {signed && amount > 0 ? "+" : ""}
-          {text}
+        <span ref={ref} className={base} data-numeric aria-label={srLabel} {...props}>
+          <span aria-hidden="true">
+            {signed && amount > 0 ? "+" : ""}
+            {text}
+          </span>
         </span>
       );
     }
@@ -128,7 +135,7 @@ const Money = React.forwardRef<HTMLSpanElement, MoneyProps>(
         : "";
 
     return (
-      <span ref={ref} className={base} data-numeric {...props}>
+      <span ref={ref} className={base} data-numeric aria-label={srLabel} {...props}>
         {sign && <span aria-hidden="true">{sign}</span>}
         <span
           className={cn(
@@ -140,11 +147,7 @@ const Money = React.forwardRef<HTMLSpanElement, MoneyProps>(
         >
           {NAIRA}
         </span>
-        {formatAmount(amount, kobo)}
-        <span className="sr-only">
-          {" "}
-          naira{sign === "\u2212" ? " debit" : ""}
-        </span>
+        <span aria-hidden="true">{formatAmount(amount, kobo)}</span>
       </span>
     );
   },

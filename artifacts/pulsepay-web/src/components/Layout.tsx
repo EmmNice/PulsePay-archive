@@ -302,6 +302,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
               <Link key={tab.href} href={tab.href}>
                 <button
                   aria-current={isActive ? "page" : undefined}
+                  aria-label={tab.label}
                   className={`relative flex min-h-tap min-w-tap flex-col items-center justify-center gap-0.5 rounded-md px-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
                     isActive ? "text-primary" : "text-muted-foreground hover:text-foreground"
                   }`}
@@ -392,9 +393,9 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                           <button
                             onClick={(e) => { e.stopPropagation(); deleteNotifMutation.mutate(n.id); }}
                             className="shrink-0 p-1.5 rounded-xl opacity-0 group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive text-muted-foreground transition-all mt-0.5"
-                            title="Dismiss"
+                            aria-label="Dismiss notification"
                           >
-                            <X className="w-3.5 h-3.5" />
+                            <X className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       );

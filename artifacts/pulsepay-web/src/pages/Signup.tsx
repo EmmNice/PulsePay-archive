@@ -185,6 +185,7 @@ function OtpVerificationScreen({
                   onKeyDown={(e) => handleKeyDown(i, e)}
                   disabled={isVerifying}
                   autoFocus={i === 0}
+                  aria-label={`Digit ${i + 1} of 6`}
                   className="w-11 h-13 text-center text-xl font-bold border-2 rounded-xl bg-background border-border focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all disabled:opacity-50"
                   style={{ height: "52px" }}
                   data-testid={`input-otp-${i}`}
@@ -194,7 +195,7 @@ function OtpVerificationScreen({
 
             {/* Error message */}
             {verifyError && (
-              <p className="text-destructive text-sm text-center font-medium">{verifyError}</p>
+              <p className="text-destructive text-sm text-center font-medium" role="alert">{verifyError}</p>
             )}
 
             {/* Countdown timer */}
@@ -433,6 +434,7 @@ export default function Signup() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0 }}
                   className="mb-4 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-sm text-destructive font-medium"
+                  role="alert"
                 >
                   {form.formState.errors.root.message}
                 </motion.div>
@@ -551,8 +553,9 @@ export default function Signup() {
                             onClick={() => setShowPassword((p) => !p)}
                             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
                             tabIndex={-1}
+                            aria-label={showPassword ? "Hide password" : "Show password"}
                           >
-                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            {showPassword ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
                           </button>
                         </div>
                       </FormControl>
@@ -581,8 +584,9 @@ export default function Signup() {
                             onClick={() => setShowConfirm((p) => !p)}
                             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
                             tabIndex={-1}
+                            aria-label={showConfirm ? "Hide password confirmation" : "Show password confirmation"}
                           >
-                            {showConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            {showConfirm ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
                           </button>
                         </div>
                       </FormControl>
