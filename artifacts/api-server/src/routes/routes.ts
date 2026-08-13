@@ -5553,6 +5553,305 @@ ${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLoca
     }
   });
 
+  // ── Money Intelligence APIs ───────────────────────────────────────────────
+
+  app.get("/api/money/summary", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
+
+      const period = String(req.query.period || "this-month");
+      const now = new Date();
+      let start: Date;
+      let periodLabel: string;
+      let prevStart: Date;
+      let prevEnd: Date;
+
+      switch (period) {
+        case "last-month": {
+          start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+          const end = new Date(now.getFullYear(), now.getMonth(), 1);
+          periodLabel = start.toLocaleDateString("en-NG", { month: "long", year: "numeric" });
+          prevStart = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+          prevEnd = start;
+          break;
+        }
+        case "3-months":
+          start = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+          periodLabel = "Last 3 months";
+          prevStart = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+          prevEnd = start;
+          break;
+        case "6-months":
+          start = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+          periodLabel = "Last 6 months";
+          prevStart = new Date(now.getFullYear(), now.getMonth() - 11, 1);
+          prevEnd = start;
+          break;
+        case "all":
+          start = new Date(2020, 0, 1);
+          periodLabel = "All time";
+          prevStart = new Date(2020, 0, 1);
+          prevEnd = new Date(2020, 0, 1);
+          break;
+        default: // this-month
+          start = new Date(now.getFullYear(), now.getMonth(), 1);
+          periodLabel = now.toLocaleDateString("en-NG", { month: "long", year: "numeric" });
+          prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+          prevEnd = start;
+          break;
+      }
+
+      const allTxs = await db.select().from(transactions).where(
+        and(
+          or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id)),
+          gte(transactions.createdAt, start)
+        )
+      ).orderBy(desc(transactions.createdAt));
+
+      // Compute totals
+      let moneyIn = 0;
+      let moneyOut = 0;
+      const categoryMap: Record<string, { total: number; count: number }> = {};
+
+      for (const tx of allTxs) {
+        if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
+        const amount = Math.abs(Number(tx.amount) || 0);
+        const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
+        const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
+        if (isInternal) continue;
+
+        if (isCredit) {
+          moneyIn += amount;
+        } else {
+          moneyOut += amount;
+          const cat = tx.type || "other";
+          if (!categoryMap[cat]) categoryMap[cat] = { total: 0, count: 0 };
+          categoryMap[cat].total += amount;
+          categoryMap[cat].count++;
+        }
+      }
+
+      const categoryBreakdown = Object.entries(categoryMap)
+        .map(([category, v]) => ({
+          category,
+          label: category.replace(/[_-]+/g, " ").replace(/^\w/, c => c.toUpperCase()),
+          total: Math.round(v.total * 100) / 100,
+          count: v.count,
+          percentage: moneyOut > 0 ? Math.round((v.total / moneyOut) * 100) : 0,
+        }))
+        .sort((a, b) => b.total - a.total);
+
+      // Previous period comparison
+      let previousPeriodOut = 0;
+      if (period !== "all") {
+        const prevTxs = await db.select().from(transactions).where(
+          and(
+            or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id)),
+            gte(transactions.createdAt, prevStart),
+            lte(transactions.createdAt, prevEnd)
+          )
+        );
+        for (const tx of prevTxs) {
+          if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
+          const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
+          const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
+          if (isInternal || isCredit) continue;
+          previousPeriodOut += Math.abs(Number(tx.amount) || 0);
+        }
+      }
+
+      const changePercent = previousPeriodOut > 0
+        ? Math.round(((moneyOut - previousPeriodOut) / previousPeriodOut) * 100)
+        : 0;
+      const direction = changePercent > 0 ? "up" : changePercent < 0 ? "down" : "same";
+
+      // Daily average
+      const daysDiff = Math.max(1, Math.ceil((now.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)));
+      const dailyAverage = Math.round((moneyOut / daysDiff) * 100) / 100;
+
+      res.json({
+        moneyIn: Math.round(moneyIn * 100) / 100,
+        moneyOut: Math.round(moneyOut * 100) / 100,
+        net: Math.round((moneyIn - moneyOut) * 100) / 100,
+        periodLabel,
+        transactionCount: allTxs.length,
+        dailyAverage,
+        categoryBreakdown,
+        periodComparison: {
+          previousPeriodOut: Math.round(previousPeriodOut * 100) / 100,
+          changePercent,
+          direction,
+        },
+      });
+    } catch (e: any) {
+      console.error("[MoneySummary] Error:", e.message);
+      res.status(500).json({ message: "Failed to fetch money summary" });
+    }
+  });
+
+  app.get("/api/money/trends", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
+
+      const months = Math.min(12, Math.max(1, parseInt(String(req.query.months)) || 6));
+      const now = new Date();
+      const start = new Date(now.getFullYear(), now.getMonth() - months + 1, 1);
+
+      const allTxs = await db.select().from(transactions).where(
+        and(
+          or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id)),
+          gte(transactions.createdAt, start)
+        )
+      ).orderBy(desc(transactions.createdAt));
+
+      // Group by month
+      const monthMap: Record<string, { moneyIn: number; moneyOut: number }> = {};
+      for (let i = 0; i < months; i++) {
+        const d = new Date(now.getFullYear(), now.getMonth() - months + 1 + i, 1);
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+        monthMap[key] = { moneyIn: 0, moneyOut: 0 };
+      }
+
+      for (const tx of allTxs) {
+        if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
+        const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
+        if (isInternal) continue;
+        const d = tx.createdAt ? new Date(tx.createdAt) : null;
+        if (!d || isNaN(d.getTime())) continue;
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+        if (!monthMap[key]) continue;
+
+        const amount = Math.abs(Number(tx.amount) || 0);
+        const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
+        if (isCredit) {
+          monthMap[key].moneyIn += amount;
+        } else {
+          monthMap[key].moneyOut += amount;
+        }
+      }
+
+      const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const trends = Object.entries(monthMap)
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([key, v]) => {
+          const [yr, mo] = key.split("-");
+          return {
+            month: MONTH_NAMES[parseInt(mo) - 1],
+            year: parseInt(yr),
+            moneyIn: Math.round(v.moneyIn * 100) / 100,
+            moneyOut: Math.round(v.moneyOut * 100) / 100,
+            net: Math.round((v.moneyIn - v.moneyOut) * 100) / 100,
+          };
+        });
+
+      res.json({ trends });
+    } catch (e: any) {
+      console.error("[MoneyTrends] Error:", e.message);
+      res.status(500).json({ message: "Failed to fetch money trends" });
+    }
+  });
+
+  app.get("/api/money/insights", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
+
+      const now = new Date();
+      const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+
+      const recentTxs = await db.select().from(transactions).where(
+        and(
+          or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id)),
+          gte(transactions.createdAt, lastMonthStart)
+        )
+      ).orderBy(desc(transactions.createdAt));
+
+      // Split into this month and last month
+      let thisMonthOut = 0;
+      let lastMonthOut = 0;
+      const thisMonthCategories: Record<string, number> = {};
+      const lastMonthCategories: Record<string, number> = {};
+      let thisMonthDays = Math.max(1, Math.ceil((now.getTime() - thisMonthStart.getTime()) / (1000 * 60 * 60 * 24)));
+
+      for (const tx of recentTxs) {
+        if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
+        const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
+        if (isInternal) continue;
+        const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
+        if (isCredit) continue;
+
+        const amount = Math.abs(Number(tx.amount) || 0);
+        const d = tx.createdAt ? new Date(tx.createdAt) : null;
+        if (!d || isNaN(d.getTime())) continue;
+
+        if (d >= thisMonthStart) {
+          thisMonthOut += amount;
+          const cat = tx.type || "other";
+          thisMonthCategories[cat] = (thisMonthCategories[cat] || 0) + amount;
+        } else {
+          lastMonthOut += amount;
+          const cat = tx.type || "other";
+          lastMonthCategories[cat] = (lastMonthCategories[cat] || 0) + amount;
+        }
+      }
+
+      const insights: { type: string; title: string; description: string; icon: string }[] = [];
+
+      // Insight 1: spending change
+      if (lastMonthOut > 0) {
+        const change = Math.round(((thisMonthOut - lastMonthOut) / lastMonthOut) * 100);
+        if (change > 10) {
+          insights.push({
+            type: "spending_change",
+            title: "Spending is up",
+            description: `You have spent ${change}% more this month compared to last month. Consider reviewing your expenses.`,
+            icon: "trending-up",
+          });
+        } else if (change < -10) {
+          insights.push({
+            type: "spending_change",
+            title: "Great savings!",
+            description: `You have spent ${Math.abs(change)}% less this month compared to last month. Keep it up!`,
+            icon: "trending-down",
+          });
+        }
+      }
+
+      // Insight 2: top category
+      const topCat = Object.entries(thisMonthCategories).sort((a, b) => b[1] - a[1])[0];
+      if (topCat) {
+        const pct = thisMonthOut > 0 ? Math.round((topCat[1] / thisMonthOut) * 100) : 0;
+        const catLabel = topCat[0].replace(/[_-]+/g, " ").replace(/^\w/, c => c.toUpperCase());
+        insights.push({
+          type: "top_category",
+          title: `${catLabel} leads spending`,
+          description: `${catLabel} accounts for ${pct}% of your spending this month at ${formatAmount(topCat[1])}.`,
+          icon: "pie-chart",
+        });
+      }
+
+      // Insight 3: daily average
+      const dailyAvg = thisMonthOut / thisMonthDays;
+      insights.push({
+        type: "saving_tip",
+        title: "Daily spending pace",
+        description: `You are averaging ${formatAmount(dailyAvg)} per day this month. ${dailyAvg > 5000 ? "Try setting a daily budget to save more." : "Your daily spending is well controlled."}`,
+        icon: "calculator",
+      });
+
+      res.json({ insights });
+    } catch (e: any) {
+      console.error("[MoneyInsights] Error:", e.message);
+      res.status(500).json({ message: "Failed to fetch money insights" });
+    }
+  });
+
   // ── Transaction Details ──────────────────────────────────────────────────
   app.get("/api/transactions/:id", isAuthenticated, async (req: any, res, next: any) => {
     // Skip if the param matches other sub-routes like "statement"

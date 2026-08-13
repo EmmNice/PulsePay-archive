@@ -2,7 +2,7 @@
   "id": "FEAT-003",
   "type": "feat",
   "description": "Build complete Money Intelligence system with backend aggregation APIs and enhanced frontend. The existing Money.tsx page and MoneyAI.tsx already work with basic client-side aggregation from /api/transactions. This feature adds: (1) Backend money analytics API endpoints for server-side aggregation (spending by category, period comparison, cash flow trends, merchant breakdown). (2) Enhanced Money overview page with charts (recharts is already available) and period comparisons. (3) Enhanced Money AI chat with richer context and tools-based responses.",
-  "status": "pending",
+  "status": "in_progress",
   "steps": [
     "Add backend analytics endpoints in artifacts/api-server/src/routes/routes.ts. Add these new routes (all behind isAuthenticated): (a) GET /api/money/summary?period=this-month|last-month|3-months|all - returns {moneyIn, moneyOut, net, periodLabel, categoryBreakdown[{category,label,total,count,percentage}], periodComparison:{previousMoneyOut, change%}}. (b) GET /api/money/trends?months=6 - returns monthly cash flow data [{month, moneyIn, moneyOut, net}] for charts. (c) GET /api/money/insights - returns AI-generated spending insights like unusual patterns, biggest changes, saving suggestions.",
     "Enhance artifacts/pulsepay-web/src/pages/Money.tsx: (a) Add a visual chart section using recharts (BarChart or AreaChart) showing spending trends over time. (b) Add period comparison showing % change vs previous period. (c) Add a 'Money AI' CTA card linking to /money-ai. (d) Make the category breakdown more visual with colored icons per category. (e) Add a spending velocity indicator (daily average spend). Keep all existing functionality.",

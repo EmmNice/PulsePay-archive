@@ -1,14 +1,26 @@
 import { useState, useRef, useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
 import { apiRequest } from "@/lib/queryClient";
-import { Brain, Send, Loader2, Sparkles, TrendingUp } from "lucide-react";
+import { Brain, Send, Loader2, Sparkles, TrendingUp, TrendingDown, ArrowUpRight } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { formatNaira } from "@/lib/format";
+import { useAuth } from "@/hooks/use-auth";
 
 interface Message {
   role: "user" | "assistant";
   text: string;
   ts: number;
+}
+
+interface MoneySummaryData {
+  moneyIn: number;
+  moneyOut: number;
+  net: number;
+  periodLabel: string;
+  dailyAverage: number;
+  periodComparison: { changePercent: number; direction: string };
 }
 
 const SUGGESTED_PROMPTS = [
@@ -19,15 +31,15 @@ const SUGGESTED_PROMPTS = [
   "Any unusual spending?",
 ];
 
-function fmt(n: number | string) {
-  const v = typeof n === "string" ? parseFloat(n) : n;
-  if (isNaN(v)) return "₦--";
-  return "₦" + v.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
 export default function MoneyAI() {
+  const { user } = useAuth();
   const { data: walletData } = useWallet();
   const balance = Number((walletData as any)?.balance ?? 0);
+
+  const { data: summaryData } = useQuery<MoneySummaryData>({
+    queryKey: ["/api/money/summary?period=this-month"],
+    enabled: !!user,
+  });
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -54,7 +66,7 @@ export default function MoneyAI() {
         ...prev,
         { role: "assistant", text: data.reply ?? "Sorry, I couldn't respond right now.", ts: Date.now() },
       ]);
-    } catch (e: any) {
+    } catch {
       setMessages((prev) => [
         ...prev,
         { role: "assistant", text: "I'm having trouble connecting. Please try again.", ts: Date.now() },
@@ -76,12 +88,34 @@ export default function MoneyAI() {
     }
   };
 
+  /** Render text with markdown-like formatting: bold, bullet points, line breaks */
   const renderText = (text: string) => {
     return text.split("\n").map((line, i) => {
-      const parts = line.split(/\*\*(.+?)\*\*/g);
+      const trimmed = line.trim();
+      // Bullet point lines
+      const isBullet = trimmed.startsWith("- ") || trimmed.startsWith("* ") || /^\d+\.\s/.test(trimmed);
+      const content = isBullet
+        ? trimmed.replace(/^[-*]\s|^\d+\.\s/, "")
+        : line;
+
+      // Process bold markers
+      const parts = content.split(/\*\*(.+?)\*\*/g);
+      const rendered = parts.map((part, j) =>
+        j % 2 === 1 ? <strong key={j}>{part}</strong> : part,
+      );
+
+      if (isBullet) {
+        return (
+          <span key={i} className="flex gap-2 py-0.5">
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-current opacity-50" />
+            <span>{rendered}</span>
+          </span>
+        );
+      }
+
       return (
         <span key={i} className="block">
-          {parts.map((part, j) => j % 2 === 1 ? <strong key={j}>{part}</strong> : part)}
+          {rendered}
         </span>
       );
     });
@@ -104,14 +138,51 @@ export default function MoneyAI() {
             </div>
           </div>
 
-          {/* Balance card */}
-          <div className="rounded-2xl bg-primary/5 border border-primary/10 p-3 flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-primary/10 flex items-center justify-center">
-              <TrendingUp className="w-4 h-4 text-primary" />
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground">Current Balance</p>
-              <p className="text-base font-bold text-foreground">{fmt(balance)}</p>
+          {/* Financial Summary Card */}
+          <div className="rounded-2xl bg-gradient-to-br from-primary/8 via-primary/4 to-transparent border border-primary/10 p-3.5">
+            <div className="grid grid-cols-3 gap-3">
+              {/* Balance */}
+              <div>
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Balance</p>
+                <p className="text-sm font-bold text-foreground mt-0.5">{formatNaira(balance)}</p>
+              </div>
+              {/* This month spent */}
+              <div>
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Spent</p>
+                <p className="text-sm font-bold text-foreground mt-0.5">
+                  {summaryData ? formatNaira(summaryData.moneyOut) : "--"}
+                </p>
+              </div>
+              {/* Change indicator */}
+              <div>
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Trend</p>
+                {summaryData?.periodComparison ? (
+                  <div className="flex items-center gap-1 mt-0.5">
+                    {summaryData.periodComparison.direction === "up" ? (
+                      <TrendingUp className="h-3 w-3 text-red-500" />
+                    ) : summaryData.periodComparison.direction === "down" ? (
+                      <TrendingDown className="h-3 w-3 text-green-500" />
+                    ) : (
+                      <ArrowUpRight className="h-3 w-3 text-muted-foreground" />
+                    )}
+                    <span
+                      className={cn(
+                        "text-sm font-bold",
+                        summaryData.periodComparison.direction === "up"
+                          ? "text-red-500"
+                          : summaryData.periodComparison.direction === "down"
+                            ? "text-green-500"
+                            : "text-muted-foreground",
+                      )}
+                    >
+                      {summaryData.periodComparison.changePercent > 0 ? "+" : ""}
+                      {summaryData.periodComparison.changePercent}%
+                    </span>
+                  </div>
+                ) : (
+                  <p className="text-sm font-bold text-muted-foreground mt-0.5">--</p>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -173,15 +244,16 @@ export default function MoneyAI() {
                 </div>
               ))}
 
+              {/* Typing indicator with bouncing dots */}
               {loading && (
                 <div className="flex gap-2">
                   <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
                     <Brain className="w-3.5 h-3.5 text-primary" />
                   </div>
-                  <div className="bg-muted rounded-2xl rounded-tl-sm px-4 py-3 flex items-center gap-1">
-                    <span className="w-2 h-2 bg-muted-foreground/50 rounded-full animate-bounce [animation-delay:0ms]" />
-                    <span className="w-2 h-2 bg-muted-foreground/50 rounded-full animate-bounce [animation-delay:150ms]" />
-                    <span className="w-2 h-2 bg-muted-foreground/50 rounded-full animate-bounce [animation-delay:300ms]" />
+                  <div className="bg-muted rounded-2xl rounded-tl-sm px-4 py-3 flex items-center gap-1.5">
+                    <span className="w-2 h-2 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:0ms]" />
+                    <span className="w-2 h-2 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:150ms]" />
+                    <span className="w-2 h-2 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:300ms]" />
                   </div>
                 </div>
               )}
