@@ -15,7 +15,6 @@ export interface BankControlDefaults {
   virtual_cards_enabled: boolean;
   vault_enabled: boolean;
   wallet_funding_enabled: boolean;
-  transfer_fee_percent: number;
   maintenance_mode: boolean;
   maintenance_message: string;
   // Velocity limits
@@ -38,6 +37,14 @@ export interface BankControlDefaults {
   // KYC lookup cost handling. When true, platform absorbs the lookup fee.
   absorb_kyc_costs: boolean;
   kyc_lookup_fee: number;            // NGN charged to user when absorb_kyc_costs = false
+  // Outbound transfer fallback fee. Used ONLY when no admin_pricing_tiers row
+  // covers the transfer amount. Without this, an empty/misconfigured tier table
+  // silently made every transfer free while we still paid 9PSB ₦10–₦40.
+  outbound_fee_flat_rate: number;    // NGN flat fee fallback
+  // VAS commission margins, expressed as a % discount off face value: the user
+  // is debited (amount − commission) and the FULL face value is delivered.
+  airtime_commission_percent: number; // default 5 (was hardcoded in routes)
+  data_commission_percent: number;    // default 0 = no margin, user pays face value
 }
 
 const DEFAULTS: BankControlDefaults = {
@@ -49,7 +56,6 @@ const DEFAULTS: BankControlDefaults = {
   virtual_cards_enabled: true,
   vault_enabled: true,
   wallet_funding_enabled: true,
-  transfer_fee_percent: 0.5,
   maintenance_mode: false,
   maintenance_message: "PulsePay is under maintenance. Please check back soon.",
   // Velocity limits — CBN-aligned defaults
@@ -69,20 +75,84 @@ const DEFAULTS: BankControlDefaults = {
   utility_convenience_fee: 100,
   absorb_kyc_costs: true,               // platform absorbs BVN/NIN lookup costs by default
   kyc_lookup_fee: 50,
+  outbound_fee_flat_rate: 50,           // spec default: ₦50 flat when no tier matches
+  airtime_commission_percent: 5,        // preserves the previous hardcoded 0.95 multiplier
+  data_commission_percent: 0,           // 0 = current behaviour (user pays face value)
 };
 
-export async function getControl(key: keyof BankControlDefaults): Promise<string> {
-  const [row] = await db.select({ value: bankControls.value }).from(bankControls).where(eq(bankControls.key, key));
+/** Every valid control key, derived from DEFAULTS so the two can never drift. */
+export const CONTROL_KEYS = Object.keys(DEFAULTS) as (keyof BankControlDefaults)[];
+
+export function isControlKey(key: string): key is keyof BankControlDefaults {
+  return Object.prototype.hasOwnProperty.call(DEFAULTS, key);
+}
+
+/**
+ * Validate + normalise an admin-supplied control value against the type implied
+ * by its default. Without this, `PATCH /api/admin/controls/:key` accepted any
+ * string for any key — writing "abc" to a fee key, or inventing a typo'd key
+ * that silently does nothing, both of which corrupt money math.
+ */
+export function validateControlValue(
+  key: keyof BankControlDefaults,
+  raw: unknown,
+): { ok: true; value: string } | { ok: false; error: string } {
+  const expected = DEFAULTS[key];
+  const str = String(raw).trim();
+
+  if (typeof expected === "boolean") {
+    const t = str.toLowerCase();
+    if (["true", "1", "yes", "on"].includes(t)) return { ok: true, value: "true" };
+    if (["false", "0", "no", "off"].includes(t)) return { ok: true, value: "false" };
+    return { ok: false, error: `${key} expects a boolean (true/false), got "${str}"` };
+  }
+
+  if (typeof expected === "number") {
+    const n = Number(str);
+    if (!Number.isFinite(n)) return { ok: false, error: `${key} expects a number, got "${str}"` };
+    if (n < 0) return { ok: false, error: `${key} cannot be negative` };
+    if (key.endsWith("_percent") && n > 100) {
+      return { ok: false, error: `${key} is a percentage and cannot exceed 100` };
+    }
+    return { ok: true, value: String(n) };
+  }
+
+  // String-typed controls with a closed set of legal values.
+  if (key === "inbound_fee_type") {
+    const t = str.toLowerCase();
+    if (t !== "flat" && t !== "percentage") {
+      return { ok: false, error: `inbound_fee_type must be "flat" or "percentage", got "${str}"` };
+    }
+    return { ok: true, value: t };
+  }
+
+  return { ok: true, value: str };
+}
+
+/**
+ * All control readers accept an optional Drizzle executor.
+ *
+ * Pass the transaction (`tx`) when reading from inside a db.transaction().
+ * Otherwise the read borrows a SECOND connection from the pool while the
+ * transaction still holds the first — with `max: 10`, ten concurrent transfers
+ * would each hold one client and then wait for another, exhausting the pool and
+ * deadlocking every transfer. Reading via `tx` also keeps the value consistent
+ * with the transaction's snapshot.
+ */
+type Executor = Pick<typeof db, "select">;
+
+export async function getControl(key: keyof BankControlDefaults, exec: Executor = db): Promise<string> {
+  const [row] = await exec.select({ value: bankControls.value }).from(bankControls).where(eq(bankControls.key, key));
   return row?.value ?? String(DEFAULTS[key]);
 }
 
-export async function getControlBool(key: keyof BankControlDefaults): Promise<boolean> {
-  const val = await getControl(key);
+export async function getControlBool(key: keyof BankControlDefaults, exec: Executor = db): Promise<boolean> {
+  const val = await getControl(key, exec);
   return val === "true" || val === "1";
 }
 
-export async function getControlNumber(key: keyof BankControlDefaults): Promise<number> {
-  const val = await getControl(key);
+export async function getControlNumber(key: keyof BankControlDefaults, exec: Executor = db): Promise<number> {
+  const val = await getControl(key, exec);
   const n = parseFloat(val);
   return isNaN(n) ? (DEFAULTS[key] as number) : n;
 }
