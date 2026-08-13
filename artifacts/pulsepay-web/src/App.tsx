@@ -30,6 +30,12 @@ import Vault from "@/pages/Vault";
 import FundWallet from "@/pages/FundWallet";
 import KYC from "@/pages/KYC";
 import Settings from "@/pages/Settings";
+// Information-architecture hubs introduced in the Phase 3 nav rework.
+import MoneyPage from "@/pages/Money";
+import Payments from "@/pages/Payments";
+import More from "@/pages/More";
+import SecurityCenter from "@/pages/SecurityCenter";
+import NotificationsPage from "@/pages/Notifications";
 import Demo from "@/pages/Demo";
 import Features from "@/pages/Features";
 import HowItWorks from "@/pages/HowItWorks";
@@ -549,6 +555,12 @@ function Router() {
       <Route path="/admin"><AdminProtectedRoute component={Admin} /></Route>
       <Route path="/profile"><ProtectedRoute component={Profile} /></Route>
       <Route path="/settings"><ProtectedRoute component={Settings} /></Route>
+      {/* Phase 3 information architecture: five primary destinations. */}
+      <Route path="/money"><ProtectedRoute component={MoneyPage} /></Route>
+      <Route path="/payments"><ProtectedRoute component={Payments} /></Route>
+      <Route path="/more"><ProtectedRoute component={More} /></Route>
+      <Route path="/security-center"><ProtectedRoute component={SecurityCenter} /></Route>
+      <Route path="/notifications"><ProtectedRoute component={NotificationsPage} /></Route>
       <Route component={NotFound} />
     </Switch>
     </div>
