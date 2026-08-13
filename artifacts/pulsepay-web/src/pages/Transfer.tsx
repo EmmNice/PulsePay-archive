@@ -933,7 +933,7 @@ export default function Transfer() {
                   {banksLoading ? (
                     <Skeleton className="h-10 w-full" />
                   ) : banksError ? (
-                    <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive" data-testid="error-banks">
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive" data-testid="error-banks" role="alert">
                       <span>Couldn't load banks.</span>
                       <button
                         type="button"
@@ -1097,7 +1097,7 @@ export default function Transfer() {
                     </div>
                     <div className="text-right shrink-0">
                       <p className="font-bold text-sm">₦{parseFloat(t.amount).toLocaleString()}</p>
-                      <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusColor(t.status)}`} data-testid={`status-transfer-${t.id}`}>
+                      <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusColor(t.status)}`} data-testid={`status-transfer-${t.id}`} role="status" aria-label={`Transfer status: ${t.status}`}>
                         {t.status}
                       </span>
                     </div>

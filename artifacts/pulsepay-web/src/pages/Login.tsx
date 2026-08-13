@@ -241,7 +241,7 @@ export default function Login() {
 
               {/* Expired state */}
               {otpExpired && (
-                <div className="rounded-xl bg-destructive-surface border border-destructive/20 px-4 py-3 text-center">
+                <div className="rounded-xl bg-destructive-surface border border-destructive/20 px-4 py-3 text-center" role="alert">
                   <p className="text-sm font-semibold text-destructive">Code expired</p>
                   <p className="text-xs text-destructive/80 mt-0.5">Go back and log in again to receive a new code.</p>
                 </div>
@@ -263,7 +263,7 @@ export default function Login() {
                   }}
                   className={`text-center text-2xl tracking-[0.5em] font-mono h-14 ${otpError ? "border-destructive" : ""} ${otpExpired ? "opacity-40" : ""}`}
                 />
-                {otpError && <p className="text-xs text-destructive">{otpError}</p>}
+                {otpError && <p className="text-xs text-destructive" role="alert">{otpError}</p>}
                 {!otpExpired && <p className="text-xs text-muted-foreground">Check your spam folder if you don't see it.</p>}
               </div>
 
@@ -307,7 +307,7 @@ export default function Login() {
 
           <div className="bg-card border border-border/50 rounded-3xl p-6 shadow-sm">
             {loginBlocked && (
-              <div className="mb-5 p-4 rounded-xl bg-destructive-surface border border-destructive/20">
+              <div className="mb-5 p-4 rounded-xl bg-destructive-surface border border-destructive/20" role="alert">
                 <p className="text-sm font-semibold text-destructive mb-1">Login blocked</p>
                 <p className="text-xs text-destructive/80 mb-3">Your account has been blocked due to too many failed attempts. Contact support to restore access.</p>
                 <div className="flex gap-2 flex-wrap">
@@ -372,8 +372,9 @@ export default function Login() {
                             type="button"
                             onClick={() => setShowPassword(!showPassword)}
                             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                            aria-label={showPassword ? "Hide password" : "Show password"}
                           >
-                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            {showPassword ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
                           </button>
                         </div>
                       </FormControl>

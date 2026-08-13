@@ -277,15 +277,16 @@ export default function Dashboard() {
             <div
               className="flex items-center gap-3 rounded-2xl border border-warning/20 bg-warning-surface p-4 cursor-pointer hover:bg-warning-surface/80 transition-colors"
               data-testid="banner-kyc-verify"
+              role="alert"
             >
               <div className="w-10 h-10 rounded-full bg-warning-surface flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-5 h-5 text-warning" />
+                <ShieldCheck className="w-5 h-5 text-warning" aria-hidden="true" />
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-bold text-warning">Verify your identity to start transacting</p>
                 <p className="text-xs text-warning/80 mt-0.5">Add your BVN to send money, buy airtime and pay bills. Takes about a minute.</p>
               </div>
-              <ChevronRight className="w-5 h-5 text-warning shrink-0" />
+              <ChevronRight className="w-5 h-5 text-warning shrink-0" aria-hidden="true" />
             </div>
           </Link>
         )}
@@ -313,9 +314,10 @@ export default function Dashboard() {
                   onClick={() => setShowBalance(!showBalance)}
                   className="p-2 rounded-full bg-white/15 hover:bg-white/25 transition-colors shrink-0"
                   data-testid="button-toggle-balance"
-                  aria-label="Toggle balance visibility"
+                  aria-label={showBalance ? "Hide balance" : "Show balance"}
+                  aria-pressed={showBalance}
                 >
-                  {showBalance ? <EyeOff className="w-[15px] h-[15px]" /> : <Eye className="w-[15px] h-[15px]" />}
+                  {showBalance ? <EyeOff className="w-[15px] h-[15px]" aria-hidden="true" /> : <Eye className="w-[15px] h-[15px]" aria-hidden="true" />}
                 </button>
               </div>
 
@@ -325,6 +327,8 @@ export default function Dashboard() {
                 <div
                   className={`${balanceFontClass} font-extrabold tracking-tight leading-none mb-2 transition-all tabular-nums`}
                   data-testid="text-balance"
+                  aria-label={showBalance ? `${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Naira` : "Balance hidden"}
+                  aria-live="polite"
                 >
                   {showBalance ? (
                     <AnimatedNumber from={prevBalance} to={balance} prefix="₦" decimals={2} />
@@ -340,12 +344,12 @@ export default function Dashboard() {
                   onClick={copyAccount}
                   className="inline-flex items-center gap-1.5 bg-white/[0.12] hover:bg-white/20 border border-white/20 rounded-full px-3 py-1 text-caption text-white/70 font-mono transition-colors mb-5"
                   data-testid="button-copy-account"
-                  title="Tap to copy account number"
+                  aria-label={`Copy account number ${accountNumber}`}
                 >
-                  {bankName} · {accountNumber}
+                  <span aria-hidden="true">{bankName} · {accountNumber}</span>
                   {copied
-                    ? <Check className="w-3 h-3 text-success ml-0.5" />
-                    : <Copy className="w-2.5 h-2.5 opacity-60 ml-0.5" />}
+                    ? <Check className="w-3 h-3 text-success ml-0.5" aria-hidden="true" />
+                    : <Copy className="w-2.5 h-2.5 opacity-60 ml-0.5" aria-hidden="true" />}
                 </button>
               ) : (
                 <div className="mb-5" />
@@ -394,8 +398,10 @@ export default function Dashboard() {
               className="text-xs font-semibold text-primary flex items-center gap-0.5 active:opacity-70 transition-opacity"
               onClick={() => setShowAllActions((v) => !v)}
               data-testid="button-see-all-actions"
+              aria-expanded={showAllActions}
+              aria-label={showAllActions ? "Show fewer quick actions" : "Show all quick actions"}
             >
-              {showAllActions ? "See less" : "See more"} <ChevronRight className={`w-3.5 h-3.5 transition-transform ${showAllActions ? "rotate-90" : ""}`} />
+              {showAllActions ? "See less" : "See more"} <ChevronRight className={`w-3.5 h-3.5 transition-transform ${showAllActions ? "rotate-90" : ""}`} aria-hidden="true" />
             </button>
           </div>
           <div className="grid grid-cols-4 gap-2.5">
@@ -412,7 +418,7 @@ export default function Dashboard() {
                     data-testid={`action-${action.label.toLowerCase().replace(/\s/g, "-")}`}
                   >
                     <div className={`w-11 h-11 rounded-lg ${action.bg} flex items-center justify-center`}>
-                      <action.icon className={`w-[19px] h-[19px] ${action.color}`} strokeWidth={1.8} />
+                      <action.icon className={`w-[19px] h-[19px] ${action.color}`} strokeWidth={1.8} aria-hidden="true" />
                     </div>
                     <span className="text-micro font-semibold text-foreground text-center leading-tight">{action.label}</span>
                   </div>
@@ -467,28 +473,38 @@ export default function Dashboard() {
                 {recentTxs.map((t: any) => {
                   const incoming = isCredit(t.type);
                   const TxIcon = getTxIcon(t.type);
+                  const txLabel = getTxLabel(t.note, t.type);
+                  const txAmount = Number(t.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 });
                   return (
                     <div
                       key={t.id}
                       className="flex items-center gap-3 px-4 py-3.5 hover:bg-muted/30 transition-colors cursor-pointer active:bg-muted/50"
                       data-testid={`tx-row-${t.id}`}
                       onClick={() => setSelectedTx(t)}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${txLabel}, ${incoming ? "credit" : "debit"} ${txAmount} Naira, ${t.status || "completed"}`}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelectedTx(t); } }}
                     >
                       <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
                         incoming
                           ? "bg-money-in-surface text-money-in"
                           : "bg-muted/60 text-muted-foreground"
                       }`}>
-                        <TxIcon className="w-[18px] h-[18px]" strokeWidth={1.8} />
+                        <TxIcon className="w-[18px] h-[18px]" strokeWidth={1.8} aria-hidden="true" />
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="font-semibold text-sm text-foreground truncate">
-                          {getTxLabel(t.note, t.type)}
+                          {txLabel}
                         </p>
                         <div className="flex items-center gap-1.5 mt-0.5">
                           <span className="text-micro text-muted-foreground capitalize">{t.type?.replace(/_/g, " ")}</span>
                           {t.status && t.status !== "completed" && (
-                            <span className={`text-micro font-bold px-1.5 py-0.5 rounded-full ${t.status === "pending" ? "bg-pending-surface text-pending" : "bg-destructive-surface text-destructive"}`}>
+                            <span
+                              className={`text-micro font-bold px-1.5 py-0.5 rounded-full ${t.status === "pending" ? "bg-pending-surface text-pending" : "bg-destructive-surface text-destructive"}`}
+                              role="status"
+                              aria-label={`Status: ${t.status}`}
+                            >
                               {t.status}
                             </span>
                           )}
