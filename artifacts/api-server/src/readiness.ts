@@ -121,6 +121,8 @@ export interface ProviderFlags {
 export interface ReadinessReport {
   ready: boolean;
   nodeEnv: string;
+  nodeEnvNormalised: string;
+  nodeEnvHasStrayWhitespace: boolean;
   features: Record<string, boolean>;
   checks: Record<ReadinessCheck, { configured: boolean }>;
   missing: Array<{ check: ReadinessCheck } & CheckImpact>;
@@ -154,10 +156,14 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
 
   return {
     ready: missing.length === 0,
-    // Surfaced because NODE_ENV drives cookie flags (SameSite/Secure) and the
-    // CORS posture, and Railway does not set it automatically — a wrong value
-    // here is a real misconfiguration that is otherwise invisible from outside.
-    nodeEnv: env.NODE_ENV ?? "(unset)",
+    // Surfaced because NODE_ENV drives cookie flags (SameSite/Secure), HSTS and
+    // logging, and Railway does not set it automatically — a wrong value here is
+    // a real misconfiguration that is otherwise invisible from outside.
+    // JSON.stringify keeps stray whitespace visible: the live value was
+    // "production " with a trailing space, which is impossible to spot unquoted.
+    nodeEnv: JSON.stringify(env.NODE_ENV ?? null),
+    nodeEnvNormalised: (env.NODE_ENV ?? "").trim().toLowerCase() || "(unset)",
+    nodeEnvHasStrayWhitespace: (env.NODE_ENV ?? "") !== (env.NODE_ENV ?? "").trim(),
     // Feature-level rollups, so a caller need not know which env vars combine
     // to make a given feature work.
     features: {
@@ -213,8 +219,18 @@ export function computeSecurityConfig(
       "Acceptable for sandbox testing; remove it before taking real customer money.",
     );
   }
-  if (!env.ADMIN_PORTAL_KEY && isProd) {
-    warnings.push("ADMIN_PORTAL_KEY is unset while NODE_ENV=production, so the admin-portal guard fails OPEN.");
+  // adminPortalKeyGuard is imported in app.ts but never mounted, so ADMIN_PORTAL_KEY
+  // has no effect whether or not it is set. Say so plainly rather than implying
+  // protection that does not exist — a security control everyone believes is on is
+  // worse than a known gap. It also cannot work as written for a browser SPA: the
+  // key would have to ship inside the JS bundle, where it is public by definition.
+  if (env.ADMIN_PORTAL_KEY) {
+    warnings.push(
+      "ADMIN_PORTAL_KEY is set but has NO effect — adminPortalKeyGuard is never mounted. " +
+      "It also cannot secure a browser-based admin portal, since the key would ship in the " +
+      "client bundle. Admin routes are protected by session + OTP + admin flags instead. " +
+      "Safe to delete this variable.",
+    );
   }
   if (!sessionSecret) {
     warnings.push("SESSION_SECRET is unset — sessions are not safely signed.");

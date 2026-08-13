@@ -1,4 +1,5 @@
 import express, { type Express } from "express";
+import { isDevelopment, RAW_NODE_ENV, NODE_ENV as NORMALISED_NODE_ENV, nodeEnvHasWhitespace } from "./env";
 import { createServer } from "http";
 import fs from "fs";
 import path from "path";
@@ -74,8 +75,7 @@ _envOrigins.forEach((o) => _hardcodedOrigins.add(o));
  * fails closed (a developer's localhost is blocked until they opt in) rather than
  * open (the whole internet can make credentialed requests).
  */
-const _devCorsEnabled =
-  process.env.NODE_ENV === "development" || process.env.ALLOW_DEV_CORS === "true";
+const _devCorsEnabled = isDevelopment || process.env.ALLOW_DEV_CORS === "true";
 
 function isAllowedOrigin(origin: string | undefined): boolean {
   if (!origin) return false;
@@ -108,6 +108,16 @@ if (_envOrigins.length === 0) {
   console.warn(
     "[CORS] CORS_ORIGINS is not set. Any frontend hosted off-domain (e.g. a Vercel " +
     "admin portal) will be blocked. Add its exact origin to CORS_ORIGINS.",
+  );
+}
+// A stray space in NODE_ENV silently disabled cookie Secure/SameSite=None, HSTS
+// and production logging. Comparisons are now trimmed, but the value should still
+// be corrected — startup validation and some tooling read it directly.
+if (nodeEnvHasWhitespace) {
+  console.warn(
+    `[env] NODE_ENV is ${JSON.stringify(RAW_NODE_ENV)} — it has surrounding whitespace. ` +
+    `Treating it as ${JSON.stringify(NORMALISED_NODE_ENV)}. Fix the variable: the raw value is ` +
+    "still read by startup validation, so leaving it will keep causing confusing behaviour.",
   );
 }
 
