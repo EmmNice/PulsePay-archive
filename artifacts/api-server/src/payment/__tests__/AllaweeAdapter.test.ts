@@ -34,13 +34,21 @@ import * as allawee from "../../allawee.js";
 
 // ── Mock-mode tests (no ALLAWEE_API_KEY or test key) ─────────────────────────
 
-describe("AllaweeAdapter — MOCK MODE (no live key)", () => {
+describe("AllaweeAdapter — MOCK MODE (ALLOW_MOCK_CARDS=true)", () => {
   const adapter = new AllaweeAdapter();
 
   beforeEach(() => {
-    // Ensure effectiveMock=true (no key or non-live_ key)
+    // Mock issuance is now gated solely on ALLOW_MOCK_CARDS. It used to be
+    // inferred from a missing/non-live API key, which meant a misconfigured
+    // production deploy would quietly hand out fabricated cards — so the opt-in
+    // is explicit and has to be set here.
     delete process.env.ALLAWEE_API_KEY;
+    process.env.ALLOW_MOCK_CARDS = "true";
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    delete process.env.ALLOW_MOCK_CARDS;
   });
 
   it("createVirtualCard returns a mock card with correct structure", async () => {
@@ -61,19 +69,33 @@ describe("AllaweeAdapter — MOCK MODE (no live key)", () => {
     expect(allawee.createCard).not.toHaveBeenCalled();
   });
 
-  it("createVirtualCard always mocks NGN cards (even with live key)", async () => {
-    process.env.ALLAWEE_API_KEY = "live_key_abc123";
-
+  it("mocks an NGN card only because the opt-in is set", async () => {
     const card = await adapter.createVirtualCard({
       userId: "user-001",
-      currency: "NGN", // NGN is always mocked
+      currency: "NGN",
       nameOnCard: "JANE DOE",
     });
 
     expect(card.isMock).toBe(true);
     expect(card.currency).toBe("NGN");
     expect(card.cardType).toBe("VERVE");
+  });
 
+  it("does NOT mock an NGN card once the opt-in is removed", async () => {
+    // Inverted deliberately. This previously asserted that NGN cards are "always
+    // mocked, even with a live key" — which was true, and was the bug: no NGN
+    // virtual card had ever been real, while customers were shown a PAN and CVV
+    // for it. Locking in the corrected behaviour so it cannot regress.
+    delete process.env.ALLOW_MOCK_CARDS;
+    process.env.ALLAWEE_API_KEY = "live_key_abc123";
+    vi.mocked(allawee.createCard).mockRejectedValueOnce(new Error("Allawee 503"));
+
+    await expect(
+      adapter.createVirtualCard({ userId: "user-001", currency: "NGN", nameOnCard: "JANE DOE" }),
+    ).rejects.toThrow();
+
+    // It attempted a real issuance rather than fabricating one.
+    expect(allawee.createCard).toHaveBeenCalledOnce();
     delete process.env.ALLAWEE_API_KEY;
   });
 
@@ -162,18 +184,18 @@ describe("AllaweeAdapter — LIVE MODE (live_ key present)", () => {
     expect(card.maskedNumber).toBe("•••• •••• •••• 1234");
   });
 
-  it("createVirtualCard falls back to mock when allawee.createCard throws", async () => {
+  it("surfaces the issuer error instead of fabricating a card", async () => {
+    // Inverted deliberately. This used to assert that a failed issuance "falls
+    // back" to a mock card — the single most dangerous behaviour in the card
+    // path: the customer is shown a PAN, expiry and CVV belonging to no card at
+    // any issuer, and every payment silently declines with nothing to explain
+    // why. Making the old assertion pass again would reintroduce that, so the
+    // test now pins the opposite guarantee.
     vi.mocked(allawee.createCard).mockRejectedValueOnce(new Error("Allawee 503"));
 
-    const card = await adapter.createVirtualCard({
-      userId: "user-001",
-      currency: "USD",
-      nameOnCard: "JANE DOE",
-    });
-
-    // Fallback — should still return a valid mock card
-    expect(card.isMock).toBe(true);
-    expect(card.cardId).toMatch(/^MOCK-/);
+    await expect(
+      adapter.createVirtualCard({ userId: "user-001", currency: "USD", nameOnCard: "JANE DOE" }),
+    ).rejects.toThrow(/Allawee 503|card/i);
   });
 
   it("freezeVirtualCard calls allawee.freezeCard for live card IDs", async () => {

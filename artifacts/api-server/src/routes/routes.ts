@@ -2312,6 +2312,25 @@ export async function registerRoutes(
    * record. A process restart just means the user restarts verification. Entries
    * are pruned on every access, so the map can't grow unbounded.
    */
+  /**
+   * Unique reference for a 9PSB identity check.
+   *
+   * 9PSB rejects a reused reference outright ("Duplicate transaction reference.
+   * Check status for previous call."), which surfaces to the customer as a failed
+   * BVN verification they cannot retry. The previous scheme was
+   * `PB` + first 4 chars of the user id + 6 base36 chars of the ms clock: the id
+   * prefix comes from Math.random() (~1.7M combinations) and the clock slice is
+   * shared by everything happening in the same millisecond, so two concurrent
+   * verifications could collide and one would fail for a reason the user could do
+   * nothing about.
+   *
+   * 5 crypto-random bytes give 2^40 combinations per call and keep the total at
+   * 12 characters, inside 9PSB's accepted 8–15 range.
+   */
+  function newIdentityRef(): string {
+    return `PB${randomBytes(5).toString("hex")}`;
+  }
+
   const IDENTITY_OTP_TTL_MS = 15 * 60 * 1000;
   const pendingIdentityChecks = new Map<string, {
     userId: string; bvn: string; dateOfBirth: string; phone: string; createdAt: number;
@@ -2594,7 +2613,7 @@ export async function registerRoutes(
         // POST /api/kyc/verify-otp, which provisions the wallet on success.
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const idRef = `PB${userId.slice(0, 4)}${Date.now().toString(36).slice(-6)}`;
+          const idRef = newIdentityRef();
           const result = await PaymentService.verifyBvn({
             bvn, name, dateOfBirth, mobileNo: phone,
             transactionRef: idRef,
@@ -2751,7 +2770,7 @@ export async function registerRoutes(
       if (psbWaas.psbWaasEnabled) {
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const idRef = `PB${userId.slice(0, 4)}${Date.now().toString(36).slice(-6)}`;
+          const idRef = newIdentityRef();
           const result = await PaymentService.verifyBvn({
             bvn, name, dateOfBirth, mobileNo: phone,
             transactionRef: idRef,

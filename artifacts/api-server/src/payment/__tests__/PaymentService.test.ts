@@ -220,7 +220,10 @@ describe("PaymentService.verifyTransaction", () => {
   it("routes to 9PSB and returns TransactionStatusDTO", async () => {
     psbMock.setResponse("verifyTransaction", fixture_transactionStatus);
     const result = await PaymentService.verifyTransaction("PP-XFER-1001");
-    expect(result.status).toBe("PAID");
+    // 9PSB reports a settled transfer as SUCCESS (responseCode "00"); the
+    // fixture already used that vocabulary while this assertion still expected
+    // Monnify's "PAID" from before the provider swap.
+    expect(result.status).toBe("SUCCESS");
     expect(result.amount).toBe(10000);
   });
 });
