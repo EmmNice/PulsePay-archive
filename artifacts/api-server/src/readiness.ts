@@ -120,6 +120,7 @@ export interface ProviderFlags {
 
 export interface ReadinessReport {
   ready: boolean;
+  nodeEnv: string;
   features: Record<string, boolean>;
   checks: Record<ReadinessCheck, { configured: boolean }>;
   missing: Array<{ check: ReadinessCheck } & CheckImpact>;
@@ -153,6 +154,10 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
 
   return {
     ready: missing.length === 0,
+    // Surfaced because NODE_ENV drives cookie flags (SameSite/Secure) and the
+    // CORS posture, and Railway does not set it automatically — a wrong value
+    // here is a real misconfiguration that is otherwise invisible from outside.
+    nodeEnv: env.NODE_ENV ?? "(unset)",
     // Feature-level rollups, so a caller need not know which env vars combine
     // to make a given feature work.
     features: {

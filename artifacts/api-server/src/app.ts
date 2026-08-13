@@ -60,15 +60,29 @@ _envOrigins.forEach((o) => _hardcodedOrigins.add(o));
  *
  * Exact matches only in production. Add deployment URLs to CORS_ORIGINS.
  */
-const _isProduction = process.env.NODE_ENV === "production";
+/**
+ * Dev conveniences are OPT-IN, not opt-out.
+ *
+ * Deriving this from `NODE_ENV !== "production"` is unsafe here: Railway does not
+ * set NODE_ENV automatically (see the note in the static-serving block below), so
+ * an unset or misspelled value would silently re-open wildcard cross-origin
+ * access on a live deployment. Observed exactly that — the wildcard was still
+ * live in production because NODE_ENV was not the literal string "production".
+ *
+ * So the strict allowlist is the DEFAULT, and loosening it requires deliberately
+ * setting NODE_ENV=development or ALLOW_DEV_CORS=true. A misconfiguration now
+ * fails closed (a developer's localhost is blocked until they opt in) rather than
+ * open (the whole internet can make credentialed requests).
+ */
+const _devCorsEnabled =
+  process.env.NODE_ENV === "development" || process.env.ALLOW_DEV_CORS === "true";
 
 function isAllowedOrigin(origin: string | undefined): boolean {
   if (!origin) return false;
   // Explicit allowlist: the hardcoded production hosts plus anything in CORS_ORIGINS.
   if (_hardcodedOrigins.has(origin)) return true;
-  // Development conveniences — never enabled in production, where they would be
-  // an authenticated cross-origin hole rather than a convenience.
-  if (!_isProduction) {
+  // Loose local-development patterns — only when explicitly opted in.
+  if (_devCorsEnabled) {
     if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return true;
     if (/^https?:\/\/127\.0\.0\.1(:\d+)?$/.test(origin)) return true;
     if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin)) return true;
@@ -80,11 +94,17 @@ function isAllowedOrigin(origin: string | undefined): boolean {
 // Log the effective allowlist at boot: a frontend failing CORS is otherwise
 // indistinguishable from the backend being down.
 console.log(
-  `[CORS] ${_isProduction ? "production" : "development"} mode — allowed origins: ` +
-  Array.from(_hardcodedOrigins).join(", ") +
-  (_isProduction ? "" : " (+ localhost, *.vercel.app, *.replit.dev in dev)"),
+  `[CORS] strict allowlist${_devCorsEnabled ? " + dev patterns (OPT-IN ACTIVE)" : ""} — ` +
+  `allowed origins: ${Array.from(_hardcodedOrigins).join(", ")}` +
+  (_devCorsEnabled ? " (+ localhost, *.vercel.app, *.replit.dev)" : ""),
 );
-if (_isProduction && _envOrigins.length === 0) {
+if (_devCorsEnabled) {
+  console.warn(
+    "[CORS] Dev CORS patterns are ACTIVE: any *.vercel.app or localhost origin may make " +
+    "credentialed requests. Never enable this on a deployment serving real users.",
+  );
+}
+if (_envOrigins.length === 0) {
   console.warn(
     "[CORS] CORS_ORIGINS is not set. Any frontend hosted off-domain (e.g. a Vercel " +
     "admin portal) will be blocked. Add its exact origin to CORS_ORIGINS.",
