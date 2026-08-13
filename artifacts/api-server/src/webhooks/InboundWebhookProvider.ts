@@ -49,7 +49,13 @@ export interface InboundWebhookContext {
  *   ignored         — recognized but not money-affecting → ack and drop
  */
 export interface NormalizedInboundEvent {
-  kind: "bank_credit" | "card_credit" | "account_upgrade" | "ignored";
+  /**
+   * `reversal` — the provider reversed an OUTBOUND payout we sent. This must
+   * never credit a wallet directly: a failed transfer's money is returned only
+   * through the admin-approved refund workflow, so auto-crediting here would
+   * double-credit alongside that approval.
+   */
+  kind: "bank_credit" | "card_credit" | "account_upgrade" | "reversal" | "ignored";
 
   /**
    * The provider's own unique identifier for this notification. This is the
@@ -81,6 +87,15 @@ export interface NormalizedInboundEvent {
   upgradeStatus?: string;
   upgradeMessage?: string;
 
+  /** Merchant/business name the provider attributes the flow to (telemetry). */
+  merchant?: string;
+
+  /**
+   * reversal only — the provider's reference for the ORIGINAL outbound payout,
+   * used to locate the transfer being reversed.
+   */
+  reversalOriginalRef?: string;
+
   /** Raw payload, persisted for audit. */
   raw: unknown;
 }
@@ -98,6 +113,11 @@ export interface InboundConfirmation {
    */
   amount?: string;
   message?: string;
+  /**
+   * account_upgrade only — the status the provider's own status API reports.
+   * Preferred over the webhook body's status, which is unverified input.
+   */
+  upgradeStatus?: string;
   raw?: unknown;
 }
 

@@ -24,7 +24,7 @@
 import type { Request, Response } from "express";
 import { eq, sql } from "drizzle-orm";
 import { db } from "../db";
-import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue } from "@workspace/db";
+import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue, bankTransfers } from "@workspace/db";
 import { storage } from "../storage";
 import { toKobo } from "../flutterwave";
 import { computeInboundFee } from "../fees";
@@ -185,7 +185,20 @@ export async function handleInboundWebhook(
             await markQueue("done");
             return;
           }
-          await applyAccountUpgrade(evt, tag);
+          // Prefer the status the provider's status API reported over the
+          // unverified webhook body.
+          await applyAccountUpgrade(
+            { ...evt, upgradeStatus: confirmation.upgradeStatus ?? evt.upgradeStatus },
+            tag,
+          );
+          await markLog("processed");
+          await markQueue("done");
+          return;
+        }
+
+        // Reversal of an outbound payout — never credits a wallet here.
+        if (evt.kind === "reversal") {
+          await applyPayoutReversal(evt, tag);
           await markLog("processed");
           await markQueue("done");
           return;
@@ -374,10 +387,78 @@ async function resolveUserId(evt: NormalizedInboundEvent, tag: string): Promise<
   return null;
 }
 
+/**
+ * Route a payout reversal into the EXISTING admin-approved refund workflow.
+ *
+ * A reversal means a payout we already debited the user for did not land, so the
+ * money has come back to us. It deliberately does NOT credit the wallet:
+ * `storage.approveTransferRefund` is the single path allowed to return a
+ * transfer's money, and crediting here as well would pay the user twice.
+ *
+ * `flagTransferForRefund` is idempotent — it only acts on a transfer still
+ * `pending` — so 9PSB's retries (up to 5) cannot queue multiple refunds.
+ */
+async function applyPayoutReversal(evt: NormalizedInboundEvent, tag: string): Promise<void> {
+  const ref = evt.reversalOriginalRef ?? evt.merchantRef ?? evt.providerRef;
+  if (!ref) {
+    console.error(`${tag} Reversal with no usable reference — manual reconciliation required.`);
+    return;
+  }
+
+  const [transfer] = await db
+    .select({ id: bankTransfers.id, status: bankTransfers.status, amount: bankTransfers.amount })
+    .from(bankTransfers)
+    .where(eq(bankTransfers.gatewayReference, ref));
+
+  if (!transfer) {
+    // Do not guess which transfer this belongs to — a wrong match would refund
+    // the wrong customer. Surface it loudly for a human instead.
+    console.error(
+      `${tag} REVERSAL for reference ${ref} matches no bank_transfer. ` +
+        `Amount ${evt.amount ?? "?"}. MANUAL RECONCILIATION REQUIRED.`,
+    );
+    return;
+  }
+
+  const flagged = await storage.flagTransferForRefund(
+    transfer.id,
+    `9PSB reversal received (ref ${ref})${evt.narration ? `: ${evt.narration}` : ""}`,
+  );
+
+  if (flagged?.flagged) {
+    console.log(
+      `${tag} Reversal matched transfer #${transfer.id} (₦${transfer.amount}) — ` +
+        `flagged REQUESTED for admin refund approval. Wallet NOT credited automatically.`,
+    );
+  } else {
+    // Already non-pending: either a retry of this same reversal, or the transfer
+    // was already resolved. Either way there is nothing more to do.
+    console.log(
+      `${tag} Reversal for transfer #${transfer.id} ignored — status is "${transfer.status}", ` +
+        `not pending (already handled or duplicate delivery).`,
+    );
+  }
+}
+
 /** §9b — persist the KYC tier change 9PSB reports. */
 async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Promise<void> {
   if (!evt.accountNumber) return;
-  const approved = String(evt.upgradeStatus ?? "").toUpperCase() === "APPROVED";
+  // 9PSB's integration guide reports "Completed" or "Declined"; the v3 PDF used
+  // "APPROVED". Accept every documented spelling — matching only "APPROVED"
+  // meant a genuinely completed upgrade was recorded as a FAILURE, permanently
+  // freezing the user's KYC state and balance cap.
+  const status = String(evt.upgradeStatus ?? "").toUpperCase();
+  const approved = ["APPROVED", "COMPLETED", "COMPLETE", "SUCCESS", "SUCCESSFUL"].includes(status);
+  const declined = ["DECLINED", "REJECTED", "FAILED"].includes(status);
+  if (!approved && !declined) {
+    // An unrecognised status must not be silently treated as a decline — that
+    // would wrongly mark a user's identity as FAILED.
+    console.warn(
+      `${tag} Unrecognised upgrade status "${evt.upgradeStatus}" for ${evt.accountNumber} — ` +
+        `leaving KYC state unchanged. Add this status if 9PSB has introduced it.`,
+    );
+    return;
+  }
 
   const [va] = await db
     .select({ userId: virtualAccounts.userId })
