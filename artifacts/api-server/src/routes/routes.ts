@@ -2293,11 +2293,60 @@ export async function registerRoutes(
       };
     }
 
+    // A verification is already in flight for this identity at 9PSB. Their
+    // error text ("Duplicate transaction reference. Check status for previous
+    // call.") is meaningless to a customer, and the previous call already sent
+    // an OTP — so tell them to use that, or to wait for the short window to
+    // clear. The routes also try to resume the pending check before ever
+    // reaching here; this covers the case where our own record has expired but
+    // 9PSB's has not.
+    if (msg.includes("duplicate")) {
+      return {
+        status: 409,
+        message:
+          "A verification for this BVN is already in progress. Please enter the OTP " +
+          "sent to the phone number linked to your BVN, or wait a few minutes and try again.",
+      };
+    }
+
+    // 9PSB rejected the BVN itself (wrong length, non-numeric, or not a real
+    // BVN). "Invalid BVN format" is theirs; make it something the customer can
+    // act on. A Nigerian BVN is 11 digits.
+    if (msg.includes("invalid bvn") || msg.includes("bvn format") || msg.includes("not successful")) {
+      return {
+        status: 400,
+        message:
+          "That BVN could not be validated. Please check you entered your correct " +
+          "11-digit Bank Verification Number and try again.",
+      };
+    }
+
     // Default: return the original message or a generic fallback
     return {
       status: 400,
       message: e?.message || "Verification failed. Please try again.",
     };
+  }
+
+  /**
+   * Return this user's still-live pending identity check, if any.
+   *
+   * The pending map is keyed by 9PSB transactionRef, but a customer who taps
+   * "Verify" twice (e.g. because the OTP screen was slow to appear) has no ref
+   * to hand — they just resend the same BVN. Re-initiating with 9PSB then fails
+   * with "Duplicate transaction reference", stranding them. Resuming the entry
+   * we already hold lets the second submit return the SAME pending OTP state
+   * instead of hitting 9PSB again. Expired entries are ignored (and pruned by
+   * the caller's normal sweep).
+   */
+  function findLivePendingIdentityForUser(userId: string): { ref: string; maskedPhone?: string } | null {
+    const now = Date.now();
+    for (const [ref, v] of pendingIdentityChecks) {
+      if (v.userId === userId && now - v.createdAt < IDENTITY_OTP_TTL_MS) {
+        return { ref, maskedPhone: v.maskedPhone };
+      }
+    }
+    return null;
   }
 
   /**
@@ -2340,6 +2389,8 @@ export async function registerRoutes(
      * 9PSB's value always wins — see the resolution in /api/kyc/verify-otp.
      */
     gender?: string;
+    /** Masked phone 9PSB sent the OTP to, so a resumed submit can show it again. */
+    maskedPhone?: string;
   }>();
 
   function prunePendingIdentityChecks(): void {
@@ -2611,6 +2662,20 @@ export async function registerRoutes(
         // PENDING means an OTP was sent and identity is NOT proven yet, so we
         // must NOT grant the tier. The client completes it at
         // POST /api/kyc/verify-otp, which provisions the wallet on success.
+        // Resume an in-flight check rather than initiating a duplicate (see the
+        // matching guard in /api/kyc/tier1 for the full rationale).
+        const resume = findLivePendingIdentityForUser(userId);
+        if (resume) {
+          { res.status(202).json({
+            message:
+              "An OTP was already sent to the phone number registered on your BVN. " +
+              "Enter it to finish verification.",
+            status: "PENDING_OTP",
+            transactionRef: resume.ref,
+            maskedPhone: resume.maskedPhone,
+          }); return; }
+        }
+
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
           const idRef = newIdentityRef();
@@ -2626,6 +2691,7 @@ export async function registerRoutes(
             pendingIdentityChecks.set((result.meta as any)?.transactionRef ?? idRef, {
               userId, bvn, dateOfBirth, phone, createdAt: Date.now(),
               gender: req.body?.gender,
+              maskedPhone: (result.meta as any)?.maskedPhone,
             });
             { res.status(202).json({
               message:
@@ -2768,6 +2834,23 @@ export async function registerRoutes(
       // Tier 1 here. Return 202 and let the client finish at
       // POST /api/kyc/verify-otp, which also provisions the wallet.
       if (psbWaas.psbWaasEnabled) {
+        // Resume a still-live check instead of initiating a second one. A user
+        // who taps "Verify" again (slow OTP screen, accidental double tap) would
+        // otherwise trigger a fresh 9PSB initiate for the same BVN and get back
+        // "Duplicate transaction reference", stranding them — 9PSB already sent
+        // the OTP on the first call. Hand back that same pending state.
+        const resume = findLivePendingIdentityForUser(userId);
+        if (resume) {
+          { res.status(202).json({
+            message:
+              "An OTP was already sent to the phone number registered on your BVN. " +
+              "Enter it to finish verification.",
+            status: "PENDING_OTP",
+            transactionRef: resume.ref,
+            maskedPhone: resume.maskedPhone,
+          }); return; }
+        }
+
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
           const idRef = newIdentityRef();
@@ -2781,6 +2864,7 @@ export async function registerRoutes(
             pendingIdentityChecks.set((result.meta as any)?.transactionRef ?? idRef, {
               userId, bvn, dateOfBirth, phone, createdAt: Date.now(),
               gender: req.body?.gender,
+              maskedPhone: (result.meta as any)?.maskedPhone,
             });
             { res.status(202).json({
               message:
