@@ -1811,7 +1811,7 @@ export default function VirtualCards() {
                       className="cursor-pointer group transition-transform duration-200 hover:scale-[1.01]"
                       onClick={() => setView({ screen: "detail", card })}
                     >
-                      <div className="rounded-2xl shadow-xl shadow-black/10 overflow-hidden">
+                      <div className="rounded-2xl shadow-xl shadow-black/10 dark:shadow-black/40 dark:ring-1 dark:ring-white/[0.06] overflow-hidden">
                         <CardVisual card={card} showDetails={false} />
                       </div>
                       {/* Card info row below */}

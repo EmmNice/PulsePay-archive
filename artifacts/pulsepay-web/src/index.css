@@ -27,9 +27,9 @@
 
 :root {
   /* --- Typeface ------------------------------------------------------- */
-  --font-display: 'Outfit', system-ui, sans-serif;
-  --font-body: 'Plus Jakarta Sans', system-ui, sans-serif;
-  --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-display: 'Inter', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-sans: 'Inter', system-ui, sans-serif;
   --font-serif: ui-serif, Georgia, serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'Menlo', monospace;
 
@@ -183,17 +183,17 @@
 
 .dark {
   --background: 224 30% 8%;
-  --foreground: 220 20% 95%;
+  --foreground: 0 0% 98%;
 
   --card: 224 26% 12%;
-  --card-foreground: 220 20% 95%;
+  --card-foreground: 0 0% 98%;
   --card-border: 224 18% 20%;
 
   --raised: 224 22% 16%;
-  --raised-foreground: 220 20% 95%;
+  --raised-foreground: 0 0% 98%;
 
   --popover: 224 22% 15%;
-  --popover-foreground: 220 20% 95%;
+  --popover-foreground: 0 0% 98%;
   --popover-border: 224 18% 22%;
 
   --primary: 220 84% 62%;
@@ -204,7 +204,7 @@
   --primary-border: hsl(220 70% 54%);
 
   --secondary: 224 20% 19%;
-  --secondary-foreground: 220 20% 95%;
+  --secondary-foreground: 0 0% 96%;
   --secondary-border: hsl(224 18% 26%);
 
   --accent: 223 45% 20%;
@@ -212,7 +212,7 @@
   --accent-border: hsl(223 38% 28%);
 
   --muted: 224 20% 18%;
-  --muted-foreground: 220 14% 66%;
+  --muted-foreground: 220 14% 72%;
   --muted-border: hsl(224 18% 25%);
 
   --money-in: 156 62% 52%;
