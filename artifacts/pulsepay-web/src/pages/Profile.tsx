@@ -38,7 +38,7 @@ function InfoRow({ label, value, verified }: { label: string; value: string; ver
       <span className="text-xs text-muted-foreground font-medium uppercase tracking-wider w-28 shrink-0 pt-0.5">{label}</span>
       <div className="flex items-center gap-2 text-right">
         <span className="text-sm font-semibold text-foreground">{value}</span>
-        {verified && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
+        {verified && <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />}
       </div>
     </div>
   );
@@ -148,7 +148,7 @@ export default function Profile() {
               <div className={`w-24 h-24 rounded-2xl overflow-hidden ring-4 shadow-lg ${tierCfg.ring}`}>
                 {avatarSrc
                   ? <img src={avatarSrc} alt="Profile" className="w-full h-full object-cover" />
-                  : <div className="w-full h-full bg-gradient-to-br from-primary to-primary/70 flex items-center justify-center text-primary-foreground font-black text-3xl">{initials}</div>
+                  : <div className="w-full h-full bg-primary flex items-center justify-center text-primary-foreground font-black text-3xl">{initials}</div>
                 }
               </div>
               <AvatarPicker
@@ -220,7 +220,7 @@ export default function Profile() {
       <div className="max-w-md mx-auto pb-10 select-none">
 
         {/* Hero card */}
-        <div className="relative rounded-3xl bg-gradient-to-br from-primary via-primary/90 to-primary/75 text-primary-foreground p-6 mb-5 overflow-hidden shadow-xl ">
+        <div className="relative rounded-3xl bg-primary text-primary-foreground p-6 mb-5 overflow-hidden shadow-xl ">
           {/* Subtle pattern */}
           <div className="absolute inset-0 opacity-[0.04]" style={{backgroundImage:"radial-gradient(circle at 30% 20%, white 1px, transparent 1px), radial-gradient(circle at 70% 80%, white 1px, transparent 1px)", backgroundSize:"40px 40px"}} />
 
@@ -230,7 +230,7 @@ export default function Profile() {
               <div className="w-20 h-20 rounded-2xl overflow-hidden ring-4 ring-white/20 shadow-lg">
                 {avatarSrc
                   ? <img src={avatarSrc} alt="Profile" className="w-full h-full object-cover" />
-                  : <div className="w-full h-full bg-white/20 backdrop-blur-sm flex items-center justify-center font-black text-2xl text-white">{initials}</div>
+                  : <div className="w-full h-full bg-white/20 flex items-center justify-center font-black text-2xl text-white">{initials}</div>
                 }
               </div>
               <AvatarPicker
@@ -247,7 +247,7 @@ export default function Profile() {
               <p className="font-black text-xl text-white leading-tight truncate">{fullName}</p>
               <p className="text-white/70 text-sm mt-0.5 truncate">{user?.email || ""}</p>
               <div className="flex items-center gap-2 mt-2.5 flex-wrap">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/20 backdrop-blur-sm text-caption font-bold text-white">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/20 text-caption font-bold text-white">
                   <BadgeCheck className="w-3 h-3" />
                   {tierCfg.badge} · {tierCfg.label}
                 </span>
@@ -302,16 +302,16 @@ export default function Profile() {
         {/* Quick links */}
         <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4 divide-y divide-border/40">
           <NavRow icon={User} label="Profile Details" desc="Name, email, phone, date of birth"
-            onClick={() => setView("details")} iconBg="bg-blue-500/10 text-blue-600 dark:text-blue-400" />
+            onClick={() => setView("details")} iconBg="bg-info-surface text-info" />
           <NavRow icon={ShieldCheck} label="KYC Verification" desc={tierCfg.desc}
-            onClick={() => navigate("/kyc")} iconBg="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" />
+            onClick={() => navigate("/kyc")} iconBg="bg-success-surface text-success" />
         </div>
 
         <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4 divide-y divide-border/40">
           <NavRow icon={Settings} label="Settings" desc="Security, notifications & preferences"
-            onClick={() => navigate("/settings")} iconBg="bg-slate-500/10 text-slate-600 dark:text-slate-400" />
+            onClick={() => navigate("/settings")} iconBg="bg-muted text-muted-foreground" />
           <NavRow icon={HelpCircle} label="Help & Support" desc="Chat with PulseAssist or live support"
-            onClick={() => navigate("/support")} iconBg="bg-teal-500/10 text-teal-600 dark:text-teal-400" />
+            onClick={() => navigate("/support")} iconBg="bg-info-surface text-info" />
         </div>
 
         {/* Member since */}

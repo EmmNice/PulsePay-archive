@@ -317,10 +317,10 @@ function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
           <motion.div
             initial={{ opacity: 0, y: -8 }}
             animate={{ opacity: 1, y: 0 }}
-            className="mb-2 mx-1 rounded-2xl bg-amber-50 dark:bg-amber-900/25 border border-amber-200 dark:border-amber-800/60 px-4 py-3"
+            className="mb-2 mx-1 rounded-2xl bg-warning-surface border border-warning/20 px-4 py-3"
           >
-            <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Security requirement</p>
-            <p className="text-xs text-amber-600 dark:text-amber-500 mt-0.5">Your transfer PIN was reset by an administrator. Please set a new one to continue using PulsePay.</p>
+            <p className="text-xs font-semibold text-warning">Security requirement</p>
+            <p className="text-xs text-warning/80 mt-0.5">Your transfer PIN was reset by an administrator. Please set a new one to continue using PulsePay.</p>
           </motion.div>
         )}
 
@@ -421,11 +421,11 @@ function AppLockSettingsScreen({ onBack }: { onBack: () => void }) {
 
           {/* Warning for "never" */}
           {mode === "never" && (
-            <div className="flex gap-3 p-4 rounded-2xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40">
-              <svg className="w-5 h-5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <div className="flex gap-3 p-4 rounded-2xl bg-warning-surface border border-warning/20">
+              <svg className="w-5 h-5 text-warning mt-0.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
               </svg>
-              <p className="text-xs text-amber-700 dark:text-amber-400 leading-relaxed font-medium">
+              <p className="text-xs text-warning leading-relaxed font-medium">
                 Disabling app lock means anyone with access to your device can open PulsePay without verification.
               </p>
             </div>
@@ -438,7 +438,7 @@ function AppLockSettingsScreen({ onBack }: { onBack: () => void }) {
                 className="w-full flex items-center justify-between px-5 py-4 hover:bg-muted/40 transition-colors active:scale-[0.99]"
               >
                 <div className="text-left">
-                  <p className={`text-sm font-semibold ${opt.value === "never" ? "text-amber-600 dark:text-amber-400" : "text-foreground"}`}>
+                  <p className={`text-sm font-semibold ${opt.value === "never" ? "text-warning" : "text-foreground"}`}>
                     {opt.label}
                   </p>
                   <p className="text-xs text-muted-foreground mt-0.5">{opt.desc}</p>
@@ -652,7 +652,7 @@ function ReferralCard() {
   const pending = referral?.stats?.pending ?? 0;
 
   return (
-    <div className="mx-4 mb-2 rounded-2xl bg-gradient-to-br from-primary/10 via-primary/5 to-background border border-primary/20 overflow-hidden">
+    <div className="mx-4 mb-2 rounded-2xl bg-primary/5 border border-primary/20 overflow-hidden">
       <div className="px-5 pt-4 pb-3">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
@@ -665,8 +665,8 @@ function ReferralCard() {
             </div>
           </div>
           {tokens > 0 && (
-            <div className="flex items-center gap-1 bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800/40 rounded-full px-2.5 py-1">
-              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">{tokens} token{tokens !== 1 ? "s" : ""}</span>
+            <div className="flex items-center gap-1 bg-success-surface border border-success/20 rounded-full px-2.5 py-1">
+              <span className="text-xs font-bold text-success">{tokens} token{tokens !== 1 ? "s" : ""}</span>
             </div>
           )}
         </div>
@@ -675,7 +675,7 @@ function ReferralCard() {
         <div className="flex items-center gap-2 bg-background/70 border border-border/60 rounded-xl px-4 py-2.5 mb-3">
           <span className="flex-1 font-mono text-lg font-bold tracking-[0.2em] text-foreground">{code}</span>
           <button onClick={handleCopy} className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground">
-            {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+            {copied ? <Check className="w-4 h-4 text-success" /> : <Copy className="w-4 h-4" />}
           </button>
         </div>
 
@@ -687,7 +687,7 @@ function ReferralCard() {
           </div>
           {pending > 0 && (
             <div className="flex items-center gap-1.5">
-              <div className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+              <div className="w-1.5 h-1.5 rounded-full bg-warning animate-pulse" />
               <span className="text-xs text-muted-foreground">{pending} pending</span>
             </div>
           )}
@@ -928,7 +928,7 @@ export default function Settings() {
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {hasPin && (
-                        <span className="text-micro font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 dark:text-emerald-400 px-2 py-0.5 rounded-full">Active</span>
+                        <span className="text-micro font-bold text-success bg-success-surface px-2 py-0.5 rounded-full">Active</span>
                       )}
                       <ChevronRight className="w-4 h-4 text-muted-foreground" />
                     </div>
@@ -941,8 +941,8 @@ export default function Settings() {
                     onClick={() => setScreen("app-lock-settings")}
                     className="w-full flex items-center gap-3.5 px-4 py-3.5 hover:bg-muted/40 transition-colors active:scale-[0.99] text-left"
                   >
-                    <div className="w-9 h-9 rounded-xl bg-blue-500/10 flex items-center justify-center shrink-0">
-                      <svg className="w-4.5 h-4.5 text-blue-600 dark:text-blue-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <div className="w-9 h-9 rounded-xl bg-info-surface flex items-center justify-center shrink-0">
+                      <svg className="w-4.5 h-4.5 text-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                         <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
                       </svg>
                     </div>
@@ -980,7 +980,7 @@ export default function Settings() {
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {isBiometricEnabled && (
-                        <span className="text-micro font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 dark:text-emerald-400 px-2 py-0.5 rounded-full">Enabled</span>
+                        <span className="text-micro font-bold text-success bg-success-surface px-2 py-0.5 rounded-full">Enabled</span>
                       )}
                       <ChevronRight className="w-4 h-4 text-muted-foreground" />
                     </div>
@@ -1308,8 +1308,8 @@ function CloseAccountSection() {
             ))}
           </div>
 
-          <div className="rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 p-3 mb-4">
-            <p className="text-xs text-amber-800 dark:text-amber-300 font-medium leading-relaxed">
+          <div className="rounded-xl bg-warning-surface border border-warning/20 p-3 mb-4">
+            <p className="text-xs text-warning font-medium leading-relaxed">
               If you have a remaining balance, please withdraw your funds before closing your account. Lost funds cannot be recovered.
             </p>
           </div>

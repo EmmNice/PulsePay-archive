@@ -189,7 +189,7 @@ export default function Subscriptions() {
                       <CardTitle className="text-xl font-display">{sub.name}</CardTitle>
                       <CardDescription className="capitalize mt-1">
                         {sub.frequency} • {sub.isActive ? (
-                          <span className="text-green-600 font-medium">Active</span>
+                          <span className="text-success font-medium">Active</span>
                         ) : (
                           <span className="text-muted-foreground font-medium">Cancelled</span>
                         )}

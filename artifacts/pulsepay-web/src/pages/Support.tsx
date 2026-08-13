@@ -27,10 +27,10 @@ import {
 
 // ── Helpers ──────────────────────────────────────────────────
 function statusConfig(status: string) {
-  if (status === "resolved") return { label: "Resolved", className: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" };
-  if (status === "pending")  return { label: "Pending",  className: "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400" };
-  if (status === "reopened") return { label: "Reopened", className: "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400" };
-  return { label: "Open", className: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" };
+  if (status === "resolved") return { label: "Resolved", className: "bg-success-surface text-success" };
+  if (status === "pending")  return { label: "Pending",  className: "bg-warning-surface text-warning" };
+  if (status === "reopened") return { label: "Reopened", className: "bg-warning-surface text-warning" };
+  return { label: "Open", className: "bg-info-surface text-info" };
 }
 
 function TicketStatusBadge({ status }: { status: string }) {
@@ -118,8 +118,8 @@ function PublicSupportForm() {
           </a>
           <div className="opacity-40 cursor-not-allowed">
             <button disabled className="w-full flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-4 py-4 text-left" data-testid="button-whatsapp-support">
-              <div className="w-10 h-10 rounded-xl bg-green-100 dark:bg-green-900/20 flex items-center justify-center shrink-0">
-                <MessageSquare className="w-5 h-5 text-green-600" />
+              <div className="w-10 h-10 rounded-xl bg-success-surface flex items-center justify-center shrink-0">
+                <MessageSquare className="w-5 h-5 text-success" />
               </div>
               <div className="min-w-0 flex-1">
                 <p className="font-semibold text-sm text-foreground">WhatsApp</p>
@@ -140,8 +140,8 @@ function PublicSupportForm() {
           <CardContent>
             {submitted ? (
               <div className="flex flex-col items-center justify-center py-12 text-center">
-                <div className="w-16 h-16 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center mb-4">
-                  <CheckCircle2 className="w-8 h-8 text-green-600 dark:text-green-400" />
+                <div className="w-16 h-16 rounded-full bg-success-surface flex items-center justify-center mb-4">
+                  <CheckCircle2 className="w-8 h-8 text-success" />
                 </div>
                 <h3 className="text-lg font-bold mb-2">Message Sent!</h3>
                 <p className="text-muted-foreground text-sm max-w-sm">Your message has been received. We'll review it and respond within 24–48 hours.</p>
@@ -258,7 +258,7 @@ function SupportHubView({
           {/* WhatsApp */}
           <div className="opacity-50 cursor-not-allowed">
             <button disabled className="w-full flex items-center gap-4 rounded-2xl border border-border/60 bg-card p-5 text-left" data-testid="btn-whatsapp-support">
-              <div className="w-12 h-12 rounded-2xl bg-green-500/10 text-green-600 dark:text-green-400 flex items-center justify-center shrink-0">
+              <div className="w-12 h-12 rounded-2xl bg-success-surface text-success flex items-center justify-center shrink-0">
                 <MessageSquare className="w-6 h-6" />
               </div>
               <div className="flex-1 min-w-0">
@@ -524,7 +524,7 @@ function ChatView({
 
           {/* Chat header */}
           <div className="flex items-center gap-3 px-4 py-3 border-b border-border/50 bg-muted/30 shrink-0">
-            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0 ${roomMode === "ai" ? "bg-gradient-to-br from-violet-500 to-indigo-600" : "bg-gradient-to-br from-primary to-accent"}`}>
+            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0 ${roomMode === "ai" ? "bg-primary" : "bg-primary"}`}>
               {roomMode === "ai" ? <Sparkles className="w-4 h-4" /> : <HeadphonesIcon className="w-4 h-4" />}
             </div>
             <div className="flex-1 min-w-0">
@@ -532,9 +532,9 @@ function ChatView({
               {isActive ? (
                 <div className="flex items-center gap-1.5 mt-0.5">
                   {roomMode === "ai" ? (
-                    <><span className="w-2 h-2 rounded-full bg-violet-500 animate-pulse" /><span className="text-caption text-violet-600 dark:text-violet-400">AI Assistant · always on</span></>
+                    <><span className="w-2 h-2 rounded-full bg-primary animate-pulse" /><span className="text-caption text-primary">AI Assistant · always on</span></>
                   ) : connected ? (
-                    <><Wifi className="w-3 h-3 text-green-500" /><span className="text-caption text-green-600 dark:text-green-400">Live agent · online</span></>
+                    <><Wifi className="w-3 h-3 text-success" /><span className="text-caption text-success">Live agent · online</span></>
                   ) : (
                     <><WifiOff className="w-3 h-3 text-muted-foreground" /><span className="text-caption text-muted-foreground">Connecting…</span></>
                   )}
@@ -557,9 +557,9 @@ function ChatView({
                   if (isSystem) {
                     return (
                       <div key={msg.id} className="flex justify-center" data-testid={`msg-system-${msg.id}`}>
-                        <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/50 max-w-[90%]">
-                          <AlertCircle className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                          <p className="text-xs text-blue-700 dark:text-blue-300">{msg.message}</p>
+                        <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-info-surface border border-border/50 max-w-[90%]">
+                          <AlertCircle className="w-3.5 h-3.5 text-info shrink-0" />
+                          <p className="text-xs text-info">{msg.message}</p>
                         </div>
                       </div>
                     );
@@ -567,7 +567,7 @@ function ChatView({
                   if (isAi) {
                     return (
                       <div key={msg.id} className="flex gap-2" data-testid={`msg-${msg.id}`}>
-                        <div className="w-7 h-7 rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center text-white shrink-0 mt-auto">
+                        <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-white shrink-0 mt-auto">
                           <Sparkles className="w-3.5 h-3.5" />
                         </div>
                         <div className="px-3.5 py-2.5 rounded-2xl rounded-tl-sm max-w-[78%] break-words bg-muted">
@@ -580,7 +580,7 @@ function ChatView({
                   return (
                     <div key={msg.id} className={`flex gap-2 ${msg.isAdmin ? "" : "flex-row-reverse"}`} data-testid={`msg-${msg.id}`}>
                       {msg.isAdmin && (
-                        <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0 mt-auto">S</div>
+                        <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-white text-xs font-bold shrink-0 mt-auto">S</div>
                       )}
                       <div className={`px-3.5 py-2.5 rounded-2xl max-w-[75%] break-words ${msg.isAdmin ? "bg-muted rounded-tl-sm" : "bg-primary text-primary-foreground rounded-tr-sm"}`}>
                         <p className="text-sm leading-relaxed">{msg.message}</p>
@@ -595,7 +595,7 @@ function ChatView({
                 {/* Typing indicators */}
                 {aiLoading && (
                   <div className="flex items-center gap-2">
-                    <div className="w-7 h-7 rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center text-white shrink-0">
+                    <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-white shrink-0">
                       <Sparkles className="w-3.5 h-3.5" />
                     </div>
                     <div className="bg-muted px-3 py-2.5 rounded-2xl rounded-tl-sm flex gap-1 items-center">
@@ -607,7 +607,7 @@ function ChatView({
                 )}
                 {adminTyping && roomMode === "human" && (
                   <div className="flex items-center gap-2">
-                    <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0">S</div>
+                    <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-white text-xs font-bold shrink-0">S</div>
                     <div className="bg-muted px-3 py-2.5 rounded-2xl rounded-tl-sm flex gap-1 items-center">
                       <span className="w-1.5 h-1.5 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:0ms]" />
                       <span className="w-1.5 h-1.5 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:150ms]" />
@@ -624,7 +624,7 @@ function ChatView({
           {isResolved ? (
             <div className="px-4 py-4 border-t border-border/50 bg-muted/20 shrink-0">
               <div className="flex items-center gap-2 mb-3">
-                <XCircle className="w-4 h-4 text-green-600" />
+                <XCircle className="w-4 h-4 text-success" />
                 <p className="text-sm font-semibold">This ticket has been resolved</p>
               </div>
               <p className="text-xs text-muted-foreground mb-4">Need more help? Choose an option below:</p>
@@ -652,7 +652,7 @@ function ChatView({
               {roomMode === "ai" && (
                 <div className="px-4 pt-2.5">
                   <span className="text-caption text-muted-foreground flex items-center gap-1">
-                    <Sparkles className="w-3 h-3 text-violet-500" />Powered by PulseAssist AI
+                    <Sparkles className="w-3 h-3 text-primary" />Powered by PulseAssist AI
                   </span>
                 </div>
               )}
