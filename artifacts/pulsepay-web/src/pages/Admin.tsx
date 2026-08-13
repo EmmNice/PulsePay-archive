@@ -598,7 +598,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
   return (
     <div className="space-y-5 max-w-2xl">
       <div>
-        <h2 className="text-xl font-bold">Marketing Banners</h2>
+        <h2 className="text-lg font-bold text-foreground">Marketing Banners</h2>
         <p className="text-sm text-muted-foreground">Upload promo images shown to all users on the dashboard.</p>
       </div>
 
@@ -791,7 +791,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
     <div className="space-y-5">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold">KYC Document Review</h2>
+          <h2 className="text-lg font-bold text-foreground">KYC Document Review</h2>
           <p className="text-sm text-muted-foreground">
             Users awaiting Tier 3 address verification. Review uploaded documents and approve or reject.
           </p>
@@ -1145,9 +1145,9 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
       ) : filtered.length === 0 ? (
         <div className="py-12 text-center text-muted-foreground text-sm">No audit entries yet.</div>
       ) : (
-        <div className="border border-border rounded-xl overflow-hidden">
+        <div className="border border-border/60 rounded-xl overflow-hidden bg-card shadow-e1">
           <table className="w-full text-xs">
-            <thead className="bg-muted/50">
+            <thead className="bg-admin-muted/50">
               <tr>
                 <th className="px-4 py-3 text-left text-muted-foreground font-semibold">Time</th>
                 <th className="px-4 py-3 text-left text-muted-foreground font-semibold">Admin</th>
@@ -1157,7 +1157,7 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
                 <th className="px-4 py-3 text-left text-muted-foreground font-semibold">Target</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border">
+            <tbody className="divide-y divide-border/40">
               {filtered.map((log: any) => (
                 <tr key={log.id} className="hover:bg-muted/30 transition-colors">
                   <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">{new Date(log.createdAt).toLocaleString("en-NG", {dateStyle:"short",timeStyle:"short"})}</td>
@@ -2299,9 +2299,9 @@ export default function Admin() {
       </aside>
 
       {/* Main content */}
-      <main className="flex-1 min-w-0 flex flex-col bg-background">
+      <main className="flex-1 min-w-0 flex flex-col bg-admin-content text-admin-content-foreground">
         {/* Top header bar */}
-        <div className="flex items-center justify-between px-4 lg:px-6 py-3.5 border-b border-border/60 bg-card/95 backdrop-blur-sm shrink-0">
+        <div className="flex items-center justify-between px-4 lg:px-6 py-3.5 border-b border-admin-header-border bg-admin-header/95 backdrop-blur-sm shrink-0">
           <div className="flex items-center gap-3">
             {/* Mobile hamburger */}
             <button
@@ -2312,8 +2312,8 @@ export default function Admin() {
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" /></svg>
             </button>
             <div>
-              <h2 className="font-bold text-base text-foreground capitalize leading-tight">{tab.replace(/-/g, " ")}</h2>
-              <p className="text-caption text-muted-foreground font-medium hidden sm:block">PulsePay Admin Console</p>
+              <h2 className="font-bold text-base text-admin-content-foreground capitalize leading-tight">{tab.replace(/-/g, " ")}</h2>
+              <p className="text-caption text-admin-muted-foreground font-medium hidden sm:block">PulsePay Admin Console</p>
             </div>
           </div>
           <div className="flex items-center gap-2.5">
@@ -2334,7 +2334,7 @@ export default function Admin() {
         </div>
 
         {/* Scrollable content area */}
-        <div className="flex-1 overflow-y-auto p-4 lg:p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto p-4 lg:p-6 space-y-5 bg-admin-content">
 
         {/* Tab content */}
         {tab === "overview" && (
@@ -2357,7 +2357,7 @@ export default function Admin() {
 
             {/* Quick stats */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="bg-card border border-border/60 rounded-2xl p-6">
+              <div className="bg-card border border-border/60 rounded-2xl p-6 shadow-e1">
                 <h3 className="font-bold flex items-center gap-2 mb-4"><Users className="w-4 h-4" /> Recent Users</h3>
                 {usersLoading ? (
                   <div className="space-y-3">{Array(3).fill(null).map((_, i) => <Skeleton key={i} className="h-10" />)}</div>
@@ -2385,7 +2385,7 @@ export default function Admin() {
                 )}
               </div>
 
-              <div className="bg-card border border-border/60 rounded-2xl p-6">
+              <div className="bg-card border border-border/60 rounded-2xl p-6 shadow-e1">
                 <h3 className="font-bold flex items-center gap-2 mb-4"><ArrowLeftRight className="w-4 h-4" /> Recent Transactions</h3>
                 {txsLoading ? (
                   <div className="space-y-3">{Array(3).fill(null).map((_, i) => <Skeleton key={i} className="h-10" />)}</div>
@@ -2472,7 +2472,7 @@ export default function Admin() {
                 ) : userDetail ? (
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                     {/* User profile card */}
-                    <div className="bg-card border border-border/60 rounded-2xl p-6 space-y-4">
+                    <div className="bg-card border border-border/60 rounded-2xl p-6 space-y-4 shadow-e1">
                       <div className="text-center">
                         {userDetail.user?.profileImageUrl ? (
                           <img src={userDetail.user.profileImageUrl} className="w-16 h-16 rounded-full object-cover mx-auto mb-3 ring-2 ring-primary/20" alt="avatar" />
@@ -3167,7 +3167,7 @@ export default function Admin() {
               <AdminProfilePanel user={user} />
 
               {/* Current Admins List */}
-              <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+              <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
                 <div className="p-5 border-b border-border/50">
                   <h2 className="font-bold text-base">Current Administrators</h2>
                 </div>
@@ -3495,7 +3495,7 @@ export default function Admin() {
           <div className="space-y-8">
             {/* Header */}
             <div>
-              <h2 className="text-2xl font-bold tracking-tight">System Controls</h2>
+              <h2 className="text-lg font-bold text-foreground">System Controls</h2>
               <p className="text-sm text-muted-foreground mt-1">Manage live service toggles and financial parameters. Changes apply instantly.</p>
             </div>
 
@@ -3662,17 +3662,17 @@ export default function Admin() {
             {/* Header */}
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-xl font-bold">{isSuperAdmin ? "Card Management & Compliance" : "Card Support Console"}</h2>
+                <h2 className="text-lg font-bold text-foreground">{isSuperAdmin ? "Card Management & Compliance" : "Card Support Console"}</h2>
                 <p className="text-sm text-muted-foreground">PCI DSS compliant — search by User ID, Transaction ID, or RRN only. Card credentials never displayed.</p>
               </div>
-              <div className="flex items-center gap-2 px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-xl">
-                <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
-                <p className="text-micro font-semibold text-amber-700">PCI DSS • CBN Compliant</p>
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl">
+                <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <p className="text-micro font-semibold text-amber-700 dark:text-amber-300">PCI DSS Compliant</p>
               </div>
             </div>
 
             {/* ── PCI DSS Compliant Search ── */}
-            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
               <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
                 <Search className="w-4 h-4 text-muted-foreground" />
                 <h3 className="font-bold text-sm">Complaint / Transaction Lookup</h3>
@@ -4032,7 +4032,7 @@ export default function Admin() {
           <div className="space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="text-xl font-bold">Revenue Analytics</h2>
+              <h2 className="text-lg font-bold text-foreground">Revenue Analytics</h2>
                 <p className="text-sm text-muted-foreground">Transaction volume, fees, and service breakdown for the last 30 days.</p>
               </div>
               <Button
@@ -4072,7 +4072,7 @@ export default function Admin() {
                 </div>
 
                 {/* Daily volume area chart */}
-                <div className="bg-card border border-border/60 rounded-2xl p-5">
+                <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
                   <h3 className="font-semibold text-sm mb-4">Daily Transaction Volume</h3>
                   <ResponsiveContainer width="100%" height={220}>
                     <AreaChart data={revenueAnalytics.daily} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
@@ -4097,7 +4097,7 @@ export default function Admin() {
 
                 {/* Service breakdown bar chart */}
                 {revenueAnalytics.services.length > 0 && (
-                  <div className="bg-card border border-border/60 rounded-2xl p-5">
+                  <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
                     <h3 className="font-semibold text-sm mb-4">Volume by Service</h3>
                     <ResponsiveContainer width="100%" height={200}>
                       <BarChart data={revenueAnalytics.services} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
@@ -4157,13 +4157,13 @@ export default function Admin() {
         {tab === "security" && (
           <div className="space-y-6">
             <div>
-              <h2 className="text-xl font-bold">Security Monitoring</h2>
+              <h2 className="text-lg font-bold text-foreground">Security Monitoring</h2>
               <p className="text-sm text-muted-foreground">Security events, verification suite, and threat intelligence.</p>
             </div>
 
             {/* ── Access Invites (super-admin only) ── */}
             {isSuperAdmin && (
-              <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-5">
+              <div className="bg-card border border-border/50 rounded-2xl p-5 shadow-e1 space-y-5">
                 <div>
                   <h3 className="font-semibold flex items-center gap-2 select-none">
                     <Link2 className="w-4 h-4 text-primary" />
@@ -4270,7 +4270,7 @@ export default function Admin() {
             )}
 
             {/* Verification Suite */}
-            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4">
+            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4 shadow-e1">
               <div className="flex items-center justify-between gap-4">
                 <div>
                   <h3 className="font-semibold flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-green-500" />Verification Suite</h3>
@@ -4319,7 +4319,7 @@ export default function Admin() {
             </div>
 
             {/* 22-Point Audit Suite */}
-            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4">
+            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4 shadow-e1">
               <div className="flex items-center justify-between gap-4">
                 <div>
                   <h3 className="font-semibold flex items-center gap-2"><ClipboardList className="w-4 h-4 text-blue-500" />Security Audit Suite</h3>
@@ -4421,7 +4421,7 @@ export default function Admin() {
             </div>
 
             {/* Security Events Log */}
-            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4">
+            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4 shadow-e1">
               <h3 className="font-semibold flex items-center gap-2"><Shield className="w-4 h-4 text-orange-500" />Security Event Log</h3>
               {securityEventsLoading ? (
                 <div className="space-y-2">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-12 rounded-xl" />)}</div>
@@ -4464,12 +4464,12 @@ export default function Admin() {
         {tab === "notifications" && (
           <div className="space-y-6 max-w-2xl">
             <div>
-              <h2 className="text-xl font-bold">Send Notification</h2>
+              <h2 className="text-lg font-bold text-foreground">Send Notification</h2>
               <p className="text-sm text-muted-foreground">Push a message to one user or everyone.</p>
             </div>
 
             {/* Target selector */}
-            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4">
+            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4 shadow-e1">
               <div>
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Recipient</p>
                 <div className="flex gap-2">
@@ -4663,7 +4663,7 @@ export default function Admin() {
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-xl font-bold">Dispute Management</h2>
+                <h2 className="text-lg font-bold text-foreground">Dispute Management</h2>
                 <p className="text-sm text-muted-foreground">All filed transaction disputes. Click a row to review and resolve.</p>
               </div>
               <span className="text-xs bg-muted text-muted-foreground px-2.5 py-1 rounded-full font-semibold">{txDisputesList.length} total</span>
@@ -4695,7 +4695,7 @@ export default function Admin() {
                 <p className="text-sm text-muted-foreground mt-1">When users report problems, they appear here.</p>
               </div>
             ) : (
-              <div className="bg-card border border-border/50 rounded-2xl overflow-hidden">
+              <div className="bg-card border border-border/50 rounded-2xl overflow-hidden shadow-e1">
                 {/* Table header */}
                 <div className="hidden md:grid grid-cols-6 px-4 py-2.5 bg-muted/50 border-b border-border/40 text-micro font-bold text-muted-foreground uppercase tracking-wider gap-3">
                   <span className="col-span-2">Reference / User</span>
@@ -4859,7 +4859,7 @@ export default function Admin() {
         {tab === "pricing" && isSuperAdmin && (
           <div className="space-y-6">
             <div>
-              <h2 className="text-xl font-bold">Pricing & Referrals</h2>
+              <h2 className="text-lg font-bold text-foreground">Pricing & Referrals</h2>
               <p className="text-sm text-muted-foreground">Manage dynamic transfer fee tiers and the referral reward program.</p>
             </div>
 
@@ -4889,7 +4889,7 @@ export default function Admin() {
             )}
 
             {/* Pricing Tiers */}
-            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
               <div className="p-5 border-b border-border/60 flex items-center justify-between">
                 <div>
                   <h3 className="font-bold">Transfer Fee Tiers</h3>
@@ -4987,7 +4987,7 @@ export default function Admin() {
             </div>
 
             {/* Token Adjustment */}
-            <div className="bg-card border border-border/60 rounded-2xl p-5">
+            <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
               <h3 className="font-bold mb-1">Manual Token Adjustment</h3>
               <p className="text-xs text-muted-foreground mb-4">Add or remove free-transfer tokens from a user. Use positive delta to add, negative to remove.</p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
