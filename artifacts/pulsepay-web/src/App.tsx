@@ -396,7 +396,12 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
   // Hook 2 — redirect on denial (MUST be before any conditional return to satisfy Rules of Hooks)
   useEffect(() => {
     if (adminState === "denied") {
-      try { sessionStorage.removeItem("adminUserId"); localStorage.removeItem("adminUserId"); } catch (_) {}
+      // Clear the admin token too — leaving a valid bearer token in storage after
+      // access was denied would keep it usable until it expired on its own.
+      try {
+        sessionStorage.removeItem("adminUserId"); localStorage.removeItem("adminUserId");
+        sessionStorage.removeItem("adminToken"); localStorage.removeItem("adminToken");
+      } catch (_) {}
       window.location.replace("/admin-login");
     }
   }, [adminState]);

@@ -14,6 +14,7 @@ import {
 import { runMigrations } from "./migrate_security";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
+import { runFlatPricingMigration } from "./migrate_flat_pricing";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -43,14 +44,51 @@ const _envOrigins = (process.env.CORS_ORIGINS ?? "")
   .filter(Boolean);
 _envOrigins.forEach((o) => _hardcodedOrigins.add(o));
 
+/**
+ * CORS origin allowlist.
+ *
+ * Production session cookies are `SameSite=None; Secure` (required for the
+ * cross-origin admin portal), which means browsers DO attach them to cross-site
+ * requests. Combined with `Access-Control-Allow-Credentials: true`, any origin
+ * accepted here can issue authenticated requests as a logged-in user and read
+ * the responses.
+ *
+ * This previously accepted `https://<anything>.vercel.app` and any localhost
+ * port. Anyone can deploy a site to a free *.vercel.app subdomain, so that rule
+ * let an attacker's page read a victim's balance, transactions and KYC data, and
+ * issue state-changing requests, purely by getting them to visit a link.
+ *
+ * Exact matches only in production. Add deployment URLs to CORS_ORIGINS.
+ */
+const _isProduction = process.env.NODE_ENV === "production";
+
 function isAllowedOrigin(origin: string | undefined): boolean {
   if (!origin) return false;
+  // Explicit allowlist: the hardcoded production hosts plus anything in CORS_ORIGINS.
   if (_hardcodedOrigins.has(origin)) return true;
-  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin)) return true;
-  if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return true;
-  // Allow all Replit dev domains
-  if (origin.includes(".replit.dev") || origin.includes(".picard.replit.dev")) return true;
+  // Development conveniences — never enabled in production, where they would be
+  // an authenticated cross-origin hole rather than a convenience.
+  if (!_isProduction) {
+    if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return true;
+    if (/^https?:\/\/127\.0\.0\.1(:\d+)?$/.test(origin)) return true;
+    if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin)) return true;
+    if (origin.endsWith(".replit.dev")) return true;
+  }
   return false;
+}
+
+// Log the effective allowlist at boot: a frontend failing CORS is otherwise
+// indistinguishable from the backend being down.
+console.log(
+  `[CORS] ${_isProduction ? "production" : "development"} mode — allowed origins: ` +
+  Array.from(_hardcodedOrigins).join(", ") +
+  (_isProduction ? "" : " (+ localhost, *.vercel.app, *.replit.dev in dev)"),
+);
+if (_isProduction && _envOrigins.length === 0) {
+  console.warn(
+    "[CORS] CORS_ORIGINS is not set. Any frontend hosted off-domain (e.g. a Vercel " +
+    "admin portal) will be blocked. Add its exact origin to CORS_ORIGINS.",
+  );
 }
 
 app.use((req, res, next) => {
@@ -107,6 +145,15 @@ app.use("/api/", generalApiLimiter);
     await runRevenueMarginMigrations();
   } catch (e) {
     logger.error({ err: e }, "Revenue margin migration FAILED — transfer fee logging may be broken");
+  }
+  // Normalise transfer pricing to a flat ₦50 and repair tier gaps / below-cost
+  // token fees. Runs once, guarded, so later admin price changes are preserved.
+  // Must run AFTER the revenue-margin migration, which guarantees the
+  // admin_pricing_tiers and bank_controls tables exist.
+  try {
+    await runFlatPricingMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Flat pricing migration FAILED — transfer fees may not match the intended ₦50");
   }
   try {
     await runMigrations();
