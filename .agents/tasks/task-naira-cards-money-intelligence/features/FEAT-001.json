@@ -2,7 +2,7 @@
   "id": "FEAT-001",
   "type": "fix",
   "description": "Fix naira symbol rendering bug and add test-mode auto-verify endpoint. Two sub-tasks: (1) Replace all {\"\\u20A6\"} JSX expressions with the actual naira character in Airtime.tsx, DataTopup.tsx, Electricity.tsx, CableTV.tsx, and the \\u20a6 in MoneyAI.tsx fmt function. (2) Add POST /api/auth/test-verify endpoint to auto-verify a pending user without needing OTP, guarded by ALLOW_TEST_MODE=true check.",
-  "status": "in_progress",
+  "status": "completed",
   "steps": [
     "In artifacts/pulsepay-web/src/pages/Airtime.tsx: Replace all instances of {\"\\u20A6\"} with the actual ₦ character. Found at lines 185, 259, 278, 289, 293.",
     "In artifacts/pulsepay-web/src/pages/DataTopup.tsx: Replace all instances of {\"\\u20A6\"} with ₦. Found at lines 206, 294, 306, 365.",
@@ -24,5 +24,5 @@
     "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm --filter @workspace/api-server run build"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "All replacements done successfully. Used 'signup_verified' as the SecurityEventType for the test-verify endpoint since 'test_verify' is not in the allowed union type. Also replaced \\u20A6 in string literals (validation error messages) in Airtime.tsx and Electricity.tsx for completeness."
 }
