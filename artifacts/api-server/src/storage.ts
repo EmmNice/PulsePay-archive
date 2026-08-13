@@ -30,7 +30,7 @@ import {
   type InsertSubscription,
   type InsertSupportMessage,
 } from "@workspace/db";
-import { eq, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
+import { eq, ne, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
 import { users } from "@workspace/db";
 
 export interface IStorage {
@@ -307,9 +307,35 @@ export class DatabaseStorage implements IStorage {
     return tx;
   }
 
+  /**
+   * Rows belonging to a wallet's statement.
+   *
+   * An internal PulsePay-to-PulsePay transfer is written as a double entry: a
+   * `transfer_out` row and a `transfer_in` row. Both rows carry
+   * `fromWalletId = sender` AND `toWalletId = recipient`, so a plain
+   * `from = w OR to = w` filter returned BOTH rows to BOTH parties. The sender
+   * saw a phantom "Transfer received" credit for money they had just sent, the
+   * recipient saw a phantom debit, and any money-in/money-out aggregate
+   * double-counted the transfer and netted it to zero.
+   *
+   * Each leg is therefore scoped to the wallet it actually belongs to. The
+   * predicate is expressed in terms of `type` rather than `direction` so it is
+   * also correct for rows written before `direction` was populated, which means
+   * no backfill is required.
+   *
+   * Every other transaction sets only one of from/to, so this is a no-op for
+   * them.
+   */
+  private static walletStatementScope(walletId: number) {
+    return or(
+      and(eq(transactions.fromWalletId, walletId), ne(transactions.type, "transfer_in")),
+      and(eq(transactions.toWalletId, walletId), ne(transactions.type, "transfer_out")),
+    );
+  }
+
   async getTransactions(walletId: number): Promise<Transaction[]> {
     const results = await db.select({ transaction: transactions }).from(transactions)
-      .where(or(eq(transactions.fromWalletId, walletId), eq(transactions.toWalletId, walletId)))
+      .where(DatabaseStorage.walletStatementScope(walletId))
       .orderBy(desc(transactions.createdAt));
     return results.map((r) => r.transaction);
   }
@@ -318,7 +344,7 @@ export class DatabaseStorage implements IStorage {
     walletId: number,
     opts: { startDate?: Date; endDate?: Date; limit: number; page: number },
   ): Promise<{ data: Transaction[]; total: number }> {
-    const conds = [or(eq(transactions.fromWalletId, walletId), eq(transactions.toWalletId, walletId))];
+    const conds = [DatabaseStorage.walletStatementScope(walletId)];
     if (opts.startDate) conds.push(gte(transactions.createdAt, opts.startDate));
     if (opts.endDate) conds.push(lte(transactions.createdAt, opts.endDate));
     const whereClause = and(...conds);

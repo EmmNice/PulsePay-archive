@@ -3261,6 +3261,10 @@ export async function registerRoutes(
         // Two transaction records
         // Module 5B: each leg records the snapshot for ITS OWN wallet — the sender's
         // row reflects the debit, the recipient's the credit.
+        // Two transaction records — one per side of the double entry.
+        // runningBalance() supplies `direction` for each leg. Both rows carry
+        // the same from/to pair, so storage.walletStatementScope() routes each
+        // leg to the wallet that owns it and neither party sees the other's.
         await tx.insert(transactions).values([
           { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_out", status: "completed", note: note || `Transfer to user`,
             ...runningBalance(senderUpdated.balance, parsed.toFixed(2), "DEBIT") },
@@ -5429,13 +5433,32 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.get("/api/sessions", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
+      // Explicit column list: `sessionToken` is the Express session id. Returning
+      // it handed the browser a live, replayable credential for every one of the
+      // customer's devices, so a single XSS would have escalated to full account
+      // takeover across all of them. Revocation is by row id, so the client has
+      // no need for the token. `isCurrent` is resolved here rather than by
+      // comparing tokens client-side, for the same reason.
+      const currentToken = req.session?.id ?? "";
       const rows = await db
-        .select()
+        .select({
+          id: activeSessions.id,
+          deviceInfo: activeSessions.deviceInfo,
+          ipAddress: activeSessions.ipAddress,
+          lastActive: activeSessions.lastActive,
+          createdAt: activeSessions.createdAt,
+          sessionToken: activeSessions.sessionToken,
+        })
         .from(activeSessions)
         .where(eq(activeSessions.userId, userId))
         .orderBy(desc(activeSessions.lastActive))
         .limit(20);
-      res.json(rows);
+      res.json(
+        rows.map(({ sessionToken, ...safe }) => ({
+          ...safe,
+          isCurrent: sessionToken === currentToken,
+        })),
+      );
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
