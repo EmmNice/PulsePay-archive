@@ -182,7 +182,7 @@ export default function Airtime() {
         <div className="flex items-center justify-between bg-primary/8 border border-primary/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
-            <p className="text-lg font-bold text-foreground">{"\u20A6"}{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
+            <p className="text-lg font-bold text-foreground">₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="hsl(var(--primary))" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -256,7 +256,7 @@ export default function Airtime() {
             <div>
               <label className="text-sm font-semibold text-foreground mb-1.5 block">Amount</label>
               <div className="relative">
-                <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-bold text-lg">{"\u20A6"}</span>
+                <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-bold text-lg">₦</span>
                 <Input
                   value={rawAmount}
                   onChange={e => handleAmountInput(e.target.value)}
@@ -275,7 +275,7 @@ export default function Airtime() {
                       numericAmount === a ? "bg-primary text-white border-primary" : "border-border/50 bg-card text-foreground hover:border-primary/40"
                     }`}
                   >
-                    {"\u20A6"}{a.toLocaleString()}
+                    ₦{a.toLocaleString()}
                   </button>
                 ))}
               </div>
@@ -286,15 +286,15 @@ export default function Airtime() {
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-2">
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Airtime value</span>
-                  <span className="font-semibold">{"\u20A6"}{numericAmount.toLocaleString()}</span>
+                  <span className="font-semibold">₦{numericAmount.toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">5% discount</span>
-                  <span className="font-semibold text-success">-{"\u20A6"}{(numericAmount * 0.05).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
+                  <span className="font-semibold text-success">-₦{(numericAmount * 0.05).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
                 </div>
                 <div className="border-t border-border/50 pt-2 flex justify-between">
                   <span className="font-bold text-foreground">You pay</span>
-                  <span className="font-bold text-lg text-primary">{"\u20A6"}{youPay.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
+                  <span className="font-bold text-lg text-primary">₦{youPay.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
                 </div>
                 {insufficient && <p className="text-xs text-destructive font-medium">Insufficient balance</p>}
               </div>
@@ -309,7 +309,7 @@ export default function Airtime() {
                   return;
                 }
                 if (numericAmount < 50) {
-                  setValidationError("Minimum amount is \u20A650");
+                  setValidationError("Minimum amount is ₦50");
                   return;
                 }
                 setValidationError("");
@@ -349,15 +349,15 @@ export default function Airtime() {
                 </div>
                 <div className="flex items-start justify-between gap-4">
                   <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Airtime Value</span>
-                  <span className="text-sm font-semibold text-right text-foreground">{"\u20A6"}{numericAmount.toLocaleString()}</span>
+                  <span className="text-sm font-semibold text-right text-foreground">₦{numericAmount.toLocaleString()}</span>
                 </div>
                 <div className="flex items-start justify-between gap-4">
                   <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Discount (5%)</span>
-                  <span className="text-sm font-semibold text-right text-success">-{"\u20A6"}{(numericAmount * 0.05).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
+                  <span className="text-sm font-semibold text-right text-success">-₦{(numericAmount * 0.05).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
                 </div>
                 <div className="border-t border-border/40 pt-3 flex items-start justify-between gap-4">
                   <span className="text-xs font-bold text-foreground shrink-0">You Pay</span>
-                  <span className="text-base font-black text-primary">{"\u20A6"}{youPay.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
+                  <span className="text-base font-black text-primary">₦{youPay.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
                 </div>
               </div>
             </div>

@@ -202,6 +202,55 @@ export function registerLocalAuthRoutes(app: Express) {
     }
   });
 
+  // Test mode — auto-verify a pending user without OTP (guarded by env flag)
+  app.post("/api/auth/test-verify", authLimiter, async (req: any, res) => {
+    try {
+      if (process.env.ALLOW_TEST_MODE !== "true") {
+        res.status(403).json({ message: "Test mode is not enabled." });
+        return;
+      }
+
+      const { email } = req.body;
+      const normalEmail = (email || "").toLowerCase().trim();
+      if (!normalEmail) { res.status(400).json({ message: "Email is required" }); return; }
+
+      // Find unverified user
+      const [user] = await db.select().from(users).where(eq(users.email, normalEmail));
+      if (!user) { res.status(404).json({ message: "No account found for this email." }); return; }
+      if (user.isVerified) { res.status(400).json({ message: "This account is already verified." }); return; }
+
+      // Mark user as verified
+      const [updatedUser] = await db.update(users)
+        .set({ isVerified: true })
+        .where(eq(users.email, normalEmail))
+        .returning();
+      if (!updatedUser) { res.status(500).json({ message: "Failed to verify account." }); return; }
+
+      // Create wallet
+      await storage.createWallet(updatedUser.id);
+
+      // Clean up OTP record
+      await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+
+      // Create authenticated session
+      req.session.userId = updatedUser.id;
+      req.session.authProvider = "local";
+
+      const saveResult = await saveSession(req);
+      if (saveResult !== "ok") {
+        res.status(500).json({ message: "Session could not be persisted. Please try again." });
+        return;
+      }
+
+      logSecurityEvent("signup_verified", { userId: updatedUser.id, ipAddress: getClientIp(req), endpoint: "/api/auth/test-verify", details: "Test-mode auto-verify" });
+      const { passwordHash: _, ...safeUser } = updatedUser;
+      res.status(200).json(safeUser);
+    } catch (err: any) {
+      console.error("test-verify error:", err);
+      res.status(500).json({ message: "Test verification failed. Please try again." });
+    }
+  });
+
   // Sign up — resend OTP (after expiry)
   app.post("/api/auth/resend-otp", authLimiter, async (req: any, res) => {
     try {

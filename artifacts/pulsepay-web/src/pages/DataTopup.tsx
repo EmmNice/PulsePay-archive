@@ -203,7 +203,7 @@ export default function DataTopup() {
         <div className="flex items-center justify-between bg-primary/8 border border-primary/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
-            <p className="text-lg font-bold text-foreground">{"\u20A6"}{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
+            <p className="text-lg font-bold text-foreground">₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="hsl(var(--primary))" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -291,7 +291,7 @@ export default function DataTopup() {
                     <p className="text-base font-black text-foreground">{plan.size}</p>
                     <p className="text-micro text-muted-foreground mt-0.5">{plan.validity}</p>
                     <p className={`text-sm font-bold mt-2 ${selectedPlan === plan.id ? "text-primary" : "text-foreground"}`}>
-                      {"\u20A6"}{plan.price.toLocaleString()}
+                      ₦{plan.price.toLocaleString()}
                     </p>
                   </button>
                 ))}
@@ -303,7 +303,7 @@ export default function DataTopup() {
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-2">
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">{chosenPlan.size} - {chosenPlan.validity}</span>
-                  <span className="font-bold text-primary">{"\u20A6"}{chosenPlan.price.toLocaleString()}</span>
+                  <span className="font-bold text-primary">₦{chosenPlan.price.toLocaleString()}</span>
                 </div>
                 {insufficient && <p className="text-xs text-destructive font-medium">Insufficient balance</p>}
               </div>
@@ -362,7 +362,7 @@ export default function DataTopup() {
                 </div>
                 <div className="border-t border-border/40 pt-3 flex items-start justify-between gap-4">
                   <span className="text-xs font-bold text-foreground shrink-0">Amount</span>
-                  <span className="text-base font-black text-primary">{"\u20A6"}{chosenPlan?.price.toLocaleString()}</span>
+                  <span className="text-base font-black text-primary">₦{chosenPlan?.price.toLocaleString()}</span>
                 </div>
               </div>
             </div>

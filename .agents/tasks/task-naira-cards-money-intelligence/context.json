@@ -1,0 +1,31 @@
+{
+  "project_type": "pnpm monorepo - Express API + Vite/React SPA fintech platform",
+  "language": "TypeScript",
+  "build_system": "pnpm workspaces with custom esbuild for API and Vite for web. NVM required for Node 22.",
+  "test_framework": "No automated test runner found - verification is via typecheck + build",
+  "build_command": "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+  "test_command": "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build && pnpm --filter @workspace/api-server run build",
+  "verification_instructions": "1. Run pnpm run typecheck (must be 0 errors). 2. Build web: BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build. 3. Build API: pnpm --filter @workspace/api-server run build.",
+  "snapshot_or_generated_files": null,
+  "setup_instructions": "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22",
+  "environment_constraints": "Must prefix all bash commands with NVM setup. No Docker. No test runner. Typecheck is the primary gating validation.",
+  "contribution_requirements": "Create feature branch, commit, push. PR via gh api. Use actual naira character in JSX, never \\u20A6 escape between tags.",
+  "key_patterns": "Express routes in artifacts/api-server/src/routes/routes.ts (7000+ lines monolith). React pages in artifacts/pulsepay-web/src/pages/. Design system in components/ds/. Format helpers in lib/format.ts. Transaction taxonomy in lib/transactions.ts. Authentication via session middleware (isAuthenticated). Recharts available for charts. Tailwind CSS for styling. Lucide icons.",
+  "relevant_files": [
+    "artifacts/pulsepay-web/src/pages/Airtime.tsx",
+    "artifacts/pulsepay-web/src/pages/DataTopup.tsx",
+    "artifacts/pulsepay-web/src/pages/Electricity.tsx",
+    "artifacts/pulsepay-web/src/pages/CableTV.tsx",
+    "artifacts/pulsepay-web/src/pages/MoneyAI.tsx",
+    "artifacts/pulsepay-web/src/pages/Transfer.tsx",
+    "artifacts/pulsepay-web/src/pages/VirtualCards.tsx",
+    "artifacts/pulsepay-web/src/pages/Money.tsx",
+    "artifacts/pulsepay-web/src/lib/format.ts",
+    "artifacts/pulsepay-web/src/lib/transactions.ts",
+    "artifacts/pulsepay-web/src/components/ds/index.ts",
+    "artifacts/api-server/src/routes/routes.ts",
+    "artifacts/api-server/src/localAuth.ts",
+    "artifacts/api-server/src/money.ts"
+  ],
+  "directory_structure": "Root: pnpm monorepo. artifacts/api-server: Express API with routes.ts monolith. artifacts/pulsepay-web: Vite+React SPA with pages/, components/ui/, components/ds/, lib/, hooks/. lib/db: Drizzle ORM schema."
+}

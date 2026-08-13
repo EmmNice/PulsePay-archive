@@ -1,0 +1,7 @@
+{
+  "task_id": "task-naira-cards-money-intelligence",
+  "task_description": "Fix naira symbol rendering bug, add test-mode auto-verify endpoint, redesign Virtual Cards home page to premium standard, and implement full Money Intelligence system with backend APIs and enhanced frontend.",
+  "status": "in_progress",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003"],
+  "blocked_reason": null
+}

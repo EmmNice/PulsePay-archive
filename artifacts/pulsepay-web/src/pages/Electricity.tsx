@@ -178,7 +178,7 @@ export default function Electricity() {
         <div className="flex items-center justify-between bg-warning-surface border border-warning/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
-            <p className="text-lg font-bold text-foreground">{"\u20A6"}{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
+            <p className="text-lg font-bold text-foreground">₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-warning-surface flex items-center justify-center">
             <Zap className="w-5 h-5 text-warning" />
@@ -272,12 +272,12 @@ export default function Electricity() {
           <div className="space-y-5">
             <div>
               <h2 className="text-xl font-bold">Enter Amount</h2>
-              <p className="text-sm text-muted-foreground mt-0.5">Minimum {"\u20A6"}500</p>
+              <p className="text-sm text-muted-foreground mt-0.5">Minimum ₦500</p>
             </div>
 
             <div>
               <div className="relative">
-                <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-bold text-lg">{"\u20A6"}</span>
+                <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-bold text-lg">₦</span>
                 <Input
                   value={rawAmount}
                   onChange={e => handleAmountInput(e.target.value)}
@@ -296,7 +296,7 @@ export default function Electricity() {
                       numericAmount === a ? "bg-primary text-white border-primary" : "border-border/50 bg-card text-foreground"
                     }`}
                   >
-                    {"\u20A6"}{a.toLocaleString()}
+                    ₦{a.toLocaleString()}
                   </button>
                 ))}
               </div>
@@ -306,7 +306,7 @@ export default function Electricity() {
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4">
                 <div className="flex justify-between">
                   <span className="text-sm text-muted-foreground">Total</span>
-                  <span className="font-bold text-primary text-lg">{"\u20A6"}{numericAmount.toLocaleString()}</span>
+                  <span className="font-bold text-primary text-lg">₦{numericAmount.toLocaleString()}</span>
                 </div>
                 {insufficient && <p className="text-xs text-destructive font-medium mt-1">Insufficient balance</p>}
               </div>
@@ -317,7 +317,7 @@ export default function Electricity() {
               disabled={insufficient || numericAmount < 500}
               onClick={() => {
                 if (numericAmount < 500) {
-                  setValidationError("Minimum amount is \u20A6500 for electricity");
+                  setValidationError("Minimum amount is ₦500 for electricity");
                   return;
                 }
                 setValidationError("");
@@ -359,7 +359,7 @@ export default function Electricity() {
                 </div>
                 <div className="border-t border-border/40 pt-3 flex items-start justify-between gap-4">
                   <span className="text-xs font-bold text-foreground shrink-0">Amount</span>
-                  <span className="text-base font-black text-primary">{"\u20A6"}{numericAmount.toLocaleString()}</span>
+                  <span className="text-base font-black text-primary">₦{numericAmount.toLocaleString()}</span>
                 </div>
               </div>
             </div>
@@ -369,7 +369,7 @@ export default function Electricity() {
               onClick={handleSubmit}
               disabled={mutation.isPending}
             >
-              {mutation.isPending ? <><Loader2 className="w-5 h-5 animate-spin mr-2" />Processing...</> : `Pay ${"\u20A6"}${numericAmount.toLocaleString()}`}
+              {mutation.isPending ? <><Loader2 className="w-5 h-5 animate-spin mr-2" />Processing...</> : `Pay $₦${numericAmount.toLocaleString()}`}
             </Button>
           </div>
         )}

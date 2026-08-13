@@ -21,8 +21,8 @@ const SUGGESTED_PROMPTS = [
 
 function fmt(n: number | string) {
   const v = typeof n === "string" ? parseFloat(n) : n;
-  if (isNaN(v)) return "\u20a6--";
-  return "\u20a6" + v.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (isNaN(v)) return "₦--";
+  return "₦" + v.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 export default function MoneyAI() {

@@ -184,7 +184,7 @@ export default function CableTV() {
         <div className="flex items-center justify-between bg-primary-surface border border-primary/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
-            <p className="text-lg font-bold text-foreground">{"\u20A6"}{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
+            <p className="text-lg font-bold text-foreground">₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-primary-surface flex items-center justify-center">
             <Tv className="w-5 h-5 text-primary" />
@@ -255,7 +255,7 @@ export default function CableTV() {
                       <p className="text-xs text-muted-foreground mt-0.5">Monthly subscription</p>
                     </div>
                     <p className={`font-black text-base ${selectedPlanName === plan.name ? "text-primary" : "text-foreground"}`}>
-                      {"\u20A6"}{plan.price.toLocaleString()}
+                      ₦{plan.price.toLocaleString()}
                     </p>
                   </button>
                 ))}
@@ -267,7 +267,7 @@ export default function CableTV() {
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4">
                 <div className="flex justify-between">
                   <span className="text-sm text-muted-foreground">{selectedProvider} {chosenPlan.name}</span>
-                  <span className="font-bold text-primary text-lg">{"\u20A6"}{chosenPlan.price.toLocaleString()}</span>
+                  <span className="font-bold text-primary text-lg">₦{chosenPlan.price.toLocaleString()}</span>
                 </div>
                 {insufficient && <p className="text-xs text-destructive font-medium mt-1">Insufficient balance</p>}
               </div>
@@ -324,7 +324,7 @@ export default function CableTV() {
                 </div>
                 <div className="border-t border-border/40 pt-3 flex items-start justify-between gap-4">
                   <span className="text-xs font-bold text-foreground shrink-0">Amount</span>
-                  <span className="text-base font-black text-primary">{"\u20A6"}{chosenPlan?.price.toLocaleString()}</span>
+                  <span className="text-base font-black text-primary">₦{chosenPlan?.price.toLocaleString()}</span>
                 </div>
               </div>
             </div>
