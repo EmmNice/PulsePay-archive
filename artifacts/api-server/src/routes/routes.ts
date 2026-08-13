@@ -32,7 +32,7 @@ import {
 } from "../webhooks/registry";
 import { registerChatRoutes } from "../integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls, isControlKey, validateControlValue, CONTROL_KEYS } from "../controls";
-import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers } from "../pricing";
+import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { checkAndProcessMilestone } from "../referral";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@workspace/db";
@@ -304,7 +304,10 @@ export async function registerRoutes(
   seedDefaultControls().catch(e => console.error("[Controls] Seed error:", e));
   // Seed default transfer fee tiers (no-op unless admin_pricing_tiers is empty).
   // Without this, a fresh DB had no tiers and every transfer was charged ₦0.
-  seedDefaultPricingTiers().catch(e => console.error("[Pricing] Tier seed error:", e));
+  seedDefaultPricingTiers()
+    // Then surface any gaps / below-cost fees in the deploy logs.
+    .then(() => logPricingTierAudit())
+    .catch(e => console.error("[Pricing] Tier seed error:", e));
 
   // ── Audit log helper ─────────────────────────────────────────────────────────
   const auditLog = async (req: any, action: string, targetType?: string, targetId?: string, details?: any) => {
@@ -5584,6 +5587,24 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const tiers = await db.select().from(adminPricingTiers).orderBy(adminPricingTiers.sortOrder, adminPricingTiers.minAmount);
       res.json(tiers);
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
+  /**
+   * GET /api/admin/pricing-tiers/audit — report coverage gaps, overlaps and any
+   * fee set below the 9PSB cost at the top of its band. Read-only; surfaces
+   * misconfigurations that would otherwise only show up as unexplained losses.
+   */
+  app.get("/api/admin/pricing-tiers/audit", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const issues = auditPricingTiers(await getPricingTiers());
+      res.json({
+        ok: issues.length === 0,
+        criticalCount: issues.filter((i) => i.severity === "critical").length,
+        warningCount: issues.filter((i) => i.severity === "warning").length,
+        issues,
+        note: "Amounts matching no tier fall back to the outbound_fee_flat_rate control, floored at the 9PSB wholesale cost.",
+      });
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
