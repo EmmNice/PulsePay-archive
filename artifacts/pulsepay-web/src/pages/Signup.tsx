@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi, MailCheck, RefreshCw } from "lucide-react";
+import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi, MailCheck, RefreshCw, Lock, Building2, Fingerprint, CreditCard, ArrowLeftRight, ShieldCheck } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
@@ -31,6 +31,91 @@ const signupSchema = z.object({
 });
 
 type SignupForm = z.infer<typeof signupSchema>;
+
+/** Trust badges shown below form on auth pages */
+function TrustBadges() {
+  const badges = [
+    { icon: Building2, label: "CBN Licensed" },
+    { icon: Lock, label: "256-bit Encryption" },
+    { icon: Fingerprint, label: "Bank-grade Security" },
+  ];
+  return (
+    <div className="flex items-center justify-center gap-4 flex-wrap mt-6">
+      {badges.map((b) => (
+        <div key={b.label} className="flex items-center gap-1.5 text-muted-foreground">
+          <b.icon className="w-3.5 h-3.5 opacity-60" />
+          <span className="text-xs font-medium">{b.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Brand panel for signup with value propositions */
+function SignupBrandPanel() {
+  const perks = [
+    { icon: ArrowLeftRight, title: "Free Instant Transfers", desc: "Send money to any bank, zero fees" },
+    { icon: CreditCard, title: "Virtual Cards", desc: "Shop online globally with naira or dollar cards" },
+    { icon: Zap, title: "Instant Bill Payments", desc: "Airtime, data, electricity in seconds" },
+    { icon: ShieldCheck, title: "Vault Savings", desc: "Earn competitive returns on your savings" },
+  ];
+
+  return (
+    <div className="hidden lg:flex lg:w-1/2 relative bg-primary overflow-hidden flex-col justify-between p-10">
+      {/* Decorative shapes */}
+      <div className="absolute top-0 left-0 w-full h-full overflow-hidden pointer-events-none">
+        <div className="absolute -top-20 -right-20 w-80 h-80 rounded-full bg-primary-foreground/5" />
+        <div className="absolute top-1/3 -left-16 w-64 h-64 rounded-full bg-primary-foreground/5" />
+        <div className="absolute bottom-10 right-10 w-40 h-40 rounded-full bg-primary-foreground/5" />
+      </div>
+
+      <div className="relative z-10">
+        <Logo />
+      </div>
+
+      <div className="relative z-10 space-y-8">
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.6, delay: 0.2 }}
+        >
+          <h2 className="text-3xl font-display font-bold text-primary-foreground leading-tight">
+            Your money deserves<br />a better home.
+          </h2>
+          <p className="text-primary-foreground/70 mt-3 text-base leading-relaxed max-w-sm">
+            Join thousands who trust PulsePay for their daily banking needs.
+          </p>
+        </motion.div>
+
+        <div className="space-y-4">
+          {perks.map((perk, i) => (
+            <motion.div
+              key={perk.title}
+              initial={{ opacity: 0, x: -20 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.4, delay: 0.3 + i * 0.1 }}
+              className="flex items-start gap-3"
+            >
+              <div className="w-9 h-9 rounded-lg bg-primary-foreground/10 flex items-center justify-center shrink-0 mt-0.5">
+                <perk.icon className="w-4 h-4 text-primary-foreground/80" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-primary-foreground">{perk.title}</p>
+                <p className="text-xs text-primary-foreground/60 mt-0.5">{perk.desc}</p>
+              </div>
+            </motion.div>
+          ))}
+        </div>
+      </div>
+
+      <div className="relative z-10">
+        <p className="text-xs text-primary-foreground/40">
+          PulsePay is licensed by the Central Bank of Nigeria. All deposits are insured by the NDIC.
+        </p>
+      </div>
+    </div>
+  );
+}
 
 // ── OTP Verification Screen ───────────────────────────────────────────────────
 function OtpVerificationScreen({
@@ -147,102 +232,113 @@ function OtpVerificationScreen({
   const maskedEmail = email.replace(/(.{2}).+(@.+)/, "$1***$2");
 
   return (
-    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
-      <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
-
-      <header className="border-b border-border/40 bg-background sticky top-0 z-50">
-        <div className="container mx-auto px-4 h-16 flex items-center justify-between">
+    <div className="min-h-screen flex flex-col lg:flex-row">
+      <SignupBrandPanel />
+      <div className="flex-1 flex flex-col bg-background">
+        {/* Mobile header */}
+        <header className="lg:hidden bg-primary px-4 py-4">
           <Logo />
-        </div>
-      </header>
+        </header>
 
-      <main className="flex-1 flex items-center justify-center px-4 py-12 relative z-10">
-        <div className="w-full max-w-sm">
-
-          <div className="text-center mb-8">
-            <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
-              <MailCheck className="w-8 h-8 text-primary" />
-            </div>
-            <h1 className="text-2xl font-display font-bold text-foreground select-none">Check your email</h1>
-            <p className="text-muted-foreground mt-2 text-sm select-none">
-              We sent a 6-digit code to <span className="font-semibold text-foreground">{maskedEmail}</span>
-            </p>
-          </div>
-
-          <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-6 space-y-6">
-            {/* 6-box OTP input */}
-            <div className="flex gap-2 justify-center" onPaste={handlePaste}>
-              {otp.map((digit, i) => (
-                <input
-                  key={i}
-                  ref={(el) => { inputRefs.current[i] = el; }}
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={1}
-                  value={digit}
-                  onChange={(e) => handleChange(i, e.target.value)}
-                  onKeyDown={(e) => handleKeyDown(i, e)}
-                  disabled={isVerifying}
-                  autoFocus={i === 0}
-                  aria-label={`Digit ${i + 1} of 6`}
-                  className="w-11 h-13 text-center text-xl font-bold border-2 rounded-xl bg-background border-border focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all disabled:opacity-50"
-                  style={{ height: "52px" }}
-                  data-testid={`input-otp-${i}`}
-                />
-              ))}
+        <main className="flex-1 flex items-center justify-center px-4 py-12">
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4 }}
+            className="w-full max-w-sm"
+          >
+            <div className="text-center mb-8">
+              <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
+                <MailCheck className="w-8 h-8 text-primary" />
+              </div>
+              <h1 className="text-2xl font-display font-bold text-foreground select-none">Check your email</h1>
+              <p className="text-muted-foreground mt-2 text-sm select-none">
+                We sent a 6-digit code to <span className="font-semibold text-foreground">{maskedEmail}</span>
+              </p>
             </div>
 
-            {/* Error message */}
-            {verifyError && (
-              <p className="text-destructive text-sm text-center font-medium" role="alert">{verifyError}</p>
-            )}
+            {/* Step indicator */}
+            <div className="flex items-center justify-center gap-2 mb-6">
+              <div className="w-8 h-1 rounded-full bg-primary" />
+              <div className="w-8 h-1 rounded-full bg-primary" />
+            </div>
 
-            {/* Countdown timer */}
-            <div className="flex items-center justify-center gap-2 select-none">
-              {isExpired ? (
-                <span className="text-sm text-destructive font-medium">Code expired</span>
-              ) : (
-                <>
-                  <div className="w-2 h-2 rounded-full bg-primary animate-pulse" />
-                  <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
-                    {mm}:{ss}
-                  </span>
-                  <span className="text-sm text-muted-foreground select-none">remaining</span>
-                </>
+            <div className="bg-card border border-border/50 rounded-2xl shadow-e1 p-6 space-y-6">
+              {/* 6-box OTP input */}
+              <div className="flex gap-2 justify-center" onPaste={handlePaste}>
+                {otp.map((digit, i) => (
+                  <input
+                    key={i}
+                    ref={(el) => { inputRefs.current[i] = el; }}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={1}
+                    value={digit}
+                    onChange={(e) => handleChange(i, e.target.value)}
+                    onKeyDown={(e) => handleKeyDown(i, e)}
+                    disabled={isVerifying}
+                    autoFocus={i === 0}
+                    aria-label={`Digit ${i + 1} of 6`}
+                    className="w-11 h-13 text-center text-xl font-bold border-2 rounded-lg bg-background border-border focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all disabled:opacity-50"
+                    style={{ height: "52px" }}
+                    data-testid={`input-otp-${i}`}
+                  />
+                ))}
+              </div>
+
+              {/* Error message */}
+              {verifyError && (
+                <p className="text-destructive text-sm text-center font-medium" role="alert">{verifyError}</p>
               )}
-            </div>
 
-            {/* Submit button */}
-            <Button
-              className="w-full h-11 font-semibold"
-              onClick={() => submitOtp(otp.join(""))}
-              disabled={isVerifying || otp.some((c) => !c)}
-              data-testid="button-verify-otp"
-            >
-              {isVerifying ? "Verifying…" : "Verify Email"}
-            </Button>
+              {/* Countdown timer */}
+              <div className="flex items-center justify-center gap-2 select-none">
+                {isExpired ? (
+                  <span className="text-sm text-destructive font-medium">Code expired</span>
+                ) : (
+                  <>
+                    <div className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+                    <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                      {mm}:{ss}
+                    </span>
+                    <span className="text-sm text-muted-foreground select-none">remaining</span>
+                  </>
+                )}
+              </div>
 
-            {/* Resend */}
-            <div className="text-center select-none">
-              <button
-                onClick={handleResend}
-                disabled={!isExpired || isResending}
-                className="text-sm text-primary font-semibold disabled:text-muted-foreground disabled:cursor-not-allowed flex items-center gap-1.5 mx-auto transition-colors hover:opacity-80 disabled:hover:opacity-100"
-                data-testid="button-resend-otp"
+              {/* Submit button */}
+              <Button
+                className="w-full h-12 font-semibold rounded-lg"
+                onClick={() => submitOtp(otp.join(""))}
+                disabled={isVerifying || otp.some((c) => !c)}
+                data-testid="button-verify-otp"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${isResending ? "animate-spin" : ""}`} />
-                {isResending ? "Resending…" : isExpired ? "Resend code" : "Resend available after timer expires"}
-              </button>
-            </div>
-          </div>
+                {isVerifying ? "Verifying..." : "Verify Email"}
+              </Button>
 
-          <p className="text-center text-xs text-muted-foreground mt-4 select-none">
-            Wrong email?{" "}
-            <Link href="/signup" className="text-primary font-semibold hover:underline">Start over</Link>
-          </p>
-        </div>
-      </main>
+              {/* Resend */}
+              <div className="text-center select-none">
+                <button
+                  onClick={handleResend}
+                  disabled={!isExpired || isResending}
+                  className="text-sm text-primary font-semibold disabled:text-muted-foreground disabled:cursor-not-allowed flex items-center gap-1.5 mx-auto transition-colors hover:opacity-80 disabled:hover:opacity-100"
+                  data-testid="button-resend-otp"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isResending ? "animate-spin" : ""}`} />
+                  {isResending ? "Resending..." : isExpired ? "Resend code" : "Resend available after timer expires"}
+                </button>
+              </div>
+            </div>
+
+            <p className="text-center text-xs text-muted-foreground mt-4 select-none">
+              Wrong email?{" "}
+              <Link href="/signup" className="text-primary font-semibold hover:underline">Start over</Link>
+            </p>
+
+            <TrustBadges />
+          </motion.div>
+        </main>
+      </div>
     </div>
   );
 }
@@ -270,8 +366,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
 
   return (
     <div className="min-h-screen bg-background flex items-center justify-center px-4 overflow-hidden relative">
-      <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute top-0 left-0 w-full h-full bg-primary/3 pointer-events-none" />
 
       <motion.div
         initial={{ opacity: 0, scale: 0.9 }}
@@ -283,9 +378,9 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
           initial={{ scale: 0 }}
           animate={{ scale: 1 }}
           transition={{ delay: 0.2, duration: 0.5, type: "spring", stiffness: 200 }}
-          className="w-24 h-24 rounded-full bg-primary flex items-center justify-center mx-auto mb-6 shadow-2xl "
+          className="w-24 h-24 rounded-full bg-primary flex items-center justify-center mx-auto mb-6 shadow-e3"
         >
-          <CheckCircle2 className="w-12 h-12 text-white" />
+          <CheckCircle2 className="w-12 h-12 text-primary-foreground" />
         </motion.div>
 
         <motion.div
@@ -306,7 +401,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
             Your PulsePay wallet is ready. Here's what you can do right away:
           </p>
 
-          <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-5 mb-8 text-left space-y-3">
+          <div className="bg-card border border-border/50 rounded-2xl shadow-e1 p-5 mb-8 text-left space-y-3">
             {perks.map((perk, i) => (
               <motion.div
                 key={perk.text}
@@ -315,7 +410,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
                 transition={{ delay: 0.6 + i * 0.15, duration: 0.4 }}
                 className="flex items-center gap-3"
               >
-                <div className="w-9 h-9 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
                   <perk.icon className="w-4 h-4 text-primary" />
                 </div>
                 <span className="text-sm font-medium text-foreground">{perk.text}</span>
@@ -331,7 +426,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
           >
             <Button
               onClick={() => navigate("/")}
-              className="w-full h-12 rounded-full text-base font-semibold shadow-lg  mb-4"
+              className="w-full h-12 rounded-lg text-base font-semibold shadow-e2 mb-4"
             >
               Go to my Dashboard
               <ArrowRight className="ml-2 w-4 h-4" />
@@ -404,247 +499,273 @@ export default function Signup() {
   }
 
   return (
-    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
-      <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
+    <div className="min-h-screen flex flex-col lg:flex-row">
+      <SignupBrandPanel />
 
-      <header className="border-b border-border/40 bg-background sticky top-0 z-50">
-        <div className="container mx-auto px-4 h-16 flex items-center justify-between">
-          <Logo />
-          <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex-1 flex flex-col bg-background">
+        {/* Mobile branded header */}
+        <header className="lg:hidden bg-primary px-4 py-4">
+          <div className="flex items-center justify-between">
+            <Logo />
             <Link href="/login">
-              <Button variant="ghost" className="font-medium" data-testid="link-login-nav">Sign in</Button>
+              <Button size="sm" className="rounded-lg bg-primary-foreground/10 text-primary-foreground hover:bg-primary-foreground/20 border-0 font-medium text-sm" data-testid="link-login-nav">
+                Sign in
+              </Button>
             </Link>
           </div>
-        </div>
-      </header>
+        </header>
 
-      <main className="flex-1 flex items-center justify-center px-4 py-12 relative z-10">
-        <div className="w-full max-w-md">
-          <div className="text-center mb-8">
-            <h1 className="text-3xl font-display font-bold text-foreground">Create your account</h1>
-            <p className="text-muted-foreground mt-2">Get started with PulsePay for free</p>
-          </div>
+        {/* Desktop header */}
+        <header className="hidden lg:flex items-center justify-end px-8 pt-8">
+          <Link href="/login">
+            <Button variant="ghost" className="font-medium" data-testid="link-login-nav">Sign in</Button>
+          </Link>
+        </header>
 
-          <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-8">
-            <AnimatePresence>
-              {form.formState.errors.root && (
-                <motion.div
-                  initial={{ opacity: 0, y: -8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  className="mb-4 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-sm text-destructive font-medium"
-                  role="alert"
-                >
-                  {form.formState.errors.root.message}
-                </motion.div>
-              )}
-            </AnimatePresence>
+        <main className="flex-1 flex items-center justify-center px-4 py-8">
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4 }}
+            className="w-full max-w-md"
+          >
+            <div className="mb-6">
+              <h1 className="text-3xl font-display font-bold text-foreground">Create your account</h1>
+              <p className="text-muted-foreground mt-2">Get started with PulsePay in minutes</p>
+            </div>
 
-            <Form {...form}>
-              <form onSubmit={form.handleSubmit((d) => signupMutation.mutate(d))} className="space-y-4">
-                <div className="grid grid-cols-2 gap-3">
+            {/* Step indicator */}
+            <div className="flex items-center gap-2 mb-6">
+              <div className="w-8 h-1 rounded-full bg-primary" />
+              <div className="w-8 h-1 rounded-full bg-border" />
+            </div>
+
+            <div className="bg-card border border-border/50 rounded-2xl shadow-e1 p-6">
+              <AnimatePresence>
+                {form.formState.errors.root && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    className="mb-4 p-3 rounded-lg bg-destructive-surface border border-destructive/20 text-sm text-destructive font-medium"
+                    role="alert"
+                  >
+                    {form.formState.errors.root.message}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <Form {...form}>
+                <form onSubmit={form.handleSubmit((d) => signupMutation.mutate(d))} className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <FormField
+                      control={form.control}
+                      name="lastName"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-sm font-medium">Surname</FormLabel>
+                          <FormControl>
+                            <Input data-testid="input-last-name" placeholder="Doe" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="firstName"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-sm font-medium">First name</FormLabel>
+                          <FormControl>
+                            <Input data-testid="input-first-name" placeholder="John" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+
                   <FormField
                     control={form.control}
-                    name="lastName"
+                    name="middleName"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>Surname</FormLabel>
-                        <FormControl>
-                          <Input data-testid="input-last-name" placeholder="Doe" autoCapitalize="words" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name="firstName"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>First name</FormLabel>
-                        <FormControl>
-                          <Input data-testid="input-first-name" placeholder="John" autoCapitalize="words" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                </div>
-
-                <FormField
-                  control={form.control}
-                  name="middleName"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Middle name{" "}
-                        <span className="text-muted-foreground font-normal text-xs">(optional)</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input data-testid="input-middle-name" placeholder="James" autoCapitalize="words" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="email"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Email address</FormLabel>
-                      <FormControl>
-                        <Input
-                          data-testid="input-email"
-                          type="email"
-                          placeholder="you@example.com"
-                          autoComplete="email"
-                          autoCapitalize="none"
-                          autoCorrect="off"
-                          spellCheck={false}
-                          inputMode="email"
-                          {...field}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="phone"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Phone number</FormLabel>
-                      <FormControl>
-                        <Input
-                          data-testid="input-phone"
-                          type="tel"
-                          placeholder="08012345678"
-                          autoComplete="tel"
-                          {...field}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="password"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Password</FormLabel>
-                      <FormControl>
-                        <div className="relative">
-                          <Input
-                            data-testid="input-password"
-                            type={showPassword ? "text" : "password"}
-                            placeholder="Min. 8 characters"
-                            autoComplete="new-password"
-                            {...field}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowPassword((p) => !p)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
-                            tabIndex={-1}
-                            aria-label={showPassword ? "Hide password" : "Show password"}
-                          >
-                            {showPassword ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
-                          </button>
-                        </div>
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="confirmPassword"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Confirm password</FormLabel>
-                      <FormControl>
-                        <div className="relative">
-                          <Input
-                            data-testid="input-confirm-password"
-                            type={showConfirm ? "text" : "password"}
-                            placeholder="Repeat your password"
-                            autoComplete="new-password"
-                            {...field}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowConfirm((p) => !p)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
-                            tabIndex={-1}
-                            aria-label={showConfirm ? "Hide password confirmation" : "Show password confirmation"}
-                          >
-                            {showConfirm ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
-                          </button>
-                        </div>
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="termsAccepted"
-                  render={({ field }) => (
-                    <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-xl border border-border/50 p-4">
-                      <FormControl>
-                        <Checkbox
-                          data-testid="checkbox-terms"
-                          checked={field.value}
-                          onCheckedChange={field.onChange}
-                        />
-                      </FormControl>
-                      <div className="space-y-1 leading-none">
-                        <FormLabel className="text-sm cursor-pointer font-normal">
-                          I agree to the{" "}
-                          <a href="/terms" className="text-primary font-semibold hover:underline" target="_blank" rel="noopener noreferrer">
-                            Terms of Service
-                          </a>{" "}
-                          and{" "}
-                          <a href="/privacy" className="text-primary font-semibold hover:underline" target="_blank" rel="noopener noreferrer">
-                            Privacy Policy
-                          </a>
+                        <FormLabel className="text-sm font-medium">
+                          Middle name{" "}
+                          <span className="text-muted-foreground font-normal text-xs">(optional)</span>
                         </FormLabel>
+                        <FormControl>
+                          <Input data-testid="input-middle-name" placeholder="James" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                        </FormControl>
                         <FormMessage />
-                      </div>
-                    </FormItem>
-                  )}
-                />
+                      </FormItem>
+                    )}
+                  />
 
-                <Button
-                  type="submit"
-                  className="w-full h-12 rounded-full text-base font-semibold shadow-lg "
-                  disabled={signupMutation.isPending}
-                  data-testid="button-signup-submit"
-                >
-                  {signupMutation.isPending ? "Creating account…" : "Create account"}
-                  {!signupMutation.isPending && <ArrowRight className="ml-2 w-4 h-4" />}
-                </Button>
+                  <FormField
+                    control={form.control}
+                    name="email"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-sm font-medium">Email address</FormLabel>
+                        <FormControl>
+                          <Input
+                            data-testid="input-email"
+                            type="email"
+                            placeholder="you@example.com"
+                            autoComplete="email"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            inputMode="email"
+                            className="h-11 rounded-lg"
+                            {...field}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
 
-                <p className="text-center text-sm text-muted-foreground">
-                  Already have an account?{" "}
-                  <Link href="/login" className="text-primary font-semibold hover:underline">
-                    Sign in
-                  </Link>
-                </p>
-              </form>
-            </Form>
-          </div>
-        </div>
-      </main>
+                  <FormField
+                    control={form.control}
+                    name="phone"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-sm font-medium">Phone number</FormLabel>
+                        <FormControl>
+                          <Input
+                            data-testid="input-phone"
+                            type="tel"
+                            placeholder="08012345678"
+                            autoComplete="tel"
+                            className="h-11 rounded-lg"
+                            {...field}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="password"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-sm font-medium">Password</FormLabel>
+                        <FormControl>
+                          <div className="relative">
+                            <Input
+                              data-testid="input-password"
+                              type={showPassword ? "text" : "password"}
+                              placeholder="Min. 8 characters"
+                              autoComplete="new-password"
+                              className="h-11 rounded-lg"
+                              {...field}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword((p) => !p)}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                              tabIndex={-1}
+                              aria-label={showPassword ? "Hide password" : "Show password"}
+                            >
+                              {showPassword ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
+                            </button>
+                          </div>
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="confirmPassword"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-sm font-medium">Confirm password</FormLabel>
+                        <FormControl>
+                          <div className="relative">
+                            <Input
+                              data-testid="input-confirm-password"
+                              type={showConfirm ? "text" : "password"}
+                              placeholder="Repeat your password"
+                              autoComplete="new-password"
+                              className="h-11 rounded-lg"
+                              {...field}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowConfirm((p) => !p)}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                              tabIndex={-1}
+                              aria-label={showConfirm ? "Hide password confirmation" : "Show password confirmation"}
+                            >
+                              {showConfirm ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
+                            </button>
+                          </div>
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="termsAccepted"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-lg border border-border/50 p-4">
+                        <FormControl>
+                          <Checkbox
+                            data-testid="checkbox-terms"
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                        <div className="space-y-1 leading-none">
+                          <FormLabel className="text-sm cursor-pointer font-normal">
+                            I agree to the{" "}
+                            <a href="/terms" className="text-primary font-semibold hover:underline" target="_blank" rel="noopener noreferrer">
+                              Terms of Service
+                            </a>{" "}
+                            and{" "}
+                            <a href="/privacy" className="text-primary font-semibold hover:underline" target="_blank" rel="noopener noreferrer">
+                              Privacy Policy
+                            </a>
+                          </FormLabel>
+                          <FormMessage />
+                        </div>
+                      </FormItem>
+                    )}
+                  />
+
+                  <Button
+                    type="submit"
+                    className="w-full h-12 rounded-lg text-base font-semibold shadow-e2"
+                    disabled={signupMutation.isPending}
+                    data-testid="button-signup-submit"
+                  >
+                    {signupMutation.isPending ? "Creating account..." : "Create account"}
+                    {!signupMutation.isPending && <ArrowRight className="ml-2 w-4 h-4" />}
+                  </Button>
+
+                  <p className="text-center text-sm text-muted-foreground">
+                    Already have an account?{" "}
+                    <Link href="/login" className="text-primary font-semibold hover:underline">
+                      Sign in
+                    </Link>
+                  </p>
+                </form>
+              </Form>
+            </div>
+
+            <TrustBadges />
+          </motion.div>
+        </main>
+      </div>
     </div>
   );
 }
