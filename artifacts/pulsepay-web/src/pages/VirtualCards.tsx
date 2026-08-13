@@ -43,7 +43,7 @@ interface VirtualCard {
 function CurrencyBadge({ currency }: { currency: string }) {
   const isUsd = currency === "USD";
   return (
-    <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${isUsd ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" : "bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200"}`}>
+    <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${isUsd ? "bg-info-surface text-info" : "bg-muted text-muted-foreground"}`}>
       {currency}
     </span>
   );
@@ -51,10 +51,10 @@ function CurrencyBadge({ currency }: { currency: string }) {
 
 function StatusBadge({ status }: { status: string }) {
   const map: Record<string, string> = {
-    active: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
-    frozen: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400",
-    terminated: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
-    pending: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
+    active: "bg-success-surface text-success",
+    frozen: "bg-muted text-muted-foreground",
+    terminated: "bg-destructive-surface text-destructive",
+    pending: "bg-pending-surface text-pending",
   };
   return (
     <span className={`text-micro font-bold px-2.5 py-1 rounded-full uppercase tracking-wide ${map[status] || "bg-muted text-muted-foreground"}`}>
@@ -88,7 +88,7 @@ function MastercardLogo({ size = 36 }: { size?: number }) {
 function EMVChip() {
   return (
     <div
-      className="relative rounded-[4px] overflow-hidden"
+      className="relative rounded-sm overflow-hidden"
       style={{
         width: 42,
         height: 32,
@@ -203,7 +203,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
 
       {/* Frozen / pending overlay */}
       {(frozen || pending) && (
-        <div className="absolute inset-0 bg-black/40 backdrop-blur-[2px] flex items-center justify-center z-10">
+        <div className="absolute inset-0 bg-black/40 flex items-center justify-center z-10">
           <div className="flex flex-col items-center gap-2 text-white">
             {frozen ? (
               <>
@@ -483,8 +483,8 @@ function CardNotifications({ cardId }: { cardId: number }) {
       <div className="divide-y divide-border/40 max-h-60 overflow-y-auto">
         {cardNotifs.map((n: any) => (
           <div key={n.id} className={`flex items-start gap-3 px-4 py-3 ${!n.isRead ? "bg-primary/5" : ""}`} data-testid={`card-notif-${n.id}`}>
-            <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${n.type === "alert" ? "bg-red-100 dark:bg-red-900/30" : "bg-blue-100 dark:bg-blue-900/30"}`}>
-              <Bell className={`w-4 h-4 ${n.type === "alert" ? "text-red-600 dark:text-red-400" : "text-blue-600 dark:text-blue-400"}`} />
+            <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${n.type === "alert" ? "bg-destructive-surface" : "bg-info-surface"}`}>
+              <Bell className={`w-4 h-4 ${n.type === "alert" ? "text-destructive" : "text-info"}`} />
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-xs font-semibold text-foreground leading-snug">{n.title}</p>
@@ -704,9 +704,9 @@ export default function VirtualCards() {
           </div>
 
           {/* Info banner */}
-          <div className="flex gap-2.5 p-3.5 rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
-            <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-            <p className="text-xs text-blue-800 dark:text-blue-300 leading-relaxed">
+          <div className="flex gap-2.5 p-3.5 rounded-xl bg-info-surface border border-info/20">
+            <ShieldCheck className="w-4 h-4 text-info shrink-0 mt-0.5" />
+            <p className="text-xs text-info leading-relaxed">
               These merchants have a saved billing authorisation on this card. Revoking access cancels their ability to charge you — but does <strong>not</strong> automatically cancel your subscription plan with them.
             </p>
           </div>
@@ -765,7 +765,7 @@ export default function VirtualCards() {
                     {/* Revoke button */}
                     <button
                       onClick={() => setRevokeTarget(token)}
-                      className="shrink-0 px-3 py-2 rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-xs font-semibold hover:bg-red-100 dark:hover:bg-red-900/40 active:scale-95 transition-all"
+                      className="shrink-0 px-3 py-2 rounded-xl border border-destructive/20 bg-destructive-surface text-destructive text-xs font-semibold hover:bg-destructive-surface/80 active:scale-95 transition-all"
                       data-testid={`button-revoke-${token.id}`}
                     >
                       Revoke
@@ -804,12 +804,12 @@ export default function VirtualCards() {
                 )}
               </div>
 
-              <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-3 space-y-1">
+              <div className="bg-destructive-surface border border-destructive/20 rounded-xl p-3 space-y-1">
                 <div className="flex items-center gap-2">
-                  <ShieldOff className="w-4 h-4 text-red-600 shrink-0" />
-                  <p className="text-xs font-semibold text-red-700 dark:text-red-400">What happens when you revoke:</p>
+                  <ShieldOff className="w-4 h-4 text-destructive shrink-0" />
+                  <p className="text-xs font-semibold text-destructive">What happens when you revoke:</p>
                 </div>
-                <ul className="text-xs text-red-700 dark:text-red-300 space-y-0.5 pl-6 list-disc">
+                <ul className="text-xs text-destructive space-y-0.5 pl-6 list-disc">
                   <li>{revokeTarget.merchantName} loses billing access to this card immediately</li>
                   <li>Any future scheduled charges will be declined</li>
                   <li>Your subscription plan is <strong>not</strong> automatically cancelled — do that in their app</li>
@@ -970,8 +970,8 @@ export default function VirtualCards() {
 
           {cardPinStep === "success" ? (
             <div className="flex flex-col items-center gap-5 py-8">
-              <div className="w-20 h-20 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
-                <CheckCircle2 className="w-10 h-10 text-green-600" />
+              <div className="w-20 h-20 rounded-full bg-success-surface flex items-center justify-center">
+                <CheckCircle2 className="w-10 h-10 text-success" />
               </div>
               <div className="text-center">
                 <h2 className="text-2xl font-bold mb-2">Card PIN {hasCardPin ? "Updated" : "Set"}!</h2>
@@ -984,8 +984,8 @@ export default function VirtualCards() {
           ) : (
             <>
               <div className="text-center mb-8">
-                <div className="w-16 h-16 bg-violet-100 dark:bg-violet-900/30 rounded-2xl flex items-center justify-center mx-auto mb-4">
-                  <KeyRound className="w-8 h-8 text-violet-600 dark:text-violet-400" />
+                <div className="w-16 h-16 bg-processing-surface rounded-2xl flex items-center justify-center mx-auto mb-4">
+                  <KeyRound className="w-8 h-8 text-processing" />
                 </div>
                 <h2 className="text-xl font-bold">
                   {cardPinStep === "confirm" ? "Confirm Card PIN" : hasCardPin ? "Change Card PIN" : "Set Card PIN"}
@@ -1092,7 +1092,7 @@ export default function VirtualCards() {
                 <p className="font-semibold text-sm">Online Payments</p>
                 <p className="text-xs text-muted-foreground">E-commerce & web purchases</p>
                 <span className={`text-micro font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
-                  onlineEnabled ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" : "bg-red-100 text-red-600"
+                  onlineEnabled ? "bg-success-surface text-success" : "bg-destructive-surface text-destructive"
                 }`}>{onlineEnabled ? "Enabled" : "Blocked"}</span>
               </div>
               <button
@@ -1117,7 +1117,7 @@ export default function VirtualCards() {
                 <p className="font-semibold text-sm">Contactless / Tap-to-Pay</p>
                 <p className="text-xs text-muted-foreground">NFC & tap payments at POS</p>
                 <span className={`text-micro font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
-                  contactlessOn ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" : "bg-red-100 text-red-600"
+                  contactlessOn ? "bg-success-surface text-success" : "bg-destructive-surface text-destructive"
                 }`}>{contactlessOn ? "Enabled" : "Blocked"}</span>
               </div>
               <button
@@ -1132,8 +1132,8 @@ export default function VirtualCards() {
             {/* Spending Limit */}
             <div className="p-4 rounded-2xl border bg-card">
               <div className="flex items-center gap-3 mb-3">
-                <div className="w-12 h-12 rounded-xl bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center shrink-0">
-                  <DollarSign className="w-6 h-6 text-orange-600 dark:text-orange-400" />
+                <div className="w-12 h-12 rounded-xl bg-warning-surface flex items-center justify-center shrink-0">
+                  <DollarSign className="w-6 h-6 text-warning" />
                 </div>
                 <div>
                   <p className="font-semibold text-sm">Per-Transaction Limit</p>
@@ -1171,9 +1171,9 @@ export default function VirtualCards() {
             </div>
 
             {/* Security notice */}
-            <div className="flex items-start gap-3 p-4 rounded-2xl bg-amber-50 dark:bg-amber-900/10 border border-amber-200/60 dark:border-amber-800/40">
-              <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-              <p className="text-xs text-amber-700 dark:text-amber-400">
+            <div className="flex items-start gap-3 p-4 rounded-2xl bg-warning-surface border border-warning/20">
+              <AlertTriangle className="w-5 h-5 text-warning shrink-0 mt-0.5" />
+              <p className="text-xs text-warning">
                 Changes take effect immediately. Blocking online payments prevents all e-commerce purchases but does not affect ATM withdrawals.
               </p>
             </div>
@@ -1319,9 +1319,9 @@ export default function VirtualCards() {
                   const isCredit = tx.type === "CREDIT" || tx.type === "FUNDING";
                   const isFee = tx.type === "FEE";
                   const sign = isCredit ? "+" : "−";
-                  const color = isCredit ? "text-green-600" : isFee ? "text-amber-600" : "text-red-600";
-                  const bgColor = isCredit ? "bg-green-100 dark:bg-green-900/30" : isFee ? "bg-amber-100 dark:bg-amber-900/30" : "bg-red-100 dark:bg-red-900/30";
-                  const iconColor = isCredit ? "text-green-600" : isFee ? "text-amber-600" : "text-red-600";
+                  const color = isCredit ? "text-money-in" : isFee ? "text-warning" : "text-money-out";
+                  const bgColor = isCredit ? "bg-money-in-surface" : isFee ? "bg-warning-surface" : "bg-money-out-surface";
+                  const iconColor = isCredit ? "text-money-in" : isFee ? "text-warning" : "text-money-out";
                   return (
                     <div key={tx.id} className="flex items-center gap-3 px-4 py-3" data-testid={`card-history-${tx.id}`}>
                       <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${bgColor}`}>
@@ -1335,7 +1335,7 @@ export default function VirtualCards() {
                         <p className={`text-sm font-bold ${color}`}>
                           {sign}{tx.currency === "USD" ? "$" : "₦"}{Math.abs(parseFloat(tx.amount)).toFixed(2)}
                         </p>
-                        <p className={`text-micro font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>
+                        <p className={`text-micro font-semibold ${tx.status === "SUCCESS" ? "text-success" : tx.status === "PENDING" ? "text-pending" : "text-destructive"}`}>
                           {tx.status}
                         </p>
                       </div>
@@ -1376,8 +1376,8 @@ export default function VirtualCards() {
                   onClick={() => { freezeMutation.mutate(card.cardId); setSettingsOpen(false); }}
                   data-testid="settings-freeze"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center shrink-0">
-                    <Snowflake className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                  <div className="w-10 h-10 rounded-xl bg-info-surface flex items-center justify-center shrink-0">
+                    <Snowflake className="w-5 h-5 text-info" />
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm">{frozen ? "Unfreeze Card" : "Freeze Card"}</p>
@@ -1390,7 +1390,7 @@ export default function VirtualCards() {
                 <button
                   className={`w-full flex items-center gap-3 px-3 py-3.5 rounded-xl border transition-colors text-left ${
                     card.alertsEnabled
-                      ? "bg-green-50 dark:bg-green-900/10 border-green-200/60 dark:border-green-800/40"
+                      ? "bg-success-surface border-success/20"
                       : "bg-muted/40 border-border/60"
                   }`}
                   data-testid="settings-alerts"
@@ -1398,16 +1398,16 @@ export default function VirtualCards() {
                   disabled={alertsMutation.isPending}
                 >
                   <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                    card.alertsEnabled ? "bg-green-100 dark:bg-green-900/30" : "bg-muted"
+                    card.alertsEnabled ? "bg-success-surface" : "bg-muted"
                   }`}>
-                    <Bell className={`w-5 h-5 ${card.alertsEnabled ? "text-green-600 dark:text-green-400" : "text-muted-foreground"}`} />
+                    <Bell className={`w-5 h-5 ${card.alertsEnabled ? "text-success" : "text-muted-foreground"}`} />
                   </div>
                   <div className="flex-1">
                     <div className="flex items-center gap-2">
                       <p className="font-semibold text-sm">Transaction Alerts</p>
                       <span className={`text-micro font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${
                         card.alertsEnabled
-                          ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400"
+                          ? "bg-success-surface text-success"
                           : "bg-muted text-muted-foreground"
                       }`}>
                         {card.alertsEnabled ? "Active" : "Off"}
@@ -1420,7 +1420,7 @@ export default function VirtualCards() {
                     </p>
                   </div>
                   {card.alertsEnabled
-                    ? <CheckCircle2 className="w-4 h-4 text-green-600 dark:text-green-400 shrink-0" />
+                    ? <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
                     : <BellOff className="w-4 h-4 text-muted-foreground shrink-0" />}
                 </button>
 
@@ -1431,8 +1431,8 @@ export default function VirtualCards() {
                   onClick={() => { setView({ screen: "card-pin", card }); setSettingsOpen(false); setCardPinStep("enter"); setCardPinValue(""); setCardPinConfirm(""); setCardPinError(""); }}
                   data-testid="settings-card-pin"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center shrink-0">
-                    <KeyRound className="w-5 h-5 text-violet-600 dark:text-violet-400" />
+                  <div className="w-10 h-10 rounded-xl bg-processing-surface flex items-center justify-center shrink-0">
+                    <KeyRound className="w-5 h-5 text-processing" />
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm">Card PIN</p>
@@ -1447,8 +1447,8 @@ export default function VirtualCards() {
                   onClick={() => { setView({ screen: "card-controls", card }); setSettingsOpen(false); setSpendLimitInput(card.spendingLimitUsd ?? ""); }}
                   data-testid="settings-card-controls"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center shrink-0">
-                    <Smartphone className="w-5 h-5 text-orange-600 dark:text-orange-400" />
+                  <div className="w-10 h-10 rounded-xl bg-warning-surface flex items-center justify-center shrink-0">
+                    <Smartphone className="w-5 h-5 text-warning" />
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm">Card Controls</p>
@@ -1459,12 +1459,12 @@ export default function VirtualCards() {
 
                 {/* Delete card */}
                 <button
-                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors text-left"
+                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-destructive-surface transition-colors text-left"
                   onClick={() => setDeleteConfirm(true)}
                   data-testid="settings-delete-card"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-red-100 dark:bg-red-900/30 flex items-center justify-center shrink-0">
-                    <Trash2 className="w-5 h-5 text-red-600 dark:text-red-400" />
+                  <div className="w-10 h-10 rounded-xl bg-destructive-surface flex items-center justify-center shrink-0">
+                    <Trash2 className="w-5 h-5 text-destructive" />
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm text-destructive">Delete Card</p>
@@ -1479,8 +1479,8 @@ export default function VirtualCards() {
                   onClick={() => { setSettingsOpen(false); setView({ screen: "merchants", card }); }}
                   data-testid="settings-merchant-controls"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-purple-900/30 flex items-center justify-center shrink-0">
-                    <Link2 className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+                  <div className="w-10 h-10 rounded-xl bg-processing-surface flex items-center justify-center shrink-0">
+                    <Link2 className="w-5 h-5 text-processing" />
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm">Connected Subscriptions</p>
@@ -1620,7 +1620,7 @@ export default function VirtualCards() {
           const ngnTotal = safeCards.filter((c) => c.currency === "NGN").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
           const usdTotal = safeCards.filter((c) => c.currency === "USD").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
           return (
-            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-5 text-white shadow-lg">
+            <div className="relative overflow-hidden rounded-2xl bg-foreground p-5 text-white shadow-lg">
               <div className="absolute -right-8 -top-10 w-36 h-36 rounded-full bg-white/5" />
               <div className="absolute -right-4 top-8 w-24 h-24 rounded-full bg-white/[0.04]" />
               <div className="relative flex items-center gap-2 text-white/60 text-xs font-medium">
@@ -1641,9 +1641,9 @@ export default function VirtualCards() {
         })()}
 
         {!canCreate && (
-          <div className="flex gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
-            <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-            <p className="text-xs text-amber-800 dark:text-amber-300">
+          <div className="flex gap-2.5 p-3.5 rounded-xl bg-warning-surface border border-warning/20">
+            <ShieldCheck className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+            <p className="text-xs text-warning">
               Complete your BVN verification to create virtual cards. <a href="/kyc" className="underline font-semibold">Verify now →</a>
             </p>
           </div>
@@ -1654,7 +1654,7 @@ export default function VirtualCards() {
             {[1, 2].map((i) => <Skeleton key={i} className="rounded-2xl aspect-[1.586/1] w-full" />)}
           </div>
         ) : safeCards.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-border bg-gradient-to-b from-card to-muted/30 p-10 flex flex-col items-center text-center gap-4">
+          <div className="rounded-2xl border border-dashed border-border bg-card p-10 flex flex-col items-center text-center gap-4">
             <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
               <CreditCard className="w-7 h-7 text-primary" />
             </div>
