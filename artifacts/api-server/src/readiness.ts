@@ -17,6 +17,9 @@
  * without booting Express or touching a database.
  */
 
+/** Captured once at module load, so it reflects this process, not the request. */
+const PROCESS_STARTED_AT = new Date().toISOString();
+
 export type ReadinessCheck =
   | "database"
   | "psbWaas"
@@ -123,6 +126,8 @@ export interface ReadinessReport {
   nodeEnv: string;
   nodeEnvNormalised: string;
   nodeEnvHasStrayWhitespace: boolean;
+  /** Which build is actually serving — see the note in computeReadiness(). */
+  deployment: { commit: string; branch: string; startedAt: string; uptimeSeconds: number };
   features: Record<string, boolean>;
   checks: Record<ReadinessCheck, { configured: boolean }>;
   missing: Array<{ check: ReadinessCheck } & CheckImpact>;
@@ -164,6 +169,20 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     nodeEnv: JSON.stringify(env.NODE_ENV ?? null),
     nodeEnvNormalised: (env.NODE_ENV ?? "").trim().toLowerCase() || "(unset)",
     nodeEnvHasStrayWhitespace: (env.NODE_ENV ?? "") !== (env.NODE_ENV ?? "").trim(),
+
+    // WHICH BUILD IS ACTUALLY RUNNING.
+    //
+    // Railway reports a deploy as "cancelled" when a newer one supersedes it, and
+    // a cancelled deploy leaves the PREVIOUS build serving. A green commit status
+    // therefore does not prove the current code is live, and there was no way to
+    // tell from outside the container — so a merged fix could silently not be
+    // deployed. Comparing this commit against the repository HEAD settles it.
+    deployment: {
+      commit: (env.RAILWAY_GIT_COMMIT_SHA ?? env.VERCEL_GIT_COMMIT_SHA ?? env.GIT_COMMIT_SHA ?? "(unknown)").slice(0, 40),
+      branch: env.RAILWAY_GIT_BRANCH ?? env.VERCEL_GIT_COMMIT_REF ?? "(unknown)",
+      startedAt: PROCESS_STARTED_AT,
+      uptimeSeconds: Math.round(process.uptime()),
+    },
     // Feature-level rollups, so a caller need not know which env vars combine
     // to make a given feature work.
     features: {
