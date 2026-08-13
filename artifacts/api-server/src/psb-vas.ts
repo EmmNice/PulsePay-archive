@@ -44,6 +44,36 @@ export function toPsbNetworkName(network: string): string {
 
 let cachedToken: { token: string; expiresAt: number } | null = null;
 
+/** Refresh this far before actual expiry so an in-flight request cannot straddle it. */
+const TOKEN_SAFETY_MARGIN_MS = 60_000;
+/** Used only when neither the JWT nor expiresIn yields a usable lifetime. */
+const TOKEN_FALLBACK_TTL_MS = 30 * 60_000;
+/**
+ * Above this, an `expiresIn` value cannot plausibly be seconds for an access
+ * token (24h), so it is milliseconds. See the unit note in getToken().
+ */
+const EXPIRES_IN_SECONDS_CEILING = 86_400;
+
+/**
+ * Read the `exp` claim from the access token.
+ *
+ * This is the authoritative lifetime, and it sidesteps the unit ambiguity in
+ * `expiresIn` entirely — JWT `exp` is always seconds since the epoch.
+ * No signature verification: we are reading our own freshly-issued token to
+ * decide when to refresh it, not trusting it for authorization.
+ */
+function jwtExpiryMs(token: string): number | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    const exp = Number(payload?.exp);
+    return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 async function getToken(): Promise<string> {
   if (cachedToken && Date.now() < cachedToken.expiresAt) return cachedToken.token;
   if (!psbVasEnabled) throw new Error("9PSB VAS credentials not configured");
@@ -61,14 +91,40 @@ async function getToken(): Promise<string> {
   if (!res.ok) throw new Error(`9PSB VAS auth failed: ${res.status} ${text.slice(0, 300)}`);
 
   const token = data?.data?.accessToken;
-  const expiresIn = Number(data?.data?.expiresIn) || 3600;
   if (!token) throw new Error(`9PSB VAS: no accessToken in response: ${text.slice(0, 300)}`);
 
-  cachedToken = { token, expiresAt: Date.now() + expiresIn * 1000 - 60_000 };
+  // ── Token lifetime ────────────────────────────────────────────────────────
+  // The doc labels `expiresIn` as "Token expiry time in seconds", but the live
+  // response sends 7200000 alongside a JWT whose own claims span exactly 7200
+  // seconds (iat 1680010622 → exp 1680017822). So the value is MILLISECONDS and
+  // the doc is wrong.
+  //
+  // Treating it as seconds and multiplying by 1000 cached the token for ~83 days
+  // when it actually lived 2 hours: VAS worked for two hours after every restart
+  // and then failed with 401 indefinitely, because the cache still believed the
+  // token was valid. Airtime, data and bills would all have broken silently.
+  //
+  // Prefer the JWT's own `exp` claim, which has no unit ambiguity at all.
+  let expiresAtMs = jwtExpiryMs(token);
+  if (expiresAtMs === null) {
+    const raw = Number(data?.data?.expiresIn);
+    if (Number.isFinite(raw) && raw > 0) {
+      expiresAtMs = Date.now() + (raw > EXPIRES_IN_SECONDS_CEILING ? raw : raw * 1000);
+    } else {
+      expiresAtMs = Date.now() + TOKEN_FALLBACK_TTL_MS;
+    }
+  }
+
+  // Always keep a little caching even if the computed expiry is oddly close, so a
+  // burst of calls cannot turn into a burst of auth requests.
+  cachedToken = {
+    token,
+    expiresAt: Math.max(Date.now() + 30_000, expiresAtMs - TOKEN_SAFETY_MARGIN_MS),
+  };
   return token;
 }
 
-async function vasRequest<T = any>(method: string, path: string, body?: object): Promise<T> {
+async function vasRequest<T = any>(method: string, path: string, body?: object, retried = false): Promise<T> {
   const token = await getToken();
   const res = await fetch(`${PSB_VAS_BASE_URL}${path}`, {
     method,
@@ -78,6 +134,16 @@ async function vasRequest<T = any>(method: string, path: string, body?: object):
     },
     body: body ? JSON.stringify(body) : undefined,
   });
+
+  // Self-heal on an expired/rejected token: drop the cache and retry once.
+  // A 401 means the request was never authenticated, so nothing happened on
+  // 9PSB's side and replaying it cannot double-vend. This makes any future
+  // mistake about token lifetime a one-request hiccup rather than an outage that
+  // lasts until the next deploy.
+  if (res.status === 401 && !retried) {
+    cachedToken = null;
+    return vasRequest<T>(method, path, body, true);
+  }
 
   const text = await res.text();
   let data: any;
@@ -176,13 +242,27 @@ export async function getCategoryBillers(categoryId: string): Promise<PsbBiller[
   return (res?.data || []).map((b: any) => ({ id: b.id, name: b.name }));
 }
 
-export interface PsbBillerItem { itemId: string; itemName: string; amount: string; }
+/**
+ * NOTE ON OPTIONALITY — taken from real responses in 9PSB's VAS Postman
+ * collection, which differ from the doc's tables:
+ *
+ *   { "fieldName": "customerId", "fieldDescription": "Enter Meter number",
+ *     "validation": "Y" }                                    ← no isSelectData, no items
+ *   "items": [ { "itemId": "VT01", "itemName": "PREPAID" } ] ← no amount
+ *
+ * The doc lists `amount` on every Item and implies `isSelectData`/`items` are
+ * always present. They are not: selection fields omit `amount` when the price is
+ * user-entered, and non-selection fields omit the item machinery entirely.
+ * Declaring them required would let TypeScript vouch for values that are
+ * `undefined` at runtime.
+ */
+export interface PsbBillerItem { itemId: string; itemName: string; amount?: string; }
 export interface PsbBillerField {
   fieldName: string;
   fieldDescription: string;
   validation: "Y" | "N";
-  isSelectData: "Y" | "N";
-  items: PsbBillerItem[];
+  isSelectData?: "Y" | "N";
+  items?: PsbBillerItem[];
 }
 export async function getBillerFields(billerId: string): Promise<PsbBillerField[]> {
   const res = await vasRequest("GET", `/vas/api/v1/billspayment/fields/${encodeURIComponent(billerId)}`);
@@ -200,6 +280,13 @@ export interface ValidateBillerParams {
 export interface ValidateBillerResult {
   customerName: string;
   otherField: string;
+  /**
+   * Some billers return an authoritative price from validation rather than
+   * accepting a user-supplied amount — e.g. the collection's AWOOF example
+   * responds with `"amount": "1000"`. Undocumented, but present, and preferring
+   * the biller's own figure avoids paying an amount it did not agree to.
+   */
+  amount?: string;
   raw: any;
 }
 export async function validateBillerInputs(p: ValidateBillerParams): Promise<ValidateBillerResult> {
@@ -214,6 +301,7 @@ export async function validateBillerInputs(p: ValidateBillerParams): Promise<Val
   return {
     customerName: res?.data?.customerName || "",
     otherField: res?.data?.otherField || "",
+    amount: res?.data?.amount != null ? String(res.data.amount) : undefined,
     raw: res,
   };
 }
