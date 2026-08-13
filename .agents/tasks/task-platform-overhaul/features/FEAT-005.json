@@ -2,7 +2,7 @@
   "id": "FEAT-005",
   "type": "feat",
   "description": "Redesign the virtual card visuals in VirtualCards.tsx to make NGN and USD cards dramatically different in colour, pattern, and feel. Both should look like premium physical cards you would want to show off, but they must be immediately distinguishable from each other - different colour scheme, different patterns, different visual identity.",
-  "status": "in_progress",
+  "status": "completed",
   "steps": [
     "Redesign the CardVisual component in artifacts/pulsepay-web/src/pages/VirtualCards.tsx. Replace the current similar-looking royal blue (USD) and black (NGN) cards with dramatically different premium designs:",
     "USD Card: Design a premium card with a deep midnight blue to electric blue gradient. Add a geometric/angular pattern overlay (e.g., triangular facets or circuit-board style lines). Use silver/platinum metallic accents. Include a holographic stripe effect using CSS. The overall feel should be 'international tech-forward premium'.",
@@ -27,5 +27,5 @@
     "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay/artifacts/pulsepay-web && node scripts/design-lint.mjs --update"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "EMVChip component updated to accept variant prop (gold/silver) with default gold for backward compatibility. Added shimmer keyframes animation to index.css for the USD holographic stripe. Design-lint baseline unchanged (counts stayed same). All inline colours are decorative card visual elements that don't map to semantic design tokens per the exempt list."
 }
