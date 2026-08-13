@@ -133,15 +133,15 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
         <div className="flex flex-col items-center gap-3 pt-6">
           {/* Animated success ring */}
           <div className="relative">
-            <div className="w-24 h-24 rounded-full bg-gradient-to-br from-green-400 to-emerald-500 flex items-center justify-center shadow-xl ">
+            <div className="w-24 h-24 rounded-full bg-success flex items-center justify-center shadow-xl ">
               <CheckCircle2 className="w-12 h-12 text-white" />
             </div>
-            <div className="absolute inset-0 rounded-full bg-green-400/20 animate-ping" style={{ animationDuration: "2s", animationIterationCount: 3 }} />
+            <div className="absolute inset-0 rounded-full bg-success/20 animate-ping" style={{ animationDuration: "2s", animationIterationCount: 3 }} />
           </div>
           <div className="text-center space-y-1">
             <div className="flex items-center justify-center gap-1.5">
-              <BadgeCheck className="w-4 h-4 text-green-500" />
-              <p className="text-sm font-semibold text-green-600 dark:text-green-400">Transfer Successful</p>
+              <BadgeCheck className="w-4 h-4 text-success" />
+              <p className="text-sm font-semibold text-success">Transfer Successful</p>
             </div>
             <p className="text-4xl font-black text-foreground tracking-tight" data-testid="text-success-amount">
               {formatCurrency(receipt.amount)}
@@ -157,7 +157,7 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
           style={{ background: "linear-gradient(135deg, hsl(var(--card)) 0%, hsl(var(--muted)/0.3) 100%)" }}>
 
           {/* Card top band */}
-          <div className="bg-gradient-to-r from-primary to-primary/70 px-5 py-3 flex items-center justify-between">
+          <div className="bg-primary px-5 py-3 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <div className="w-5 h-5 rounded-full bg-white/25 flex items-center justify-center">
                 <CheckCircle2 className="w-3 h-3 text-white" />
@@ -185,7 +185,7 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
             ].map(({ label, value, testId, green }: any) => (
               <div key={label} className="flex items-start justify-between gap-4">
                 <span className="text-xs text-muted-foreground shrink-0 pt-0.5">{label}</span>
-                <span className={`text-sm font-semibold text-right break-all ${green ? "text-green-600 dark:text-green-400" : "text-foreground"}`}
+                <span className={`text-sm font-semibold text-right break-all ${green ? "text-success" : "text-foreground"}`}
                   data-testid={testId}>{value}</span>
               </div>
             ))}
@@ -485,9 +485,9 @@ export default function Transfer() {
   });
 
   const statusColor = (status: string) => {
-    if (status === "completed") return "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400";
-    if (status === "pending") return "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400";
-    return "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400";
+    if (status === "completed") return "bg-success-surface text-success";
+    if (status === "pending") return "bg-pending-surface text-pending";
+    return "bg-destructive-surface text-destructive";
   };
 
   // ── Premium Success Screen ────────────────────────────────────────────────
@@ -627,7 +627,7 @@ export default function Transfer() {
                         </div>
                       ) : internalAccountNumber.length === 10 ? (
                         <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                          <CheckCircle2 className="w-4 h-4 text-green-500" />
+                          <CheckCircle2 className="w-4 h-4 text-success" />
                         </div>
                       ) : null}
                     </div>
@@ -921,7 +921,7 @@ export default function Transfer() {
                     )}
                   </div>
                   {verifiedAccount && (
-                    <p className="text-xs text-green-600 font-medium flex items-center gap-1 mt-1" data-testid="text-verified-account-name">
+                    <p className="text-xs text-success font-medium flex items-center gap-1 mt-1" data-testid="text-verified-account-name">
                       <CheckCircle2 className="w-3 h-3" />{verifiedAccount.accountName}
                     </p>
                   )}
@@ -1030,7 +1030,7 @@ export default function Transfer() {
                   </div>
                   {/* Transfer fee preview */}
                   {feePreview && externalAmount && parseFloat(externalAmount) > 0 && (
-                    <div className={`flex items-center justify-between rounded-xl px-3 py-2 mt-1 text-xs ${feePreview.feeType === "token" ? "bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800/30 text-emerald-700 dark:text-emerald-400" : "bg-muted border border-border/60 text-muted-foreground"}`}>
+                    <div className={`flex items-center justify-between rounded-xl px-3 py-2 mt-1 text-xs ${feePreview.feeType === "token" ? "bg-success-surface border border-success/20 text-success" : "bg-muted border border-border/60 text-muted-foreground"}`}>
                       <span>{feePreview.tierLabel} — {feePreview.feeType === "token" ? "Token applied" : "Transfer fee"}</span>
                       <span className="font-semibold">
                         {feePreview.fee === 0 ? "Free" : `₦${feePreview.fee.toLocaleString()}`}

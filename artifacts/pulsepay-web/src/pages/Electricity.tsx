@@ -93,13 +93,13 @@ export default function Electricity() {
       <div className="max-w-md mx-auto pb-10">
 
         {/* Balance */}
-        <div className="flex items-center justify-between bg-yellow-50 dark:bg-yellow-900/10 border border-yellow-200/60 dark:border-yellow-800/30 rounded-2xl px-4 py-3 mb-6">
+        <div className="flex items-center justify-between bg-warning-surface border border-warning/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
             <p className="text-lg font-bold text-foreground">₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
           </div>
-          <div className="w-10 h-10 rounded-xl bg-yellow-100 dark:bg-yellow-900/30 flex items-center justify-center">
-            <Zap className="w-5 h-5 text-yellow-600 dark:text-yellow-400" />
+          <div className="w-10 h-10 rounded-xl bg-warning-surface flex items-center justify-center">
+            <Zap className="w-5 h-5 text-warning" />
           </div>
         </div>
 

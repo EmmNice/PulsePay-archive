@@ -181,7 +181,7 @@ export default function Airtime() {
               </div>
               <div className="flex justify-between text-sm">
                 <span className="text-muted-foreground">5% discount</span>
-                <span className="font-semibold text-green-600">-₦{(numericAmount * 0.05).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
+                <span className="font-semibold text-success">-₦{(numericAmount * 0.05).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
               </div>
               <div className="border-t border-border/50 pt-2 flex justify-between">
                 <span className="font-bold text-foreground">You pay</span>
