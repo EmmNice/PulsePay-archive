@@ -619,6 +619,37 @@ export function registerLocalAuthRoutes(app: Express) {
     });
   });
 
+  // Verify password — lightweight re-authentication for app unlock (NOT for transactions)
+  // Does NOT create a new session; confirms the user's identity for the current session.
+  app.post("/api/auth/verify-password", authLimiter, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId;
+      if (!userId) {
+        { res.status(401).json({ valid: false, message: "Session expired. Please sign in again." }); return; }
+      }
+
+      const { password } = req.body;
+      if (!password) {
+        { res.status(400).json({ valid: false, message: "Password is required" }); return; }
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user || !user.passwordHash) {
+        { res.status(401).json({ valid: false, message: "Session expired. Please sign in again." }); return; }
+      }
+
+      const valid = await bcrypt.compare(password, user.passwordHash);
+      if (!valid) {
+        { res.status(200).json({ valid: false, message: "Incorrect password. Please try again." }); return; }
+      }
+
+      res.json({ valid: true });
+    } catch (err: any) {
+      console.error("verify-password error:", err);
+      res.status(500).json({ valid: false, message: "Could not verify. Please try again." });
+    }
+  });
+
   // Get current local user
   app.get("/api/auth/me", async (req: any, res) => {
     try {

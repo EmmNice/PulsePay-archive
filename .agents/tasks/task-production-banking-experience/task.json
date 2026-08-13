@@ -1,0 +1,7 @@
+{
+  "task_id": "task-production-banking-experience",
+  "task_description": "Transform PulsePay into a production-ready banking experience: Fix authentication bug (AppLockScreen uses Payment PIN instead of password), redesign send money and bill payment flows with step-by-step UX, create unified receipt system, implement two-AI architecture (Money AI + General AI), and add transaction details page.",
+  "status": "in_progress",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003"],
+  "blocked_reason": null
+}

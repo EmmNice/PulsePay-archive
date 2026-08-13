@@ -1,5 +1,5 @@
 import { Switch, Route, useLocation } from "wouter";
-import { queryClient, API_BASE, apiRequest } from "./lib/queryClient";
+import { queryClient, API_BASE } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -48,7 +48,7 @@ import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
 import { useInactivityLogout } from "@/hooks/use-inactivity-logout";
-import { ShieldCheck, Loader2, Fingerprint } from "lucide-react";
+import { ShieldCheck, Loader2, Fingerprint, Eye, EyeOff, LogOut } from "lucide-react";
 
 import { useToast } from "@/hooks/use-toast";
 
@@ -137,7 +137,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 // Lock timeout driven by user preference stored in localStorage
 // Modes: "immediately" | "1min" | "5min" | "10min" | "never"
 
-type Props = { onUnlocked: () => void };
+type Props = { onUnlocked: () => void; user?: Record<string, any> | null };
 
 function getLockAfterMs(): number | null {
   // Default to the most secure option (lock immediately on leaving the app).
@@ -192,13 +192,14 @@ function useAppLock() {
   return { isLocked, unlock };
 }
 
-function AppLockScreen({ onUnlocked }: Props) {
-  const [digits, setDigits] = useState<string[]>([]);
+function AppLockScreen({ onUnlocked, user }: Props) {
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricLoading, setBiometricLoading] = useState(false);
-  const [hasPin, setHasPin] = useState(true);
+  const { logout } = useAuth();
 
   useEffect(() => {
     // Check if biometric is available
@@ -220,7 +221,7 @@ function AppLockScreen({ onUnlocked }: Props) {
       if (!ok) return false;
 
       // Use a simple get() credential assertion to verify the platform authenticator.
-      // We use a random challenge — the goal is just to confirm the user's identity
+      // We use a random challenge - the goal is just to confirm the user's identity
       // locally (FaceID / Fingerprint); no server-side verification needed for app unlock.
       const challenge = new Uint8Array(32);
       window.crypto.getRandomValues(challenge);
@@ -251,62 +252,56 @@ function AppLockScreen({ onUnlocked }: Props) {
     if (success) {
       onUnlocked();
     } else {
-      setError("Biometric failed or not set up. Enter your PIN instead.");
+      setError("Biometric verification failed or not set up. Please enter your password.");
     }
   }
 
-  async function submitPin(pin: string) {
+  async function handlePasswordSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!password.trim() || loading) return;
     setLoading(true);
     setError("");
     try {
-      const res = await apiRequest("POST", "/api/pin/verify", { pin });
+      const res = await fetch(`${API_BASE}/api/auth/verify-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+        credentials: "include",
+      });
       const data = await res.json();
-      if (data.valid || data.noPinSet) {
+      if (res.status === 401) {
+        // Session expired - redirect to login
+        window.location.replace("/login");
+        return;
+      }
+      if (data.valid) {
         onUnlocked();
         return;
       }
-      if (data.locked) {
-        setError("Too many wrong attempts. Access locked for 24 hours.");
-        setDigits([]);
-        setLoading(false);
-        return;
-      }
-      setError(data.attemptsLeft != null
-        ? `Incorrect PIN. ${data.attemptsLeft} attempt${data.attemptsLeft !== 1 ? "s" : ""} remaining.`
-        : data.error || "Incorrect PIN. Try again.");
-      setDigits([]);
+      setError(data.message || "Incorrect password. Please try again.");
+      setPassword("");
     } catch (e: any) {
       setError(e?.message || "Could not verify. Check your connection.");
-      setDigits([]);
+      setPassword("");
     }
     setLoading(false);
   }
 
-  function pressDigit(d: string) {
-    if (loading) return;
-    const next = [...digits, d];
-    setDigits(next);
-    if (next.length === 4) submitPin(next.join(""));
-  }
-
-  function backspace() {
-    setDigits(d => d.slice(0, -1));
-    setError("");
-  }
-
-  const pad = ["1","2","3","4","5","6","7","8","9","","0","⌫"];
+  const firstName = user?.firstName || "there";
 
   return (
     <div className="fixed inset-0 z-[9999] bg-background flex flex-col items-center justify-center px-6">
-      <div className="w-full max-w-xs text-center">
-        {/* Icon */}
+      <div className="w-full max-w-sm text-center">
+        {/* Shield Icon */}
         <div className="w-20 h-20 rounded-3xl bg-primary/10 flex items-center justify-center mx-auto mb-6">
           <ShieldCheck className="w-10 h-10 text-primary" />
         </div>
 
-        <h1 className="text-2xl font-bold text-foreground mb-1">App Locked</h1>
+        <h1 className="text-2xl font-bold text-foreground mb-1">Welcome back, {firstName}</h1>
         <p className="text-sm text-muted-foreground mb-8">
-          {biometricAvailable ? "Use your fingerprint or Face ID, or enter your PIN" : "Enter your PIN to continue"}
+          {biometricAvailable
+            ? "Use your fingerprint or Face ID, or enter your password to continue"
+            : "Enter your password to continue"}
         </p>
 
         {/* Biometric button */}
@@ -325,49 +320,57 @@ function AppLockScreen({ onUnlocked }: Props) {
           </button>
         )}
 
-        {/* PIN dots */}
-        <div className="flex justify-center gap-4 mb-6">
-          {[0,1,2,3].map(i => (
-            <div key={i} className={`w-3.5 h-3.5 rounded-full border-2 transition-all duration-150 ${
-              i < digits.length ? "bg-primary border-primary scale-110" : "border-border bg-transparent"
-            }`} />
-          ))}
-        </div>
-
-        {/* Error */}
-        {error && (
-          <p className="text-xs text-destructive font-medium mb-4 px-2">{error}</p>
-        )}
-
-        {loading && (
-          <div className="flex justify-center mb-4">
-            <Loader2 className="w-5 h-5 animate-spin text-primary" />
+        {/* Password form */}
+        <form onSubmit={handlePasswordSubmit} className="w-full">
+          <div className="relative mb-4">
+            <input
+              type={showPassword ? "text" : "password"}
+              value={password}
+              onChange={e => { setPassword(e.target.value); setError(""); }}
+              placeholder="Enter your password"
+              autoComplete="current-password"
+              className="w-full px-4 py-3.5 pr-12 rounded-xl border border-border bg-card text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-all text-sm"
+              disabled={loading}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword(v => !v)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors p-1"
+              tabIndex={-1}
+            >
+              {showPassword ? <EyeOff className="w-4.5 h-4.5" /> : <Eye className="w-4.5 h-4.5" />}
+            </button>
           </div>
-        )}
 
-        {/* Keypad */}
-        {!loading && (
-          <div className="grid grid-cols-3 gap-3">
-            {pad.map((key, i) => {
-              if (key === "") return <div key={i} />;
-              if (key === "⌫") return (
-                <button key={i} onClick={backspace}
-                  className="h-14 rounded-2xl flex items-center justify-center text-muted-foreground hover:bg-muted active:scale-95 transition-all">
-                  <svg width="20" height="16" viewBox="0 0 20 16" fill="none">
-                    <path d="M7 1L1 8l6 7h12V1H7z" stroke="currentColor" strokeWidth="1.5" fill="none"/>
-                    <path d="M12 5l4 6M16 5l-4 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
-                  </svg>
-                </button>
-              );
-              return (
-                <button key={i} onClick={() => pressDigit(key)}
-                  className="h-14 rounded-2xl bg-card border border-border/60 text-xl font-semibold text-foreground hover:bg-muted active:scale-95 transition-all shadow-sm">
-                  {key}
-                </button>
-              );
-            })}
-          </div>
-        )}
+          {/* Error */}
+          {error && (
+            <p className="text-xs text-destructive font-medium mb-4 px-2">{error}</p>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading || !password.trim()}
+            className="w-full py-3.5 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+          >
+            {loading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Verifying...
+              </>
+            ) : (
+              "Unlock"
+            )}
+          </button>
+        </form>
+
+        {/* Sign out link */}
+        <button
+          onClick={() => logout()}
+          className="mt-6 inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <LogOut className="w-4 h-4" />
+          Sign out
+        </button>
 
         <p className="text-xs text-muted-foreground mt-6 opacity-60">
           PulsePay · Secured
@@ -455,7 +458,7 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
   }, [isLoading, isAuthenticated, navigate]);
 
   if (isAuthenticated && isLocked) {
-    return <AppLockScreen onUnlocked={unlock} />;
+    return <AppLockScreen onUnlocked={unlock} user={user} />;
   }
 
   if (isLoading) {
