@@ -77,10 +77,55 @@ _envOrigins.forEach((o) => _hardcodedOrigins.add(o));
  */
 const _devCorsEnabled = isDevelopment || process.env.ALLOW_DEV_CORS === "true";
 
+/**
+ * Scoped suffix allowlist — CORS_ORIGIN_SUFFIXES, comma-separated.
+ *
+ * Exact origins alone are impractical for Vercel, whose preview hostnames change
+ * on every deployment, so a purely exact allowlist means the admin portal breaks
+ * on each deploy. But the old `*.vercel.app` regex was a security hole: anyone can
+ * deploy to a free vercel.app subdomain and would then be allowed to make
+ * credentialed requests.
+ *
+ * A suffix like `-your-team.vercel.app` threads that needle: Vercel puts the
+ * owning team/user slug immediately before `.vercel.app`, and slugs are unique and
+ * unclaimable, so the suffix is scoped to deployments YOU own.
+ *
+ * Guardrail: a careless suffix would recreate the wildcard, so values are
+ * validated. `.vercel.app` and `vercel.app` are rejected — a suffix must carry at
+ * least three labels with a non-empty leftmost one, i.e. it must name something
+ * more specific than a registrable domain.
+ */
+function isSpecificEnoughSuffix(suffix: string): boolean {
+  if (!suffix.includes(".")) return false;
+  const labels = suffix.split(".");
+  // "vercel.app" -> 2 labels (too broad). ".vercel.app" -> leftmost is empty.
+  return labels.length >= 3 && labels[0].length > 0;
+}
+
+const _rawSuffixes = (process.env.CORS_ORIGIN_SUFFIXES ?? "")
+  .split(",")
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
+const _originSuffixes = _rawSuffixes.filter(isSpecificEnoughSuffix);
+const _rejectedSuffixes = _rawSuffixes.filter((s) => !isSpecificEnoughSuffix(s));
+
+function matchesAllowedSuffix(origin: string): boolean {
+  if (_originSuffixes.length === 0) return false;
+  // HTTPS only: a suffix rule must never authorise a plaintext origin.
+  if (!origin.startsWith("https://")) return false;
+  const host = origin.slice("https://".length).toLowerCase();
+  // An Origin header is scheme + host [+ port] with no path; reject anything else
+  // so a crafted value cannot smuggle the suffix into a path segment.
+  if (host.includes("/") || host.includes("@")) return false;
+  return _originSuffixes.some((s) => host.endsWith(s));
+}
+
 function isAllowedOrigin(origin: string | undefined): boolean {
   if (!origin) return false;
   // Explicit allowlist: the hardcoded production hosts plus anything in CORS_ORIGINS.
   if (_hardcodedOrigins.has(origin)) return true;
+  // Deployment-preview suffixes, scoped to origins the operator owns.
+  if (matchesAllowedSuffix(origin)) return true;
   // Loose local-development patterns — only when explicitly opted in.
   if (_devCorsEnabled) {
     if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return true;
@@ -104,10 +149,21 @@ if (_devCorsEnabled) {
     "credentialed requests. Never enable this on a deployment serving real users.",
   );
 }
-if (_envOrigins.length === 0) {
+if (_originSuffixes.length > 0) {
+  console.log(`[CORS] allowed origin suffixes: ${_originSuffixes.join(", ")}`);
+}
+for (const bad of _rejectedSuffixes) {
+  console.error(
+    `[CORS] IGNORING CORS_ORIGIN_SUFFIXES entry "${bad}" — too broad. A suffix must be ` +
+    `more specific than a registrable domain (e.g. "-your-team.vercel.app", not ".vercel.app"), ` +
+    "otherwise any stranger's deployment on that host would be allowed to make credentialed requests.",
+  );
+}
+if (_envOrigins.length === 0 && _originSuffixes.length === 0) {
   console.warn(
-    "[CORS] CORS_ORIGINS is not set. Any frontend hosted off-domain (e.g. a Vercel " +
-    "admin portal) will be blocked. Add its exact origin to CORS_ORIGINS.",
+    "[CORS] Neither CORS_ORIGINS nor CORS_ORIGIN_SUFFIXES is set. Any frontend hosted " +
+    "off-domain (e.g. a Vercel admin portal) will be blocked, which surfaces in the " +
+    "browser as \"Failed to fetch\". Add its exact origin to CORS_ORIGINS.",
   );
 }
 // A stray space in NODE_ENV silently disabled cookie Secure/SameSite=None, HSTS
