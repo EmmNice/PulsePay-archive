@@ -6194,6 +6194,29 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { res.status(500).json({ message: e.message }); }
   });
 
+  // Admin: delete a notification for a specific user only
+  app.delete("/api/admin/notifications/:id/user/:userId", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      const targetUserId = req.params.userId;
+      if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
+      if (!targetUserId) { res.status(400).json({ message: "Missing userId" }); return; }
+      // Get the notification to find its title+body
+      const [target] = await db.select({ title: notifications.title, body: notifications.body })
+        .from(notifications).where(eq(notifications.id, id));
+      if (!target) { res.status(404).json({ message: "Notification not found" }); return; }
+      // Delete only notifications matching title+body for this specific user
+      await db.delete(notifications).where(
+        and(
+          eq(notifications.userId, targetUserId),
+          eq(notifications.title, target.title),
+          eq(notifications.body, target.body)
+        )
+      );
+      res.json({ ok: true });
+    } catch (e: any) { res.status(500).json({ message: e.message }); }
+  });
+
 
   // ═══════════════════════════════════════════════════
   // DISPUTE MANAGEMENT ROUTES
