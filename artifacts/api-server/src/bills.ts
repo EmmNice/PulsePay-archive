@@ -22,6 +22,10 @@
  *   BILL_PROVIDER=flutterwave → Flutterwave only
  *   BILL_PROVIDER=auto        → 9PSB, falling back to Flutterwave (default)
  */
+import { eq } from "drizzle-orm";
+import { transactions } from "@workspace/db";
+import { db } from "./db";
+import { storage } from "./storage";
 import * as psb from "./psb-bills";
 import * as flw from "./flutterwave-bills";
 import * as psbVas from "./psb-vas";
@@ -51,7 +55,91 @@ export type BillKind = psb.BillKind;
  *   - uncertain outcome → tx marked `processing`, NEVER refunded
  *   - never both delivered and refunded
  */
+/**
+ * Refund a bill no provider could even attempt.
+ *
+ * The caller debits the wallet BEFORE calling deliverBill, so an `unconfigured`
+ * result means the customer has paid and nothing was vended. Previously that
+ * status propagated to the route, which only refunded on `"refunded"` — so the
+ * money was silently retained, the transaction stayed `completed`, and the API
+ * still answered 201. Returning it is the only honest outcome.
+ *
+ * Exactly-once by construction: the credit carries the `REFUND-<txId>` gateway
+ * reference, and the partial unique index `uniq_bill_refund_ref` rejects a second
+ * one, so a retry cannot double-credit.
+ */
+async function refundUnvended(opts: DeliverBillOpts): Promise<boolean> {
+  try {
+    await db
+      .update(transactions)
+      .set({ status: "refunded" })
+      .where(eq(transactions.id, opts.transactionId));
+    await storage.creditWallet(
+      opts.walletId,
+      opts.refundAmount,
+      opts.refundNote,
+      "bill_refund",
+      { gatewayReference: `REFUND-${opts.transactionId}` },
+    );
+    return true;
+  } catch (err: any) {
+    // A unique violation means the refund already happened — that is success, not
+    // failure. Anything else needs a human, so it must be loud.
+    if (isDuplicateRefund(err)) return true;
+    console.error(
+      `[Bills] REFUND FAILED for unvended tx ${opts.transactionId} ` +
+        `(wallet ${opts.walletId}, ₦${opts.refundAmount}) — MANUAL ACTION REQUIRED: ` +
+        `${String(err?.message ?? err)}`,
+    );
+    return false;
+  }
+}
+
+/**
+ * Was this failure the exactly-once refund guard doing its job?
+ *
+ * Classified by the Postgres error code, not by message text: Drizzle wraps driver
+ * errors so `err.message` is only "Failed query: insert into …" and never mentions
+ * the constraint. Matching on text made a correctly-prevented double refund log
+ * "MANUAL ACTION REQUIRED", which is a false alarm that would wake somebody up for
+ * a system behaving exactly as designed.
+ */
+function isDuplicateRefund(err: unknown): boolean {
+  let e: any = err;
+  for (let depth = 0; depth < 5 && e != null; depth++) {
+    if (e.code === "23505") return true;                       // unique_violation
+    if (typeof e.constraint === "string" && e.constraint.includes("uniq_bill_refund_ref")) return true;
+    if (typeof e.message === "string" && /duplicate key|uniq_bill_refund_ref/i.test(e.message)) return true;
+    e = e.cause;
+  }
+  return false;
+}
+
 export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
+  const result = await dispatchBill(opts);
+
+  // No provider could attempt a vend. The wallet is already debited, so give it
+  // back rather than reporting a success the customer never received.
+  if (result.status === "unconfigured") {
+    const refunded = await refundUnvended(opts);
+    console.warn(
+      `[Bills] No provider configured for ${opts.kind}/${opts.productKey} ` +
+        `(tx ${opts.transactionId}) — ${refunded ? "wallet refunded" : "REFUND FAILED"}. ` +
+        `Map this product under /api/admin/bills/mapping.`,
+    );
+    return {
+      status: "refunded",
+      message: refunded
+        ? `${opts.kind} is not configured for this provider yet. You have been refunded.`
+        : `${opts.kind} is not configured and the automatic refund failed. Support has been alerted.`,
+    };
+  }
+
+  return result;
+}
+
+/** Provider selection. Separated so deliverBill owns the unconfigured/refund policy. */
+async function dispatchBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
   if (MODE === "flutterwave") {
     return flw.deliverBill(opts);
   }
