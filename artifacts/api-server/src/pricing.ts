@@ -20,6 +20,7 @@ import { users } from "@workspace/db";
 import { eq, and, asc, sql } from "drizzle-orm";
 import { psbDisbursementCost } from "./fees";
 import { getControlNumber } from "./controls";
+import { toKobo, koboToNumber, subKobo, maxKobo } from "./money";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -109,7 +110,9 @@ async function getFallbackTierFees(
   const flat = await getControlNumber("outbound_fee_flat_rate", exec);
   const breakEven = psbDisbursementCost(amount);
   // Never quote below break-even, even if an admin sets the flat rate very low.
-  return { standardFee: Math.max(flat, breakEven), tokenFee: breakEven };
+  // Compared in exact kobo (Module 5A) so a value like 40.00 vs 39.999999 cannot
+  // pick the wrong branch.
+  return { standardFee: koboToNumber(maxKobo(flat, breakEven)), tokenFee: breakEven };
 }
 
 /**
@@ -186,7 +189,7 @@ export function auditPricingTiers(tiers: FeeTier[]): TierAuditIssue[] {
     // Compare in integer kobo. Doing this in naira floats is wrong: the adjacent
     // pair 9999.99 → 10000.00 evaluates to 0.010000000000218 in binary floating
     // point, which a `> 0.01` test reads as a gap when the bands are contiguous.
-    const koboGap = Math.round(cur.minAmount * 100) - Math.round(prev.maxAmount * 100);
+    const koboGap = subKobo(toKobo(cur.minAmount), toKobo(prev.maxAmount));
     // Bands are contiguous when they differ by exactly one kobo.
     if (koboGap > 1) {
       issues.push({
@@ -275,7 +278,9 @@ export async function previewTransferFee(userId: string, amount: number): Promis
     tierLabel: tier ? tier.label : "Standard (flat fallback)",
     feeType: hasToken ? "token" : "standard",
     wholesaleCost,
-    netMargin: parseFloat((fee - wholesaleCost).toFixed(2)),
+    // Exact kobo subtraction — this figure is persisted to platform_revenue and
+    // aggregated for profit reporting, so drift here becomes wrong accounts.
+    netMargin: koboToNumber(subKobo(toKobo(fee), toKobo(wholesaleCost))),
   };
 }
 
@@ -325,6 +330,6 @@ export async function applyTransferFee(userId: string, amount: number, tx: any):
     tierLabel: tier ? tier.label : "Standard (flat fallback)",
     feeType: usedToken ? "token" : "standard",
     wholesaleCost,
-    netMargin: parseFloat((fee - wholesaleCost).toFixed(2)),
+    netMargin: koboToNumber(subKobo(toKobo(fee), toKobo(wholesaleCost))),
   };
 }
