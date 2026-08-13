@@ -36,7 +36,7 @@ import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPrici
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { checkAndProcessMilestone } from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
-import { toKobo, koboToNumber, subKobo, sumKobo, percentOfKobo } from "../money";
+import { toKobo, koboToNumber, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
 import { issueAdminToken, verifyAdminToken } from "../admin-token";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
@@ -750,14 +750,17 @@ export async function registerRoutes(
         }]).returning();
         sub = newSub;
         // Debit wallet
-        await tx.update(wallets)
+        const [subWallet] = await tx.update(wallets)
           .set({ balance: sql`${wallets.balance} - ${amountNum.toFixed(2)}::numeric` })
-          .where(eq(wallets.id, wallet.id));
+          .where(eq(wallets.id, wallet.id))
+          .returning();
         // Log the transaction
         await tx.insert(transactions).values({
           fromWalletId: wallet.id, toWalletId: null,
           amount: amountNum.toFixed(2), type: "subscription", status: "completed",
           note: `Paid ${input.name} subscription`,
+          // Module 5B: running-balance snapshot for statement reconciliation.
+          ...runningBalance(subWallet.balance, amountNum.toFixed(2), "DEBIT"),
         });
         // Advance next payment date
         await tx.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, newSub.id));
@@ -3239,9 +3242,13 @@ export async function registerRoutes(
         const [recipientUpdated] = await tx.update(wallets).set({ balance: sql`${wallets.balance} + ${parsed.toFixed(2)}::numeric` }).where(eq(wallets.id, recipientWallet.id)).returning();
         recipientNewBalance = parseFloat(recipientUpdated?.balance || "0");
         // Two transaction records
+        // Module 5B: each leg records the snapshot for ITS OWN wallet — the sender's
+        // row reflects the debit, the recipient's the credit.
         await tx.insert(transactions).values([
-          { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_out", status: "completed", note: note || `Transfer to user` },
-          { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_in", status: "completed", note: note || `Transfer received` },
+          { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_out", status: "completed", note: note || `Transfer to user`,
+            ...runningBalance(senderUpdated.balance, parsed.toFixed(2), "DEBIT") },
+          { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_in", status: "completed", note: note || `Transfer received`,
+            ...runningBalance(recipientUpdated?.balance ?? "0", parsed.toFixed(2), "CREDIT") },
         ]);
       });
 
@@ -3865,6 +3872,7 @@ export async function registerRoutes(
         await tx.insert(transactions).values({
           fromWalletId: null, toWalletId: wallet.id,
           amount: amountNgn.toFixed(2), type: "card_funding", status: "completed", note: noteTag,
+          ...runningBalance(updated.balance, amountNgn.toFixed(2), "CREDIT"),
         });
         return { duplicate: false } as const;
       });
@@ -4381,6 +4389,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           type: "vault_deposit",
           status: "completed",
           note: `Deposit to vault: ${vault.name}`,
+          ...runningBalance(updatedWallet.balance, parsed.toFixed(2), "DEBIT"),
         });
 
         // Credit the vault
@@ -6743,6 +6752,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           type: "card_funding",
           status: "completed",
           note: noteTag,
+          ...runningBalance(updated.balance, creditAmount.toFixed(2), "CREDIT"),
         }).returning();
         return { duplicate: false, transaction: txRecord, wallet: updated } as const;
       });

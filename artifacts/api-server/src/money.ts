@@ -207,6 +207,44 @@ export function clampKobo(kobo: number, min: number, max: number): number {
   return Math.min(Math.max(kobo, min), max);
 }
 
+// ─── Ledger snapshots (Module 5B) ─────────────────────────────────────────────
+
+export type LedgerDirection = "CREDIT" | "DEBIT";
+
+/**
+ * Build the running-balance snapshot for a ledger row, given the balance AFTER
+ * the mutation (as returned by the UPDATE) and the amount moved.
+ *
+ * Module 5B requires every line item to record availableBalanceBefore, amount,
+ * availableBalanceAfter and the CREDIT/DEBIT direction, so a statement can be
+ * reconciled row by row without recomputing from the whole history.
+ *
+ * Derived in exact kobo. The previous inline version did
+ * `balanceBefore = balanceAfter + amount` in floating point, which can produce a
+ * "before" figure that does not reconcile against the stored 2dp balance.
+ */
+export function runningBalance(
+  balanceAfter: number | string,
+  amount: number | string,
+  direction: LedgerDirection,
+): {
+  availableBalanceBefore: string;
+  availableBalanceAfter: string;
+  direction: LedgerDirection;
+} {
+  const afterKobo = toKobo(balanceAfter);
+  const amountKobo = toKobo(amount);
+  // A credit raised the balance, so it was lower before; a debit lowered it.
+  const beforeKobo = direction === "CREDIT"
+    ? subKobo(afterKobo, amountKobo)
+    : addKobo(afterKobo, amountKobo);
+  return {
+    availableBalanceBefore: fromKobo(beforeKobo),
+    availableBalanceAfter: fromKobo(afterKobo),
+    direction,
+  };
+}
+
 // ─── Display ─────────────────────────────────────────────────────────────────
 
 /** Format kobo for humans, e.g. 123456789 → "₦1,234,567.89". */
