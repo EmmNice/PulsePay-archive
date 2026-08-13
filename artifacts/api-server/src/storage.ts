@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { runningBalance } from "./money";
 import {
   wallets,
   transactions,
@@ -209,20 +210,19 @@ export class DatabaseStorage implements IStorage {
         const available = parseFloat(existing.balance).toLocaleString("en-NG");
         throw new Error(`Insufficient balance. Available: ₦${available}`);
       }
-      // updated.balance is the post-debit (AFTER) balance; derive the BEFORE snapshot.
-      const balanceAfter = parseFloat(updated.balance);
-      const balanceBefore = balanceAfter + amount;
+      // Module 5A/5B: `updated.balance` is the post-debit balance. The BEFORE
+      // figure is derived in exact kobo — the previous version computed
+      // `balanceAfter + amount` in floating point, which can yield a "before"
+      // that does not reconcile against the stored 2dp balance.
       const [record] = await tx.insert(transactions).values({
         fromWalletId: walletId,
         toWalletId: null,
         amount: amount.toFixed(2),
         type,
-        direction: "DEBIT",
         status: "completed",
         note,
         gatewayTransactionReference: opts?.gatewayReference ?? null,
-        availableBalanceBefore: balanceBefore.toFixed(2),
-        availableBalanceAfter: balanceAfter.toFixed(2),
+        ...runningBalance(updated.balance, amount, "DEBIT"),
       }).returning();
       return { wallet: updated, transaction: record };
     });
@@ -294,6 +294,14 @@ export class DatabaseStorage implements IStorage {
       .limit(10);
   }
 
+  /**
+   * Generic ledger insert where the CALLER supplies every column.
+   *
+   * Deliberately does not derive a Module 5B running-balance snapshot: it does not
+   * mutate a wallet, so it has no post-mutation balance to snapshot from. Callers
+   * that do move money must pass `...runningBalance(...)` themselves — every
+   * money-moving path in this codebase now does.
+   */
   async createTransaction(transaction: InsertTransaction): Promise<Transaction> {
     const [tx] = await db.insert(transactions).values(transaction).returning();
     return tx;
@@ -371,13 +379,16 @@ export class DatabaseStorage implements IStorage {
           else if (sub.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
           else if (sub.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
           // All three writes in the same atomic transaction — none can partially succeed
-          await tx.update(wallets)
+          const [subWallet] = await tx.update(wallets)
             .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
-            .where(eq(wallets.id, sub.walletId));
+            .where(eq(wallets.id, sub.walletId))
+            .returning();
           await tx.insert(transactions).values({
             fromWalletId: sub.walletId, toWalletId: null,
             amount: sub.amount, type: "subscription", status: "completed",
             note: `Paid ${sub.name} subscription`,
+            // Module 5B: running-balance snapshot for statement reconciliation.
+            ...runningBalance(subWallet.balance, sub.amount, "DEBIT"),
           });
           await tx.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, sub.id));
         });
@@ -694,10 +705,11 @@ export class DatabaseStorage implements IStorage {
         }
         // Lock + credit the wallet
         await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
-        await tx
+        const [vaultWallet] = await tx
           .update(wallets)
           .set({ balance: sql`${wallets.balance} + ${payout.toFixed(2)}::numeric` })
-          .where(eq(wallets.id, wallet.id));
+          .where(eq(wallets.id, wallet.id))
+          .returning();
         await tx.insert(transactions).values({
           fromWalletId: null,
           toWalletId: wallet.id,
@@ -705,6 +717,7 @@ export class DatabaseStorage implements IStorage {
           type: "vault_withdrawal",
           status: "completed",
           note: `Vault withdrawal: ${updated.name}`,
+          ...runningBalance(vaultWallet.balance, payout.toFixed(2), "CREDIT"),
         });
         if (penalty > 0) {
           await tx.insert(platformRevenue).values({
@@ -762,6 +775,7 @@ export class DatabaseStorage implements IStorage {
           type: "credit",
           status: "completed",
           note: `Refund for transaction #${txId}`,
+          ...runningBalance(updatedWallet.balance, amt.toFixed(2), "CREDIT"),
         })
         .returning();
 
