@@ -1,6 +1,6 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { randomBytes, timingSafeEqual } from "crypto";
+import { randomBytes, timingSafeEqual, randomInt } from "crypto";
 import path from "path";
 import fs from "fs";
 import { storage } from "../storage";
@@ -3108,22 +3108,21 @@ export async function registerRoutes(
         { res.json(va); return; }
       }
 
-      // Dev mode: create a fake account
-      console.warn("[VirtualAccount] Dev mode — creating mock virtual account (9PSB not configured)");
-      const mockAccountNumber = `909${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`;
-      const va = await storage.createVirtualAccount({
-        userId,
-        accountReference,
-        accountName,
-        accountNumber: mockAccountNumber,
-        bankName: "9PSB (Dev)",
-        bankCode: "120001",
-        allAccounts: JSON.stringify([
-          { bankName: "9PSB (Dev)", bankCode: "120001", accountNumber: mockAccountNumber, accountName },
-        ]),
+      // NO FABRICATED ACCOUNT. This previously minted a `909…` random NUBAN and
+      // saved it as the customer's funding account. A customer shown that number
+      // would send real money into a bank account that does not exist — the worst
+      // possible failure for an inbound funding feature, and completely silent.
+      // A virtual account can only come from 9PSB.
+      console.error(
+        "[VirtualAccount] 9PSB is not configured — refusing to provision an account. " +
+        "Set the PSB_WAAS_* credentials. No account was created.",
+      );
+      res.status(503).json({
+        message:
+          "Account provisioning is temporarily unavailable. Our banking partner is not reachable " +
+          "right now — please try again shortly. No account was created.",
+        code: "PROVIDER_UNAVAILABLE",
       });
-      await db.update(users).set({ walletAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
-      res.json(va);
     } catch (e: any) {
       console.error("[VirtualAccount] Error:", e);
       res.status(500).json({ message: e.message || "Failed to create virtual account" });
@@ -3345,8 +3344,17 @@ export async function registerRoutes(
         { res.json({ accountName: result.accountName, accountNumber: result.accountNumber }); return; }
       }
 
-      // Dev mode: return a mock name
-      res.json({ accountName: "JOHN DOE (Dev Mode)", accountNumber });
+      // NO FABRICATED NAME. This previously returned "JOHN DOE (Dev Mode)", which a
+      // customer could read as confirmation that the account they typed belongs to
+      // their intended recipient — and then authorise a transfer to the wrong
+      // person. A name enquiry result can only come from the bank.
+      console.error("[NameEnquiry] Transfer provider not configured — refusing to return a placeholder name.");
+      res.status(503).json({
+        message:
+          "We could not verify this account right now. Our banking partner is unreachable — " +
+          "please try again shortly. Do not proceed until the account name is confirmed.",
+        code: "PROVIDER_UNAVAILABLE",
+      });
     } catch (e: any) {
       res.status(400).json({ message: e.message || "Could not verify account" });
     }
@@ -3602,14 +3610,23 @@ export async function registerRoutes(
       let fullNum = card.fullCardNumber;
       let cvvVal  = card.cardCvv;
 
-      // Retroactively generate card details for cards created before this feature
+      // NO FABRICATED CARD DETAILS. This previously invented a PAN and CVV for any
+      // card missing them, PERSISTED them, and returned them to the customer as
+      // their card credentials. Those digits belong to no card: every attempted
+      // payment fails, and the customer has been handed numbers that look real.
+      // A PAN and CVV can only come from the card issuer.
       if (!fullNum || !cvvVal) {
-        const prefix = card.currency === "NGN" ? "5061" : "5412";
-        fullNum = prefix + Array.from({ length: 12 }, () => Math.floor(Math.random() * 10)).join("");
-        cvvVal  = Math.floor(100 + Math.random() * 900).toString();
-        await db.update(virtualCards)
-          .set({ fullCardNumber: fullNum, cardCvv: cvvVal })
-          .where(eq(virtualCards.cardId, cardId));
+        console.error(
+          `[VirtualCard] Card ${cardId} has no stored PAN/CVV and none can be invented. ` +
+          "It predates credential storage, or was created while the issuer was unavailable.",
+        );
+        res.status(409).json({
+          message:
+            "Full details are not available for this card. Please create a new card — " +
+            "we cannot display credentials we did not receive from the card issuer.",
+          code: "CARD_DETAILS_UNAVAILABLE",
+        });
+        return;
       }
 
       const formatted = fullNum.replace(/\D/g, "").match(/.{1,4}/g)?.join(" ") ?? fullNum;
@@ -5068,7 +5085,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         { res.status(429).json({ message: "An OTP was already sent recently. Please wait before requesting another." }); return; }
       }
 
-      const code = Math.floor(100000 + Math.random() * 900000).toString();
+      const code = randomInt(100000, 1000000).toString()  /* CSPRNG: admin OTP gates admin access */;
       adminOtpStore.set(userId, { code, expiresAt: new Date(Date.now() + 5 * 60 * 1000), attempts: 0 });
       // Also persist to DB so code survives container restarts
       await db.update(users).set({ adminOtpCode: code, adminOtpExpiresAt: new Date(Date.now() + 5 * 60 * 1000) } as any).where(eq(users.id, userId));
@@ -5297,7 +5314,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const userId = getUserId(req);
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
-      const code = Math.floor(100000 + Math.random() * 900000).toString();
+      const code = randomInt(100000, 1000000).toString()  /* CSPRNG: admin OTP gates admin access */;
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
       await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
       await db.insert(otpVerifications).values({ email: u.email, code, expiresAt });

@@ -52,8 +52,16 @@ function saveSession(req: any): Promise<"ok" | "error" | "timeout"> {
   });
 }
 
+/**
+ * Six-digit OTP from a cryptographically secure source.
+ *
+ * Math.random() is a fast PRNG, not a CSPRNG — its internal state can be recovered
+ * from a handful of observed outputs, after which subsequent values are
+ * predictable. These codes gate account creation and login, so they must come
+ * from crypto. randomInt is also uniform, unlike floor(random()*range).
+ */
 function generateOtp(): string {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  return String(crypto.randomInt(100000, 1000000));
 }
 
 export function registerLocalAuthRoutes(app: Express) {

@@ -48,8 +48,22 @@ export const paymentConfig = Object.freeze({
     get baseUrl() { return process.env.ALLAWEE_BASE_URL ?? "https://api.allawee.com"; },
     get enabled() { return !!this.apiKey; },
     get isLive()  { return this.apiKey.startsWith("live_"); },
-    /** Effective mock: no key, or test/sandbox key without live_ prefix */
-    get effectiveMock() { return !this.enabled || !this.isLive; },
+    /**
+     * Mock card issuance — EXPLICIT OPT-IN ONLY.
+     *
+     * This used to be `!enabled || !isLive`, so ANY sandbox/test Allawee key
+     * silently switched the whole virtual-card product into fabrication: a
+     * generated PAN, a generated CVV, and a `MOCK-` card id, all persisted and
+     * shown to the customer as real credentials. `/api/diag/allawee` reported
+     * `authOk: true` throughout, because the API key authenticated fine — the
+     * cards simply were never created at Allawee. That is precisely the class of
+     * hidden mock data that must not exist on a platform heading for production.
+     *
+     * Now it requires ALLOW_MOCK_CARDS=true. Absent that, an unconfigured or
+     * failing issuer produces an error, not an invented card.
+     */
+    get mockCardsAllowed() { return (process.env.ALLOW_MOCK_CARDS ?? "false") === "true"; },
+    get effectiveMock() { return this.mockCardsAllowed; },
   },
 
   // ── Shared ─────────────────────────────────────────────────────────────────

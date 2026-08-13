@@ -126,6 +126,12 @@ export interface ReadinessReport {
   nodeEnv: string;
   nodeEnvNormalised: string;
   nodeEnvHasStrayWhitespace: boolean;
+  /** Switches that make the platform serve fabricated data instead of real. */
+  fabricatedDataSwitches: {
+    mockVirtualCards: boolean;
+    testModeWalletFunding: boolean;
+    anyActive: boolean;
+  };
   /** Which build is actually serving — see the note in computeReadiness(). */
   deployment: { commit: string; branch: string; startedAt: string; uptimeSeconds: number };
   features: Record<string, boolean>;
@@ -169,6 +175,16 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     nodeEnv: JSON.stringify(env.NODE_ENV ?? null),
     nodeEnvNormalised: (env.NODE_ENV ?? "").trim().toLowerCase() || "(unset)",
     nodeEnvHasStrayWhitespace: (env.NODE_ENV ?? "") !== (env.NODE_ENV ?? "").trim(),
+
+    // Any switch that makes the platform serve fabricated instead of real data.
+    // Surfaced unauthenticated and on purpose: "is anything on this platform
+    // fake right now?" must be answerable in one request, because the failure
+    // mode is silent by nature. These are booleans, not secrets.
+    fabricatedDataSwitches: {
+      mockVirtualCards: env.ALLOW_MOCK_CARDS === "true",
+      testModeWalletFunding: env.ALLOW_TEST_MODE === "true",
+      anyActive: env.ALLOW_MOCK_CARDS === "true" || env.ALLOW_TEST_MODE === "true",
+    },
 
     // WHICH BUILD IS ACTUALLY RUNNING.
     //
@@ -264,6 +280,16 @@ export function computeSecurityConfig(
   }
   if (flutterwave.enabled && !flutterwave.isLive) {
     warnings.push("Flutterwave is using a TEST key — card charges are not real. Expected during sandbox testing.");
+  }
+  // Fabricated-data switches. These must be impossible to leave on by accident:
+  // mock card issuance previously activated silently on any non-`live_` Allawee
+  // key, so the entire virtual-card product was fake while diagnostics reported
+  // the provider as healthy.
+  if (env.ALLOW_MOCK_CARDS === "true") {
+    warnings.push(
+      "ALLOW_MOCK_CARDS=true — virtual cards are FABRICATED. The PAN and CVV shown to " +
+      "customers belong to no real card and cannot transact. Remove before production.",
+    );
   }
 
   return {
