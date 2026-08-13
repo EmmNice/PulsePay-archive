@@ -4,32 +4,81 @@ import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
 
+/**
+ * PulsePay button.
+ *
+ * Fixed in the design-system pass:
+ *  - The previous implementation relied on `hover-elevate` / `active-elevate-2`
+ *    classes that were never defined anywhere in the stylesheet, so no button
+ *    in the product had any hover or press feedback. Each variant now declares
+ *    its own explicit rest / hover / active / disabled appearance.
+ *  - Default height was 36px, below the 44px WCAG 2.5.5 touch minimum. The
+ *    default and icon sizes are now 44px; `sm` and `icon-sm` remain available
+ *    for genuinely dense surfaces such as table toolbars.
+ *  - Disabled state used `opacity-50`, which pushed label contrast under 3:1.
+ *    Filled variants now use the explicit disabled tokens instead.
+ */
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0" +
-  " hover-elevate active-elevate-2",
+  [
+    "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md",
+    "font-semibold transition-colors duration-150",
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+    "disabled:pointer-events-none disabled:cursor-not-allowed",
+    "[&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
+  ].join(" "),
   {
     variants: {
       variant: {
-        default:
-          "bg-primary text-primary-foreground border border-primary-border",
-        destructive:
-          "bg-destructive text-destructive-foreground border border-destructive-border",
-        outline:
-          // Shows the background color of whatever card / sidebar / accent background it is inside of.
-          // Inherits the current text color.
-          " border [border-color:var(--button-outline)]  shadow-xs active:shadow-none ",
-        secondary: "border bg-secondary text-secondary-foreground border border-secondary-border ",
-        // Add a transparent border so that when someone toggles a border on later, it doesn't shift layout/size.
-        ghost: "border border-transparent",
+        default: [
+          "bg-primary text-primary-foreground border border-primary-border shadow-e1",
+          "hover:bg-primary-hover active:bg-primary-active",
+          "disabled:bg-disabled-surface disabled:text-disabled-foreground disabled:border-transparent disabled:shadow-none",
+        ].join(" "),
+        destructive: [
+          "bg-destructive text-destructive-foreground border border-destructive-border shadow-e1",
+          "hover:brightness-[0.92] active:brightness-[0.85]",
+          "disabled:bg-disabled-surface disabled:text-disabled-foreground disabled:border-transparent disabled:shadow-none",
+        ].join(" "),
+        success: [
+          "bg-success text-success-foreground border border-transparent shadow-e1",
+          "hover:brightness-[0.94] active:brightness-[0.88]",
+          "disabled:bg-disabled-surface disabled:text-disabled-foreground disabled:shadow-none",
+        ].join(" "),
+        outline: [
+          "border border-border-strong bg-transparent text-foreground",
+          "hover:bg-muted active:bg-secondary",
+          "disabled:text-disabled-foreground disabled:border-border",
+        ].join(" "),
+        secondary: [
+          "bg-secondary text-secondary-foreground border border-secondary-border",
+          "hover:brightness-[0.97] active:brightness-[0.94]",
+          "disabled:bg-disabled-surface disabled:text-disabled-foreground",
+        ].join(" "),
+        ghost: [
+          "border border-transparent bg-transparent text-foreground",
+          "hover:bg-muted active:bg-secondary",
+          "disabled:text-disabled-foreground",
+        ].join(" "),
+        link: [
+          "border border-transparent bg-transparent text-primary underline-offset-4",
+          "hover:underline active:opacity-80",
+          "disabled:text-disabled-foreground",
+        ].join(" "),
       },
-      // Heights are set as "min" heights, because sometimes Ai will place large amount of content
-      // inside buttons. With a min-height they will look appropriate with small amounts of content,
-      // but will expand to fit large amounts of content.
       size: {
-        default: "min-h-9 px-4 py-2",
-        sm: "min-h-8 rounded-md px-3 text-xs",
-        lg: "min-h-10 rounded-md px-8",
-        icon: "h-9 w-9",
+        // Min-heights rather than fixed heights so a button with an unusually
+        // long label grows instead of clipping.
+        default: "min-h-tap px-5 py-2 text-body-strong",
+        sm: "min-h-9 rounded-md px-3.5 py-1.5 text-caption",
+        xs: "min-h-8 rounded-sm px-2.5 py-1 text-micro",
+        lg: "min-h-12 rounded-md px-7 py-3 text-subheading",
+        icon: "h-tap w-tap p-0",
+        "icon-sm": "h-9 w-9 p-0",
+        "icon-xs": "h-8 w-8 rounded-sm p-0",
+      },
+      /** Full-width primary actions, the default on mobile payment flows. */
+      block: {
+        true: "w-full",
       },
     },
     defaultVariants: {
@@ -46,11 +95,11 @@ export interface ButtonProps
 }
 
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, ...props }, ref) => {
+  ({ className, variant, size, block, asChild = false, ...props }, ref) => {
     const Comp = asChild ? Slot : "button"
     return (
       <Comp
-        className={cn(buttonVariants({ variant, size, className }))}
+        className={cn(buttonVariants({ variant, size, block, className }))}
         ref={ref}
         {...props}
       />

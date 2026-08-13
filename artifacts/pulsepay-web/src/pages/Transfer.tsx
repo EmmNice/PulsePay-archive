@@ -84,7 +84,7 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
     `Recipient:   ${receipt.recipient}`,
     `Destination: ${receipt.destination}`,
     `Date & Time: ${format(new Date(receipt.timestamp), "dd MMM yyyy, h:mm a")}`,
-    `Status:      SUCCESSFUL ✓`,
+    `Status:      SUCCESSFUL`,
     "─────────────────────────────",
     "Powered by PulsePay · pulsepay.ng",
   ].join("\n");
@@ -133,7 +133,7 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
         <div className="flex flex-col items-center gap-3 pt-6">
           {/* Animated success ring */}
           <div className="relative">
-            <div className="w-24 h-24 rounded-full bg-gradient-to-br from-green-400 to-emerald-500 flex items-center justify-center shadow-xl shadow-green-500/25">
+            <div className="w-24 h-24 rounded-full bg-gradient-to-br from-green-400 to-emerald-500 flex items-center justify-center shadow-xl ">
               <CheckCircle2 className="w-12 h-12 text-white" />
             </div>
             <div className="absolute inset-0 rounded-full bg-green-400/20 animate-ping" style={{ animationDuration: "2s", animationIterationCount: 3 }} />
@@ -164,7 +164,7 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
               </div>
               <p className="text-xs font-bold text-white uppercase tracking-widest">Receipt</p>
             </div>
-            <span className="text-[10px] text-white/80 font-semibold bg-white/15 px-2 py-0.5 rounded-full">
+            <span className="text-micro text-white/80 font-semibold bg-white/15 px-2 py-0.5 rounded-full">
               {typeLabel[receipt.type] || receipt.type}
             </span>
           </div>
@@ -181,7 +181,7 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
               { label: "Recipient", value: receipt.recipient, testId: "text-receipt-recipient" },
               { label: "Destination", value: receipt.destination, testId: "text-receipt-destination" },
               { label: "Date & Time", value: format(new Date(receipt.timestamp), "dd MMM yyyy · h:mm a"), testId: "text-receipt-date" },
-              { label: "Status", value: "✓ Successful", testId: "text-receipt-status", green: true },
+              { label: "Status", value: "Successful", testId: "text-receipt-status", green: true },
             ].map(({ label, value, testId, green }: any) => (
               <div key={label} className="flex items-start justify-between gap-4">
                 <span className="text-xs text-muted-foreground shrink-0 pt-0.5">{label}</span>
@@ -201,7 +201,7 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
           {/* Reference row with copy button */}
           <div className="px-5 py-3 flex items-center justify-between gap-3">
             <div className="flex-1 min-w-0">
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider mb-0.5">Reference ID</p>
+              <p className="text-micro text-muted-foreground uppercase tracking-wider mb-0.5">Reference ID</p>
               <p className="text-xs font-mono font-bold text-foreground truncate" data-testid="text-receipt-reference">
                 {receipt.reference}
               </p>
@@ -217,7 +217,7 @@ function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: (
 
           {/* Footer */}
           <div className="bg-muted/30 px-5 py-2.5 border-t border-border/30 text-center">
-            <p className="text-[10px] text-muted-foreground">Powered by <span className="font-bold text-primary">PulsePay</span> · Secure Digital Wallet</p>
+            <p className="text-micro text-muted-foreground">Powered by <span className="font-bold text-primary">PulsePay</span> · Secure Digital Wallet</p>
           </div>
         </div>
 
@@ -566,9 +566,9 @@ export default function Transfer() {
                           >
                             {initials}
                           </div>
-                          <p className="text-[10px] font-semibold text-center leading-tight w-full truncate text-foreground">{first}</p>
+                          <p className="text-micro font-semibold text-center leading-tight w-full truncate text-foreground">{first}</p>
                           {b.useCount && b.useCount > 1 && (
-                            <span className="text-[9px] text-muted-foreground">{b.useCount}x</span>
+                            <span className="text-micro text-muted-foreground">{b.useCount}x</span>
                           )}
                         </button>
                       );
@@ -701,7 +701,7 @@ export default function Transfer() {
                   <div className="space-y-1.5">
                     <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Note <span className="font-normal normal-case">(optional)</span></Label>
                     <Input
-                      placeholder="e.g. Rent, Food, Thanks 🙏"
+                      placeholder="e.g. Rent, Food, Gift"
                       value={internalNote}
                       onChange={(e) => setInternalNote(e.target.value)}
                       className="h-11 rounded-xl border-border/60"
@@ -728,7 +728,7 @@ export default function Transfer() {
                 </Button>
 
                 {/* Instant transfer note */}
-                <p className="text-center text-xs text-muted-foreground">⚡ PulsePay transfers are instant and free</p>
+                <p className="text-center text-xs text-muted-foreground">PulsePay transfers are instant. Any fee is shown before you confirm.</p>
               </div>
             </div>
           </TabsContent>
@@ -782,8 +782,8 @@ export default function Transfer() {
                                 >
                                   {(firstName[0] ?? "?").toUpperCase()}
                                 </div>
-                                <p className="text-[11px] font-medium text-center leading-tight w-full truncate text-foreground">{firstName}</p>
-                                <p className="text-[10px] text-muted-foreground w-full truncate text-center">{bankShort}</p>
+                                <p className="text-caption font-medium text-center leading-tight w-full truncate text-foreground">{firstName}</p>
+                                <p className="text-micro text-muted-foreground w-full truncate text-center">{bankShort}</p>
                               </button>
                             );
                           })}
@@ -1031,7 +1031,7 @@ export default function Transfer() {
                   {/* Transfer fee preview */}
                   {feePreview && externalAmount && parseFloat(externalAmount) > 0 && (
                     <div className={`flex items-center justify-between rounded-xl px-3 py-2 mt-1 text-xs ${feePreview.feeType === "token" ? "bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800/30 text-emerald-700 dark:text-emerald-400" : "bg-muted border border-border/60 text-muted-foreground"}`}>
-                      <span>{feePreview.tierLabel} — {feePreview.feeType === "token" ? "🎟 Token applied" : "Transfer fee"}</span>
+                      <span>{feePreview.tierLabel} — {feePreview.feeType === "token" ? "Token applied" : "Transfer fee"}</span>
                       <span className="font-semibold">
                         {feePreview.fee === 0 ? "Free" : `₦${feePreview.fee.toLocaleString()}`}
                         {feePreview.feeType === "token" && feePreview.tokensRemaining > 0 && <span className="ml-1 opacity-70">({feePreview.tokensRemaining} left)</span>}

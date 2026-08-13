@@ -110,7 +110,7 @@ export default function CableTV() {
                 <button key={p.id} type="button"
                   onClick={() => { setSelectedProvider(p.id); setSelectedPlanName(""); form.setValue("provider", p.id as any); form.setValue("planName",""); }}
                   className={`flex flex-col items-center gap-1.5 py-3.5 rounded-2xl border-2 transition-all active:scale-95 ${
-                    selectedProvider === p.id ? "border-primary shadow-md shadow-primary/20 scale-105" : "border-border/50 bg-card"
+                    selectedProvider === p.id ? "border-primary shadow-md  scale-105" : "border-border/50 bg-card"
                   }`}
                   style={{ background: selectedProvider === p.id ? p.bg : undefined }}
                 >

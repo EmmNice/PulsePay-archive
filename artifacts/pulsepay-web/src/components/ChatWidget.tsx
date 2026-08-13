@@ -94,10 +94,10 @@ export function ChatWidget() {
                 <p className="text-sm font-bold">PulsePay Support</p>
                 <div className="flex items-center gap-1.5">
                   {error
-                    ? <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-[10px] opacity-60">Unavailable</span></>
+                    ? <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-micro opacity-60">Unavailable</span></>
                     : connected
-                    ? <><span className="w-1.5 h-1.5 rounded-full bg-green-300 animate-pulse" /><span className="text-[10px] opacity-80">Online</span></>
-                    : <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-[10px] opacity-60">Connecting...</span></>
+                    ? <><span className="w-1.5 h-1.5 rounded-full bg-green-300 animate-pulse" /><span className="text-micro opacity-80">Online</span></>
+                    : <><WifiOff className="w-3 h-3 opacity-60" /><span className="text-micro opacity-60">Connecting...</span></>
                   }
                 </div>
               </div>
@@ -138,9 +138,9 @@ export function ChatWidget() {
                     ? "bg-card border border-border/60 text-foreground rounded-tl-sm"
                     : "bg-primary text-primary-foreground rounded-tr-sm"
                 }`}>
-                  {m.isAdmin && <p className="text-[10px] font-bold text-primary mb-0.5">Support</p>}
+                  {m.isAdmin && <p className="text-micro font-bold text-primary mb-0.5">Support</p>}
                   {m.message}
-                  <p className={`text-[10px] mt-1 ${m.isAdmin ? "text-muted-foreground" : "text-primary-foreground/60"}`}>
+                  <p className={`text-micro mt-1 ${m.isAdmin ? "text-muted-foreground" : "text-primary-foreground/60"}`}>
                     {new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                   </p>
                 </div>
@@ -198,12 +198,12 @@ export function ChatWidget() {
       {!open && (
         <button
           onClick={() => { setOpen(true); setMinimized(false); }}
-          className="w-14 h-14 rounded-full bg-primary text-primary-foreground shadow-lg shadow-primary/30 flex items-center justify-center hover:scale-105 transition-transform relative"
+          className="w-14 h-14 rounded-full bg-primary text-primary-foreground shadow-lg  flex items-center justify-center hover:scale-105 transition-transform relative"
           data-testid="button-open-chat"
         >
           <MessageCircle className="w-6 h-6" />
           {unread > 0 && (
-            <span className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">
+            <span className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white text-micro font-bold rounded-full flex items-center justify-center">
               {unread > 9 ? "9+" : unread}
             </span>
           )}

@@ -260,7 +260,7 @@ export default function AdminLogin() {
         {screen === "login" && (
           <>
             <div className="flex flex-col items-center mb-10">
-              <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg shadow-indigo-900/40">
+              <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg ">
                 <Shield className="w-7 h-7 text-white" />
               </div>
               <h1 className="text-white text-xl font-bold tracking-tight">PulsePay Admin</h1>
@@ -338,7 +338,7 @@ export default function AdminLogin() {
         {screen === "otp" && (
           <>
             <div className="flex flex-col items-center mb-6">
-              <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg shadow-indigo-900/40">
+              <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg ">
                 <ShieldCheck className="w-7 h-7 text-white" />
               </div>
               <h1 className="text-white text-xl font-bold tracking-tight">Two-Factor Check</h1>
@@ -362,7 +362,7 @@ export default function AdminLogin() {
             {/* Dev mode badge */}
             {otpDevCode && !otpExpired && (
               <div className="mb-4 px-4 py-3 rounded-xl bg-amber-900/30 border border-amber-700/50">
-                <p className="text-amber-300 text-xs font-semibold mb-1">⚠ Dev Mode — Email not configured</p>
+                <p className="text-amber-300 text-xs font-semibold mb-1">Dev Mode — Email not configured</p>
                 <p className="text-white/60 text-xs">Your OTP code is: <span className="font-mono text-white font-bold text-base tracking-widest ml-1">{otpDevCode}</span></p>
               </div>
             )}
@@ -482,7 +482,7 @@ export default function AdminLogin() {
         {screen === "forgot-sent" && (
           <>
             <div className="flex flex-col items-center mb-8">
-              <div className="w-14 h-14 rounded-2xl bg-green-700/70 flex items-center justify-center mb-4 shadow-lg shadow-green-900/40">
+              <div className="w-14 h-14 rounded-2xl bg-green-700/70 flex items-center justify-center mb-4 shadow-lg ">
                 <MailCheck className="w-7 h-7 text-white" />
               </div>
               <h1 className="text-white text-xl font-bold tracking-tight">Check your inbox</h1>
@@ -493,7 +493,7 @@ export default function AdminLogin() {
 
             {devResetLink && (
               <div className="mb-5 p-4 rounded-xl bg-amber-900/30 border border-amber-700/50">
-                <p className="text-amber-300 text-xs font-semibold mb-2 uppercase tracking-wider">⚠ Dev Mode — No Email Service</p>
+                <p className="text-amber-300 text-xs font-semibold mb-2 uppercase tracking-wider">Dev Mode — No Email Service</p>
                 <p className="text-white/50 text-xs mb-3">Use this one-time link to reset the password:</p>
                 <a
                   href={devResetLink}

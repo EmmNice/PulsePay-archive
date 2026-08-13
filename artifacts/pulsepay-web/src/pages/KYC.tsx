@@ -389,24 +389,24 @@ function MilestoneRow({
 
       {/* Status badge — shrink-0 so it never gets squeezed on small screens */}
       {status === "verified" && (
-        <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 whitespace-nowrap">
+        <span className="shrink-0 text-micro font-bold px-2 py-0.5 rounded-full bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 whitespace-nowrap">
           Verified
         </span>
       )}
       {status === "pending" && (
-        <span className="shrink-0 flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 whitespace-nowrap">
+        <span className="shrink-0 flex items-center gap-1 text-micro font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 whitespace-nowrap">
           <Clock className="w-3 h-3 shrink-0" />
           Pending
         </span>
       )}
       {status === "rejected" && (
-        <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400 whitespace-nowrap">
+        <span className="shrink-0 text-micro font-bold px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400 whitespace-nowrap">
           Resubmit
         </span>
       )}
       {status === "action" && <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />}
       {status === "locked" && (
-        <span className="shrink-0 text-[10px] font-medium text-muted-foreground/60 whitespace-nowrap">Locked</span>
+        <span className="shrink-0 text-micro font-medium text-muted-foreground/60 whitespace-nowrap">Locked</span>
       )}
     </div>
   );

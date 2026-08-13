@@ -115,11 +115,11 @@ export default function Airtime() {
                 <button key={n.id} type="button"
                   onClick={() => { setSelectedNetwork(n.id); form.setValue("network", n.id as any); }}
                   className={`flex flex-col items-center gap-1.5 py-3 rounded-2xl border-2 transition-all active:scale-95 ${
-                    selectedNetwork === n.id ? "border-primary shadow-md shadow-primary/20 scale-105" : "border-border/50 bg-card"
+                    selectedNetwork === n.id ? "border-primary shadow-md  scale-105" : "border-border/50 bg-card"
                   }`}
                   style={{ background: selectedNetwork === n.id ? n.bg : undefined }}
                 >
-                  <span className="text-[10px] font-bold leading-none" style={{ color: n.color }}>{n.label}</span>
+                  <span className="text-micro font-bold leading-none" style={{ color: n.color }}>{n.label}</span>
                 </button>
               ))}
             </div>

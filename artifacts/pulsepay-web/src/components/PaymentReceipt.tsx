@@ -139,7 +139,7 @@ export function PaymentReceipt({ receipt, onDone, onDispute }: Props) {
             {/* Recipient */}
             {(receipt.recipientName || receipt.recipient) && (
               <div className="px-5 py-3.5">
-                <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wider mb-2">Recipient</p>
+                <p className="text-caption text-muted-foreground font-medium uppercase tracking-wider mb-2">Recipient</p>
                 <p className="text-sm font-bold text-foreground">{receipt.recipientName ?? receipt.recipient}</p>
                 {receipt.recipientAccount && (
                   <p className="text-xs text-muted-foreground mt-0.5">
@@ -155,7 +155,7 @@ export function PaymentReceipt({ receipt, onDone, onDispute }: Props) {
             {/* Sender */}
             {receipt.senderName && (
               <div className="px-5 py-3.5">
-                <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wider mb-2">Sender</p>
+                <p className="text-caption text-muted-foreground font-medium uppercase tracking-wider mb-2">Sender</p>
                 <p className="text-sm font-bold text-foreground">{receipt.senderName}</p>
                 {receipt.senderBank && (
                   <p className="text-xs text-muted-foreground mt-0.5">
@@ -167,7 +167,7 @@ export function PaymentReceipt({ receipt, onDone, onDispute }: Props) {
 
             {/* Amount breakdown */}
             <div className="px-5 py-3.5 space-y-2">
-              <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wider mb-2">Amount Details</p>
+              <p className="text-caption text-muted-foreground font-medium uppercase tracking-wider mb-2">Amount Details</p>
               <div className="flex justify-between text-sm">
                 <span className="text-muted-foreground">Amount</span>
                 <span className="font-semibold text-foreground">
@@ -192,7 +192,7 @@ export function PaymentReceipt({ receipt, onDone, onDispute }: Props) {
 
             {/* Reference */}
             <div className="px-5 py-3.5 space-y-2.5">
-              <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wider mb-2">Transaction Details</p>
+              <p className="text-caption text-muted-foreground font-medium uppercase tracking-wider mb-2">Transaction Details</p>
               <div className="flex justify-between items-start gap-4">
                 <span className="text-xs text-muted-foreground shrink-0">Reference</span>
                 <span className="text-xs font-mono font-semibold text-foreground text-right break-all">{receipt.reference}</span>
@@ -214,7 +214,7 @@ export function PaymentReceipt({ receipt, onDone, onDispute }: Props) {
 
           {/* Footer note */}
           <div className="px-5 py-3.5 bg-muted/30 border-t border-border/40">
-            <p className="text-[11px] text-muted-foreground leading-relaxed">
+            <p className="text-caption text-muted-foreground leading-relaxed">
               Every transaction. Every naira. Secured and accounted for.
               Your money moves with confidence on PulsePay.
             </p>
@@ -252,7 +252,7 @@ export function PaymentReceipt({ receipt, onDone, onDispute }: Props) {
         </button>
 
         {/* PulsePay branding — subtle, professional */}
-        <p className="text-center text-[11px] text-muted-foreground/50 mt-5 font-medium tracking-wide">
+        <p className="text-center text-caption text-muted-foreground/50 mt-5 font-medium tracking-wide">
           Move money with confidence · PulsePay
         </p>
       </div>

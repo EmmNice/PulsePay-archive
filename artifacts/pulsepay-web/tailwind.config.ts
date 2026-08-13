@@ -1,34 +1,80 @@
 import type { Config } from "tailwindcss";
 
+/**
+ * PulsePay Tailwind theme.
+ *
+ * Design-system constraints enforced here rather than by convention:
+ *
+ *  RADIUS — exactly four values exist (6 / 10 / 14 / 18px) plus `full`.
+ *    The audit found 15 distinct radii in use. Rather than editing ~1,100
+ *    call sites, the scale itself is collapsed: xl aliases lg, and 3xl
+ *    aliases 2xl. Existing markup keeps working and instantly becomes
+ *    consistent.
+ *
+ *  ELEVATION — exactly three values exist (e1 / e2 / e3). The audit found
+ *    10 shadows including four hand-rolled coloured glows. All default
+ *    Tailwind shadow steps are remapped onto the three real elevations.
+ *
+ *  COLOUR — every colour resolves to a CSS variable declared in index.css,
+ *    so light/dark and any future theme are handled in one place.
+ */
 export default {
   darkMode: ["class"],
   content: ["./index.html", "./src/**/*.{js,jsx,ts,tsx}"],
   theme: {
     extend: {
       borderRadius: {
-        lg: ".5625rem", /* 9px */
-        md: ".375rem", /* 6px */
-        sm: ".1875rem", /* 3px */
+        sm: "0.375rem",   /*  6px */
+        DEFAULT: "0.625rem", /* 10px */
+        md: "0.625rem",   /* 10px */
+        lg: "0.875rem",   /* 14px */
+        xl: "0.875rem",   /* 14px - aliased to lg */
+        "2xl": "1.125rem", /* 18px */
+        "3xl": "1.125rem", /* 18px - aliased to 2xl */
+      },
+      boxShadow: {
+        e1: "var(--shadow-e1)",
+        e2: "var(--shadow-e2)",
+        e3: "var(--shadow-e3)",
+        /* Legacy Tailwind steps remapped onto the three real elevations. */
+        xs: "var(--shadow-e1)",
+        sm: "var(--shadow-e1)",
+        DEFAULT: "var(--shadow-e1)",
+        md: "var(--shadow-e1)",
+        lg: "var(--shadow-e2)",
+        xl: "var(--shadow-e3)",
+        "2xl": "var(--shadow-e3)",
+        none: "none",
       },
       colors: {
-        // Flat / base colors (regular buttons)
         background: "hsl(var(--background) / <alpha-value>)",
         foreground: "hsl(var(--foreground) / <alpha-value>)",
         border: "hsl(var(--border) / <alpha-value>)",
+        "border-strong": "hsl(var(--border-strong) / <alpha-value>)",
         input: "hsl(var(--input) / <alpha-value>)",
+        ring: "hsl(var(--ring) / <alpha-value>)",
+
         card: {
           DEFAULT: "hsl(var(--card) / <alpha-value>)",
           foreground: "hsl(var(--card-foreground) / <alpha-value>)",
           border: "hsl(var(--card-border) / <alpha-value>)",
+        },
+        raised: {
+          DEFAULT: "hsl(var(--raised) / <alpha-value>)",
+          foreground: "hsl(var(--raised-foreground) / <alpha-value>)",
         },
         popover: {
           DEFAULT: "hsl(var(--popover) / <alpha-value>)",
           foreground: "hsl(var(--popover-foreground) / <alpha-value>)",
           border: "hsl(var(--popover-border) / <alpha-value>)",
         },
+
         primary: {
           DEFAULT: "hsl(var(--primary) / <alpha-value>)",
           foreground: "hsl(var(--primary-foreground) / <alpha-value>)",
+          hover: "hsl(var(--primary-hover) / <alpha-value>)",
+          active: "hsl(var(--primary-active) / <alpha-value>)",
+          surface: "hsl(var(--primary-surface) / <alpha-value>)",
           border: "var(--primary-border)",
         },
         secondary: {
@@ -46,12 +92,65 @@ export default {
           foreground: "hsl(var(--accent-foreground) / <alpha-value>)",
           border: "var(--accent-border)",
         },
+
+        /* --- Financial semantics --- */
+        "money-in": {
+          DEFAULT: "hsl(var(--money-in) / <alpha-value>)",
+          surface: "hsl(var(--money-in-surface) / <alpha-value>)",
+        },
+        "money-out": {
+          DEFAULT: "hsl(var(--money-out) / <alpha-value>)",
+          surface: "hsl(var(--money-out-surface) / <alpha-value>)",
+        },
+
+        /* --- Status semantics --- */
+        success: {
+          DEFAULT: "hsl(var(--success) / <alpha-value>)",
+          foreground: "hsl(var(--success-foreground) / <alpha-value>)",
+          surface: "hsl(var(--success-surface) / <alpha-value>)",
+        },
         destructive: {
           DEFAULT: "hsl(var(--destructive) / <alpha-value>)",
           foreground: "hsl(var(--destructive-foreground) / <alpha-value>)",
+          surface: "hsl(var(--destructive-surface) / <alpha-value>)",
           border: "var(--destructive-border)",
         },
-        ring: "hsl(var(--ring) / <alpha-value>)",
+        warning: {
+          DEFAULT: "hsl(var(--warning) / <alpha-value>)",
+          foreground: "hsl(var(--warning-foreground) / <alpha-value>)",
+          surface: "hsl(var(--warning-surface) / <alpha-value>)",
+        },
+        info: {
+          DEFAULT: "hsl(var(--info) / <alpha-value>)",
+          foreground: "hsl(var(--info-foreground) / <alpha-value>)",
+          surface: "hsl(var(--info-surface) / <alpha-value>)",
+        },
+        pending: {
+          DEFAULT: "hsl(var(--pending) / <alpha-value>)",
+          foreground: "hsl(var(--pending-foreground) / <alpha-value>)",
+          surface: "hsl(var(--pending-surface) / <alpha-value>)",
+        },
+        processing: {
+          DEFAULT: "hsl(var(--processing) / <alpha-value>)",
+          foreground: "hsl(var(--processing-foreground) / <alpha-value>)",
+          surface: "hsl(var(--processing-surface) / <alpha-value>)",
+        },
+        refunded: {
+          DEFAULT: "hsl(var(--refunded) / <alpha-value>)",
+          foreground: "hsl(var(--refunded-foreground) / <alpha-value>)",
+          surface: "hsl(var(--refunded-surface) / <alpha-value>)",
+        },
+        reversed: {
+          DEFAULT: "hsl(var(--reversed) / <alpha-value>)",
+          foreground: "hsl(var(--reversed-foreground) / <alpha-value>)",
+          surface: "hsl(var(--reversed-surface) / <alpha-value>)",
+        },
+        disabled: {
+          DEFAULT: "hsl(var(--disabled) / <alpha-value>)",
+          foreground: "hsl(var(--disabled-foreground) / <alpha-value>)",
+          surface: "hsl(var(--disabled-surface) / <alpha-value>)",
+        },
+
         chart: {
           "1": "hsl(var(--chart-1) / <alpha-value>)",
           "2": "hsl(var(--chart-2) / <alpha-value>)",
@@ -60,10 +159,10 @@ export default {
           "5": "hsl(var(--chart-5) / <alpha-value>)",
         },
         sidebar: {
-          ring: "hsl(var(--sidebar-ring) / <alpha-value>)",
           DEFAULT: "hsl(var(--sidebar) / <alpha-value>)",
           foreground: "hsl(var(--sidebar-foreground) / <alpha-value>)",
           border: "hsl(var(--sidebar-border) / <alpha-value>)",
+          ring: "hsl(var(--sidebar-ring) / <alpha-value>)",
         },
         "sidebar-primary": {
           DEFAULT: "hsl(var(--sidebar-primary) / <alpha-value>)",
@@ -73,13 +172,13 @@ export default {
         "sidebar-accent": {
           DEFAULT: "hsl(var(--sidebar-accent) / <alpha-value>)",
           foreground: "hsl(var(--sidebar-accent-foreground) / <alpha-value>)",
-          border: "var(--sidebar-accent-border)"
+          border: "var(--sidebar-accent-border)",
         },
         status: {
-          online: "rgb(34 197 94)",
-          away: "rgb(245 158 11)",
-          busy: "rgb(239 68 68)",
-          offline: "rgb(156 163 175)",
+          online: "hsl(var(--success) / <alpha-value>)",
+          away: "hsl(var(--warning) / <alpha-value>)",
+          busy: "hsl(var(--destructive) / <alpha-value>)",
+          offline: "hsl(var(--disabled) / <alpha-value>)",
         },
       },
       fontFamily: {
@@ -88,6 +187,21 @@ export default {
         mono: ["var(--font-mono)"],
         display: ["var(--font-display)"],
         body: ["var(--font-body)"],
+      },
+      spacing: {
+        /* Named 8-pt layout steps. */
+        "page-x": "var(--space-page-x)",
+        "page-y": "var(--space-page-y)",
+        section: "var(--space-section)",
+        card: "var(--space-card)",
+        stack: "var(--space-stack)",
+        tap: "2.75rem", /* 44px WCAG 2.5.5 minimum */
+      },
+      minHeight: {
+        tap: "2.75rem",
+      },
+      minWidth: {
+        tap: "2.75rem",
       },
       keyframes: {
         "accordion-down": {
@@ -98,10 +212,24 @@ export default {
           from: { height: "var(--radix-accordion-content-height)" },
           to: { height: "0" },
         },
+        "fade-in": {
+          from: { opacity: "0" },
+          to: { opacity: "1" },
+        },
+        "fade-in-up": {
+          from: { opacity: "0", transform: "translateY(6px)" },
+          to: { opacity: "1", transform: "translateY(0)" },
+        },
+        shimmer: {
+          "100%": { transform: "translateX(100%)" },
+        },
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
         "accordion-up": "accordion-up 0.2s ease-out",
+        "fade-in": "fade-in 0.2s ease-out",
+        "fade-in-up": "fade-in-up 0.24s ease-out",
+        shimmer: "shimmer 1.6s infinite",
       },
     },
   },

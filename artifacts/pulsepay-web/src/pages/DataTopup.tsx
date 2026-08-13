@@ -131,11 +131,11 @@ export default function DataTopup() {
                 <button key={n.id} type="button"
                   onClick={() => { setSelectedNetwork(n.id); setSelectedPlan(""); form.setValue("network", n.id as any); form.setValue("planId", ""); }}
                   className={`flex flex-col items-center gap-1.5 py-3 rounded-2xl border-2 transition-all active:scale-95 ${
-                    selectedNetwork === n.id ? "border-primary shadow-md shadow-primary/20 scale-105" : "border-border/50 bg-card"
+                    selectedNetwork === n.id ? "border-primary shadow-md  scale-105" : "border-border/50 bg-card"
                   }`}
                   style={{ background: selectedNetwork === n.id ? n.bg : undefined }}
                 >
-                  <span className="text-[10px] font-bold" style={{ color: n.color }}>{n.label}</span>
+                  <span className="text-micro font-bold" style={{ color: n.color }}>{n.label}</span>
                 </button>
               ))}
             </div>
@@ -167,11 +167,11 @@ export default function DataTopup() {
                 <button key={plan.id} type="button"
                   onClick={() => { setSelectedPlan(plan.id); form.setValue("planId", plan.id); }}
                   className={`p-3.5 rounded-2xl border-2 text-left transition-all active:scale-95 ${
-                    selectedPlan === plan.id ? "border-primary bg-primary/5 shadow-md shadow-primary/15" : "border-border/50 bg-card hover:border-primary/30"
+                    selectedPlan === plan.id ? "border-primary bg-primary/5 shadow-md " : "border-border/50 bg-card hover:border-primary/30"
                   }`}
                 >
                   <p className="text-base font-black text-foreground">{plan.size}</p>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">{plan.validity}</p>
+                  <p className="text-caption text-muted-foreground mt-0.5">{plan.validity}</p>
                   <p className={`text-sm font-bold mt-2 ${selectedPlan === plan.id ? "text-primary" : "text-foreground"}`}>
                     ₦{plan.price.toLocaleString()}
                   </p>

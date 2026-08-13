@@ -86,7 +86,7 @@ export default function Transactions() {
       return res.json();
     },
     onSuccess: () => {
-      toast({ title: "Statement requested ✓", description: "Your PDF statement will be sent to " + stmtEmail });
+      toast({ title: "Statement requested", description: "Your PDF statement will be sent to " + stmtEmail });
       setShowStatement(false);
     },
     onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
@@ -158,21 +158,21 @@ export default function Transactions() {
           <div className="rounded-xl border border-border bg-card p-3 text-center">
             <div className="flex items-center justify-center gap-1 mb-1">
               <TrendingDown className="w-3.5 h-3.5 text-red-500" />
-              <span className="text-[10px] font-semibold text-muted-foreground uppercase">Spent</span>
+              <span className="text-micro font-semibold text-muted-foreground uppercase">Spent</span>
             </div>
             <p className="font-bold text-sm text-foreground">{fmt(summary.outflow)}</p>
           </div>
           <div className="rounded-xl border border-border bg-card p-3 text-center">
             <div className="flex items-center justify-center gap-1 mb-1">
               <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
-              <span className="text-[10px] font-semibold text-muted-foreground uppercase">Received</span>
+              <span className="text-micro font-semibold text-muted-foreground uppercase">Received</span>
             </div>
             <p className="font-bold text-sm text-foreground">{fmt(summary.inflow)}</p>
           </div>
           <div className="rounded-xl border border-border bg-card p-3 text-center">
             <div className="flex items-center justify-center gap-1 mb-1">
               <BarChart3 className="w-3.5 h-3.5 text-primary" />
-              <span className="text-[10px] font-semibold text-muted-foreground uppercase">Net</span>
+              <span className="text-micro font-semibold text-muted-foreground uppercase">Net</span>
             </div>
             <p className={"font-bold text-sm " + (summary.net >= 0 ? "text-emerald-600" : "text-red-500")}>{fmt(Math.abs(summary.net))}</p>
           </div>
@@ -242,14 +242,14 @@ export default function Transactions() {
                       <span className="text-xs text-muted-foreground">{typeLabel(t.type)}</span>
                       {bank && <><span className="text-muted-foreground text-xs">·</span><span className="text-xs text-muted-foreground truncate max-w-[100px]">{bank}</span></>}
                     </div>
-                    {date && <p className="text-[10px] text-muted-foreground/70 mt-0.5">{format(date, "d MMM, h:mm a")}</p>}
+                    {date && <p className="text-micro text-muted-foreground/70 mt-0.5">{format(date, "d MMM, h:mm a")}</p>}
                   </div>
                   {/* Amount + status */}
                   <div className="text-right shrink-0">
                     <p className={"font-bold text-sm " + (incoming ? "text-emerald-600 dark:text-emerald-400" : "text-foreground")}>
                       {incoming ? "+" : "-"}{fmt(amt)}
                     </p>
-                    <span className={"text-[10px] font-semibold px-1.5 py-0.5 rounded-full " + (t.status === "completed" || t.status === "successful" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" : t.status === "pending" ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-500")}>
+                    <span className={"text-micro font-semibold px-1.5 py-0.5 rounded-full " + (t.status === "completed" || t.status === "successful" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" : t.status === "pending" ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-500")}>
                       {t.status || "completed"}
                     </span>
                   </div>

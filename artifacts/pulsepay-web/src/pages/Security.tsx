@@ -40,7 +40,7 @@ export default function Security() {
           <h2 className="text-3xl font-display font-extrabold text-slate-900 mb-4">Bank with confidence.</h2>
           <p className="text-slate-500 mb-8">Open a wallet that guards your money as seriously as you do.</p>
           <Link href="/signup">
-            <Button size="lg" className="rounded-full h-14 px-9 font-bold shadow-xl shadow-primary/30" data-testid="button-security-cta">
+            <Button size="lg" className="rounded-full h-14 px-9 font-bold shadow-xl " data-testid="button-security-cta">
               Open Account <ArrowRight className="ml-2 w-5 h-5" />
             </Button>
           </Link>

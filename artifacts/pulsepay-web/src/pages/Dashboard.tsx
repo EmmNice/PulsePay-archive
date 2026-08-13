@@ -242,15 +242,20 @@ export default function Dashboard() {
     ? `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     : "₦ •••••";
 
+  // Fit-to-width ladder using the design-system display roles so the balance
+  // never overflows its container regardless of magnitude.
   const balanceFontClass = !showBalance
-    ? "text-2xl"
-    : balanceStr.length <= 9  ? "text-[1.9rem]"
-    : balanceStr.length <= 12 ? "text-[1.65rem]"
-    : balanceStr.length <= 15 ? "text-xl"
-    : "text-lg";
+    ? "text-title"
+    : balanceStr.length <= 9  ? "text-display"
+    : balanceStr.length <= 12 ? "text-title"
+    : balanceStr.length <= 15 ? "text-heading"
+    : "text-subheading";
 
   const accountNumber = virtualAccount?.accountNumber;
-  const bankName = virtualAccount?.bankName || "Wema Bank";
+  // Never guess the bank. 9PSB is the sole issuing bank and the API returns
+  // its name on the account record; showing a different bank here would send
+  // customers to the wrong institution when funding from another app.
+  const bankName = virtualAccount?.bankName || "9 Payment Service Bank";
   const firstName = (user as any)?.firstName || (user as any)?.username || "there";
 
   function copyAccount() {
@@ -292,7 +297,7 @@ export default function Dashboard() {
           transition={{ duration: 0.4, delay: 0.06 }}
         >
           <div className="relative overflow-hidden rounded-3xl p-6 text-white shadow-2xl
-            bg-gradient-to-br from-blue-700 via-blue-600 to-violet-600 shadow-blue-500/25
+            bg-gradient-to-br from-blue-700 via-blue-600 to-violet-600 
             dark:from-[#111827] dark:via-[#1a2236] dark:to-[#111827] dark:shadow-black/40 dark:border dark:border-white/[0.06]">
 
             <div className="absolute -top-12 -right-12 w-48 h-48 bg-white/[0.07] rounded-full pointer-events-none" />
@@ -301,8 +306,8 @@ export default function Dashboard() {
             <div className="relative z-10">
               <div className="flex items-start justify-between mb-5">
                 <div>
-                  <p className="text-white/60 text-[10px] font-bold uppercase tracking-[.1em]">Total Balance</p>
-                  <p className="text-white/40 text-[10px] mt-0.5">NGN Wallet</p>
+                  <p className="text-white/60 text-micro font-bold uppercase tracking-[.1em]">Total Balance</p>
+                  <p className="text-white/40 text-micro mt-0.5">NGN Wallet</p>
                 </div>
                 <button
                   onClick={() => setShowBalance(!showBalance)}
@@ -333,7 +338,7 @@ export default function Dashboard() {
               {virtualAccount ? (
                 <button
                   onClick={copyAccount}
-                  className="inline-flex items-center gap-1.5 bg-white/[0.12] hover:bg-white/20 border border-white/20 rounded-full px-3 py-1 text-[11px] text-white/70 font-mono transition-colors mb-5 backdrop-blur-sm"
+                  className="inline-flex items-center gap-1.5 bg-white/[0.12] hover:bg-white/20 border border-white/20 rounded-full px-3 py-1 text-caption text-white/70 font-mono transition-colors mb-5 backdrop-blur-sm"
                   data-testid="button-copy-account"
                   title="Tap to copy account number"
                 >
@@ -409,7 +414,7 @@ export default function Dashboard() {
                     <div className={`w-11 h-11 rounded-[14px] ${action.bg} flex items-center justify-center`}>
                       <action.icon className={`w-[19px] h-[19px] ${action.color}`} strokeWidth={1.8} />
                     </div>
-                    <span className="text-[10px] font-semibold text-foreground text-center leading-tight">{action.label}</span>
+                    <span className="text-micro font-semibold text-foreground text-center leading-tight">{action.label}</span>
                   </div>
                 </Link>
               </motion.div>
@@ -481,14 +486,14 @@ export default function Dashboard() {
                           {getTxLabel(t.note, t.type)}
                         </p>
                         <div className="flex items-center gap-1.5 mt-0.5">
-                          <span className="text-[10px] text-muted-foreground capitalize">{t.type?.replace(/_/g, " ")}</span>
+                          <span className="text-micro text-muted-foreground capitalize">{t.type?.replace(/_/g, " ")}</span>
                           {t.status && t.status !== "completed" && (
-                            <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${t.status === "pending" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400" : "bg-red-100 text-red-500"}`}>
+                            <span className={`text-micro font-bold px-1.5 py-0.5 rounded-full ${t.status === "pending" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400" : "bg-red-100 text-red-500"}`}>
                               {t.status}
                             </span>
                           )}
                         </div>
-                        <p className="text-[10px] text-muted-foreground/60 mt-0.5">
+                        <p className="text-micro text-muted-foreground/60 mt-0.5">
                           {format(new Date(t.createdAt), "d MMM · h:mm a")}
                         </p>
                       </div>
@@ -496,7 +501,7 @@ export default function Dashboard() {
                         <p className={`font-bold text-sm ${incoming ? "text-emerald-600 dark:text-emerald-400" : "text-foreground"}`}>
                           {incoming ? "+" : "−"}₦{Number(t.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
                         </p>
-                        <p className={`text-[10px] font-semibold mt-0.5 ${incoming ? "text-emerald-600/70 dark:text-emerald-400/70" : "text-muted-foreground"}`}>
+                        <p className={`text-micro font-semibold mt-0.5 ${incoming ? "text-emerald-600/70 dark:text-emerald-400/70" : "text-muted-foreground"}`}>
                           {incoming ? "Credit" : "Debit"}
                         </p>
                       </div>

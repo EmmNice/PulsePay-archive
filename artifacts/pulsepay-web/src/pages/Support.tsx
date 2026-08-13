@@ -111,7 +111,7 @@ function PublicSupportForm() {
               <div className="min-w-0 flex-1">
                 <p className="font-semibold text-sm text-foreground">Email Support</p>
                 <p className="text-xs text-muted-foreground truncate">support@pulsepay.com.ng</p>
-                <p className="text-[10px] text-muted-foreground/60 mt-0.5">Replies within 24 hours</p>
+                <p className="text-micro text-muted-foreground/60 mt-0.5">Replies within 24 hours</p>
               </div>
               <ArrowRight className="w-4 h-4 text-muted-foreground shrink-0" />
             </button>
@@ -124,7 +124,7 @@ function PublicSupportForm() {
               <div className="min-w-0 flex-1">
                 <p className="font-semibold text-sm text-foreground">WhatsApp</p>
                 <p className="text-xs text-muted-foreground">Coming Soon</p>
-                <p className="text-[10px] text-muted-foreground/60 mt-0.5">Available soon</p>
+                <p className="text-micro text-muted-foreground/60 mt-0.5">Available soon</p>
               </div>
             </button>
           </div>
@@ -325,7 +325,7 @@ function TicketHistoryView({
           >
             <MessageCircle className="w-3.5 h-3.5" />
             Active
-            {activeRooms.length > 0 && <span className="bg-primary text-primary-foreground text-[10px] font-bold px-1.5 py-0.5 rounded-full">{activeRooms.length}</span>}
+            {activeRooms.length > 0 && <span className="bg-primary text-primary-foreground text-micro font-bold px-1.5 py-0.5 rounded-full">{activeRooms.length}</span>}
           </button>
           <button
             onClick={() => setHistoryTab("past")}
@@ -334,7 +334,7 @@ function TicketHistoryView({
           >
             <History className="w-3.5 h-3.5" />
             Past
-            {pastRooms.length > 0 && <span className="bg-muted-foreground/20 text-muted-foreground text-[10px] font-bold px-1.5 py-0.5 rounded-full">{pastRooms.length}</span>}
+            {pastRooms.length > 0 && <span className="bg-muted-foreground/20 text-muted-foreground text-micro font-bold px-1.5 py-0.5 rounded-full">{pastRooms.length}</span>}
           </button>
         </div>
 
@@ -371,7 +371,7 @@ function TicketHistoryView({
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-0.5">
                       <span className="text-sm font-semibold">Ticket #{room.id}</span>
-                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wide ${cfg.className}`}>{cfg.label}</span>
+                      <span className={`text-micro px-2 py-0.5 rounded-full font-bold uppercase tracking-wide ${cfg.className}`}>{cfg.label}</span>
                     </div>
                     <p className="text-xs text-muted-foreground">
                       {room.updatedAt ? format(new Date(room.updatedAt), "MMM d, yyyy · h:mm a") : ""}
@@ -515,7 +515,7 @@ function ChatView({
           {/* back handled by Layout header */}
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-muted-foreground">Ticket #{roomId}</span>
-            <span className={`text-[10px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wide ${cfg.className}`}>{cfg.label}</span>
+            <span className={`text-micro px-2.5 py-1 rounded-full font-bold uppercase tracking-wide ${cfg.className}`}>{cfg.label}</span>
           </div>
         </div>
 
@@ -532,15 +532,15 @@ function ChatView({
               {isActive ? (
                 <div className="flex items-center gap-1.5 mt-0.5">
                   {roomMode === "ai" ? (
-                    <><span className="w-2 h-2 rounded-full bg-violet-500 animate-pulse" /><span className="text-[11px] text-violet-600 dark:text-violet-400">AI Assistant · always on</span></>
+                    <><span className="w-2 h-2 rounded-full bg-violet-500 animate-pulse" /><span className="text-caption text-violet-600 dark:text-violet-400">AI Assistant · always on</span></>
                   ) : connected ? (
-                    <><Wifi className="w-3 h-3 text-green-500" /><span className="text-[11px] text-green-600 dark:text-green-400">Live agent · online</span></>
+                    <><Wifi className="w-3 h-3 text-green-500" /><span className="text-caption text-green-600 dark:text-green-400">Live agent · online</span></>
                   ) : (
-                    <><WifiOff className="w-3 h-3 text-muted-foreground" /><span className="text-[11px] text-muted-foreground">Connecting…</span></>
+                    <><WifiOff className="w-3 h-3 text-muted-foreground" /><span className="text-caption text-muted-foreground">Connecting…</span></>
                   )}
                 </div>
               ) : (
-                <span className="text-[11px] text-muted-foreground">This ticket is closed</span>
+                <span className="text-caption text-muted-foreground">This ticket is closed</span>
               )}
             </div>
           </div>
@@ -572,7 +572,7 @@ function ChatView({
                         </div>
                         <div className="px-3.5 py-2.5 rounded-2xl rounded-tl-sm max-w-[78%] break-words bg-muted">
                           <p className="text-sm leading-relaxed">{renderAiText(msg.message)}</p>
-                          <p className="text-[10px] mt-1 text-muted-foreground">PulseAssist · {msg.createdAt ? format(new Date(msg.createdAt), "h:mm a") : ""}</p>
+                          <p className="text-micro mt-1 text-muted-foreground">PulseAssist · {msg.createdAt ? format(new Date(msg.createdAt), "h:mm a") : ""}</p>
                         </div>
                       </div>
                     );
@@ -584,7 +584,7 @@ function ChatView({
                       )}
                       <div className={`px-3.5 py-2.5 rounded-2xl max-w-[75%] break-words ${msg.isAdmin ? "bg-muted rounded-tl-sm" : "bg-primary text-primary-foreground rounded-tr-sm"}`}>
                         <p className="text-sm leading-relaxed">{msg.message}</p>
-                        <p className={`text-[10px] mt-1 ${msg.isAdmin ? "text-muted-foreground" : "text-primary-foreground/70"}`}>
+                        <p className={`text-micro mt-1 ${msg.isAdmin ? "text-muted-foreground" : "text-primary-foreground/70"}`}>
                           {msg.createdAt ? format(new Date(msg.createdAt), "MMM d · h:mm a") : ""}
                         </p>
                       </div>
@@ -651,7 +651,7 @@ function ChatView({
             <div className="border-t border-border/50 shrink-0">
               {roomMode === "ai" && (
                 <div className="px-4 pt-2.5">
-                  <span className="text-[11px] text-muted-foreground flex items-center gap-1">
+                  <span className="text-caption text-muted-foreground flex items-center gap-1">
                     <Sparkles className="w-3 h-3 text-violet-500" />Powered by PulseAssist AI
                   </span>
                 </div>
