@@ -276,7 +276,14 @@ export async function registerRoutes(
       // only — this endpoint is unauthenticated, so never expose the account
       // number itself.
       vasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
-      billsReady: vasConfigured && vasAuth.ok && psbVas.psbVasDebitAccountConfigured,
+      // A boolean alone would report a whitespace-padded or non-numeric account as
+      // "configured" and then fail at vend time with an opaque provider error.
+      // Describes the problem without ever echoing the account number, since this
+      // endpoint is unauthenticated.
+      ...(psbVas.psbVasDebitAccountIssue ? { vasDebitAccountIssue: psbVas.psbVasDebitAccountIssue } : {}),
+      billsReady:
+        vasConfigured && vasAuth.ok && psbVas.psbVasDebitAccountConfigured &&
+        !psbVas.psbVasDebitAccountIssue,
       ...(psbVas.psbVasDebitAccountConfigured ? {} : {
         vasDebitAccountHint:
           "Set PSB_VAS_DEBIT_ACCOUNT (falls back to PSB_WAAS_DEBIT_ACCOUNT). " +

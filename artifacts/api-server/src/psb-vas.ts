@@ -18,9 +18,53 @@ const PSB_VAS_API_KEY = process.env.PSB_VAS_API_KEY;
 const PSB_VAS_SECRET_KEY = process.env.PSB_VAS_SECRET_KEY;
 // The 9PSB account to debit for topup/bills. Falls back to the shared WAAS
 // operational account if a dedicated VAS debit account isn't configured.
-const PSB_VAS_DEBIT_ACCOUNT = process.env.PSB_VAS_DEBIT_ACCOUNT || process.env.PSB_WAAS_DEBIT_ACCOUNT;
+/**
+ * Trim surrounding whitespace from an account number read out of the environment.
+ *
+ * NODE_ENV on this deployment was once literally "production " — one trailing
+ * space, invisible in the dashboard, which silently disabled the cookie Secure
+ * flag, HSTS and the CORS allowlist. The same copy-paste artefact on a debit
+ * account would send "1100011303 " to 9PSB and fail every single vend with an
+ * opaque provider error, while a naive `!!value` check still reported it as
+ * configured. Normalise on read, and surface the problem (see
+ * psbVasDebitAccountIssue) rather than letting it fail at spend time.
+ */
+function normalizeAccountNumber(raw: string | undefined): string | undefined {
+  const v = (raw ?? "").trim();
+  return v === "" ? undefined : v;
+}
+
+const PSB_VAS_DEBIT_ACCOUNT =
+  normalizeAccountNumber(process.env.PSB_VAS_DEBIT_ACCOUNT) ??
+  normalizeAccountNumber(process.env.PSB_WAAS_DEBIT_ACCOUNT);
 
 export const psbVasEnabled = !!(PSB_VAS_API_KEY && PSB_VAS_SECRET_KEY);
+
+/**
+ * A description of any problem with the configured debit account, or null when it
+ * looks well-formed. Deliberately never includes the account number itself — the
+ * diagnostics endpoint that surfaces this is unauthenticated.
+ *
+ * 9PSB account numbers are not all 10 digits (their own Postman collection uses
+ * both `1100021246` and `10180006` as debit accounts), so an unusual length is
+ * reported as a caution rather than treated as invalid. Non-digit characters,
+ * however, are always wrong.
+ */
+export const psbVasDebitAccountIssue: string | null = (() => {
+  const raw = process.env.PSB_VAS_DEBIT_ACCOUNT ?? process.env.PSB_WAAS_DEBIT_ACCOUNT;
+  if (raw === undefined || raw.trim() === "") return null; // absent, not malformed
+  const trimmed = raw.trim();
+  if (raw !== trimmed) {
+    return "value has surrounding whitespace — it is being trimmed, but fix the variable";
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return "value contains non-digit characters; a 9PSB account number is digits only";
+  }
+  if (trimmed.length < 8 || trimmed.length > 10) {
+    return `value is ${trimmed.length} digits; 9PSB account numbers are typically 8-10 — verify with 9PSB`;
+  }
+  return null;
+})();
 
 /**
  * Whether a debit account is configured for VAS vending.
