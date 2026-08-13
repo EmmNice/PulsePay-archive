@@ -1,0 +1,28 @@
+{
+  "project_type": "pnpm monorepo - React SPA (Vite) + Express API",
+  "language": "TypeScript",
+  "build_system": "pnpm workspaces, Vite for web, esbuild for API",
+  "test_framework": "No formal test runner wired; vitest devDependency present but no test script. Design-lint ratchet enforces DS compliance.",
+  "build_command": "pnpm run typecheck && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build",
+  "test_command": "cd artifacts/pulsepay-web && node scripts/design-lint.mjs",
+  "verification_instructions": "1. pnpm run typecheck (0 errors). 2. design-lint.mjs (no count increase). 3. Web build succeeds.",
+  "snapshot_or_generated_files": "design-baseline.json - regenerated with node scripts/design-lint.mjs --update when counts decrease",
+  "setup_instructions": "export NVM_DIR=/root/.nvm; . $NVM_DIR/nvm.sh; nvm use 22; cd /projects/sandbox/PulsePay",
+  "environment_constraints": "Open internet. NVM must source node 22 before every bash call. PGlite in /projects/sandbox/pgtest serves one connection at a time.",
+  "contribution_requirements": "Zero TS errors always. Design-lint ratchet must not increase. ORIGINAL, PREMIUM, TRUSTWORTHY, MATURE BANKING EXPERIENCE. Admin.tsx excluded from consumer transformation.",
+  "key_patterns": "Design tokens in src/index.css (HSL vars). Tailwind config maps all colours to tokens. Components: ds/ (Money, StatusBadge, DataRow, SectionHeader, EmptyState, ErrorState). Auth pages use shared header+bg pattern with blur blobs. Forms use react-hook-form + zod + shadcn Form components. Lucide icons only. Logo component at src/components/Logo.tsx.",
+  "relevant_files": [
+    "artifacts/pulsepay-web/src/pages/Login.tsx",
+    "artifacts/pulsepay-web/src/pages/Signup.tsx",
+    "artifacts/pulsepay-web/src/pages/ForgotPassword.tsx",
+    "artifacts/pulsepay-web/src/pages/ResetPassword.tsx",
+    "artifacts/pulsepay-web/src/pages/KYC.tsx",
+    "artifacts/pulsepay-web/src/index.css",
+    "artifacts/pulsepay-web/tailwind.config.ts",
+    "artifacts/pulsepay-web/src/components/ds/patterns.tsx",
+    "artifacts/pulsepay-web/src/components/Logo.tsx",
+    "artifacts/pulsepay-web/design-baseline.json",
+    "artifacts/pulsepay-web/scripts/design-lint.mjs"
+  ],
+  "directory_structure": "Root: PulsePay monorepo. Web app in artifacts/pulsepay-web/src/. API in artifacts/api-server/. DB schema in lib/db/src/schema/. Design docs in docs/design/."
+}

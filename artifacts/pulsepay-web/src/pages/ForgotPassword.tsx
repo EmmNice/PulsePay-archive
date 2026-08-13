@@ -43,7 +43,7 @@ export default function ForgotPassword() {
       <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
       <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
 
-      <header className="border-b border-border/40 backdrop-blur-md bg-background/70 sticky top-0 z-50">
+      <header className="border-b border-border/40 bg-background sticky top-0 z-50">
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
           <Logo />
           <ThemeToggle />
@@ -99,8 +99,8 @@ export default function ForgotPassword() {
             </>
           ) : (
             <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-8 text-center">
-              <div className="w-16 h-16 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center mx-auto mb-4">
-                <CheckCircle className="w-8 h-8 text-green-600 dark:text-green-400" />
+              <div className="w-16 h-16 rounded-full bg-success-surface flex items-center justify-center mx-auto mb-4">
+                <CheckCircle className="w-8 h-8 text-success" />
               </div>
               <h2 className="text-2xl font-display font-bold mb-2">Check your email</h2>
               <p className="text-muted-foreground text-sm mb-6">
@@ -108,8 +108,8 @@ export default function ForgotPassword() {
               </p>
 
               {devLink && (
-                <div className="mb-6 p-4 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 text-left">
-                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 mb-2">Dev mode — no email service configured</p>
+                <div className="mb-6 p-4 rounded-xl bg-warning-surface border border-warning/20 text-left">
+                  <p className="text-xs font-semibold text-warning mb-2">Dev mode — no email service configured</p>
                   <a href={devLink} className="text-xs text-primary underline break-all hover:opacity-80 transition-opacity">
                     Click here to reset password
                   </a>

@@ -151,7 +151,7 @@ function OtpVerificationScreen({
       <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
       <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
 
-      <header className="border-b border-border/40 backdrop-blur-md bg-background/70 sticky top-0 z-50">
+      <header className="border-b border-border/40 bg-background sticky top-0 z-50">
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
           <Logo />
         </div>
@@ -282,7 +282,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
           initial={{ scale: 0 }}
           animate={{ scale: 1 }}
           transition={{ delay: 0.2, duration: 0.5, type: "spring", stiffness: 200 }}
-          className="w-24 h-24 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center mx-auto mb-6 shadow-2xl "
+          className="w-24 h-24 rounded-full bg-primary flex items-center justify-center mx-auto mb-6 shadow-2xl "
         >
           <CheckCircle2 className="w-12 h-12 text-white" />
         </motion.div>
@@ -318,7 +318,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
                   <perk.icon className="w-4 h-4 text-primary" />
                 </div>
                 <span className="text-sm font-medium text-foreground">{perk.text}</span>
-                <CheckCircle2 className="w-4 h-4 text-green-500 ml-auto shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-success ml-auto shrink-0" />
               </motion.div>
             ))}
           </div>
@@ -407,7 +407,7 @@ export default function Signup() {
       <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
       <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
 
-      <header className="border-b border-border/40 backdrop-blur-md bg-background/70 sticky top-0 z-50">
+      <header className="border-b border-border/40 bg-background sticky top-0 z-50">
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
           <Logo />
           <div className="flex items-center gap-2 sm:gap-3">
