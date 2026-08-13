@@ -1,6 +1,12 @@
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const FROM = process.env.EMAIL_FROM || "PulsePay <info@pulsepay.com.ng>";
 
+/**
+ * Whether email can actually be delivered. Like SMS, sendEmail() returns early
+ * and logs when the key is absent — silently, with no thrown error.
+ */
+export const emailConfigured = !!RESEND_API_KEY;
+
 interface EmailPayload {
   to: string;
   subject: string;

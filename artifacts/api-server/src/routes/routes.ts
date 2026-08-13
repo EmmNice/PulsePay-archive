@@ -35,6 +35,7 @@ import { getControlBool, getControlNumber, seedDefaultControls, isControlKey, va
 import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { checkAndProcessMilestone } from "../referral";
+import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import { adminClearDeviceBinding } from "../device-auth";
@@ -42,9 +43,10 @@ import { PaymentService } from "../payment";
 import { logComplianceAudit, handleVerificationFailure, enforceComplianceLimits } from "../compliance";
 import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml,
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
-  accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml
+  accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml,
+  emailConfigured
 } from "../email";
-import { sendSms, smsCreditAlert, smsKycApproved } from "../sms";
+import { sendSms, smsCreditAlert, smsKycApproved, smsConfigured } from "../sms";
 import {
   financialLimiter,
   otpLimiter,
@@ -280,6 +282,36 @@ export async function registerRoutes(
       }),
     });
   });
+
+  /**
+   * GET /api/diag/readiness — which integrations are configured, and what is
+   * broken because they are not.
+   *
+   * Exists because several missing env vars fail SILENTLY: no SMS key means OTPs
+   * are skipped with only a log line; no VAS debit account means bills throw only
+   * at vend time; no VAPID keys means push subscriptions are invalidated on every
+   * deploy. Each was previously discoverable only by tripping over it in
+   * production.
+   *
+   * Reports PRESENCE of configuration as booleans. Never returns a secret value,
+   * or any length/prefix that would narrow one. Security-sensitive switches
+   * (test-mode bypasses, admin keys, session secret) are deliberately NOT here —
+   * knowing those from an unauthenticated endpoint would help an attacker. They
+   * live behind admin auth in /api/admin/diag/security-config.
+   */
+  app.get("/api/diag/readiness", async (_req, res) => {
+    res.json(computeReadiness(process.env, {
+      psbWaasEnabled: psbWaas.psbWaasEnabled,
+      psbVasEnabled: psbVas.psbVasEnabled,
+      psbVasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
+      allaweeEnabled: allawee.allaweeEnabled,
+      flutterwaveEnabled: flutterwave.flutterwaveEnabled,
+      emailConfigured,
+      smsConfigured,
+      vapidConfigured: !!(VAPID_PUBLIC && VAPID_PRIVATE),
+    }));
+  });
+
 
   // ── REMOVED (2026-08-12): GET /api/diag/psb-e2e-test ─────────────────────
   // Deleted as a CRITICAL security fix. It was an UNAUTHENTICATED GET that:
@@ -4461,6 +4493,21 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   // ── Bank Controls (Kill Switches & Dynamic Config) ───────────────────────────
+
+  /**
+   * GET /api/admin/diag/security-config — admin-only production-safety review.
+   *
+   * Separate from /api/diag/readiness on purpose: disclosing that a test-mode
+   * funding bypass is active, or that an admin key is unset, materially helps an
+   * attacker. Still returns no secret values — only whether each is set, and
+   * whether lengths meet the minimums the code enforces.
+   */
+  app.get("/api/admin/diag/security-config", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    res.json(computeSecurityConfig(process.env, {
+      enabled: flutterwave.flutterwaveEnabled,
+      isLive: flutterwave.flutterwaveIsLive,
+    }));
+  });
 
   app.get("/api/admin/controls", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try {
