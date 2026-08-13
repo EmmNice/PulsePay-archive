@@ -15,6 +15,7 @@ import type {
   VirtualAccountDTO,
   BvnVerificationDTO,
   NinVerificationDTO,
+  VerifiedIdentityDTO,
   WalletTierUpgradeDTO,
   WalletTierUpgradeDocuments,
   BankDTO,
@@ -98,7 +99,7 @@ export interface IPaymentProvider {
   completeIdentityOtp(
     transactionRef: string,
     otp: string,
-  ): Promise<{ verified: boolean; message: string; identity?: unknown }>;
+  ): Promise<{ verified: boolean; message: string; identity?: VerifiedIdentityDTO }>;
 
   /**
    * Request a KYC tier upgrade on a provisioned wallet.

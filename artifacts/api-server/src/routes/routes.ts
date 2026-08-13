@@ -20,6 +20,7 @@ import { setupChatWebSocket } from "../chat";
 import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
+import { normalizeGenderLabel } from "../psb-format";
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import * as flutterwave from "../flutterwave";
@@ -2314,12 +2315,46 @@ export async function registerRoutes(
   const IDENTITY_OTP_TTL_MS = 15 * 60 * 1000;
   const pendingIdentityChecks = new Map<string, {
     userId: string; bvn: string; dateOfBirth: string; phone: string; createdAt: number;
+    /**
+     * Optional customer-supplied gender, carried across the OTP round-trip as a
+     * fallback for the (rare) verified BVN record that comes back without one.
+     * 9PSB's value always wins — see the resolution in /api/kyc/verify-otp.
+     */
+    gender?: string;
   }>();
 
   function prunePendingIdentityChecks(): void {
     const cutoff = Date.now() - IDENTITY_OTP_TTL_MS;
     for (const [ref, v] of pendingIdentityChecks) {
       if (v.createdAt < cutoff) pendingIdentityChecks.delete(ref);
+    }
+  }
+
+  /**
+   * Persist why wallet provisioning failed, for a caller that has nowhere to
+   * return the error to (the detached post-verification provisioning attempt).
+   *
+   * Provider errors are not customer-readable, so a `GENDER_REQUIRED`-style
+   * actionable message is preferred when we have one and a generic line is used
+   * otherwise — the raw provider text still goes to the server log for support.
+   * Best-effort by construction: failing to record a failure must not throw
+   * inside a background task and take the process down.
+   */
+  async function recordProvisioningFailure(userId: string, err: any): Promise<void> {
+    const detail = err?.code === "GENDER_REQUIRED"
+      ? String(err.message)
+      : "We could not finish opening your account with our banking partner. " +
+        "Our team has been notified — please try again shortly.";
+    console.error(
+      `[Provisioning] open_wallet failed for ${userId}: ${err?.message}`,
+      err?.code ? `(code: ${err.code})` : "",
+    );
+    try {
+      await db.update(users)
+        .set({ walletProvisioningError: detail, updatedAt: new Date() })
+        .where(eq(users.id, userId));
+    } catch (persistErr: any) {
+      console.error(`[Provisioning] could not record failure for ${userId}:`, persistErr?.message);
     }
   }
 
@@ -2333,6 +2368,15 @@ export async function registerRoutes(
     bvn: string;
     dateOfBirth: string;
     phone: string;
+    /**
+     * Gender resolved by the caller, taking precedence over `opts.user.gender`.
+     *
+     * Needed because the caller reads its `user` row BEFORE writing the gender it
+     * just learned from the verified BVN record, so `opts.user.gender` is still
+     * stale (null) on a first-time provisioning. Passing it explicitly is what
+     * lets the very first attempt succeed instead of only a later retry.
+     */
+    gender?: string | null;
   }): Promise<{ accountNumber: string; bankName: string; bankCode: string } | null> {
     const existing = await storage.getVirtualAccount(opts.userId);
     if (existing?.accountNumber) {
@@ -2352,6 +2396,21 @@ export async function registerRoutes(
       ? `PP / ${fullName}`
       : `PP / ${opts.user?.email?.split("@")[0] || "USER"}`;
 
+    // Resolve gender before calling out, so an unusable value produces an
+    // actionable error here rather than an opaque provider-boundary throw that
+    // the caller would log and discard.
+    const genderLabel = normalizeGenderLabel(opts.gender)
+      ?? normalizeGenderLabel(opts.user?.gender);
+    if (!genderLabel) {
+      const err: any = new Error(
+        "Gender is required by our banking partner to open your account, and it " +
+        "was not present on your verified BVN record. Please contact support so " +
+        "we can complete your account setup.",
+      );
+      err.code = "GENDER_REQUIRED";
+      throw err;
+    }
+
     const created = await PaymentService.createVirtualAccount({
       accountReference: provisionRef,
       accountName: acctName,
@@ -2360,9 +2419,10 @@ export async function registerRoutes(
       bvn: opts.bvn,
       dateOfBirth: opts.dateOfBirth,
       phoneNo: opts.phone,
-      genderLabel: opts.user?.gender ?? undefined,
+      genderLabel,
       lastName: surname,
       otherNames: [first, middle].filter(Boolean).join(" "),
+      placeOfBirth: opts.user?.placeOfBirth ?? "",
       address: opts.user?.address ?? "",
     } as any);
 
@@ -2384,7 +2444,12 @@ export async function registerRoutes(
       contractCode: undefined,
     });
     await db.update(users)
-      .set({ walletAccountReference: provisionRef, updatedAt: new Date() })
+      .set({
+        walletAccountReference: provisionRef,
+        // Clear any earlier failure — the account now exists.
+        walletProvisioningError: null,
+        updatedAt: new Date(),
+      })
       .where(eq(users.id, opts.userId));
 
     return {
@@ -2435,6 +2500,15 @@ export async function registerRoutes(
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
 
+      // The verified identity payload is the BVN record held at NIBSS, so it is
+      // the authoritative source for gender — which 9PSB's own open_wallet (§3)
+      // demands and validates against that same record. Capturing it here is
+      // what makes wallet provisioning possible at all: there is no other point
+      // in the product where gender is known, and asking the customer instead
+      // risks a mismatch that open_wallet would reject.
+      const verifiedGender = normalizeGenderLabel(result.identity?.gender)
+        ?? normalizeGenderLabel(pending.gender);
+
       // Identity proven → mark Tier 1 and store the encrypted BVN.
       await db.update(users).set({
         bvnVerified: true,
@@ -2442,6 +2516,8 @@ export async function registerRoutes(
         kycTier: Math.max(user.kycTier ?? 0, 1),
         identityStatus: "VERIFIED",
         dateOfBirth: pending.dateOfBirth,
+        // Only ever widen what we know — never overwrite a stored value with null.
+        ...(verifiedGender ? { gender: verifiedGender } : {}),
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
@@ -2450,13 +2526,20 @@ export async function registerRoutes(
       // Provision the wallet. A failure here must not undo the verification —
       // the user is verified either way and can retry provisioning.
       let account: { accountNumber: string; bankName: string; bankCode: string } | null = null;
+      let provisioningError: string | null = null;
       try {
         account = await provisionPsbWallet({
           userId, user, bvn: pending.bvn,
           dateOfBirth: pending.dateOfBirth, phone: pending.phone,
+          // `user` was read before the gender write above, so pass the resolved
+          // value directly rather than relying on the stale row.
+          gender: verifiedGender,
         });
       } catch (provErr: any) {
-        console.warn(`[KYC OTP] Wallet provisioning failed for ${userId} (retryable): ${provErr?.message}`);
+        await recordProvisioningFailure(userId, provErr);
+        provisioningError = provErr?.code === "GENDER_REQUIRED"
+          ? String(provErr.message)
+          : null;
       }
 
       checkAndProcessMilestone(userId).catch(() => {});
@@ -2466,8 +2549,12 @@ export async function registerRoutes(
         kycTier: Math.max(user.kycTier ?? 0, 1),
         message: account
           ? "Identity verified and your account number is ready."
-          : "Identity verified. Your account number is being created — check back shortly.",
+          // Don't claim it's "being created" when we already know it failed for a
+          // reason the customer has to act on.
+          : provisioningError
+            ?? "Identity verified. Your account number is being created — check back shortly.",
         account,
+        ...(provisioningError ? { accountProvisioningError: provisioningError } : {}),
       }); return; }
     } catch (e: any) {
       console.error("[KYC OTP] error:", e?.message);
@@ -2519,6 +2606,7 @@ export async function registerRoutes(
             // finish the job without asking for them again.
             pendingIdentityChecks.set((result.meta as any)?.transactionRef ?? idRef, {
               userId, bvn, dateOfBirth, phone, createdAt: Date.now(),
+              gender: req.body?.gender,
             });
             { res.status(202).json({
               message:
@@ -2650,6 +2738,11 @@ export async function registerRoutes(
       if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" }); return; }
       if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
 
+      // Gender is mandatory for 9PSB open_wallet (§3). Prefer the value on the
+      // verified identity record over anything the customer typed, since that is
+      // what open_wallet itself validates against.
+      let resolvedGender = normalizeGenderLabel(req.body?.gender);
+
       // Step 1: verify identity via 9PSB identity/initiate.
       //
       // An OTP result is PENDING — identity is NOT proven, so we must not grant
@@ -2668,6 +2761,7 @@ export async function registerRoutes(
           if (result.status === "PENDING") {
             pendingIdentityChecks.set((result.meta as any)?.transactionRef ?? idRef, {
               userId, bvn, dateOfBirth, phone, createdAt: Date.now(),
+              gender: req.body?.gender,
             });
             { res.status(202).json({
               message:
@@ -2685,6 +2779,10 @@ export async function registerRoutes(
               message: result.message || "BVN verification failed. Please check your details.",
             }); return; }
           }
+
+          // Synchronous FACIAL success — the identity record travelled back with
+          // it, so take the authoritative gender from there.
+          resolvedGender = normalizeGenderLabel((result.meta as any)?.gender) ?? resolvedGender;
         } catch (e: any) {
           console.error("[KYC Tier1] 9PSB identity/initiate error:", e.message, e.code ? `(code: ${e.code})` : "");
           const mapped = mapKycErrorToUserMessage(e);
@@ -2701,6 +2799,7 @@ export async function registerRoutes(
         kycTier: 1,
         identityStatus: "VERIFIED",
         dateOfBirth,
+        ...(resolvedGender ? { gender: resolvedGender } : {}),
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
@@ -2709,54 +2808,22 @@ export async function registerRoutes(
       setImmediate(async () => {
         try {
           if (psbWaas.psbWaasEnabled) {
-            const existingVa = await storage.getVirtualAccount(userId);
-            if (!existingVa) {
-              const surnamePart  = (user as any).lastName  || "";
-              const firstPart    = user.firstName || "";
-              const middlePart   = (user as any).middleName || "";
-              const fullName     = [surnamePart, firstPart, middlePart].filter(Boolean).join(" ").trim();
-              const accountName  = fullName ? `PP / ${fullName}` : `PP / ${user.email?.split("@")[0] || "USER"}`;
-              const accountRef   = `PP-${userId.slice(0, 8)}-${Date.now()}`;
-
-              // 9PSB open_wallet needs the BVN plus DOB/phone — pass them through
-              // rather than letting the adapter substitute empty strings.
-              const result = await PaymentService.createVirtualAccount({
-                accountReference: accountRef,
-                accountName,
-                customerEmail: user.email || `${userId}@pulsepay.app`,
-                customerName: accountName,
-                bvn,
-                dateOfBirth,
-                phoneNo: phone,
-                lastName: surnamePart,
-                otherNames: [firstPart, middlePart].filter(Boolean).join(" "),
-              } as any);
-
-              if (result?.accountNumber) {
-                await storage.createVirtualAccount({
-                  userId,
-                  accountReference: accountRef,
-                  accountName,
-                  accountNumber: result.accountNumber,
-                  bankName: result.bankName,
-                  bankCode: result.bankCode,
-                  allAccounts: JSON.stringify([
-                    {
-                      accountNumber: result.accountNumber,
-                      bankName: result.bankName,
-                      bankCode: result.bankCode,
-                      accountName: result.accountName,
-                    },
-                  ]),
-                  contractCode: undefined,
-                });
-                await db.update(users).set({ walletAccountReference: accountRef, updatedAt: new Date() }).where(eq(users.id, userId));
-                console.log(`[KYC Tier1] 9PSB wallet created: ${result.accountNumber} for user ${userId}`);
-              }
+            // Delegates to the same helper the OTP path uses. This block used to
+            // re-implement provisioning inline and omitted `gender` entirely,
+            // which made open_wallet throw on every call — one code path is the
+            // only way to keep the two from drifting apart again.
+            const provisioned = await provisionPsbWallet({
+              userId, user, bvn, dateOfBirth, phone, gender: resolvedGender,
+            });
+            if (provisioned) {
+              console.log(`[KYC Tier1] 9PSB wallet created: ${provisioned.accountNumber} for user ${userId}`);
             }
           }
         } catch (err: any) {
-          console.warn(`[KYC Tier1] 9PSB wallet auto-create failed for ${userId} (user can trigger manually):`, err.message);
+          // Record WHY, so the customer is told something actionable instead of
+          // "your account number is being created" indefinitely, and so support
+          // can see the reason without digging through server logs.
+          await recordProvisioningFailure(userId, err);
         }
 
         // Step 3b: Pre-register Allawee customer simultaneously (card readiness)
@@ -3293,7 +3360,20 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const va = await storage.getVirtualAccount(userId);
-      if (!va) { res.status(404).json({ message: "No virtual account found" }); return; }
+      if (!va) {
+        // A 404 alone can't distinguish "not provisioned yet" from "provisioning
+        // failed and will never succeed on its own", which is why this looked
+        // like an indefinite wait. Report the recorded reason when there is one.
+        const [u] = await db
+          .select({ err: users.walletProvisioningError })
+          .from(users)
+          .where(eq(users.id, userId));
+        res.status(404).json({
+          message: u?.err ?? "No virtual account found",
+          ...(u?.err ? { code: "PROVISIONING_FAILED", provisioningError: u.err } : {}),
+        });
+        return;
+      }
       res.json(va);
     } catch (e: any) {
       res.status(500).json({ message: e.message });
@@ -3323,15 +3403,9 @@ export async function registerRoutes(
         }); return; }
       }
 
-      const accountReference = `PP-${userId.slice(0, 8)}-${Date.now()}`;
-      // Full account name: Surname FirstName MiddleName (standard CBN format)
-      const surnamePart = (user as any).lastName || "";
-      const firstPart = user.firstName || "";
-      const middlePart = (user as any).middleName || "";
-      const fullName = [surnamePart, firstPart, middlePart].filter(Boolean).join(" ").trim();
-      const accountName = fullName ? `PP / ${fullName}` : "PP User";
-      const customerEmail = user.email || `${userId}@pulsepay.app`;
-
+      // The account reference and CBN-format account name are derived inside
+      // provisionPsbWallet() so that this manual retry and the automatic paths
+      // cannot disagree about them.
       if (psbWaas.psbWaasEnabled) {
         // 9PSB open_wallet requires the BVN plus DOB/phone. Tier 1 is already
         // enforced above, so the BVN exists — decrypt it rather than asking again.
@@ -3343,43 +3417,34 @@ export async function registerRoutes(
           }); return; }
         }
 
-        const result = await PaymentService.createVirtualAccount({
-          accountReference,
-          accountName,
-          customerEmail,
-          customerName: accountName,
-          bvn: storedBvn,
-          dateOfBirth: (user as any).dateOfBirth ?? "",
-          phoneNo: (user as any).phone ?? (user as any).phoneNumber ?? "",
-          lastName: surnamePart,
-          otherNames: [firstPart, middlePart].filter(Boolean).join(" "),
-        } as any);
+        // Same helper as the automatic paths — this route is the manual retry for
+        // exactly the case where those failed, so it must not build the request
+        // differently (it previously omitted `gender` and so always failed too).
+        // A caller-supplied gender is accepted to unblock a user whose verified
+        // BVN record carried none.
+        try {
+          const provisioned = await provisionPsbWallet({
+            userId,
+            user,
+            bvn: storedBvn,
+            dateOfBirth: (user as any).dateOfBirth ?? "",
+            phone: (user as any).phone ?? (user as any).phoneNumber ?? "",
+            gender: req.body?.gender,
+          });
 
-        if (!result?.accountNumber) {
-          { res.status(502).json({ message: "9PSB did not return a wallet account number" }); return; }
+          if (!provisioned?.accountNumber) {
+            { res.status(502).json({ message: "9PSB did not return a wallet account number" }); return; }
+          }
+
+          const va = await storage.getVirtualAccount(userId);
+          { res.json(va ?? provisioned); return; }
+        } catch (provErr: any) {
+          await recordProvisioningFailure(userId, provErr);
+          if (provErr?.code === "GENDER_REQUIRED") {
+            { res.status(400).json({ message: provErr.message, code: "GENDER_REQUIRED" }); return; }
+          }
+          throw provErr;
         }
-
-        const va = await storage.createVirtualAccount({
-          userId,
-          accountReference,
-          accountName,
-          accountNumber: result.accountNumber,
-          bankName: result.bankName,
-          bankCode: result.bankCode,
-          allAccounts: JSON.stringify([
-            {
-              accountNumber: result.accountNumber,
-              bankName: result.bankName,
-              bankCode: result.bankCode,
-              accountName: result.accountName,
-            },
-          ]),
-          contractCode: undefined,
-        });
-
-        // Save reference to user
-        await db.update(users).set({ walletAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
-        { res.json(va); return; }
       }
 
       // NO FABRICATED ACCOUNT. This previously minted a `909…` random NUBAN and

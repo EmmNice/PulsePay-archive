@@ -33,6 +33,10 @@ export default function KYC() {
   const [bvn, setBvn] = useState("");
   const [dob, setDob] = useState("");
   const [phone, setPhone] = useState("");
+  // Fallback only — 9PSB requires a gender to open the wallet and normally
+  // returns it on the verified BVN record, so this is not asked for as a
+  // required field.
+  const [gender, setGender] = useState("");
   const [nin, setNin] = useState("");
   const [address, setAddress] = useState("");
   const [city, setCity] = useState("");
@@ -64,7 +68,12 @@ export default function KYC() {
 
   const tier1Mutation = useMutation({
     mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/kyc/tier1", { bvn, dateOfBirth: dob, phone });
+      const res = await apiRequest("POST", "/api/kyc/tier1", {
+        bvn, dateOfBirth: dob, phone,
+        // Omitted entirely when not chosen, so the server keeps preferring the
+        // authoritative value from the BVN record.
+        ...(gender ? { gender } : {}),
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Verification failed");
       return data;
@@ -82,7 +91,7 @@ export default function KYC() {
       // Immediate success (e.g. FACIAL path or dev mode)
       invalidate();
       toast({ title: "BVN Verified", description: "Your identity has been confirmed. Tier 1 is now active." });
-      setBvn(""); setDob(""); setPhone("");
+      setBvn(""); setDob(""); setPhone(""); setGender("");
       setView("checklist");
     },
     onError: (e: any) => toast({ title: "Verification failed", description: toUserMessage(e, "kyc"), variant: "destructive" }),
@@ -95,11 +104,22 @@ export default function KYC() {
       if (!res.ok) throw new Error(data.message || "OTP verification failed");
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       invalidate();
-      toast({ title: "BVN Verified", description: "Your identity has been confirmed. Tier 1 is now active." });
+      // Identity can be verified while account opening still fails, and that
+      // used to be invisible — the customer was told to "check back shortly"
+      // forever. Report it as a warning rather than a success in that case.
+      if (data?.accountProvisioningError) {
+        toast({
+          title: "Identity verified — account setup incomplete",
+          description: data.accountProvisioningError,
+          variant: "destructive",
+        });
+      } else {
+        toast({ title: "BVN Verified", description: "Your identity has been confirmed. Tier 1 is now active." });
+      }
       // Reset all BVN/OTP state
-      setBvn(""); setDob(""); setPhone("");
+      setBvn(""); setDob(""); setPhone(""); setGender("");
       setOtpStep(false); setTransactionRef(""); setMaskedPhone(""); setOtpValue(""); setOtpError("");
       setView("checklist");
     },
@@ -235,6 +255,24 @@ export default function KYC() {
                 <div className="space-y-1.5">
                   <Label className="text-xs font-medium">Phone Number</Label>
                   <Input placeholder="Phone number linked to your BVN" value={phone} onChange={(e) => setPhone(e.target.value)} className="h-11" data-testid="input-kyc-phone" />
+                </div>
+                {/*
+                  Our banking partner requires a gender to open the account. It is
+                  normally read straight off the verified BVN record, so this is
+                  only a fallback for records that come back without one — hence
+                  optional, and labelled to explain why we're asking.
+                */}
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Gender <span className="font-normal text-muted-foreground">(optional)</span></Label>
+                  <Select value={gender} onValueChange={setGender}>
+                    <SelectTrigger className="h-11" data-testid="select-kyc-gender">
+                      <SelectValue placeholder="As registered on your BVN" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="male">Male</SelectItem>
+                      <SelectItem value="female">Female</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-muted/60 text-xs text-muted-foreground">
                   <ShieldCheck className="w-4 h-4 shrink-0 text-primary/70" />

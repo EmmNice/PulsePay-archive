@@ -80,3 +80,28 @@ export function toPsbGender(input: string | number | null | undefined): 0 | 1 {
     `gender "${input}" could not be mapped to a 9PSB gender code (0=Male, 1=Female)`,
   );
 }
+
+/**
+ * Non-throwing counterpart to {@link toPsbGender}, for normalising a gender
+ * before it is *stored*.
+ *
+ * 9PSB is inconsistent about how it reports gender on the identity endpoints —
+ * the Postman collection shows `"Male"` on a BVN record and `"m"` on a NIN
+ * record — and a customer-supplied value could be anything. Both funnel through
+ * here so exactly one canonical spelling lands in the database, which is what
+ * makes a later provisioning retry safe.
+ *
+ * Returns `null` rather than throwing when the value is absent or unrecognised:
+ * this runs while persisting a *successful* identity verification, and an
+ * unmappable gender must not discard a verification the customer just passed.
+ * The strict conversion happens later, at the provider boundary.
+ */
+export function normalizeGenderLabel(
+  input: string | number | null | undefined,
+): "male" | "female" | null {
+  try {
+    return toPsbGender(input) === 0 ? "male" : "female";
+  } catch {
+    return null;
+  }
+}

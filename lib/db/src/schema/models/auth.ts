@@ -43,6 +43,18 @@ export const users = pgTable("users", {
   bvnVerified: boolean("bvn_verified").default(false).notNull(),
   ninVerified: boolean("nin_verified").default(false).notNull(),
   dateOfBirth: varchar("date_of_birth"), // YYYY-MM-DD, used for BVN matching
+  // 9PSB open_wallet (§3) requires a gender code (0=Male, 1=Female) and rejects
+  // wallet creation outright without one. There was no column for it, so
+  // provisionPsbWallet() read `user.gender` as undefined on every single call and
+  // toPsbGender() threw — meaning NO customer could ever be issued an account
+  // number, while the caller swallowed the error and told them it was "being
+  // created". Stored as the human-readable label and converted at the provider
+  // boundary; sourced authoritatively from the BVN/NIN record that 9PSB returns
+  // on identity verification, with a customer-supplied value only as fallback.
+  gender: varchar("gender"),             // "male" | "female"
+  // §3 sends placeOfBirth alongside gender. Optional for the customer, but kept
+  // so a value obtained once is not re-requested on a provisioning retry.
+  placeOfBirth: varchar("place_of_birth"),
   address: text("address"),
   // Encrypted PII (AES-256-GCM — see server/kyc.ts encryptPii/decryptPii)
   bvnEncrypted: text("bvn_encrypted"),   // encrypted BVN — NEVER log plain text
@@ -62,6 +74,14 @@ export const users = pgTable("users", {
   // Provisioned virtual-account / wallet reference (one per user).
   // Now sourced from 9PSB open_wallet. Renamed from monnify_account_reference.
   walletAccountReference: varchar("wallet_account_reference"),
+  // Why the last wallet-provisioning attempt failed, or null when it succeeded.
+  //
+  // Wallet provisioning runs detached from the request that triggers it, and the
+  // failure used to be swallowed into a console.warn — so a customer whose
+  // account could not be opened was told it was "being created" and then left
+  // waiting forever, with the reason visible only in server logs. Persisting it
+  // is what lets both the customer and support see the actual blocker.
+  walletProvisioningError: text("wallet_provisioning_error"),
   // Transfer PIN security (bcrypt-hashed, 4-digit)
   transferPinHash: varchar("transfer_pin_hash"),
   pinAttempts: integer("pin_attempts").default(0).notNull(),
