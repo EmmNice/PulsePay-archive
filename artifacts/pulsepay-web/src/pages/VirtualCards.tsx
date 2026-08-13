@@ -1615,131 +1615,259 @@ export default function VirtualCards() {
     return <PinGate onUnlocked={() => setPinUnlocked(true)} userId={user?.id ?? ""} />;
   }
 
+  const activeCount = safeCards.filter((c) => c.status === "active").length;
+  const frozenCount = safeCards.filter((c) => c.status === "frozen").length;
+
   return (
     <Layout>
-      <div className="max-w-md mx-auto space-y-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">Virtual Cards</h1>
-            <p className="text-muted-foreground text-sm mt-0.5">NGN & USD cards for online payments.</p>
+      <div className="max-w-md mx-auto pb-8">
+        {/* ── Premium Hero / Header Section ── */}
+        <div className="relative overflow-hidden rounded-b-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 px-5 pt-6 pb-8 -mx-4 mb-6 shadow-2xl">
+          {/* Decorative orbs */}
+          <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-primary/10 blur-3xl" />
+          <div className="absolute -left-8 bottom-0 w-32 h-32 rounded-full bg-primary/5 blur-2xl" />
+          <div className="absolute right-4 top-4 w-20 h-20 rounded-full bg-white/[0.03]" />
+
+          {/* Header row */}
+          <div className="relative flex items-center justify-between mb-5">
+            <div>
+              <h1 className="text-xl font-bold text-white tracking-tight">Your Cards</h1>
+              <p className="text-white/50 text-xs mt-0.5">Premium virtual cards</p>
+            </div>
+            {canCreate ? (
+              <Button
+                onClick={() => setView({ screen: "create" })}
+                className="rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-white shadow-lg backdrop-blur-sm text-xs px-4 h-9"
+                data-testid="button-create-card"
+              >
+                <Plus className="w-3.5 h-3.5 mr-1.5" /> New Card
+              </Button>
+            ) : (
+              <span className="text-xs text-white/40 flex items-center gap-1.5 bg-white/5 px-3 py-1.5 rounded-full">
+                <Lock className="w-3 h-3" /> KYC needed
+              </span>
+            )}
           </div>
-          {canCreate ? (
-            <Button onClick={() => setView({ screen: "create" })} className="rounded-xl shadow-sm" data-testid="button-create-card">
-              <Plus className="w-4 h-4 mr-1" /> New
-            </Button>
-          ) : (
-            <span className="text-xs text-muted-foreground flex items-center gap-1">
-              <Lock className="w-3 h-3" /> KYC needed
-            </span>
+
+          {/* Balance display */}
+          {!isLoading && safeCards.length > 0 && (() => {
+            const ngnTotal = safeCards.filter((c) => c.currency === "NGN").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
+            const usdTotal = safeCards.filter((c) => c.currency === "USD").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
+            return (
+              <div className="relative">
+                <p className="text-white/40 text-[10px] uppercase tracking-[0.15em] font-medium mb-1.5">Portfolio Value</p>
+                <div className="flex items-end gap-6">
+                  <div>
+                    <p className="text-3xl font-bold text-white leading-none">₦{ngnTotal.toLocaleString()}</p>
+                    <p className="text-white/30 text-[10px] mt-1 uppercase tracking-wide">Nigerian Naira</p>
+                  </div>
+                  <div className="border-l border-white/10 pl-6">
+                    <p className="text-xl font-semibold text-white/90 leading-none">${usdTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                    <p className="text-white/30 text-[10px] mt-1 uppercase tracking-wide">US Dollar</p>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Card stats pills */}
+          {!isLoading && safeCards.length > 0 && (
+            <div className="relative flex items-center gap-2 mt-5">
+              <div className="flex items-center gap-1.5 bg-white/[0.07] backdrop-blur-sm border border-white/10 rounded-full px-3 py-1.5">
+                <CreditCard className="w-3 h-3 text-white/50" />
+                <span className="text-[11px] text-white/70 font-medium">{safeCards.length} card{safeCards.length > 1 ? "s" : ""}</span>
+              </div>
+              {activeCount > 0 && (
+                <div className="flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/20 rounded-full px-3 py-1.5">
+                  <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                  <span className="text-[11px] text-emerald-300 font-medium">{activeCount} active</span>
+                </div>
+              )}
+              {frozenCount > 0 && (
+                <div className="flex items-center gap-1.5 bg-blue-500/10 border border-blue-500/20 rounded-full px-3 py-1.5">
+                  <Snowflake className="w-3 h-3 text-blue-400" />
+                  <span className="text-[11px] text-blue-300 font-medium">{frozenCount} frozen</span>
+                </div>
+              )}
+            </div>
           )}
         </div>
 
-        {/* Premium balance summary — combined balances across all cards */}
-        {!isLoading && safeCards.length > 0 && (() => {
-          const ngnTotal = safeCards.filter((c) => c.currency === "NGN").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
-          const usdTotal = safeCards.filter((c) => c.currency === "USD").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
-          return (
-            <div className="relative overflow-hidden rounded-2xl bg-foreground p-5 text-white shadow-lg">
-              <div className="absolute -right-8 -top-10 w-36 h-36 rounded-full bg-white/5" />
-              <div className="absolute -right-4 top-8 w-24 h-24 rounded-full bg-white/[0.04]" />
-              <div className="relative flex items-center gap-2 text-white/60 text-xs font-medium">
-                <CreditCard className="w-3.5 h-3.5" /> Total across {safeCards.length} card{safeCards.length > 1 ? "s" : ""}
+        {/* ── Quick Actions ── */}
+        {!isLoading && safeCards.length > 0 && canCreate && (
+          <div className="flex items-center gap-3 mb-6 px-1">
+            <button
+              onClick={() => setView({ screen: "create" })}
+              className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
+            >
+              <div className="w-9 h-9 rounded-xl bg-primary/10 flex items-center justify-center">
+                <Plus className="w-4 h-4 text-primary" />
               </div>
-              <div className="relative mt-3 flex items-end gap-8">
-                <div>
-                  <p className="text-caption uppercase tracking-wider text-white/50 mb-0.5">Naira</p>
-                  <p className="text-2xl font-bold leading-none">₦{ngnTotal.toLocaleString()}</p>
-                </div>
-                <div>
-                  <p className="text-caption uppercase tracking-wider text-white/50 mb-0.5">Dollar</p>
-                  <p className="text-2xl font-bold leading-none">${usdTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
-                </div>
+              <span className="text-[11px] font-medium text-muted-foreground">Create</span>
+            </button>
+            <button
+              onClick={() => {
+                if (safeCards[activeCardIdx]) setView({ screen: "detail", card: safeCards[activeCardIdx] });
+              }}
+              className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
+            >
+              <div className="w-9 h-9 rounded-xl bg-emerald-500/10 flex items-center justify-center">
+                <ArrowDownLeft className="w-4 h-4 text-emerald-500" />
               </div>
-            </div>
-          );
-        })()}
+              <span className="text-[11px] font-medium text-muted-foreground">Fund</span>
+            </button>
+            <button
+              onClick={() => {
+                if (safeCards[activeCardIdx]) setView({ screen: "detail", card: safeCards[activeCardIdx] });
+              }}
+              className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
+            >
+              <div className="w-9 h-9 rounded-xl bg-blue-500/10 flex items-center justify-center">
+                <Snowflake className="w-4 h-4 text-blue-500" />
+              </div>
+              <span className="text-[11px] font-medium text-muted-foreground">Freeze</span>
+            </button>
+            <button
+              onClick={() => {
+                if (safeCards[activeCardIdx]) setView({ screen: "detail", card: safeCards[activeCardIdx] });
+              }}
+              className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
+            >
+              <div className="w-9 h-9 rounded-xl bg-orange-500/10 flex items-center justify-center">
+                <Settings className="w-4 h-4 text-orange-500" />
+              </div>
+              <span className="text-[11px] font-medium text-muted-foreground">Manage</span>
+            </button>
+          </div>
+        )}
 
+        {/* ── KYC Warning ── */}
         {!canCreate && (
-          <div className="flex gap-2.5 p-3.5 rounded-xl bg-warning-surface border border-warning/20">
+          <div className="flex gap-2.5 p-4 rounded-2xl bg-warning-surface border border-warning/20 mb-6 mx-1">
             <ShieldCheck className="w-4 h-4 text-warning shrink-0 mt-0.5" />
-            <p className="text-xs text-warning">
-              Complete your BVN verification to create virtual cards. <a href="/kyc" className="underline font-semibold">Verify now →</a>
+            <p className="text-xs text-warning leading-relaxed">
+              Complete your BVN verification to create virtual cards.{" "}
+              <a href="/kyc" className="underline font-semibold">Verify now →</a>
             </p>
           </div>
         )}
 
+        {/* ── Card Content ── */}
         {isLoading ? (
-          <div className="space-y-4">
-            {[1, 2].map((i) => <Skeleton key={i} className="rounded-2xl aspect-[1.586/1] w-full" />)}
+          <div className="space-y-4 px-1">
+            <Skeleton className="rounded-2xl h-12 w-full" />
+            <Skeleton className="rounded-2xl aspect-[1.586/1] w-full" />
+            <Skeleton className="rounded-2xl h-20 w-full" />
           </div>
         ) : safeCards.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-border bg-card p-10 flex flex-col items-center text-center gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
-              <CreditCard className="w-7 h-7 text-primary" />
+          /* ── Premium Empty State ── */
+          <div className="mx-1 rounded-3xl border border-dashed border-border/80 bg-gradient-to-b from-card to-muted/30 p-10 flex flex-col items-center text-center gap-5">
+            <div className="relative">
+              <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center shadow-lg shadow-primary/10">
+                <CreditCard className="w-9 h-9 text-primary" />
+              </div>
+              <div className="absolute -right-1 -bottom-1 w-6 h-6 rounded-full bg-emerald-500/20 flex items-center justify-center">
+                <Plus className="w-3 h-3 text-emerald-500" />
+              </div>
             </div>
             <div>
-              <p className="font-semibold text-base">No cards yet</p>
-              <p className="text-xs text-muted-foreground mt-1 max-w-[16rem]">Create a premium USD or NGN virtual card to shop and pay online securely.</p>
+              <p className="font-bold text-lg">Get your first card</p>
+              <p className="text-xs text-muted-foreground mt-2 max-w-[18rem] leading-relaxed">
+                Create a premium USD or NGN virtual card for secure online shopping, subscriptions, and international payments.
+              </p>
+            </div>
+            <div className="flex items-center gap-4 text-[10px] text-muted-foreground/70 mt-1">
+              <span className="flex items-center gap-1"><Globe className="w-3 h-3" /> International</span>
+              <span className="flex items-center gap-1"><ShieldCheck className="w-3 h-3" /> Secure</span>
+              <span className="flex items-center gap-1"><Wifi className="w-3 h-3" /> Instant</span>
             </div>
             {canCreate && (
-              <Button onClick={() => setView({ screen: "create" })} className="rounded-xl mt-1" data-testid="button-create-first-card">
-                <Plus className="w-4 h-4 mr-1" /> Create your first card
+              <Button
+                onClick={() => setView({ screen: "create" })}
+                className="rounded-full mt-2 px-6 h-11 shadow-lg shadow-primary/20"
+                data-testid="button-create-first-card"
+              >
+                <Plus className="w-4 h-4 mr-2" /> Create your first card
               </Button>
             )}
           </div>
         ) : (
-          <div className="space-y-2">
-            {/* Swipeable card carousel */}
-            <div
-              ref={carouselRef}
-              className="flex overflow-x-auto snap-x snap-mandatory scrollbar-hide"
-              style={{ scrollbarWidth: "none" } as any}
-              onScroll={handleCarouselScroll}
-            >
-              {safeCards.map((card) => (
-                <div
-                  key={card.id}
-                  className="snap-start shrink-0 w-full"
-                  data-testid={`card-slide-${card.id}`}
-                >
+          <div className="space-y-5 px-1">
+            {/* ── Enhanced Card Carousel ── */}
+            <div>
+              <div
+                ref={carouselRef}
+                className="flex overflow-x-auto snap-x snap-mandatory scrollbar-hide gap-0"
+                style={{ scrollbarWidth: "none" } as React.CSSProperties}
+                onScroll={handleCarouselScroll}
+              >
+                {safeCards.map((card) => (
                   <div
-                    className="cursor-pointer"
-                    onClick={() => setView({ screen: "detail", card })}
+                    key={card.id}
+                    className="snap-start shrink-0 w-full"
+                    data-testid={`card-slide-${card.id}`}
                   >
-                    <CardVisual card={card} showDetails={false} />
-                    <div className="mt-3 flex items-center justify-between px-1">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <p className="font-semibold text-sm">{card.cardType} Card</p>
-                          <CurrencyBadge currency={card.currency} />
-                        </div>
-                        <p className="text-xs text-muted-foreground font-mono mt-0.5">{card.maskedNumber || "•••• •••• •••• ••••"}</p>
+                    <div
+                      className="cursor-pointer group transition-transform duration-200 hover:scale-[1.01]"
+                      onClick={() => setView({ screen: "detail", card })}
+                    >
+                      <div className="rounded-2xl shadow-xl shadow-black/10 overflow-hidden">
+                        <CardVisual card={card} showDetails={false} />
                       </div>
-                      <div className="text-right">
-                        <p className="font-bold text-base">
-                          {card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance).toLocaleString()}
-                        </p>
-                        <StatusBadge status={card.status} />
+                      {/* Card info row below */}
+                      <div className="mt-4 flex items-center justify-between px-0.5">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <p className="font-semibold text-sm">{card.cardType} Card</p>
+                            <CurrencyBadge currency={card.currency} />
+                          </div>
+                          <p className="text-xs text-muted-foreground font-mono mt-0.5">{card.maskedNumber || "\u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022"}</p>
+                        </div>
+                        <div className="text-right">
+                          <p className="font-bold text-base">
+                            {card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance).toLocaleString()}
+                          </p>
+                          <StatusBadge status={card.status} />
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Dot indicators */}
-            {safeCards.length > 1 && (
-              <div className="flex justify-center gap-1.5 pt-1">
-                {safeCards.map((_, i) => (
-                  <button
-                    key={i}
-                    onClick={() => scrollToCard(i)}
-                    className={`rounded-full transition-all duration-200 ${i === activeCardIdx ? "w-5 h-1.5 bg-primary" : "w-1.5 h-1.5 bg-muted-foreground/30"}`}
-                    data-testid={`card-dot-${i}`}
-                  />
                 ))}
               </div>
-            )}
+
+              {/* Premium dot indicators */}
+              {safeCards.length > 1 && (
+                <div className="flex justify-center gap-1.5 pt-3">
+                  {safeCards.map((_, i) => (
+                    <button
+                      key={i}
+                      onClick={() => scrollToCard(i)}
+                      className={`rounded-full transition-all duration-300 ${i === activeCardIdx ? "w-6 h-2 bg-primary shadow-sm shadow-primary/30" : "w-2 h-2 bg-muted-foreground/20 hover:bg-muted-foreground/40"}`}
+                      data-testid={`card-dot-${i}`}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* ── Security Badge ── */}
+            <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-emerald-500/5 border border-emerald-500/10">
+              <div className="w-8 h-8 rounded-xl bg-emerald-500/10 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-4 h-4 text-emerald-500" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-semibold text-foreground">Cards Protected</p>
+                <p className="text-[10px] text-muted-foreground mt-0.5">Your cards are secured with PIN, 3D Secure, and real-time fraud monitoring.</p>
+              </div>
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+            </div>
+
+            {/* ── Tap to manage hint ── */}
+            <div className="text-center pt-1">
+              <p className="text-[11px] text-muted-foreground/60 flex items-center justify-center gap-1.5">
+                <ChevronRight className="w-3 h-3" /> Tap a card to fund, manage, or view details
+              </p>
+            </div>
           </div>
         )}
       </div>
