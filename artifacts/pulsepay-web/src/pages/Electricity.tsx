@@ -46,6 +46,9 @@ export default function Electricity() {
   // Result
   const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
 
+  // Validation
+  const [validationError, setValidationError] = useState("");
+
   const balance = parseFloat(wallet?.balance ?? "0");
   const numericAmount = parseFloat(rawAmount.replace(/,/g, "")) || 0;
   const insufficient = numericAmount > 0 && numericAmount > balance;
@@ -249,10 +252,18 @@ export default function Electricity() {
             <Button
               className="w-full h-12 rounded-xl font-bold"
               disabled={meterNumber.length < 10}
-              onClick={() => setStep("amount")}
+              onClick={() => {
+                if (meterNumber.length < 10) {
+                  setValidationError("Meter number must be at least 10 digits");
+                  return;
+                }
+                setValidationError("");
+                setStep("amount");
+              }}
             >
               Continue <ArrowRight className="w-4 h-4 ml-2" />
             </Button>
+            {validationError && step === "meter" && <p className="text-xs text-destructive font-medium mt-2">{validationError}</p>}
           </div>
         )}
 
@@ -304,10 +315,18 @@ export default function Electricity() {
             <Button
               className="w-full h-12 rounded-xl font-bold"
               disabled={insufficient || numericAmount < 500}
-              onClick={() => setStep("review")}
+              onClick={() => {
+                if (numericAmount < 500) {
+                  setValidationError("Minimum amount is \u20A6500 for electricity");
+                  return;
+                }
+                setValidationError("");
+                setStep("review");
+              }}
             >
               Continue to Review <ArrowRight className="w-4 h-4 ml-2" />
             </Button>
+            {validationError && step === "amount" && <p className="text-xs text-destructive font-medium mt-2">{validationError}</p>}
           </div>
         )}
 

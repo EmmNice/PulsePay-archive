@@ -78,8 +78,12 @@ export default function MoneyAI() {
 
   const renderText = (text: string) => {
     return text.split("\n").map((line, i) => {
-      const bold = line.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
-      return <span key={i} dangerouslySetInnerHTML={{ __html: bold }} className="block" />;
+      const parts = line.split(/\*\*(.+?)\*\*/g);
+      return (
+        <span key={i} className="block">
+          {parts.map((part, j) => j % 2 === 1 ? <strong key={j}>{part}</strong> : part)}
+        </span>
+      );
     });
   };
 

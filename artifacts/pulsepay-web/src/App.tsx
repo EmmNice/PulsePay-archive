@@ -271,7 +271,7 @@ function AppLockScreen({ onUnlocked, user }: Props) {
         credentials: "include",
       });
       const data = await res.json();
-      if (res.status === 401) {
+      if (res.status === 401 && data.message?.includes("Session expired")) {
         // Session expired - redirect to login
         window.location.replace("/login");
         return;

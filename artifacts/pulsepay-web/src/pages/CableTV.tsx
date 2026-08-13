@@ -60,6 +60,9 @@ export default function CableTV() {
   // Result
   const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
 
+  // Validation
+  const [validationError, setValidationError] = useState("");
+
   const balance = parseFloat(wallet?.balance ?? "0");
   const plans = CABLE_PLANS[selectedProvider] || [];
   const chosenPlan = plans.find(p => p.name === selectedPlanName);
@@ -273,10 +276,22 @@ export default function CableTV() {
             <Button
               className="w-full h-12 rounded-xl font-bold"
               disabled={insufficient || !selectedPlanName || smartcardNumber.length < 10}
-              onClick={() => setStep("review")}
+              onClick={() => {
+                if (smartcardNumber.length < 10) {
+                  setValidationError("Smartcard number must be at least 10 digits");
+                  return;
+                }
+                if (!selectedPlanName) {
+                  setValidationError("Please select a plan");
+                  return;
+                }
+                setValidationError("");
+                setStep("review");
+              }}
             >
               Continue to Review <ArrowRight className="w-4 h-4 ml-2" />
             </Button>
+            {validationError && <p className="text-xs text-destructive font-medium mt-2">{validationError}</p>}
           </div>
         )}
 

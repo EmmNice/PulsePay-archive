@@ -640,7 +640,7 @@ export function registerLocalAuthRoutes(app: Express) {
 
       const valid = await bcrypt.compare(password, user.passwordHash);
       if (!valid) {
-        { res.status(200).json({ valid: false, message: "Incorrect password. Please try again." }); return; }
+        { res.status(401).json({ valid: false, message: "Incorrect password. Please try again." }); return; }
       }
 
       res.json({ valid: true });

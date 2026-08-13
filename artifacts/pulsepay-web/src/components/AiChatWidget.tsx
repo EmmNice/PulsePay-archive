@@ -87,9 +87,11 @@ export function AiChatWidget({ isAuthenticated = true, userName }: AiChatWidgetP
     return text
       .split("\n")
       .map((line, i) => {
-        const bold = line.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+        const parts = line.split(/\*\*(.+?)\*\*/g);
         return (
-          <span key={i} dangerouslySetInnerHTML={{ __html: bold }} className="block" />
+          <span key={i} className="block">
+            {parts.map((part, j) => j % 2 === 1 ? <strong key={j}>{part}</strong> : part)}
+          </span>
         );
       });
   };

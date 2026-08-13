@@ -55,6 +55,9 @@ export default function Airtime() {
   // Result
   const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
 
+  // Validation
+  const [validationError, setValidationError] = useState("");
+
   const balance = parseFloat(wallet?.balance ?? "0");
   const numericAmount = parseFloat(rawAmount.replace(/,/g, "")) || 0;
   const youPay = +(numericAmount * 0.95).toFixed(2);
@@ -300,10 +303,22 @@ export default function Airtime() {
             <Button
               className="w-full h-12 rounded-xl font-bold"
               disabled={insufficient || numericAmount < 50 || phoneNumber.length < 10}
-              onClick={() => setStep("review")}
+              onClick={() => {
+                if (phoneNumber.replace(/\D/g, "").length < 11) {
+                  setValidationError("Phone number must be at least 11 digits");
+                  return;
+                }
+                if (numericAmount < 50) {
+                  setValidationError("Minimum amount is \u20A650");
+                  return;
+                }
+                setValidationError("");
+                setStep("review");
+              }}
             >
               Continue to Review <ArrowRight className="w-4 h-4 ml-2" />
             </Button>
+            {validationError && <p className="text-xs text-destructive font-medium mt-2">{validationError}</p>}
           </div>
         )}
 

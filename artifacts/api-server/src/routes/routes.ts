@@ -63,6 +63,7 @@ import {
   adminIpBlockCheck,
   recordAdminFailedAttempt,
 } from "../security";
+import rateLimit from "express-rate-limit";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
@@ -5462,7 +5463,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // ── PulsePay Money AI Chat ───────────────────────────────────────────────
-  app.post("/api/ai/money-chat", isAuthenticated, async (req: any, res) => {
+  const aiChatLimiter = rateLimit({ windowMs: 60 * 1000, max: 15, message: { reply: "Too many requests. Please wait a moment." } });
+
+  app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
     try {
       const { message, history } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
@@ -5530,13 +5533,16 @@ ${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLoca
 
       const response = await ai.models.generateContent({
         model: "gemini-2.5-flash",
+        config: {
+          systemInstruction: systemPrompt,
+          maxOutputTokens: 800,
+        },
         contents: [
           {
             role: "user",
-            parts: [{ text: `${systemPrompt}\n\nUser question: ${message}` }],
+            parts: [{ text: message }],
           },
         ],
-        config: { maxOutputTokens: 800 },
       });
 
       const reply = response.text?.trim() ?? "I couldn't process that. Please try again.";
