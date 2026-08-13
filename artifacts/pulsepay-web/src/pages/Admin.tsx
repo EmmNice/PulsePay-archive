@@ -1445,6 +1445,7 @@ export default function Admin() {
     },
     onSuccess: (data: any) => {
       setShowPurgeConfirm(false);
+      setPurgeSubmitted(false);
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
       toast({
         title: "Users purged",
@@ -1453,6 +1454,7 @@ export default function Admin() {
     },
     onError: (e: any) => {
       setShowPurgeConfirm(false);
+      setPurgeSubmitted(false);
       toast({ title: "Purge failed", description: e.message || "Could not delete users", variant: "destructive" });
     },
   });
@@ -1758,6 +1760,7 @@ export default function Admin() {
   const [creditType, setCreditType] = useState<"System Adjustment" | "Promotional Incentive" | "Reversal Settlement">("System Adjustment");
   const [showBalanceConfirm, setShowBalanceConfirm] = useState(false);
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
+  const [purgeSubmitted, setPurgeSubmitted] = useState(false);
   const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
   const [restrictionReason, setRestrictionReason] = useState("");
   const [showEditProfile, setShowEditProfile] = useState(false);
@@ -2454,7 +2457,7 @@ export default function Admin() {
                     <Button variant="outline" size="sm">Cancel</Button>
                   </AlertDialogCancel>
                   <AlertDialogAction asChild>
-                    <Button variant="destructive" size="sm" onClick={() => purgeUsersMutation.mutate()} disabled={purgeUsersMutation.isPending}>
+                    <Button variant="destructive" size="sm" onClick={() => { if (purgeSubmitted) return; setPurgeSubmitted(true); purgeUsersMutation.mutate(); }} disabled={purgeUsersMutation.isPending || purgeSubmitted}>
                       {purgeUsersMutation.isPending ? "Purging..." : "Yes, Purge All"}
                     </Button>
                   </AlertDialogAction>

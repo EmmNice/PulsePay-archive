@@ -1298,14 +1298,28 @@ export async function registerRoutes(
   });
 
   // ── Admin: Bulk-delete non-admin users ──────────────────────────────────────
+  // Cooldown: prevent accidental replay of deleteAllNonAdmin within 30 seconds
+  let lastPurgeAllTimestamp = 0;
+  const PURGE_COOLDOWN_MS = 30_000;
+
   app.delete("/api/admin/users/bulk-delete", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
-      const { userIds, deleteAllNonAdmin, excludeIds } = req.body || {};
+      const { userIds, deleteAllNonAdmin, excludeIds, confirmationToken } = req.body || {};
 
       // Validate input: must provide either userIds array or deleteAllNonAdmin flag
       if (!deleteAllNonAdmin && (!Array.isArray(userIds) || userIds.length === 0)) {
         res.status(400).json({ message: "Provide userIds array or set deleteAllNonAdmin to true" });
         return;
+      }
+
+      // Replay protection for deleteAllNonAdmin: enforce cooldown
+      if (deleteAllNonAdmin) {
+        const now = Date.now();
+        if (now - lastPurgeAllTimestamp < PURGE_COOLDOWN_MS) {
+          res.status(429).json({ message: "Purge all was executed recently. Please wait before retrying." });
+          return;
+        }
+        lastPurgeAllTimestamp = now;
       }
 
       // Determine target users
@@ -1352,108 +1366,108 @@ export async function registerRoutes(
         return;
       }
 
-      // Cascade-delete all related records for the users being removed.
+      // Cascade-delete all related records inside a transaction for atomicity.
       // Order matters: delete child records before parent records.
+      await db.transaction(async (tx) => {
+        // 1. Get wallet IDs for these users (needed for transactions & subscriptions)
+        const userWallets = await tx.select({ id: wallets.id }).from(wallets).where(inArray(wallets.userId, toDelete));
+        const walletIds = userWallets.map(w => w.id);
 
-      // 1. Get wallet IDs for these users (needed for transactions & subscriptions)
-      const userWallets = await db.select({ id: wallets.id }).from(wallets).where(inArray(wallets.userId, toDelete));
-      const walletIds = userWallets.map(w => w.id);
+        // 2. Get virtual card IDs for these users (needed for cardTransactions)
+        const userCards = await tx.select({ cardId: virtualCards.cardId }).from(virtualCards).where(inArray(virtualCards.userId, toDelete));
+        const cardIds = userCards.map(c => c.cardId);
 
-      // 2. Get virtual card IDs for these users (needed for cardTransactions)
-      const userCards = await db.select({ cardId: virtualCards.cardId }).from(virtualCards).where(inArray(virtualCards.userId, toDelete));
-      const cardIds = userCards.map(c => c.cardId);
+        // 3. Delete card transactions (references virtualCards.cardId)
+        if (cardIds.length > 0) {
+          await tx.delete(cardTransactions).where(inArray(cardTransactions.cardId, cardIds));
+        }
 
-      // 3. Delete card transactions (references virtualCards.cardId and users.id)
-      if (cardIds.length > 0) {
-        await db.delete(cardTransactions).where(inArray(cardTransactions.cardId, cardIds));
-        await db.delete(cardChargebacks).where(inArray(cardChargebacks.userId, toDelete));
-      }
+        // 3b. Delete card chargebacks (references userId directly, not gated by card existence)
+        await tx.delete(cardChargebacks).where(inArray(cardChargebacks.userId, toDelete));
 
-      // 4. Delete virtual cards
-      if (cardIds.length > 0) {
-        await db.delete(virtualCards).where(inArray(virtualCards.userId, toDelete));
-      }
+        // 4. Delete virtual cards
+        if (cardIds.length > 0) {
+          await tx.delete(virtualCards).where(inArray(virtualCards.userId, toDelete));
+        }
 
-      // 5. Delete transactions (references wallets)
-      if (walletIds.length > 0) {
-        await db.delete(transactions).where(
+        // 5. Delete transactions (references wallets)
+        if (walletIds.length > 0) {
+          await tx.delete(transactions).where(
+            or(
+              inArray(transactions.fromWalletId, walletIds),
+              inArray(transactions.toWalletId, walletIds)
+            )
+          );
+          // Delete subscriptions (references wallets)
+          await tx.delete(subscriptions).where(inArray(subscriptions.walletId, walletIds));
+        }
+
+        // 6. Delete bank transfers (references users.id)
+        await tx.delete(bankTransfers).where(inArray(bankTransfers.userId, toDelete));
+
+        // 7. Delete vault savings (references users.id)
+        await tx.delete(vaultSavings).where(inArray(vaultSavings.userId, toDelete));
+
+        // 8. Delete virtual accounts
+        await tx.delete(virtualAccounts).where(inArray(virtualAccounts.userId, toDelete));
+
+        // 9. Delete saved beneficiaries
+        await tx.delete(savedBeneficiaries).where(inArray(savedBeneficiaries.userId, toDelete));
+
+        // 10. Delete chat messages (references chatRooms.id) then chat rooms
+        const userChatRooms = await tx.select({ id: chatRooms.id }).from(chatRooms).where(inArray(chatRooms.userId, toDelete));
+        const chatRoomIds = userChatRooms.map(r => r.id);
+        if (chatRoomIds.length > 0) {
+          await tx.delete(chatMessages).where(inArray(chatMessages.roomId, chatRoomIds));
+        }
+        await tx.delete(chatRooms).where(inArray(chatRooms.userId, toDelete));
+
+        // 11. Delete support messages
+        await tx.delete(supportMessages).where(inArray(supportMessages.userId, toDelete));
+
+        // 12. Delete security events
+        await tx.delete(securityEvents).where(inArray(securityEvents.userId, toDelete));
+
+        // 13. Delete referrals (both as referrer and referee)
+        await tx.delete(referrals).where(
           or(
-            inArray(transactions.fromWalletId, walletIds),
-            inArray(transactions.toWalletId, walletIds)
+            inArray(referrals.referrerId, toDelete),
+            inArray(referrals.refereeId, toDelete)
           )
         );
-        // Delete subscriptions (references wallets)
-        await db.delete(subscriptions).where(inArray(subscriptions.walletId, walletIds));
-      }
 
-      // 6. Delete bank transfers (references users.id)
-      await db.delete(bankTransfers).where(inArray(bankTransfers.userId, toDelete));
+        // 14. Delete OTP verifications by user emails
+        const userEmails = await tx.select({ email: users.email }).from(users).where(inArray(users.id, toDelete));
+        const emails = userEmails.map(u => u.email).filter(Boolean) as string[];
+        if (emails.length > 0) {
+          await tx.delete(otpVerifications).where(inArray(otpVerifications.email, emails));
+        }
 
-      // 7. Delete vault savings (references users.id)
-      await db.delete(vaultSavings).where(inArray(vaultSavings.userId, toDelete));
+        // 15. Delete password reset tokens
+        await tx.delete(passwordResetTokens).where(inArray(passwordResetTokens.userId, toDelete));
 
-      // 8. Delete virtual accounts
-      await db.delete(virtualAccounts).where(inArray(virtualAccounts.userId, toDelete));
+        // 16. Delete push subscriptions
+        await tx.delete(pushSubscriptions).where(inArray(pushSubscriptions.userId, toDelete));
 
-      // 9. Delete saved beneficiaries
-      await db.delete(savedBeneficiaries).where(inArray(savedBeneficiaries.userId, toDelete));
+        // 17. Delete notifications
+        await tx.delete(notifications).where(inArray(notifications.userId, toDelete));
 
-      // 10. Delete chat messages (references chatRooms.id) then chat rooms
-      const userChatRooms = await db.select({ id: chatRooms.id }).from(chatRooms).where(inArray(chatRooms.userId, toDelete));
-      const chatRoomIds = userChatRooms.map(r => r.id);
-      if (chatRoomIds.length > 0) {
-        await db.delete(chatMessages).where(inArray(chatMessages.roomId, chatRoomIds));
-      }
-      await db.delete(chatRooms).where(inArray(chatRooms.userId, toDelete));
+        // 18. Delete disputes
+        await tx.delete(disputes).where(inArray(disputes.userId, toDelete));
 
-      // 11. Delete support messages
-      await db.delete(supportMessages).where(inArray(supportMessages.userId, toDelete));
+        // 19. Delete active sessions
+        await tx.delete(activeSessions).where(inArray(activeSessions.userId, toDelete));
 
-      // 12. Delete security events
-      await db.delete(securityEvents).where(inArray(securityEvents.userId, toDelete));
+        // 20. Delete wallets (after all wallet-referencing records are gone)
+        if (walletIds.length > 0) {
+          await tx.delete(wallets).where(inArray(wallets.id, walletIds));
+        }
 
-      // 13. Delete referrals (both as referrer and referee)
-      await db.delete(referrals).where(
-        or(
-          inArray(referrals.referrerId, toDelete),
-          inArray(referrals.refereeId, toDelete)
-        )
-      );
+        // 21. Finally delete the users themselves
+        await tx.delete(users).where(inArray(users.id, toDelete));
+      });
 
-      // 14. Delete OTP verifications (references by email, but we delete by user pattern)
-      // otpVerifications references email not userId, so we skip unless there's a direct link
-      // Actually looking at the schema, otpVerifications has email field, not userId.
-      // We'll delete based on user emails for thorough cleanup.
-      const userEmails = await db.select({ email: users.email }).from(users).where(inArray(users.id, toDelete));
-      const emails = userEmails.map(u => u.email).filter(Boolean) as string[];
-      if (emails.length > 0) {
-        await db.delete(otpVerifications).where(inArray(otpVerifications.email, emails));
-      }
-
-      // 15. Delete password reset tokens
-      await db.delete(passwordResetTokens).where(inArray(passwordResetTokens.userId, toDelete));
-
-      // 16. Delete push subscriptions (has onDelete cascade but explicit for safety)
-      await db.delete(pushSubscriptions).where(inArray(pushSubscriptions.userId, toDelete));
-
-      // 17. Delete notifications (has onDelete cascade but explicit for safety)
-      await db.delete(notifications).where(inArray(notifications.userId, toDelete));
-
-      // 18. Delete disputes (has onDelete cascade but explicit for safety)
-      await db.delete(disputes).where(inArray(disputes.userId, toDelete));
-
-      // 19. Delete active sessions (has onDelete cascade but explicit for safety)
-      await db.delete(activeSessions).where(inArray(activeSessions.userId, toDelete));
-
-      // 20. Delete wallets (after all wallet-referencing records are gone)
-      if (walletIds.length > 0) {
-        await db.delete(wallets).where(inArray(wallets.id, walletIds));
-      }
-
-      // 21. Finally delete the users themselves
-      await db.delete(users).where(inArray(users.id, toDelete));
-
-      // Audit log entry
+      // Audit log entry (outside transaction - best effort)
       await auditLog(req, "BULK_DELETE_USERS", "user", `count:${toDelete.length}`, {
         deletedCount: toDelete.length,
         skippedAdmins,
@@ -6201,16 +6215,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const targetUserId = req.params.userId;
       if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
       if (!targetUserId) { res.status(400).json({ message: "Missing userId" }); return; }
-      // Get the notification to find its title+body
-      const [target] = await db.select({ title: notifications.title, body: notifications.body })
-        .from(notifications).where(eq(notifications.id, id));
+      // Verify the notification exists and belongs to this user, then delete by ID
+      const [target] = await db.select({ id: notifications.id, userId: notifications.userId })
+        .from(notifications).where(and(eq(notifications.id, id), eq(notifications.userId, targetUserId)));
       if (!target) { res.status(404).json({ message: "Notification not found" }); return; }
-      // Delete only notifications matching title+body for this specific user
+      // Delete only the specific notification by its ID
       await db.delete(notifications).where(
         and(
-          eq(notifications.userId, targetUserId),
-          eq(notifications.title, target.title),
-          eq(notifications.body, target.body)
+          eq(notifications.id, id),
+          eq(notifications.userId, targetUserId)
         )
       );
       res.json({ ok: true });
