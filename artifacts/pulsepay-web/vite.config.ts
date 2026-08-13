@@ -62,36 +62,24 @@ export default defineConfig({
     // screen before the login form could paint. Vendor libraries are split out
     // so they cache independently of application code, and route components are
     // lazy-loaded in App.tsx so a customer only fetches the screens they open.
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined;
-
-          // Charting is only used by Money and the admin dashboard. It is one of
-          // the largest dependencies, so it must never sit in the entry chunk.
-          if (id.includes('recharts') || id.includes('d3-') || id.includes('victory-vendor')) {
-            return 'vendor-charts';
-          }
-          // React must stay in one chunk with its renderer to avoid duplicate
-          // copies of the reconciler at runtime.
-          if (
-            id.includes('/react/') ||
-            id.includes('/react-dom/') ||
-            id.includes('/scheduler/')
-          ) {
-            return 'vendor-react';
-          }
-          if (id.includes('@radix-ui')) return 'vendor-radix';
-          if (id.includes('@tanstack')) return 'vendor-query';
-          if (id.includes('date-fns')) return 'vendor-date';
-          if (id.includes('lucide-react')) return 'vendor-icons';
-          return 'vendor';
-        },
-      },
-    },
-    // Raised deliberately: the remaining warnings are the intentional vendor
-    // chunks above, not accidental bloat in application code.
-    chunkSizeWarningLimit: 900,
+    // No manualChunks. Two attempts at hand-splitting vendors both introduced
+    // runtime faults, because several dependencies touch the React namespace
+    // during module evaluation:
+    //
+    //   - Splitting react/react-dom into their own chunk broke the app outright
+    //     with "Cannot set properties of undefined (setting 'Children')", since
+    //     evaluation order between sibling chunks is not guaranteed.
+    //   - lucide-react also assigns onto that namespace, so isolating it car‑
+    //     ries the same hazard.
+    //   - Naming recharts as a chunk made Rollup hoist it into a shared chunk
+    //     that Vite then module-preloaded from the entry, putting ~390 KB back
+    //     on the critical path for a library only two lazy routes use.
+    //
+    // Rollup's automatic splitting already isolates the heavy leaves correctly
+    // once routes are lazy-loaded, and it orders them safely. The large win here
+    // comes from the route-level `lazy()` boundaries in App.tsx, not from
+    // hand-tuning vendor chunks.
+    chunkSizeWarningLimit: 800,
   },
   server: {
     port,
