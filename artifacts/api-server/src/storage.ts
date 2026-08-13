@@ -326,11 +326,16 @@ export class DatabaseStorage implements IStorage {
    * Every other transaction sets only one of from/to, so this is a no-op for
    * them.
    */
-  private static walletStatementScope(walletId: number) {
+  static walletStatementScope(walletId: number) {
     return or(
       and(eq(transactions.fromWalletId, walletId), ne(transactions.type, "transfer_in")),
       and(eq(transactions.toWalletId, walletId), ne(transactions.type, "transfer_out")),
     );
+  }
+
+  /** Instance-level pass-through so callers holding `storage` (not the class) can reuse the same scope. */
+  walletStatementScope(walletId: number) {
+    return DatabaseStorage.walletStatementScope(walletId);
   }
 
   async getTransactions(walletId: number): Promise<Transaction[]> {

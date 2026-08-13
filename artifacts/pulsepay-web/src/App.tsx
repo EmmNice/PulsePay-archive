@@ -532,6 +532,52 @@ function AdminRedirect() {
 }
 
 /**
+ * Public marketing/auth routes have no dark-mode styling of their own — they
+ * use the same design tokens (bg-background, text-foreground, ...) as the
+ * authenticated app, and those tokens are redefined wholesale under a global
+ * `.dark` selector in index.css. So a customer who switched the in-app theme
+ * to dark, then logged out or clicked through to the landing page, saw dark
+ * tokens applied to a layout that was only ever designed for light.
+ *
+ * `theme-init.js` covers the initial page load, but wouter navigates
+ * client-side without a reload, so leaving the authenticated app for one of
+ * these routes needs its own enforcement. Kept in sync with the identical list
+ * in public/theme-init.js.
+ */
+const LIGHT_ONLY_PATHS = new Set([
+  "/",
+  "/login",
+  "/signup",
+  "/forgot-password",
+  "/reset-password",
+  "/privacy",
+  "/terms",
+  "/features",
+  "/how-it-works",
+  "/security",
+  "/faq",
+  "/contact",
+  "/demo",
+]);
+
+/** Admin manages its own theme independently and is exempt from this rule. */
+function isAdminRoute(path: string): boolean {
+  return path === "/admin" || path === "/admin-login" || path.startsWith("/admin/");
+}
+
+function useEnforceLightOnPublicRoutes(path: string) {
+  useEffect(() => {
+    if (isAdminRoute(path)) return;
+    if (!LIGHT_ONLY_PATHS.has(path)) return;
+    const root = document.documentElement;
+    if (root.classList.contains("dark")) {
+      root.classList.remove("dark");
+      root.classList.add("light");
+    }
+  }, [path]);
+}
+
+/**
  * Shown while a route's chunk is in flight.
  *
  * Deliberately quiet: chunks are small enough that this is usually a single
@@ -557,6 +603,7 @@ function RouteFallback() {
 
 function Router() {
   const [location] = useLocation();
+  useEnforceLightOnPublicRoutes(location);
   return (
     <div key={location} className="animate-in fade-in slide-in-from-bottom-1 duration-300 ease-out">
     <Suspense fallback={<RouteFallback />}>

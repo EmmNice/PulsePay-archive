@@ -5564,9 +5564,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
       if (!wallet) { res.status(404).json({ reply: "Wallet not found." }); return; }
 
-      // Fetch recent transactions (last 30 days)
+      // Fetch recent transactions (last 30 days). Scoped via the same
+      // walletStatementScope() predicate storage.getTransactions() uses —
+      // a raw `from = w OR to = w` filter double-counts internal transfers,
+      // since both legs of the double-entry carry both wallet ids.
       const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-      const recentTxs = await db.select().from(transactions).where(and(or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id)), gte(transactions.createdAt, thirtyDaysAgo))).orderBy(desc(transactions.createdAt)).limit(100);
+      const recentTxs = await db.select().from(transactions).where(and(storage.walletStatementScope(wallet.id), gte(transactions.createdAt, thirtyDaysAgo))).orderBy(desc(transactions.createdAt)).limit(100);
 
       // Compute financial summary
       let totalIncome = 0;
@@ -5694,7 +5697,7 @@ ${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLoca
 
       const allTxs = await db.select().from(transactions).where(
         and(
-          or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id)),
+          storage.walletStatementScope(wallet.id),
           gte(transactions.createdAt, start)
         )
       ).orderBy(desc(transactions.createdAt));
@@ -5737,7 +5740,7 @@ ${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLoca
       if (period !== "all") {
         const prevTxs = await db.select().from(transactions).where(
           and(
-            or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id)),
+            storage.walletStatementScope(wallet.id),
             gte(transactions.createdAt, prevStart),
             lte(transactions.createdAt, prevEnd)
           )
@@ -5792,7 +5795,7 @@ ${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLoca
 
       const allTxs = await db.select().from(transactions).where(
         and(
-          or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id)),
+          storage.walletStatementScope(wallet.id),
           gte(transactions.createdAt, start)
         )
       ).orderBy(desc(transactions.createdAt));
@@ -5856,7 +5859,7 @@ ${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLoca
 
       const recentTxs = await db.select().from(transactions).where(
         and(
-          or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id)),
+          storage.walletStatementScope(wallet.id),
           gte(transactions.createdAt, lastMonthStart)
         )
       ).orderBy(desc(transactions.createdAt));
@@ -5953,7 +5956,7 @@ ${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLoca
       const txId = parseInt(req.params.id);
       if (isNaN(txId)) { res.status(400).json({ message: "Invalid transaction ID" }); return; }
 
-      const [tx] = await db.select().from(transactions).where(and(eq(transactions.id, txId), or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id))));
+      const [tx] = await db.select().from(transactions).where(and(eq(transactions.id, txId), storage.walletStatementScope(wallet.id)));
       if (!tx) { res.status(404).json({ message: "Transaction not found" }); return; }
 
       res.json(tx);
