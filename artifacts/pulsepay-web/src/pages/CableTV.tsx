@@ -90,13 +90,13 @@ export default function CableTV() {
       <div className="max-w-md mx-auto pb-10">
 
         {/* Balance */}
-        <div className="flex items-center justify-between bg-purple-50 dark:bg-purple-900/10 border border-purple-200/60 dark:border-purple-800/30 rounded-2xl px-4 py-3 mb-6">
+        <div className="flex items-center justify-between bg-primary-surface border border-primary/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
             <p className="text-lg font-bold text-foreground">₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
           </div>
-          <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-purple-900/30 flex items-center justify-center">
-            <Tv className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+          <div className="w-10 h-10 rounded-xl bg-primary-surface flex items-center justify-center">
+            <Tv className="w-5 h-5 text-primary" />
           </div>
         </div>
 
