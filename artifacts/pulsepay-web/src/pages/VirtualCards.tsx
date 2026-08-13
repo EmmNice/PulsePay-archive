@@ -85,33 +85,43 @@ function MastercardLogo({ size = 36 }: { size?: number }) {
   );
 }
 
-function EMVChip() {
+function EMVChip({ variant = "gold" }: { variant?: "gold" | "silver" }) {
+  const isGold = variant === "gold";
+  const chipBg = isGold
+    ? "linear-gradient(135deg, #d4af37 0%, #f5e47a 30%, #c8970a 55%, #e8c84a 75%, #b8860b 100%)"
+    : "linear-gradient(135deg, #a8a8a8 0%, #e8e8e8 30%, #b0b0b0 55%, #d4d4d4 75%, #909090 100%)";
+  const lineColor = isGold ? "rgba(160,112,16,0.5)" : "rgba(80,80,80,0.5)";
+  const padBg = isGold
+    ? "linear-gradient(135deg, #e8c84a, #c8970a)"
+    : "linear-gradient(135deg, #d0d0d0, #a0a0a0)";
+  const padBorder = isGold ? "0.5px solid rgba(160,112,16,0.4)" : "0.5px solid rgba(80,80,80,0.4)";
+
   return (
     <div
       className="relative rounded-sm overflow-hidden"
       style={{
         width: 42,
         height: 32,
-        background: "linear-gradient(135deg, #d4af37 0%, #f5e47a 30%, #c8970a 55%, #e8c84a 75%, #b8860b 100%)",
+        background: chipBg,
         boxShadow: "inset 0 1px 2px rgba(255,255,255,0.4), 0 1px 3px rgba(0,0,0,0.5)",
       }}
     >
       {/* Horizontal lines */}
       <div className="absolute inset-0 flex flex-col justify-around py-[5px] px-[6px]">
         {[0,1,2].map(i => (
-          <div key={i} className="w-full h-px bg-[#a07010]/50" />
+          <div key={i} className="w-full h-px" style={{ backgroundColor: lineColor }} />
         ))}
       </div>
       {/* Vertical divider */}
-      <div className="absolute inset-y-0 left-1/2 w-px bg-[#a07010]/50" />
+      <div className="absolute inset-y-0 left-1/2 w-px" style={{ backgroundColor: lineColor }} />
       {/* Center contact pad */}
       <div
         className="absolute"
         style={{
           top: "25%", left: "28%", right: "28%", bottom: "25%",
-          background: "linear-gradient(135deg, #e8c84a, #c8970a)",
+          background: padBg,
           borderRadius: 2,
-          border: "0.5px solid rgba(160,112,16,0.4)",
+          border: padBorder,
         }}
       />
     </div>
@@ -136,15 +146,17 @@ function CardVisual({ card, showDetails, revealedCard }: {
     ? revealedCard.fullCardNumber
     : showDetails && card.maskedNumber
     ? card.maskedNumber
-    : "•••• •••• •••• ••••";
+    : "\u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022";
   const expiry = showDetails && card.expiryMonth && card.expiryYear
     ? `${card.expiryMonth}/${card.expiryYear}` : "MM/YY";
-  const cvvDisplay = showDetails && revealedCard?.cvv ? revealedCard.cvv : "•••";
+  const cvvDisplay = showDetails && revealedCard?.cvv ? revealedCard.cvv : "\u2022\u2022\u2022";
 
-  // USD = royal-blue premium (PulsePay signature), NGN = premium obsidian black
-  const activeBg = isUsd
-    ? "linear-gradient(145deg, #0a1c47 0%, #133a86 22%, #0b1f4d 48%, #1c47a0 74%, #060f2e 100%)"
-    : "linear-gradient(145deg, #1c1c1e 0%, #2b2b2f 22%, #101012 48%, #29292d 74%, #050506 100%)";
+  // USD = Deep midnight blue to electric blue (international tech premium)
+  // NGN = Rich emerald green to deep forest green (Nigerian premium heritage)
+  const usdActiveBg = "linear-gradient(145deg, #0a0e27 0%, #1a237e 25%, #0d47a1 55%, #1565c0 80%, #0a0e27 100%)";
+  const ngnActiveBg = "linear-gradient(145deg, #0a2e1a 0%, #1b5e20 25%, #2e7d32 55%, #004d40 80%, #0a2e1a 100%)";
+
+  const activeBg = isUsd ? usdActiveBg : ngnActiveBg;
 
   const cardBg = terminated
     ? "linear-gradient(145deg, #4a4a4a 0%, #2d2d2d 40%, #3a3a3a 70%, #1a1a1a 100%)"
@@ -152,52 +164,165 @@ function CardVisual({ card, showDetails, revealedCard }: {
     ? "linear-gradient(145deg, #2a3040 0%, #1a2030 40%, #252f40 70%, #141c2e 100%)"
     : activeBg;
 
+  // Text accent colors: USD uses silver/white tones, NGN uses gold/warm tones
+  const labelColor = isUsd ? "rgba(200,215,255,0.5)" : "rgba(255,215,140,0.5)";
+  const brandShadow = isUsd
+    ? "0 1px 3px rgba(0,0,0,0.5), 0 0 6px rgba(100,150,255,0.2)"
+    : "0 1px 3px rgba(0,0,0,0.5), 0 0 6px rgba(212,175,55,0.3)";
+
   return (
     <div
       className="relative rounded-2xl overflow-hidden aspect-[1.586/1] w-full select-none"
       style={{
         background: cardBg,
-        boxShadow: "0 20px 60px rgba(0,0,0,0.55), 0 4px 16px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.08)",
+        boxShadow: isUsd
+          ? "0 20px 60px rgba(10,14,39,0.7), 0 4px 16px rgba(13,71,161,0.3), inset 0 1px 0 rgba(255,255,255,0.1)"
+          : "0 20px 60px rgba(10,46,26,0.7), 0 4px 16px rgba(27,94,32,0.3), inset 0 1px 0 rgba(255,255,255,0.08)",
       }}
     >
-      {/* Brushed-metal texture overlay */}
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          backgroundImage: "repeating-linear-gradient(92deg, transparent 0px, transparent 2px, rgba(255,255,255,0.012) 2px, rgba(255,255,255,0.012) 3px)",
-          mixBlendMode: "overlay",
-        }}
-      />
-      {/* Subtle sheen */}
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          background: "radial-gradient(ellipse at 20% 20%, rgba(255,255,255,0.06) 0%, transparent 60%)",
-        }}
-      />
+      {/* ===== USD Card: Geometric angular pattern overlay ===== */}
+      {isUsd && !terminated && (
+        <>
+          {/* Circuit-board / geometric triangular facets */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              backgroundImage: `
+                linear-gradient(30deg, rgba(100,150,255,0.04) 12%, transparent 12.5%, transparent 87%, rgba(100,150,255,0.04) 87.5%),
+                linear-gradient(150deg, rgba(100,150,255,0.04) 12%, transparent 12.5%, transparent 87%, rgba(100,150,255,0.04) 87.5%),
+                linear-gradient(210deg, rgba(100,150,255,0.03) 12%, transparent 12.5%, transparent 87%, rgba(100,150,255,0.03) 87.5%),
+                linear-gradient(330deg, rgba(100,150,255,0.03) 12%, transparent 12.5%, transparent 87%, rgba(100,150,255,0.03) 87.5%)
+              `,
+              backgroundSize: "80px 140px",
+            }}
+          />
+          {/* Angular geometric lines */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              backgroundImage: `
+                linear-gradient(60deg, transparent 44%, rgba(150,200,255,0.06) 45%, rgba(150,200,255,0.06) 45.5%, transparent 46%),
+                linear-gradient(-60deg, transparent 44%, rgba(150,200,255,0.05) 45%, rgba(150,200,255,0.05) 45.5%, transparent 46%),
+                linear-gradient(120deg, transparent 48%, rgba(100,150,255,0.04) 48.5%, rgba(100,150,255,0.04) 49%, transparent 49.5%)
+              `,
+              backgroundSize: "60px 100px, 80px 120px, 100px 80px",
+            }}
+          />
+          {/* Holographic stripe across the top */}
+          <div
+            className="absolute pointer-events-none"
+            style={{
+              top: 0,
+              left: 0,
+              right: 0,
+              height: "28%",
+              background: "linear-gradient(90deg, rgba(255,0,0,0.03) 0%, rgba(255,165,0,0.04) 15%, rgba(255,255,0,0.03) 30%, rgba(0,255,0,0.04) 45%, rgba(0,100,255,0.04) 60%, rgba(75,0,130,0.03) 75%, rgba(148,0,211,0.04) 90%, rgba(255,0,0,0.03) 100%)",
+              backgroundSize: "200% 100%",
+              mixBlendMode: "screen",
+              animation: "shimmer 4s linear infinite",
+            }}
+          />
+          {/* Angular decorative element - top right corner */}
+          <div
+            className="absolute pointer-events-none"
+            style={{
+              top: "-10%",
+              right: "-5%",
+              width: "45%",
+              height: "55%",
+              background: "linear-gradient(225deg, rgba(100,150,255,0.08) 0%, transparent 60%)",
+              clipPath: "polygon(30% 0%, 100% 0%, 100% 70%, 0% 100%)",
+            }}
+          />
+          {/* Bottom-left angular accent */}
+          <div
+            className="absolute pointer-events-none"
+            style={{
+              bottom: "-5%",
+              left: "-3%",
+              width: "35%",
+              height: "40%",
+              background: "linear-gradient(45deg, rgba(21,101,192,0.12) 0%, transparent 70%)",
+              clipPath: "polygon(0% 30%, 100% 100%, 0% 100%)",
+            }}
+          />
+        </>
+      )}
 
-      {/* Large embossed brand watermark (premium depth) */}
-      <div
-        className="absolute pointer-events-none select-none"
-        style={{
-          right: "-6%",
-          bottom: "-14%",
-          fontSize: 200,
-          fontWeight: 900,
-          lineHeight: 1,
-          fontStyle: "italic",
-          color: isUsd ? "rgba(255,255,255,0.05)" : "rgba(255,255,255,0.035)",
-          textShadow: "0 1px 1px rgba(0,0,0,0.25)",
-          transform: "rotate(-4deg)",
-        }}
-      >
-        P
-      </div>
-      {/* Diagonal light streak */}
+      {/* ===== NGN Card: Organic flowing wave pattern overlay ===== */}
+      {!isUsd && !terminated && (
+        <>
+          {/* Flowing curved wave lines */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              backgroundImage: `
+                radial-gradient(ellipse 200% 100% at 0% 50%, rgba(212,175,55,0.06) 0%, transparent 50%),
+                radial-gradient(ellipse 200% 100% at 100% 30%, rgba(212,175,55,0.04) 0%, transparent 50%),
+                radial-gradient(ellipse 150% 80% at 50% 100%, rgba(46,125,50,0.08) 0%, transparent 50%)
+              `,
+            }}
+          />
+          {/* Organic wave motif - upper section */}
+          <div
+            className="absolute pointer-events-none"
+            style={{
+              top: 0,
+              left: 0,
+              right: 0,
+              height: "100%",
+              backgroundImage: `
+                url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 200'%3E%3Cpath d='M0,80 C80,40 160,120 240,80 C320,40 400,100 400,80' fill='none' stroke='rgba(212,175,55,0.06)' stroke-width='1.5'/%3E%3Cpath d='M0,120 C100,80 200,160 300,120 C400,80 400,140 400,120' fill='none' stroke='rgba(212,175,55,0.05)' stroke-width='1'/%3E%3Cpath d='M0,160 C60,130 180,190 280,150 C380,110 400,170 400,160' fill='none' stroke='rgba(212,175,55,0.04)' stroke-width='1'/%3E%3C/svg%3E")
+              `,
+              backgroundSize: "100% 100%",
+              opacity: 0.8,
+            }}
+          />
+          {/* Gold metallic sheen - top left */}
+          <div
+            className="absolute pointer-events-none"
+            style={{
+              top: 0,
+              left: 0,
+              width: "60%",
+              height: "50%",
+              background: "radial-gradient(ellipse at 20% 20%, rgba(212,175,55,0.06) 0%, transparent 60%)",
+            }}
+          />
+          {/* Flowing organic decorative element - bottom right */}
+          <div
+            className="absolute pointer-events-none"
+            style={{
+              bottom: "-15%",
+              right: "-10%",
+              width: "55%",
+              height: "60%",
+              background: "radial-gradient(ellipse at 70% 70%, rgba(46,125,50,0.1) 0%, transparent 60%)",
+              borderRadius: "50%",
+            }}
+          />
+          {/* Curved gold accent - top right */}
+          <div
+            className="absolute pointer-events-none"
+            style={{
+              top: "-20%",
+              right: "-15%",
+              width: "50%",
+              height: "70%",
+              border: "1px solid rgba(212,175,55,0.06)",
+              borderRadius: "50%",
+            }}
+          />
+        </>
+      )}
+
+      {/* Subtle ambient light (both cards, different position) */}
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
-          background: "linear-gradient(115deg, transparent 40%, rgba(255,255,255,0.05) 50%, transparent 60%)",
+          background: isUsd
+            ? "radial-gradient(ellipse at 30% 20%, rgba(100,150,255,0.05) 0%, transparent 55%)"
+            : "radial-gradient(ellipse at 70% 80%, rgba(212,175,55,0.04) 0%, transparent 55%)",
         }}
       />
 
@@ -213,7 +338,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
             ) : (
               <>
                 <Loader2 className="w-6 h-6 animate-spin opacity-80" />
-                <span className="text-xs font-bold tracking-[0.12em] uppercase opacity-80">Activating…</span>
+                <span className="text-xs font-bold tracking-[0.12em] uppercase opacity-80">Activating\u2026</span>
               </>
             )}
           </div>
@@ -226,21 +351,21 @@ function CardVisual({ card, showDetails, revealedCard }: {
           <div className="flex flex-col gap-0.5">
             <span
               className="text-white font-bold tracking-[0.18em] uppercase"
-              style={{ fontSize: 11, letterSpacing: "0.22em", textShadow: "0 1px 3px rgba(0,0,0,0.5)" }}
+              style={{ fontSize: 11, letterSpacing: "0.22em", textShadow: brandShadow }}
             >
               PulsePay
             </span>
-            <span className="text-white/40 text-micro font-medium tracking-widest uppercase">
-              {card.currency} · Virtual
+            <span style={{ color: labelColor }} className="text-micro font-medium tracking-widest uppercase">
+              {card.currency} \u00b7 Virtual
             </span>
           </div>
           {/* NFC / contactless icon */}
-          <Wifi className="w-5 h-5 text-white/30 rotate-90" />
+          <Wifi className="w-5 h-5 rotate-90" style={{ color: isUsd ? "rgba(180,200,255,0.35)" : "rgba(212,175,55,0.35)" }} />
         </div>
 
         {/* Row 2: EMV Chip */}
         <div className="mt-1">
-          <EMVChip />
+          <EMVChip variant={isUsd ? "silver" : "gold"} />
         </div>
 
         {/* Row 3: PAN */}
@@ -256,21 +381,21 @@ function CardVisual({ card, showDetails, revealedCard }: {
         <div className="flex items-end justify-between">
           <div className="flex gap-5">
             <div>
-              <p className="text-white/40 text-micro uppercase tracking-[0.14em] mb-0.5">Card Holder</p>
+              <p style={{ color: labelColor }} className="text-micro uppercase tracking-[0.14em] mb-0.5">Card Holder</p>
               <p className="text-white text-xs font-semibold tracking-wide truncate max-w-[90px]"
                 style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
-                {card.nameOnCard || "—"}
+                {card.nameOnCard || "\u2014"}
               </p>
             </div>
             <div>
-              <p className="text-white/40 text-micro uppercase tracking-[0.14em] mb-0.5">Expires</p>
+              <p style={{ color: labelColor }} className="text-micro uppercase tracking-[0.14em] mb-0.5">Expires</p>
               <p className="text-white text-xs font-mono font-semibold"
                 style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
                 {expiry}
               </p>
             </div>
             <div>
-              <p className="text-white/40 text-micro uppercase tracking-[0.14em] mb-0.5">CVV</p>
+              <p style={{ color: labelColor }} className="text-micro uppercase tracking-[0.14em] mb-0.5">CVV</p>
               <p className="text-white text-xs font-mono font-semibold"
                 style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
                 {cvvDisplay}

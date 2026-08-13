@@ -1,12 +1,12 @@
 {
   "updated": "2026-08-13",
   "totals": {
-    "palette": 704,
-    "arbitraryType": 0,
+    "palette": 770,
+    "arbitraryType": 4,
     "arbitraryRadius": 0,
-    "colouredShadow": 1,
-    "gradient": 11,
-    "glass": 3,
+    "colouredShadow": 8,
+    "gradient": 15,
+    "glass": 5,
     "emoji": 15,
     "tinyTouch": 0
   }

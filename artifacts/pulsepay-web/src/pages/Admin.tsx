@@ -1271,6 +1271,7 @@ export default function Admin() {
 
   // ── In-admin navigation depth tracker ─────────────────────────
   const [historyDepth, setHistoryDepth] = useState(0);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const { data: stats, isLoading: statsLoading } = useQuery<{
     totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number;
@@ -1434,6 +1435,28 @@ export default function Admin() {
       apiRequest("PATCH", `/api/admin/card-settings/${key}`, { value }),
     onSuccess: () => { refetchCardSettings(); toast({ title: "Updated", description: "Card setting saved." }); },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
+  });
+
+  const purgeUsersMutation = useMutation({
+    mutationFn: async () => {
+      const r = await apiRequest("DELETE", "/api/admin/users/bulk-delete", { deleteAllNonAdmin: true });
+      if (!r.ok) { const e = await r.json(); throw new Error(e.message || "Failed to purge users"); }
+      return r.json();
+    },
+    onSuccess: (data: any) => {
+      setShowPurgeConfirm(false);
+      setPurgeSubmitted(false);
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast({
+        title: "Users purged",
+        description: `Deleted ${data.deleted} non-admin user(s).${data.skippedAdmins?.length ? ` Skipped ${data.skippedAdmins.length} admin(s).` : ""}`,
+      });
+    },
+    onError: (e: any) => {
+      setShowPurgeConfirm(false);
+      setPurgeSubmitted(false);
+      toast({ title: "Purge failed", description: e.message || "Could not delete users", variant: "destructive" });
+    },
   });
 
   const { data: revenueAnalytics, isLoading: revenueLoading } = useQuery<{
@@ -1736,6 +1759,8 @@ export default function Admin() {
   const [balanceMode, setBalanceMode] = useState<"credit" | "debit">("credit");
   const [creditType, setCreditType] = useState<"System Adjustment" | "Promotional Incentive" | "Reversal Settlement">("System Adjustment");
   const [showBalanceConfirm, setShowBalanceConfirm] = useState(false);
+  const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
+  const [purgeSubmitted, setPurgeSubmitted] = useState(false);
   const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
   const [restrictionReason, setRestrictionReason] = useState("");
   const [showEditProfile, setShowEditProfile] = useState(false);
@@ -2144,6 +2169,15 @@ export default function Admin() {
     ...(isSuperAdmin ? [{ key: "str-report" as const, label: "STR Reports", icon: AlertOctagon }] : []),
   ];
 
+  // Grouped navigation for sidebar display
+  const navGroups: { label: string; items: typeof tabs }[] = [
+    { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
+    { label: "Users", items: tabs.filter(t => ["users", "admin-members", "kyc"].includes(t.key)) },
+    { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "pricing", "cards"].includes(t.key)) },
+    { label: "Operations", items: tabs.filter(t => ["support", "chat", "guest-chat", "disputes"].includes(t.key)) },
+    { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
+  ].filter(g => g.items.length > 0);
+
   const filteredUsers = (allUsers ?? []).filter(u =>
     !search || u.email?.toLowerCase().includes(filterText) || u.firstName?.toLowerCase().includes(filterText)
   );
@@ -2176,88 +2210,114 @@ export default function Admin() {
   }
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen bg-sidebar">
     <div className="flex min-h-screen">
-      {/* Sidebar — visible on desktop */}
-      <aside className="hidden lg:flex flex-col w-64 shrink-0 border-r border-border bg-card">
+      {/* Mobile sidebar overlay */}
+      {mobileSidebarOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden" onClick={() => setMobileSidebarOpen(false)}>
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
+        </div>
+      )}
+
+      {/* Sidebar — permanent on desktop, slide-over on mobile */}
+      <aside className={`fixed inset-y-0 left-0 z-50 lg:static lg:z-auto flex flex-col w-[260px] shrink-0 border-r border-sidebar-border bg-sidebar transform transition-transform duration-200 ease-in-out ${mobileSidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`}>
         {/* Logo area */}
-        <div className="px-5 py-5 border-b border-border">
+        <div className="px-5 py-5 border-b border-sidebar-border">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center shadow-sm shrink-0">
-              <Shield className="w-4 h-4 text-primary-foreground" />
+            <div className="w-9 h-9 rounded-xl bg-sidebar-primary flex items-center justify-center shadow-sm shrink-0">
+              <Shield className="w-4 h-4 text-white" />
             </div>
             <div>
-              <p className="text-sm font-bold text-foreground">PulsePay</p>
-              <p className="text-micro font-semibold text-primary uppercase tracking-widest">Admin Console</p>
+              <p className="text-sm font-bold text-sidebar-foreground">PulsePay</p>
+              <p className="text-[10px] font-bold text-sidebar-primary uppercase tracking-[0.12em]">Admin Console</p>
             </div>
+            {/* Mobile close button */}
+            <button onClick={() => setMobileSidebarOpen(false)} className="lg:hidden ml-auto p-1.5 rounded-lg text-sidebar-foreground/60 hover:text-sidebar-foreground hover:bg-sidebar-accent transition-colors">
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <div className="mt-3 flex items-center gap-2 px-3 py-2 rounded-xl bg-muted border border-border">
-            {isSuperAdmin ? <Crown className="w-3 h-3 text-yellow-500 shrink-0" /> : <ShieldCheck className="w-3 h-3 text-primary shrink-0" />}
-            <span className="text-xs font-semibold text-foreground">{isSuperAdmin ? "Super Administrator" : "Administrator"}</span>
+          <div className="mt-3 flex items-center gap-2 px-3 py-2 rounded-lg bg-sidebar-accent border border-sidebar-border">
+            {isSuperAdmin ? <Crown className="w-3 h-3 text-yellow-400 shrink-0" /> : <ShieldCheck className="w-3 h-3 text-sidebar-primary shrink-0" />}
+            <span className="text-xs font-semibold text-sidebar-foreground">{isSuperAdmin ? "Super Administrator" : "Administrator"}</span>
           </div>
         </div>
 
-        {/* Nav */}
-        <nav className="flex-1 flex flex-col gap-0.5 px-3 py-4 overflow-y-auto">
-          {tabs.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => navigateToTab(t.key)}
-              data-testid={`admin-tab-${t.key}`}
-              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-150 ${
-                tab === t.key
-                  ? "bg-primary/10 text-primary font-semibold"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
-              }`}
-            >
-              <t.icon className="w-4 h-4 shrink-0" />
-              <span className="flex-1 text-left">{t.label}</span>
-              {t.count !== undefined && (
-                <span className={`text-micro px-2 py-0.5 rounded-full font-bold min-w-[1.4rem] text-center ${tab === t.key ? "bg-primary/20 text-primary" : "bg-muted text-muted-foreground"}`}>
-                  {t.count}
-                </span>
-              )}
-            </button>
+        {/* Grouped Nav */}
+        <nav className="flex-1 flex flex-col gap-1 px-3 py-3 overflow-y-auto scrollbar-hide">
+          {navGroups.map((group) => (
+            <div key={group.label} className="mb-1">
+              <p className="px-3 py-1.5 text-[10px] font-bold text-sidebar-foreground/40 uppercase tracking-[0.1em]">{group.label}</p>
+              {group.items.map((t) => (
+                <button
+                  key={t.key}
+                  onClick={() => { navigateToTab(t.key); setMobileSidebarOpen(false); }}
+                  data-testid={`admin-tab-${t.key}`}
+                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150 ${
+                    tab === t.key
+                      ? "bg-sidebar-primary/15 text-sidebar-primary font-semibold border border-sidebar-primary/20"
+                      : "text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground border border-transparent"
+                  }`}
+                >
+                  <t.icon className="w-4 h-4 shrink-0" />
+                  <span className="flex-1 text-left truncate">{t.label}</span>
+                  {t.count !== undefined && (
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold min-w-[1.2rem] text-center ${tab === t.key ? "bg-sidebar-primary/25 text-sidebar-primary" : "bg-sidebar-accent text-sidebar-foreground/50"}`}>
+                      {t.count}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
         {/* Bottom user/actions */}
-        <div className="border-t border-border px-3 py-4 space-y-1">
+        <div className="border-t border-sidebar-border px-3 py-3 space-y-1">
           <button
             onClick={() => logout()}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-red-500/10 hover:text-red-400 transition-all"
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-sidebar-foreground/60 hover:bg-red-500/10 hover:text-red-400 transition-all"
           >
             <LogOut className="w-4 h-4" /> Sign out
           </button>
-          <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-muted border border-border mt-2">
+          <div className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-sidebar-accent border border-sidebar-border mt-1">
             {user?.profileImageUrl ? (
-              <img src={user.profileImageUrl} className="w-8 h-8 rounded-full object-cover ring-2 ring-ring/30 shrink-0" alt="avatar" />
+              <img src={user.profileImageUrl} className="w-8 h-8 rounded-full object-cover ring-2 ring-sidebar-primary/30 shrink-0" alt="avatar" />
             ) : (
-              <div className="w-8 h-8 rounded-full bg-primary flex items-center justify-center text-primary-foreground text-xs font-bold shrink-0">
+              <div className="w-8 h-8 rounded-full bg-sidebar-primary flex items-center justify-center text-white text-xs font-bold shrink-0">
                 {(user?.firstName?.[0] || "A").toUpperCase()}
               </div>
             )}
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-1">
-                <p className="text-xs font-bold text-foreground truncate">{user?.firstName || "Admin"}</p>
+                <p className="text-xs font-bold text-sidebar-foreground truncate">{user?.firstName || "Admin"}</p>
                 {isSuperAdmin && <Crown className="w-3 h-3 text-yellow-400 shrink-0" />}
               </div>
-              <p className="text-micro text-muted-foreground truncate">{user?.email}</p>
+              <p className="text-[10px] text-sidebar-foreground/50 truncate">{user?.email}</p>
             </div>
           </div>
         </div>
       </aside>
 
       {/* Main content */}
-      <main className="flex-1 min-w-0 flex flex-col">
+      <main className="flex-1 min-w-0 flex flex-col bg-background">
         {/* Top header bar */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-border/60 bg-card/95 backdrop-blur-sm shrink-0">
-          <div>
-            <h2 className="font-bold text-base text-foreground capitalize leading-tight">{tab.replace(/-/g, " ")}</h2>
-            <p className="text-caption text-muted-foreground font-medium">PulsePay Admin Console</p>
-          </div>
+        <div className="flex items-center justify-between px-4 lg:px-6 py-3.5 border-b border-border/60 bg-card/95 backdrop-blur-sm shrink-0">
           <div className="flex items-center gap-3">
-            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-caption font-semibold text-emerald-700">
+            {/* Mobile hamburger */}
+            <button
+              onClick={() => setMobileSidebarOpen(true)}
+              className="lg:hidden p-2 -ml-2 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+              data-testid="btn-admin-mobile-menu"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" /></svg>
+            </button>
+            <div>
+              <h2 className="font-bold text-base text-foreground capitalize leading-tight">{tab.replace(/-/g, " ")}</h2>
+              <p className="text-caption text-muted-foreground font-medium hidden sm:block">PulsePay Admin Console</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-caption font-semibold text-emerald-700 dark:text-emerald-400">
               <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               Live
             </div>
@@ -2265,35 +2325,16 @@ export default function Admin() {
             <button
               onClick={() => logout()}
               data-testid="btn-admin-header-logout"
-              className="lg:hidden flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-600 text-caption font-semibold hover:bg-red-100 transition-colors"
+              className="lg:hidden flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-caption font-semibold hover:bg-red-100 dark:hover:bg-red-900/30 transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
-              Sign out
+              Exit
             </button>
           </div>
         </div>
 
-        {/* Mobile tab bar */}
-        <div className="lg:hidden flex gap-1.5 overflow-x-auto px-4 py-3 border-b border-border bg-card scrollbar-hide shrink-0">
-          {tabs.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => navigateToTab(t.key)}
-              data-testid={`admin-tab-mobile-${t.key}`}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
-                tab === t.key
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "bg-muted border border-border text-muted-foreground hover:bg-accent"
-              }`}
-            >
-              <t.icon className="w-3.5 h-3.5" />
-              {t.label}
-            </button>
-          ))}
-        </div>
-
         {/* Scrollable content area */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto p-4 lg:p-6 space-y-5">
 
         {/* Tab content */}
         {tab === "overview" && (
@@ -2389,7 +2430,40 @@ export default function Admin() {
               >
                 <FileDown className="w-3.5 h-3.5" /> Export CSV
               </Button>
+              {isSuperAdmin && (
+                <Button
+                  variant="destructive" size="sm"
+                  className="gap-1.5 text-xs shrink-0 rounded-lg"
+                  onClick={() => setShowPurgeConfirm(true)}
+                  disabled={purgeUsersMutation.isPending}
+                  data-testid="btn-purge-users"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Purge Non-Admin Users
+                </Button>
+              )}
             </div>
+
+            {/* Purge Non-Admin Users Confirmation Dialog */}
+            <AlertDialog open={showPurgeConfirm} onOpenChange={setShowPurgeConfirm}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Purge All Non-Admin Users</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This will permanently delete ALL non-admin users and their associated data including wallets, transactions, virtual cards, bank transfers, chat history, notifications, and all other records. Admin accounts will be preserved. This action cannot be undone.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <div className="flex gap-3 justify-end">
+                  <AlertDialogCancel asChild>
+                    <Button variant="outline" size="sm">Cancel</Button>
+                  </AlertDialogCancel>
+                  <AlertDialogAction asChild>
+                    <Button variant="destructive" size="sm" onClick={() => { if (purgeSubmitted) return; setPurgeSubmitted(true); purgeUsersMutation.mutate(); }} disabled={purgeUsersMutation.isPending || purgeSubmitted}>
+                      {purgeUsersMutation.isPending ? "Purging..." : "Yes, Purge All"}
+                    </Button>
+                  </AlertDialogAction>
+                </div>
+              </AlertDialogContent>
+            </AlertDialog>
 
             {selectedUserId ? (
               <div className="space-y-4">

@@ -1,0 +1,27 @@
+{
+  "id": "FEAT-004",
+  "type": "fix",
+  "description": "Audit all API calls in Admin.tsx and verify they have corresponding backend endpoints in routes.ts. Fix any broken or missing connections. The admin panel makes ~50+ distinct API calls - each must have a working backend handler.",
+  "status": "completed",
+  "steps": [
+    "Extract all API endpoints called from Admin.tsx (grep for apiRequest, fetch, useQuery queryKey patterns). Cross-reference each against routes.ts to confirm the backend handler exists.",
+    "Known API calls from Admin.tsx that need verification: GET /api/admin/gateway/inflows, PATCH /api/admin/float-threshold, PATCH /api/admin/velocity, GET /api/admin/kyc/docs/generate/:userId, POST /api/admin/kyc/review, POST /api/admin/audit-log/client, GET /api/admin/guest-support, PATCH /api/admin/guest-support/:sessionId/read, GET /api/admin/audit-log, POST /api/admin/transfers/:id/requery, POST /api/admin/transfers/:id/approve-refund, POST /api/admin/transfers/:id/reject-refund, GET /api/admin/users/:userId/cards, GET /api/admin/users/:userId/card-transactions, GET /api/admin/card-support/search, GET /api/admin/card-disputes, POST /api/admin/card-disputes, PATCH /api/admin/card-disputes/:id, POST /api/admin/card-transactions/:txId/reverse, PATCH /api/admin/card-settings/:key, POST /api/admin/temporary-invites, DELETE /api/admin/temporary-invites/:id, GET /api/admin/security/verify, GET /api/admin/security/audit, PATCH /api/admin/controls/:key, POST /api/admin/banners, PATCH /api/admin/banners/:id/activate, PATCH /api/admin/banners/deactivate/all, DELETE /api/admin/banners/:id, PATCH /api/admin/support/:id/status, PATCH /api/admin/chat/rooms/:roomId/status, PATCH /api/admin/users/:userId/role, GET /api/admin/notifications/list, DELETE /api/admin/notifications/:id, DELETE /api/admin/notifications, GET /api/admin/disputes, PATCH /api/admin/disputes/:id, POST /api/admin/notifications/send, GET /api/admin/pricing-tiers, GET /api/admin/referrals, POST /api/admin/pricing-tiers, PATCH /api/admin/pricing-tiers/:id, DELETE /api/admin/pricing-tiers/:id, PATCH /api/admin/users/:userId/adjust-tokens, DELETE /api/admin/invites/:id, POST /api/admin/invites",
+    "For any endpoint called by the frontend that does NOT exist in routes.ts, add the missing endpoint handler. Follow the existing patterns: use isAuthenticated + isAdminMiddleware (or isSuperAdminMiddleware for sensitive operations). Use the storage abstraction where available, or direct db queries following existing patterns.",
+    "For any endpoint that exists but has mismatched request/response shapes between frontend expectations and backend implementation, fix the mismatch (prefer fixing the backend to match frontend expectations since the frontend defines the user experience).",
+    "Verify the audit log endpoint POST /api/admin/audit-log/client is properly implemented and the security verification endpoints work."
+  ],
+  "acceptance_criteria": [
+    "TypeScript compiles with zero errors",
+    "All API endpoints called from Admin.tsx have corresponding handlers in routes.ts",
+    "No 404 errors would occur when navigating through all admin tabs",
+    "All endpoint handlers have proper auth middleware (at minimum isAuthenticated + isAdminMiddleware)",
+    "API build succeeds"
+  ],
+  "verification": [
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm --filter @workspace/api-server run build",
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build"
+  ],
+  "blocked_reason": null,
+  "findings": "Audited all ~50+ API endpoints called from Admin.tsx. Only one endpoint was missing: DELETE /api/admin/notifications/:id/user/:userId (per-user notification deletion). All other endpoints already had corresponding backend handlers. No request/response shape mismatches found. The backend uses :id for some user-related routes (role, adjust-tokens, unlock-name-edit) while others use :userId, but this has no runtime impact since Express captures the path segment regardless of param name."
+}

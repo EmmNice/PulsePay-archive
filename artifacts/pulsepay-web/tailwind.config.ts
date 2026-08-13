@@ -174,6 +174,17 @@ export default {
           foreground: "hsl(var(--sidebar-accent-foreground) / <alpha-value>)",
           border: "var(--sidebar-accent-border)",
         },
+        admin: {
+          header: "hsl(var(--admin-header) / <alpha-value>)",
+          "header-foreground": "hsl(var(--admin-header-foreground) / <alpha-value>)",
+          "header-border": "hsl(var(--admin-header-border) / <alpha-value>)",
+          content: "hsl(var(--admin-content) / <alpha-value>)",
+          "content-foreground": "hsl(var(--admin-content-foreground) / <alpha-value>)",
+          muted: "hsl(var(--admin-muted) / <alpha-value>)",
+          "muted-foreground": "hsl(var(--admin-muted-foreground) / <alpha-value>)",
+          badge: "hsl(var(--admin-badge) / <alpha-value>)",
+          "badge-foreground": "hsl(var(--admin-badge-foreground) / <alpha-value>)",
+        },
         status: {
           online: "hsl(var(--success) / <alpha-value>)",
           away: "hsl(var(--warning) / <alpha-value>)",

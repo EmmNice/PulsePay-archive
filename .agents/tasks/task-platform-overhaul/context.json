@@ -1,0 +1,29 @@
+{
+  "project_type": "pnpm monorepo - Express API + React SPA (Vite) fintech platform",
+  "language": "TypeScript",
+  "build_system": "pnpm workspaces, Vite (frontend), esbuild (API), Tailwind CSS v3 with PostCSS",
+  "test_framework": "vitest (API), no frontend test suite",
+  "build_command": "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+  "test_command": "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build && pnpm --filter @workspace/api-server run build",
+  "verification_instructions": "1. Run pnpm run typecheck (must be 0 errors). 2. Run web build. 3. Run API build. 4. Run design-lint (cd artifacts/pulsepay-web && node scripts/design-lint.mjs).",
+  "snapshot_or_generated_files": "design-baseline.json in artifacts/pulsepay-web - may need update via `node scripts/design-lint.mjs --update`",
+  "setup_instructions": "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay",
+  "environment_constraints": "No Docker daemon available. No database connection available for runtime tests. Use typecheck + build as primary verification. PGlite available at /projects/sandbox/pgtest for smoke tests.",
+  "contribution_requirements": "Zero TS errors always. Never fabricate provider endpoints. Design-lint baseline must not regress. Tailwind v3 not v4. All colours must use design tokens from index.css.",
+  "key_patterns": "Design system uses CSS variables in index.css consumed by tailwind.config.ts. Pages are single-file components in src/pages/. Admin panel is a monolithic 5094-line file. API routes all in one 6000+ line file. API uses storage abstraction layer. Admin auth uses X-Admin-Token header for cross-origin. Drizzle ORM for DB.",
+  "relevant_files": [
+    "artifacts/pulsepay-web/src/pages/Login.tsx",
+    "artifacts/pulsepay-web/src/pages/Signup.tsx",
+    "artifacts/pulsepay-web/src/pages/Dashboard.tsx",
+    "artifacts/pulsepay-web/src/pages/Admin.tsx",
+    "artifacts/pulsepay-web/src/pages/AdminLogin.tsx",
+    "artifacts/pulsepay-web/src/pages/VirtualCards.tsx",
+    "artifacts/pulsepay-web/src/index.css",
+    "artifacts/pulsepay-web/tailwind.config.ts",
+    "artifacts/pulsepay-web/src/components/Layout.tsx",
+    "artifacts/api-server/src/routes/routes.ts",
+    "lib/db/src/schema/schema.ts",
+    "lib/db/src/schema/models/auth.ts"
+  ],
+  "directory_structure": "Root: pnpm monorepo. artifacts/pulsepay-web (React SPA), artifacts/api-server (Express API), lib/db (Drizzle schema + storage). Frontend pages in src/pages/, components in src/components/ (ui/ for shadcn, admin/ for admin components). Design tokens in src/index.css, Tailwind config at tailwind.config.ts."
+}

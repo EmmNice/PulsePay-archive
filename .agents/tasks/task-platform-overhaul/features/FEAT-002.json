@@ -1,0 +1,27 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "Redesign consumer Login, Signup, and Dashboard pages to feel like a mature banking institution (Kuda, Opay, Moniepoint level). Replace the current plain white-card-on-grey template look with professional fintech visuals: trust signals, better visual hierarchy, premium typography, institutional feel. The design must use existing design tokens from index.css (no hard-coded hex colours).",
+  "status": "completed",
+  "steps": [
+    "Redesign Login.tsx (artifacts/pulsepay-web/src/pages/Login.tsx): Replace the plain white card layout. Add: 1) A split-panel layout on desktop (left side: brand/trust panel with institutional imagery described via CSS gradients and brand messaging; right side: login form). 2) On mobile: full-screen form with brand header. 3) Trust signals below the form (e.g., CBN Licensed, Bank-grade Security, 256-bit Encryption badges). 4) Professional typography using font-display for headings. 5) Subtle brand gradient or dark navy institutional header. Keep all existing functionality (OTP flow, reactivation, error handling) intact.",
+    "Redesign Signup.tsx (artifacts/pulsepay-web/src/pages/Signup.tsx): Match the institutional feel of the new login. Add: 1) Similar split-panel layout. 2) Progress indicator for the multi-step flow. 3) Value propositions on the brand panel (e.g., Free Transfers, Virtual Cards, Instant Settlements). 4) Trust badges. Keep all existing OTP verification flow intact.",
+    "Redesign Dashboard.tsx (artifacts/pulsepay-web/src/pages/Dashboard.tsx): Elevate from basic card layout to premium banking dashboard. 1) Hero wallet balance section with institutional gradient background (using design tokens). 2) Better-defined quick-action grid with subtle hover states. 3) Transaction list with proper financial formatting and visual hierarchy. 4) Professional greeting section. Keep all data fetching and existing functionality intact.",
+    "Update the design-lint baseline if needed: cd artifacts/pulsepay-web && node scripts/design-lint.mjs --update"
+  ],
+  "acceptance_criteria": [
+    "TypeScript compiles with zero errors",
+    "Web build succeeds (BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build)",
+    "Design-lint does not regress (node scripts/design-lint.mjs passes or baseline is updated to reflect improvements)",
+    "Login page has a split-panel layout with brand/trust section",
+    "All existing login/signup/dashboard functionality preserved (form submissions, OTP, navigation)",
+    "No hard-coded hex/rgb colours in the new code - all use Tailwind tokens"
+  ],
+  "verification": [
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build",
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay/artifacts/pulsepay-web && node scripts/design-lint.mjs --update"
+  ],
+  "blocked_reason": null,
+  "findings": "Successfully redesigned all three pages. Login/Signup now use a split-panel layout with a brand panel on the left (desktop) showing trust messaging and decorative circles using bg-primary-foreground/5 tokens. Mobile uses a bg-primary branded header. Trust badges (CBN Licensed, 256-bit Encryption, Bank-grade Security) displayed below forms. Dashboard has a greeting section, refined balance card with institutional pattern overlay, and improved transaction list. All builds pass (typecheck, vite build, design-lint at 734 total - no regression). No hard-coded colours used."
+}
