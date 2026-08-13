@@ -106,18 +106,18 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
 
         <div className="flex flex-col items-center mb-6 text-center select-none">
           <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mb-3 shadow-sm ${
-            isCredit ? "bg-green-100 dark:bg-green-900/30" : "bg-slate-100 dark:bg-slate-800/60"
+            isCredit ? "bg-money-in-surface" : "bg-muted"
           }`}>
-            <Icon className={`w-8 h-8 ${isCredit ? "text-green-600 dark:text-green-400" : "text-slate-500 dark:text-slate-400"}`} />
+            <Icon className={`w-8 h-8 ${isCredit ? "text-money-in" : "text-muted-foreground"}`} />
           </div>
-          <p className={`text-3xl font-bold font-mono tracking-tight ${isCredit ? "text-green-600 dark:text-green-400" : "text-foreground"}`}>
+          <p className={`text-3xl font-bold font-mono tracking-tight ${isCredit ? "text-money-in" : "text-foreground"}`}>
             {isCredit ? "+" : "−"}₦{Number(tx.amount).toLocaleString("en-NG")}
           </p>
           <p className="text-sm text-muted-foreground mt-1 font-medium">{label}</p>
           <span className={`mt-2 inline-flex items-center gap-1 text-xs font-semibold px-3 py-1 rounded-full ${
             tx.status === "completed"
-              ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400"
-              : "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-400"
+              ? "bg-success-surface text-success"
+              : "bg-pending-surface text-pending"
           }`}>
             {tx.status === "completed"
               ? <CheckCircle2 className="w-3 h-3" />

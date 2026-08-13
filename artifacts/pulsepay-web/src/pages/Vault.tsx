@@ -34,10 +34,10 @@ type ViewState =
   | { screen: "deposit"; vault: VaultSaving };
 
 function statusLabel(v: VaultSaving): { label: string; color: string } {
-  if (v.isCompleted) return { label: "Matured", color: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" };
+  if (v.isCompleted) return { label: "Matured", color: "bg-success-surface text-success" };
   if (v.isBroken) return { label: "Closed", color: "bg-muted text-muted-foreground" };
   const locked = v.isLocked && v.lockUntil && new Date() < new Date(v.lockUntil);
-  if (locked) return { label: "Locked", color: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" };
+  if (locked) return { label: "Locked", color: "bg-info-surface text-info" };
   return { label: "Active", color: "bg-primary/10 text-primary" };
 }
 
@@ -175,9 +175,9 @@ export default function Vault() {
           </div>
 
           {locked && (
-            <div className="flex gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 mb-5">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+            <div className="flex gap-2.5 p-3.5 rounded-xl bg-warning-surface border border-warning/30 mb-5">
+              <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+              <div className="text-xs text-warning leading-relaxed">
                 <strong>Early withdrawal warning.</strong> This vault is locked until{" "}
                 {format(new Date(v.lockUntil!), "dd MMM yyyy")}. Breaking it early incurs a{" "}
                 <strong>2.5% penalty</strong> on your saved principal.
@@ -353,7 +353,7 @@ export default function Vault() {
 
             {v.isCompleted && (
               <div className="px-5 pb-4">
-                <div className="flex items-center gap-2 text-sm text-green-600 dark:text-green-400 font-semibold">
+                <div className="flex items-center gap-2 text-sm text-success font-semibold">
                   <CheckCircle2 className="w-4 h-4" />
                   Vault matured! Your funds are ready.
                 </div>
@@ -486,7 +486,7 @@ export default function Vault() {
                 />
               )}
 
-              <p className={`text-xs leading-relaxed ${lockOption === "flexible" ? "text-muted-foreground" : "text-amber-600 dark:text-amber-400"}`}>
+              <p className={`text-xs leading-relaxed ${lockOption === "flexible" ? "text-muted-foreground" : "text-warning"}`}>
                 {lockOption === "flexible"
                   ? "Flexible vault. Stash or withdraw your money anytime for free."
                   : "Locked vault. Breaking this vault before the maturity date will incur a 2.5% early break penalty."}

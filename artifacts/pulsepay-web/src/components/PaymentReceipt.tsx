@@ -102,15 +102,15 @@ export function PaymentReceipt({ receipt, onDone, onDispute }: Props) {
         {/* ── Status hero ── */}
         <div className="flex flex-col items-center py-8 gap-3">
           <div className={`w-16 h-16 rounded-full flex items-center justify-center ${
-            isSuccess ? "bg-emerald-500/10" : "bg-destructive/10"
+            isSuccess ? "bg-success-surface" : "bg-destructive-surface"
           }`}>
-            <CheckCircle2 className={`w-8 h-8 ${isSuccess ? "text-emerald-500" : "text-destructive"}`} />
+            <CheckCircle2 className={`w-8 h-8 ${isSuccess ? "text-success" : "text-destructive"}`} />
           </div>
           <div className="text-center">
             <p className="text-3xl font-black text-foreground tracking-tight">
               ₦{receipt.amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
             </p>
-            <p className={`text-sm font-semibold mt-1 ${isSuccess ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}`}>
+            <p className={`text-sm font-semibold mt-1 ${isSuccess ? "text-success" : "text-destructive"}`}>
               {receipt.status ?? "Successful"}
             </p>
             <p className="text-xs text-muted-foreground mt-0.5">
@@ -129,8 +129,8 @@ export function PaymentReceipt({ receipt, onDone, onDispute }: Props) {
             </span>
             <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${
               isSuccess
-                ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                : "bg-destructive/10 text-destructive"
+                ? "bg-success-surface text-success"
+                : "bg-destructive-surface text-destructive"
             }`}>{receipt.status ?? "Successful"}</span>
           </div>
 

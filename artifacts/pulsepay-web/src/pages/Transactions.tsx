@@ -33,8 +33,8 @@ function typeLabel(t: string) {
 }
 
 function typeIcon(t: string, isIn: boolean) {
-  if (isIn) return <ArrowDownLeft className="w-4 h-4 text-emerald-600" />;
-  return <ArrowUpRight className="w-4 h-4 text-red-500" />;
+  if (isIn) return <ArrowDownLeft className="w-4 h-4 text-money-in" />;
+  return <ArrowUpRight className="w-4 h-4 text-muted-foreground" />;
 }
 
 function isIncoming(t: any) {
@@ -157,14 +157,14 @@ export default function Transactions() {
         <div className="grid grid-cols-3 gap-3">
           <div className="rounded-xl border border-border bg-card p-3 text-center">
             <div className="flex items-center justify-center gap-1 mb-1">
-              <TrendingDown className="w-3.5 h-3.5 text-red-500" />
+              <TrendingDown className="w-3.5 h-3.5 text-destructive" />
               <span className="text-micro font-semibold text-muted-foreground uppercase">Spent</span>
             </div>
             <p className="font-bold text-sm text-foreground">{fmt(summary.outflow)}</p>
           </div>
           <div className="rounded-xl border border-border bg-card p-3 text-center">
             <div className="flex items-center justify-center gap-1 mb-1">
-              <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
+              <TrendingUp className="w-3.5 h-3.5 text-money-in" />
               <span className="text-micro font-semibold text-muted-foreground uppercase">Received</span>
             </div>
             <p className="font-bold text-sm text-foreground">{fmt(summary.inflow)}</p>
@@ -174,7 +174,7 @@ export default function Transactions() {
               <BarChart3 className="w-3.5 h-3.5 text-primary" />
               <span className="text-micro font-semibold text-muted-foreground uppercase">Net</span>
             </div>
-            <p className={"font-bold text-sm " + (summary.net >= 0 ? "text-emerald-600" : "text-red-500")}>{fmt(Math.abs(summary.net))}</p>
+            <p className={"font-bold text-sm " + (summary.net >= 0 ? "text-money-in" : "text-destructive")}>{fmt(Math.abs(summary.net))}</p>
           </div>
         </div>
 
@@ -232,7 +232,7 @@ export default function Transactions() {
                 <div key={t.id || idx}
                   className={"flex items-center gap-3 px-4 py-3.5 " + (idx < filtered.length - 1 ? "border-b border-border/50" : "")}>
                   {/* Icon */}
-                  <div className={"w-10 h-10 rounded-xl flex items-center justify-center shrink-0 " + (incoming ? "bg-emerald-50 dark:bg-emerald-900/20" : "bg-red-50 dark:bg-red-900/20")}>
+                  <div className={"w-10 h-10 rounded-xl flex items-center justify-center shrink-0 " + (incoming ? "bg-money-in-surface" : "bg-muted")}>
                     {typeIcon(t.type, incoming)}
                   </div>
                   {/* Info */}
@@ -246,10 +246,10 @@ export default function Transactions() {
                   </div>
                   {/* Amount + status */}
                   <div className="text-right shrink-0">
-                    <p className={"font-bold text-sm " + (incoming ? "text-emerald-600 dark:text-emerald-400" : "text-foreground")}>
+                    <p className={"font-bold text-sm " + (incoming ? "text-money-in" : "text-foreground")}>
                       {incoming ? "+" : "-"}{fmt(amt)}
                     </p>
-                    <span className={"text-micro font-semibold px-1.5 py-0.5 rounded-full " + (t.status === "completed" || t.status === "successful" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" : t.status === "pending" ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-500")}>
+                    <span className={"text-micro font-semibold px-1.5 py-0.5 rounded-full " + (t.status === "completed" || t.status === "successful" ? "bg-success-surface text-success" : t.status === "pending" ? "bg-pending-surface text-pending" : "bg-destructive-surface text-destructive")}>
                       {t.status || "completed"}
                     </span>
                   </div>
@@ -262,7 +262,7 @@ export default function Transactions() {
 
       {/* ── Bank Statement Modal ── */}
       {showStatement && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4">
           <div className="w-full max-w-md bg-card rounded-2xl shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-border">
               <div>
