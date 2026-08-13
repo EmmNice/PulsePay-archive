@@ -2,7 +2,7 @@
   "id": "FEAT-001",
   "type": "fix",
   "description": "Fix all user-reported issues: update Logo SVG to new geometric brand mark, remove duplicate greeting from Dashboard, fix BVN transaction reference length for 9PSB identity API (must be 8-15 chars), and update Login brand panel tagline.",
-  "status": "in_progress",
+  "status": "completed",
   "steps": [
     "1. Update `artifacts/pulsepay-web/src/components/Logo.tsx`: Replace the PulsePayIcon SVG (currently a lightning bolt in a rounded rect) with a new geometric blue arrow/chevron brand mark. The new logo should be an angular arrow/chevron shape pointing up-right, made of blue faceted triangular shapes. Keep the same component API (size prop, same export structure). The text 'PulsePay' next to it stays the same.",
     "2. Remove the duplicate greeting section from `artifacts/pulsepay-web/src/pages/Dashboard.tsx`: Remove the motion.div block (around lines 213-228) that renders the greeting ('Good morning/afternoon/evening, [name]') with a Bell notification button. The Layout.tsx header already shows this greeting with avatar and bell -- the Dashboard one is a duplicate. Also remove the `Bell` import from lucide-react if it becomes unused (check other usages first -- it IS NOT used elsewhere in Dashboard.tsx after removal). Also remove the `getGreeting` function definition (lines ~97-102) if it becomes unused.",
@@ -24,5 +24,5 @@
     "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm --filter @workspace/api-server run build"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "All changes verified: typecheck passes (0 errors), web build succeeds, API build succeeds. Removed firstName variable from Dashboard as it became unused after greeting removal. Bell import also removed."
 }
