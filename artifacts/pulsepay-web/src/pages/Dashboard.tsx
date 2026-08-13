@@ -21,7 +21,6 @@ import {
   Wallet,
   Copy,
   Check,
-  Bell,
   ShieldCheck,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -91,13 +90,6 @@ function getTxLabel(note: string, type: string): string {
   if (/^admin debit/i.test(n))  return note.replace(/^admin debit:?\s*/i, "").trim().slice(0, 42) || "Balance Adjustment";
   if (n.includes("vault matured")) return note.replace(/admin credit:?\s*/i, "").trim();
   return note.length > 42 ? note.slice(0, 42) + "..." : note;
-}
-
-function getGreeting() {
-  const h = new Date().getHours();
-  if (h < 12) return "Good morning";
-  if (h < 17) return "Good afternoon";
-  return "Good evening";
 }
 
 // ── Banner Carousel ──────────────────────────────────────────────────────────
@@ -243,7 +235,6 @@ export default function Dashboard() {
 
   const accountNumber = virtualAccount?.accountNumber;
   const bankName = virtualAccount?.bankName || "9 Payment Service Bank";
-  const firstName = (user as any)?.firstName || (user as any)?.username || "there";
 
   function copyAccount() {
     if (!accountNumber) return;
@@ -257,27 +248,6 @@ export default function Dashboard() {
   return (
     <Layout>
       <div className="max-w-md mx-auto space-y-5">
-
-        {/* ── Greeting section ── */}
-        <motion.div
-          initial={{ opacity: 0, y: -8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.3 }}
-          className="flex items-center justify-between"
-        >
-          <div>
-            <p className="text-sm text-muted-foreground font-medium">{getGreeting()},</p>
-            <h1 className="text-xl font-display font-bold text-foreground">{firstName}</h1>
-          </div>
-          <Link href="/notifications">
-            <button
-              className="w-10 h-10 rounded-full bg-card border border-border/60 flex items-center justify-center hover:bg-muted/50 transition-colors shadow-e1"
-              aria-label="View notifications"
-            >
-              <Bell className="w-4.5 h-4.5 text-muted-foreground" />
-            </button>
-          </Link>
-        </motion.div>
 
         {/* ── Mandatory KYC banner ── */}
         {!((user as any)?.bvnVerified || ((user as any)?.kycTier ?? 0) >= 1) && (

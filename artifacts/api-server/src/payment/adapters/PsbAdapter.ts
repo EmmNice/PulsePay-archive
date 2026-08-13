@@ -177,7 +177,7 @@ export class PsbAdapter implements IPaymentProvider {
     transactionRef?: string;
   }): Promise<BvnVerificationDTO> {
     try {
-      const ref = params.transactionRef ?? `PP-BVN-${Date.now()}`;
+      const ref = params.transactionRef ?? `PB${Date.now().toString(36).slice(-8)}`;
       const r = await psb.identityInitiate({
         transactionRef: ref,
         bvn:            params.bvn,

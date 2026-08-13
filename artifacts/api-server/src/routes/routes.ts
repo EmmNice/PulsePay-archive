@@ -2507,7 +2507,7 @@ export async function registerRoutes(
         // POST /api/kyc/verify-otp, which provisions the wallet on success.
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const idRef = `PP-BVN-${userId.slice(0, 8)}-${Date.now()}`;
+          const idRef = `PB${userId.slice(0, 4)}${Date.now().toString(36).slice(-6)}`;
           const result = await PaymentService.verifyBvn({
             bvn, name, dateOfBirth, mobileNo: phone,
             transactionRef: idRef,
@@ -2658,7 +2658,7 @@ export async function registerRoutes(
       if (psbWaas.psbWaasEnabled) {
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const idRef = `PP-BVN-${userId.slice(0, 8)}-${Date.now()}`;
+          const idRef = `PB${userId.slice(0, 4)}${Date.now().toString(36).slice(-6)}`;
           const result = await PaymentService.verifyBvn({
             bvn, name, dateOfBirth, mobileNo: phone,
             transactionRef: idRef,

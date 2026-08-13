@@ -113,10 +113,10 @@ function BrandPanel() {
           transition={{ duration: 0.6, delay: 0.2 }}
         >
           <h2 className="text-3xl font-display font-bold text-primary-foreground leading-tight">
-            Banking that moves<br />at the speed of life.
+            Smart Payments.<br />Seamless Life.
           </h2>
           <p className="text-primary-foreground/70 mt-4 text-base leading-relaxed max-w-sm">
-            Trusted by thousands of Nigerians for instant transfers, bill payments, and secure savings.
+            Trusted by thousands of Nigerians for instant transfers, bill payments, and smart savings.
           </p>
         </motion.div>
 
