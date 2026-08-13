@@ -184,8 +184,21 @@ export class AllaweeAdapter implements IPaymentProvider {
     nameOnCard: string;
     fundingAmountUsd?: number;
   }): Promise<VirtualCardDTO> {
-    if (this.effectiveMock || params.currency === "NGN") {
+    // Mock issuance only when explicitly opted in. The old condition also mocked
+    // ANY NGN card unconditionally, so NGN virtual cards have never been real —
+    // see the note on mockCardsAllowed in PaymentConfig.
+    if (this.effectiveMock) {
+      console.warn(
+        `[AllaweeAdapter] ALLOW_MOCK_CARDS=true — issuing a MOCK ${params.currency} card. ` +
+        "This card does not exist at the issuer and cannot transact.",
+      );
       return makeMockCard(params);
+    }
+    if (!paymentConfig.allawee.enabled) {
+      throw new Error(
+        "Virtual cards are unavailable: ALLAWEE_API_KEY is not configured. " +
+        "Refusing to issue a card that does not exist at the issuer.",
+      );
     }
     try {
       const raw = await allawee.createCard({
@@ -196,8 +209,12 @@ export class AllaweeAdapter implements IPaymentProvider {
       });
       return toVirtualCardDTO(raw, params.nameOnCard);
     } catch (err) {
-      console.error("[AllaweeAdapter] createVirtualCard failed — fallback to mock:", (err as Error).message);
-      return makeMockCard(params);
+      // NEVER silently substitute a fabricated card for a failed issuance. The
+      // customer would be shown a PAN and CVV that belong to no card, and every
+      // payment attempt would fail with no explanation. Surface the real error.
+      const msg = (err as Error).message;
+      console.error(`[AllaweeAdapter] createVirtualCard FAILED for ${params.currency}: ${msg}`);
+      throw new Error(`Card issuance failed at the provider: ${msg}`);
     }
   }
 
