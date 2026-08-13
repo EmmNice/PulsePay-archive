@@ -168,6 +168,17 @@
   --sidebar-accent: 222 26% 20%;
   --sidebar-accent-foreground: 220 20% 96%;
   --sidebar-accent-border: hsl(222 24% 26%);
+
+  /* --- Admin header & content ----------------------------------------- */
+  --admin-header: 222 30% 11%;
+  --admin-header-foreground: 220 20% 94%;
+  --admin-header-border: 222 24% 20%;
+  --admin-content: 224 24% 9%;
+  --admin-content-foreground: 220 20% 92%;
+  --admin-muted: 222 20% 16%;
+  --admin-muted-foreground: 220 14% 58%;
+  --admin-badge: 223 50% 46%;
+  --admin-badge-foreground: 0 0% 100%;
 }
 
 .dark {
@@ -277,6 +288,17 @@
   --sidebar-accent: 224 22% 18%;
   --sidebar-accent-foreground: 220 20% 95%;
   --sidebar-accent-border: hsl(224 18% 24%);
+
+  /* --- Admin header & content (dark mode) ----------------------------- */
+  --admin-header: 224 30% 8%;
+  --admin-header-foreground: 220 20% 94%;
+  --admin-header-border: 224 18% 18%;
+  --admin-content: 224 32% 6%;
+  --admin-content-foreground: 220 20% 92%;
+  --admin-muted: 224 24% 14%;
+  --admin-muted-foreground: 220 14% 58%;
+  --admin-badge: 220 80% 58%;
+  --admin-badge-foreground: 0 0% 100%;
 }
 
 @layer base {

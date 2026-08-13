@@ -20,7 +20,7 @@ async function adminFetch(method: string, path: string, body?: object) {
     body: body ? JSON.stringify(body) : undefined,
   });
 }
-import { Loader2, Shield, Eye, EyeOff, ArrowLeft, MailCheck, KeyRound, ShieldCheck, Clock } from "lucide-react";
+import { Loader2, Shield, Eye, EyeOff, ArrowLeft, MailCheck, KeyRound, ShieldCheck, Clock, Lock, Fingerprint } from "lucide-react";
 
 type Screen = "login" | "otp" | "forgot" | "forgot-sent";
 
@@ -33,13 +33,13 @@ function OtpCountdown({ secondsLeft }: { secondsLeft: number }) {
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
   const ss = String(secondsLeft % 60).padStart(2, "0");
 
-  const color = isRed ? "#ef4444" : isAmber ? "#f59e0b" : "#818cf8";
+  const color = isRed ? "#ef4444" : isAmber ? "#f59e0b" : "#60a5fa";
 
   return (
     <div className="flex flex-col items-center gap-2 my-1">
       <div className="relative w-16 h-16">
         <svg className="w-16 h-16 -rotate-90" viewBox="0 0 56 56">
-          <circle cx="28" cy="28" r="24" fill="none" stroke="rgba(255,255,255,0.07)" strokeWidth="4" />
+          <circle cx="28" cy="28" r="24" fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="4" />
           <circle
             cx="28" cy="28" r="24" fill="none"
             stroke={color}
@@ -57,7 +57,7 @@ function OtpCountdown({ secondsLeft }: { secondsLeft: number }) {
       <span className="font-mono text-lg font-bold tabular-nums" style={{ color }}>
         {mm}:{ss}
       </span>
-      <span className="text-white/30 text-xs">
+      <span className="text-slate-500 text-xs">
         {isRed ? "Code expiring soon!" : isAmber ? "Code expiring soon" : "Code expires in"}
       </span>
     </div>
@@ -253,84 +253,132 @@ export default function AdminLogin() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0a0a12] flex items-center justify-center p-4">
-      <div className="w-full max-w-sm">
+    <div className="min-h-screen bg-[hsl(222,34%,8%)] flex flex-col">
+      {/* Background pattern overlay */}
+      <div className="fixed inset-0 opacity-[0.03] pointer-events-none" style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23ffffff' fill-opacity='1'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E\")" }} />
+      
+      {/* Top security bar */}
+      <div className="relative z-10 border-b border-slate-800/60 bg-[hsl(222,34%,6%)]/80 backdrop-blur-sm">
+        <div className="max-w-screen-xl mx-auto px-4 py-2.5 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="w-6 h-6 rounded-md bg-blue-600/20 flex items-center justify-center">
+              <Shield className="w-3.5 h-3.5 text-blue-400" />
+            </div>
+            <span className="text-slate-400 text-xs font-medium">PulsePay Admin Portal</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Lock className="w-3 h-3 text-emerald-500" />
+            <span className="text-emerald-500/80 text-xs font-medium">Secure Connection</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Main content area */}
+      <div className="relative z-10 flex-1 flex items-center justify-center p-4">
+        <div className="w-full max-w-[420px]">
 
         {/* ── Login Screen ── */}
         {screen === "login" && (
           <>
-            <div className="flex flex-col items-center mb-10">
-              <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg ">
-                <Shield className="w-7 h-7 text-white" />
+            {/* Branding header */}
+            <div className="flex flex-col items-center mb-8">
+              <div className="relative mb-5">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-blue-700 flex items-center justify-center shadow-lg shadow-blue-900/30">
+                  <Shield className="w-8 h-8 text-white" />
+                </div>
+                <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-emerald-500 flex items-center justify-center border-2 border-[hsl(222,34%,8%)]">
+                  <Lock className="w-3 h-3 text-white" />
+                </div>
               </div>
-              <h1 className="text-white text-xl font-bold tracking-tight">PulsePay Admin</h1>
-              <p className="text-white/40 text-sm mt-1">Authorized personnel only</p>
+              <h1 className="text-white text-xl font-bold tracking-tight font-[var(--font-display)]">Admin Command Center</h1>
+              <p className="text-slate-500 text-sm mt-1.5">Restricted access - authorized personnel only</p>
             </div>
 
-            <form onSubmit={handleLogin} className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-white/60 text-xs font-medium uppercase tracking-wider">Email</label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@pulsepay.com.ng"
-                  className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all text-sm"
-                  data-testid="input-admin-email"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-white/60 text-xs font-medium uppercase tracking-wider">Password</label>
-                  <button
-                    type="button"
-                    onClick={() => { setForgotEmail(email); setForgotError(""); setScreen("forgot"); }}
-                    className="text-indigo-400 hover:text-indigo-300 text-xs transition-colors"
-                    data-testid="button-admin-forgot-password"
-                  >
-                    Forgot password?
-                  </button>
-                </div>
-                <div className="relative">
+            {/* Login card */}
+            <div className="bg-[hsl(222,28%,12%)] border border-slate-700/50 rounded-2xl p-6 shadow-xl shadow-black/20">
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Email Address</label>
                   <input
-                    type={showPw ? "text" : "password"}
+                    type="email"
                     required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 pr-11 text-white placeholder:text-white/20 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all text-sm"
-                    data-testid="input-admin-password"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="admin@pulsepay.com.ng"
+                    className="w-full bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl px-4 py-3 text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500/60 focus:ring-1 focus:ring-blue-500/40 transition-all text-sm"
+                    data-testid="input-admin-email"
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowPw(!showPw)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/30 hover:text-white/60 transition-colors"
-                  >
-                    {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
                 </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Password</label>
+                    <button
+                      type="button"
+                      onClick={() => { setForgotEmail(email); setForgotError(""); setScreen("forgot"); }}
+                      className="text-blue-400 hover:text-blue-300 text-xs transition-colors"
+                      data-testid="button-admin-forgot-password"
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showPw ? "text" : "password"}
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter your password"
+                      className="w-full bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl px-4 py-3 pr-11 text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500/60 focus:ring-1 focus:ring-blue-500/40 transition-all text-sm"
+                      data-testid="input-admin-password"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPw(!showPw)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 transition-colors"
+                    >
+                      {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {error && (
+                  <div className="px-4 py-3 rounded-xl bg-red-950/40 border border-red-800/40 text-red-300 text-sm flex items-start gap-2">
+                    <Shield className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading || !email || !password}
+                  className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all duration-150 shadow-lg shadow-blue-900/30 hover:shadow-blue-900/40 mt-3"
+                  data-testid="button-admin-login"
+                >
+                  {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Fingerprint className="w-4 h-4" />}
+                  {loading ? "Authenticating..." : "Authenticate"}
+                </button>
+              </form>
+            </div>
+
+            {/* Security footer */}
+            <div className="mt-6 flex items-center justify-center gap-4">
+              <div className="flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-slate-600" />
+                <span className="text-slate-600 text-xs">2FA Protected</span>
               </div>
-
-              {error && (
-                <div className="px-4 py-3 rounded-xl bg-red-900/30 border border-red-800/50 text-red-300 text-sm">
-                  {error}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loading || !email || !password}
-                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors mt-2"
-                data-testid="button-admin-login"
-              >
-                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shield className="w-4 h-4" />}
-                {loading ? "Verifying credentials…" : "Continue"}
-              </button>
-            </form>
-
-            <p className="text-center text-white/20 text-xs mt-8">PulsePay Admin Console · Restricted Access</p>
+              <div className="w-px h-3 bg-slate-700" />
+              <div className="flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-slate-600" />
+                <span className="text-slate-600 text-xs">256-bit TLS</span>
+              </div>
+              <div className="w-px h-3 bg-slate-700" />
+              <div className="flex items-center gap-1.5">
+                <Fingerprint className="w-3.5 h-3.5 text-slate-600" />
+                <span className="text-slate-600 text-xs">Audit Logged</span>
+              </div>
+            </div>
+            <p className="text-center text-slate-700 text-xs mt-4">PulsePay Financial Services - Internal Systems</p>
           </>
         )}
 
@@ -338,89 +386,93 @@ export default function AdminLogin() {
         {screen === "otp" && (
           <>
             <div className="flex flex-col items-center mb-6">
-              <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg ">
-                <ShieldCheck className="w-7 h-7 text-white" />
+              <div className="relative mb-5">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-blue-700 flex items-center justify-center shadow-lg shadow-blue-900/30">
+                  <ShieldCheck className="w-8 h-8 text-white" />
+                </div>
               </div>
-              <h1 className="text-white text-xl font-bold tracking-tight">Two-Factor Check</h1>
-              <p className="text-white/40 text-sm mt-2 text-center leading-relaxed">
-                A 6-digit code was sent to<br />
-                <span className="text-white/70">{email}</span>
+              <h1 className="text-white text-xl font-bold tracking-tight">Two-Factor Verification</h1>
+              <p className="text-slate-500 text-sm mt-2 text-center leading-relaxed">
+                A 6-digit security code was sent to<br />
+                <span className="text-slate-300 font-medium">{email}</span>
               </p>
             </div>
 
-            {/* Countdown ring */}
-            {!otpExpired && <OtpCountdown secondsLeft={otpSecondsLeft} />}
+            <div className="bg-[hsl(222,28%,12%)] border border-slate-700/50 rounded-2xl p-6 shadow-xl shadow-black/20">
+              {/* Countdown ring */}
+              {!otpExpired && <OtpCountdown secondsLeft={otpSecondsLeft} />}
 
-            {/* Expired state */}
-            {otpExpired && (
-              <div className="mb-5 px-4 py-4 rounded-xl bg-red-900/30 border border-red-800/50 text-center">
-                <p className="text-red-300 text-sm font-semibold mb-1">Code expired</p>
-                <p className="text-red-400/70 text-xs">Request a new code below.</p>
-              </div>
-            )}
-
-            {/* Dev mode badge */}
-            {otpDevCode && !otpExpired && (
-              <div className="mb-4 px-4 py-3 rounded-xl bg-amber-900/30 border border-amber-700/50">
-                <p className="text-amber-300 text-xs font-semibold mb-1">Dev Mode — Email not configured</p>
-                <p className="text-white/60 text-xs">Your OTP code is: <span className="font-mono text-white font-bold text-base tracking-widest ml-1">{otpDevCode}</span></p>
-              </div>
-            )}
-
-            <form onSubmit={handleOtpVerify} className="space-y-4 mt-4">
-              {/* 6-box OTP input */}
-              <div className="flex gap-2 justify-center" onPaste={handleOtpPaste}>
-                {otp.map((digit, i) => (
-                  <input
-                    key={i}
-                    ref={(el) => { otpRefs.current[i] = el; }}
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={1}
-                    value={digit}
-                    onChange={(e) => handleOtpChange(i, e.target.value)}
-                    onKeyDown={(e) => handleOtpKeyDown(i, e)}
-                    disabled={otpExpired}
-                    className="w-11 h-14 text-center text-xl font-bold text-white bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all caret-indigo-400 disabled:opacity-30"
-                    data-testid={`input-otp-${i}`}
-                  />
-                ))}
-              </div>
-
-              {otpError && (
-                <div className="px-4 py-3 rounded-xl bg-red-900/30 border border-red-800/50 text-red-300 text-sm text-center">
-                  {otpError}
+              {/* Expired state */}
+              {otpExpired && (
+                <div className="mb-5 px-4 py-4 rounded-xl bg-red-950/40 border border-red-800/40 text-center">
+                  <p className="text-red-300 text-sm font-semibold mb-1">Security code expired</p>
+                  <p className="text-red-400/60 text-xs">Request a new code below.</p>
                 </div>
               )}
 
-              <button
-                type="submit"
-                disabled={otpLoading || otp.join("").length < 6 || otpExpired}
-                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
-                data-testid="button-verify-otp"
-              >
-                {otpLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-                {otpLoading ? "Verifying…" : "Verify & Enter Console"}
-              </button>
-            </form>
+              {/* Dev mode badge */}
+              {otpDevCode && !otpExpired && (
+                <div className="mb-4 px-4 py-3 rounded-xl bg-amber-950/30 border border-amber-700/40">
+                  <p className="text-amber-300 text-xs font-semibold mb-1">Development Mode</p>
+                  <p className="text-slate-400 text-xs">Your OTP code is: <span className="font-mono text-white font-bold text-base tracking-widest ml-1">{otpDevCode}</span></p>
+                </div>
+              )}
 
-            <div className="mt-4 text-center space-y-2">
-              <button
-                onClick={handleResend}
-                disabled={resendCooldown > 0}
-                className="text-indigo-400 hover:text-indigo-300 disabled:text-white/20 disabled:cursor-not-allowed text-xs transition-colors"
-                data-testid="button-resend-otp"
-              >
-                {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend code"}
-              </button>
-              <div>
+              <form onSubmit={handleOtpVerify} className="space-y-4 mt-4">
+                {/* 6-box OTP input */}
+                <div className="flex gap-2 justify-center" onPaste={handleOtpPaste}>
+                  {otp.map((digit, i) => (
+                    <input
+                      key={i}
+                      ref={(el) => { otpRefs.current[i] = el; }}
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={1}
+                      value={digit}
+                      onChange={(e) => handleOtpChange(i, e.target.value)}
+                      onKeyDown={(e) => handleOtpKeyDown(i, e)}
+                      disabled={otpExpired}
+                      className="w-12 h-14 text-center text-xl font-bold text-white bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl focus:outline-none focus:border-blue-500/60 focus:ring-1 focus:ring-blue-500/40 transition-all caret-blue-400 disabled:opacity-30"
+                      data-testid={`input-otp-${i}`}
+                    />
+                  ))}
+                </div>
+
+                {otpError && (
+                  <div className="px-4 py-3 rounded-xl bg-red-950/40 border border-red-800/40 text-red-300 text-sm text-center">
+                    {otpError}
+                  </div>
+                )}
+
                 <button
-                  onClick={() => { setScreen("login"); setError(""); setOtpExpired(false); }}
-                  className="text-white/30 hover:text-white/60 text-xs transition-colors flex items-center gap-1 mx-auto"
-                  data-testid="button-otp-back"
+                  type="submit"
+                  disabled={otpLoading || otp.join("").length < 6 || otpExpired}
+                  className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-blue-900/30"
+                  data-testid="button-verify-otp"
                 >
-                  <ArrowLeft className="w-3 h-3" /> Back to Sign In
+                  {otpLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                  {otpLoading ? "Verifying..." : "Verify & Enter Console"}
                 </button>
+              </form>
+
+              <div className="mt-4 text-center space-y-2">
+                <button
+                  onClick={handleResend}
+                  disabled={resendCooldown > 0}
+                  className="text-blue-400 hover:text-blue-300 disabled:text-slate-600 disabled:cursor-not-allowed text-xs transition-colors"
+                  data-testid="button-resend-otp"
+                >
+                  {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend security code"}
+                </button>
+                <div>
+                  <button
+                    onClick={() => { setScreen("login"); setError(""); setOtpExpired(false); }}
+                    className="text-slate-500 hover:text-slate-300 text-xs transition-colors flex items-center gap-1 mx-auto"
+                    data-testid="button-otp-back"
+                  >
+                    <ArrowLeft className="w-3 h-3" /> Back to Sign In
+                  </button>
+                </div>
               </div>
             </div>
           </>
@@ -429,52 +481,56 @@ export default function AdminLogin() {
         {/* ── Forgot Password Screen ── */}
         {screen === "forgot" && (
           <>
-            <div className="flex flex-col items-center mb-10">
-              <div className="w-14 h-14 rounded-2xl bg-amber-600/80 flex items-center justify-center mb-4 shadow-lg shadow-amber-900/40">
-                <KeyRound className="w-7 h-7 text-white" />
+            <div className="flex flex-col items-center mb-8">
+              <div className="relative mb-5">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-600 to-amber-700 flex items-center justify-center shadow-lg shadow-amber-900/30">
+                  <KeyRound className="w-8 h-8 text-white" />
+                </div>
               </div>
               <h1 className="text-white text-xl font-bold tracking-tight">Reset Password</h1>
-              <p className="text-white/40 text-sm mt-1 text-center">Enter your admin email and we'll send a reset link</p>
+              <p className="text-slate-500 text-sm mt-1 text-center">Enter your admin email and we will send a reset link</p>
             </div>
 
-            <form onSubmit={handleForgot} className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-white/60 text-xs font-medium uppercase tracking-wider">Admin Email</label>
-                <input
-                  type="email"
-                  required
-                  value={forgotEmail}
-                  onChange={(e) => setForgotEmail(e.target.value)}
-                  placeholder="info@pulsepay.com.ng"
-                  className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition-all text-sm"
-                  data-testid="input-forgot-email"
-                />
-              </div>
-
-              {forgotError && (
-                <div className="px-4 py-3 rounded-xl bg-red-900/30 border border-red-800/50 text-red-300 text-sm">
-                  {forgotError}
+            <div className="bg-[hsl(222,28%,12%)] border border-slate-700/50 rounded-2xl p-6 shadow-xl shadow-black/20">
+              <form onSubmit={handleForgot} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Admin Email</label>
+                  <input
+                    type="email"
+                    required
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    placeholder="info@pulsepay.com.ng"
+                    className="w-full bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl px-4 py-3 text-white placeholder:text-slate-600 focus:outline-none focus:border-amber-500/60 focus:ring-1 focus:ring-amber-500/40 transition-all text-sm"
+                    data-testid="input-forgot-email"
+                  />
                 </div>
-              )}
+
+                {forgotError && (
+                  <div className="px-4 py-3 rounded-xl bg-red-950/40 border border-red-800/40 text-red-300 text-sm">
+                    {forgotError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={forgotLoading || !forgotEmail}
+                  className="w-full py-3.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-amber-900/30"
+                  data-testid="button-send-reset"
+                >
+                  {forgotLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MailCheck className="w-4 h-4" />}
+                  {forgotLoading ? "Sending..." : "Send Reset Link"}
+                </button>
+              </form>
 
               <button
-                type="submit"
-                disabled={forgotLoading || !forgotEmail}
-                className="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
-                data-testid="button-send-reset"
+                onClick={() => setScreen("login")}
+                className="w-full mt-4 flex items-center justify-center gap-2 text-slate-500 hover:text-slate-300 text-sm transition-colors py-2"
+                data-testid="button-back-to-login"
               >
-                {forgotLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MailCheck className="w-4 h-4" />}
-                {forgotLoading ? "Sending…" : "Send Reset Link"}
+                <ArrowLeft className="w-4 h-4" /> Back to Sign In
               </button>
-            </form>
-
-            <button
-              onClick={() => setScreen("login")}
-              className="w-full mt-4 flex items-center justify-center gap-2 text-white/30 hover:text-white/60 text-sm transition-colors py-2"
-              data-testid="button-back-to-login"
-            >
-              <ArrowLeft className="w-4 h-4" /> Back to Sign In
-            </button>
+            </div>
           </>
         )}
 
@@ -482,42 +538,47 @@ export default function AdminLogin() {
         {screen === "forgot-sent" && (
           <>
             <div className="flex flex-col items-center mb-8">
-              <div className="w-14 h-14 rounded-2xl bg-green-700/70 flex items-center justify-center mb-4 shadow-lg ">
-                <MailCheck className="w-7 h-7 text-white" />
+              <div className="relative mb-5">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-600 to-emerald-700 flex items-center justify-center shadow-lg shadow-emerald-900/30">
+                  <MailCheck className="w-8 h-8 text-white" />
+                </div>
               </div>
               <h1 className="text-white text-xl font-bold tracking-tight">Check your inbox</h1>
-              <p className="text-white/40 text-sm mt-2 text-center leading-relaxed">
-                If <span className="text-white/70">{forgotEmail}</span> is registered, a password reset link has been sent.
+              <p className="text-slate-500 text-sm mt-2 text-center leading-relaxed">
+                If <span className="text-slate-300">{forgotEmail}</span> is registered, a password reset link has been sent.
               </p>
             </div>
 
-            {devResetLink && (
-              <div className="mb-5 p-4 rounded-xl bg-amber-900/30 border border-amber-700/50">
-                <p className="text-amber-300 text-xs font-semibold mb-2 uppercase tracking-wider">Dev Mode — No Email Service</p>
-                <p className="text-white/50 text-xs mb-3">Use this one-time link to reset the password:</p>
-                <a
-                  href={devResetLink}
-                  className="block w-full py-2.5 px-4 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold text-center transition-colors"
-                  data-testid="link-dev-reset"
-                >
-                  Open Reset Link →
-                </a>
-              </div>
-            )}
+            <div className="bg-[hsl(222,28%,12%)] border border-slate-700/50 rounded-2xl p-6 shadow-xl shadow-black/20">
+              {devResetLink && (
+                <div className="mb-5 p-4 rounded-xl bg-amber-950/30 border border-amber-700/40">
+                  <p className="text-amber-300 text-xs font-semibold mb-2 uppercase tracking-wider">Development Mode</p>
+                  <p className="text-slate-400 text-xs mb-3">Use this one-time link to reset the password:</p>
+                  <a
+                    href={devResetLink}
+                    className="block w-full py-2.5 px-4 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold text-center transition-colors"
+                    data-testid="link-dev-reset"
+                  >
+                    Open Reset Link
+                  </a>
+                </div>
+              )}
 
-            <div className="space-y-3">
-              <p className="text-white/30 text-xs text-center">The link expires in 1 hour. Check your spam folder if you don't see it.</p>
-              <button
-                onClick={() => { setScreen("login"); setForgotEmail(""); setDevResetLink(null); }}
-                className="w-full flex items-center justify-center gap-2 text-indigo-400 hover:text-indigo-300 text-sm font-semibold transition-colors py-2"
-                data-testid="button-return-to-login"
-              >
-                <ArrowLeft className="w-4 h-4" /> Return to Sign In
-              </button>
+              <div className="space-y-3">
+                <p className="text-slate-500 text-xs text-center">The link expires in 1 hour. Check your spam folder if you do not see it.</p>
+                <button
+                  onClick={() => { setScreen("login"); setForgotEmail(""); setDevResetLink(null); }}
+                  className="w-full flex items-center justify-center gap-2 text-blue-400 hover:text-blue-300 text-sm font-semibold transition-colors py-2"
+                  data-testid="button-return-to-login"
+                >
+                  <ArrowLeft className="w-4 h-4" /> Return to Sign In
+                </button>
+              </div>
             </div>
           </>
         )}
 
+        </div>
       </div>
     </div>
   );

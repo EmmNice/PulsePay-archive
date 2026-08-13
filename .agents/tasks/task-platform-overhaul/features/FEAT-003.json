@@ -2,7 +2,7 @@
   "id": "FEAT-003",
   "type": "feat",
   "description": "Redesign the Admin panel (Admin.tsx and AdminLogin.tsx) to have a completely different visual identity from the consumer app. It should be unmistakably a back-office tool with a dark sidebar navigation, professional data-heavy layout, and distinct chrome. The admin panel lives at /admin and /admin-login routes on the same domain.",
-  "status": "pending",
+  "status": "in_progress",
   "steps": [
     "Redesign AdminLogin.tsx (artifacts/pulsepay-web/src/pages/AdminLogin.tsx): Create a distinct admin login experience. 1) Dark/slate background (not the consumer's light grey). 2) Shield/admin branding instead of consumer PulsePay branding. 3) 'Admin Portal' or 'Command Center' title styling. 4) Keep all existing OTP flow, forgot password, and authentication logic intact. Use the existing adminFetch pattern for cross-origin calls.",
     "Redesign Admin.tsx layout/chrome (artifacts/pulsepay-web/src/pages/Admin.tsx): Replace the current layout with a professional admin panel design. 1) Permanent dark sidebar (slate-900/950 background) with icon + label navigation for all tabs. 2) Collapsible sidebar on mobile. 3) Top header bar with admin profile, search, and quick actions. 4) Main content area with proper padding and max-width constraints. 5) The sidebar should group tabs logically: Dashboard (overview), Users Management (users, admin-members, kyc), Financial (transactions, revenue, pricing, cards), Operations (support, chat, guest-chat, disputes), System (controls, banners, notifications, security, audit-log, compliance, tx-monitor, doc-vault, str-report). Keep ALL existing tab content/logic intact - only change the wrapper/chrome/navigation.",
