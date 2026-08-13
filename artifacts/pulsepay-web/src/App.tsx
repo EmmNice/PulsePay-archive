@@ -566,15 +566,24 @@ function isAdminRoute(path: string): boolean {
 }
 
 function useEnforceLightOnPublicRoutes(path: string) {
+  // "/" is dual-purpose: Home.tsx renders the light-only marketing page for a
+  // signed-out visitor, but switches to <Dashboard/> (which legitimately
+  // supports dark mode, via Layout.tsx) once authenticated. Every other entry
+  // in LIGHT_ONLY_PATHS is genuinely light-only regardless of auth state —
+  // Login.tsx and Signup.tsx have no such render-swap, so a still-authenticated
+  // user landing on /login directly sees the plain login form, not a redirect.
+  const { isAuthenticated } = useAuth();
+
   useEffect(() => {
     if (isAdminRoute(path)) return;
     if (!LIGHT_ONLY_PATHS.has(path)) return;
+    if (path === "/" && isAuthenticated) return;
     const root = document.documentElement;
     if (root.classList.contains("dark")) {
       root.classList.remove("dark");
       root.classList.add("light");
     }
-  }, [path]);
+  }, [path, isAuthenticated]);
 }
 
 /**
