@@ -40,6 +40,13 @@ export default function KYC() {
   const [docFile, setDocFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // OTP step state for BVN verification
+  const [otpStep, setOtpStep] = useState(false);
+  const [transactionRef, setTransactionRef] = useState("");
+  const [maskedPhone, setMaskedPhone] = useState("");
+  const [otpValue, setOtpValue] = useState("");
+  const [otpError, setOtpError] = useState("");
+
   const kycTier = (user as any)?.kycTier ?? 0;
   const bvnVerified = (user as any)?.bvnVerified ?? false;
   const ninVerified = (user as any)?.ninVerified ?? false;
@@ -61,13 +68,43 @@ export default function KYC() {
       if (!res.ok) throw new Error(data.message || "Verification failed");
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
+      if (data.status === "PENDING_OTP") {
+        // OTP was dispatched - transition to OTP input step
+        setTransactionRef(data.transactionRef || "");
+        setMaskedPhone(data.maskedPhone || "");
+        setOtpStep(true);
+        setOtpValue("");
+        setOtpError("");
+        return;
+      }
+      // Immediate success (e.g. FACIAL path or dev mode)
       invalidate();
       toast({ title: "BVN Verified", description: "Your identity has been confirmed. Tier 1 is now active." });
       setBvn(""); setDob(""); setPhone("");
       setView("checklist");
     },
     onError: (e: any) => toast({ title: "Verification failed", description: e.message, variant: "destructive" }),
+  });
+
+  const otpVerifyMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/kyc/verify-otp", { transactionRef, otp: otpValue });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "OTP verification failed");
+      return data;
+    },
+    onSuccess: () => {
+      invalidate();
+      toast({ title: "BVN Verified", description: "Your identity has been confirmed. Tier 1 is now active." });
+      // Reset all BVN/OTP state
+      setBvn(""); setDob(""); setPhone("");
+      setOtpStep(false); setTransactionRef(""); setMaskedPhone(""); setOtpValue(""); setOtpError("");
+      setView("checklist");
+    },
+    onError: (e: any) => {
+      setOtpError(e.message || "Invalid or expired OTP. Please try again.");
+    },
   });
 
   const ninMutation = useMutation({
@@ -116,30 +153,98 @@ export default function KYC() {
     return (
       <Layout>
         <div className="max-w-md mx-auto select-none">
-          {/* Layout header back arrow handles navigation */}
-          <h2 className="text-xl font-bold mb-1">BVN Verification</h2>
-          <p className="text-sm text-muted-foreground mb-6">Enter your Bank Verification Number to confirm your identity and unlock wallet features.</p>
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium">Bank Verification Number (BVN)</Label>
-              <Input placeholder="Enter your 11-digit BVN" maxLength={11} value={bvn} onChange={(e) => setBvn(e.target.value.replace(/\D/g, ""))} className="h-11" data-testid="input-bvn" />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium">Date of Birth</Label>
-              <Input type="date" value={dob} onChange={(e) => setDob(e.target.value)} className="h-11" data-testid="input-dob" />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium">Phone Number</Label>
-              <Input placeholder="Phone number linked to your BVN" value={phone} onChange={(e) => setPhone(e.target.value)} className="h-11" data-testid="input-kyc-phone" />
-            </div>
-            <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-muted/60 text-xs text-muted-foreground">
-              <ShieldCheck className="w-4 h-4 shrink-0 text-primary/70" />
-              <span>Your information is encrypted and processed securely. We never store sensitive identity data.</span>
-            </div>
-            <Button className="w-full h-11 font-semibold" disabled={bvn.length !== 11 || !dob || !phone || tier1Mutation.isPending} onClick={() => tier1Mutation.mutate()} data-testid="button-verify-bvn">
-              {tier1Mutation.isPending ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Verifying Identity...</> : <><ShieldCheck className="w-4 h-4 mr-2" /> Verify BVN</>}
-            </Button>
-          </div>
+          {otpStep ? (
+            <>
+              {/* OTP Verification Step */}
+              <h2 className="text-xl font-bold mb-1">Enter Verification Code</h2>
+              <p className="text-sm text-muted-foreground mb-6">
+                A 6-digit OTP has been sent to{" "}
+                {maskedPhone ? <span className="font-semibold text-foreground">{maskedPhone}</span> : "your registered phone number"}.
+                Enter it below to complete BVN verification.
+              </p>
+
+              <div className="space-y-4">
+                <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-primary/5 border border-primary/10 text-xs text-muted-foreground">
+                  <ShieldCheck className="w-4 h-4 shrink-0 text-primary/70" />
+                  <span>This code expires in 5 minutes. Check your SMS messages.</span>
+                </div>
+
+                <div className="space-y-2">
+                  <Label className="text-xs font-medium">Verification Code</Label>
+                  <Input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder="Enter 6-digit code"
+                    value={otpValue}
+                    onChange={(e) => {
+                      setOtpValue(e.target.value.replace(/\D/g, "").slice(0, 6));
+                      setOtpError("");
+                    }}
+                    className={`text-center text-2xl tracking-[0.5em] font-mono h-14 ${otpError ? "border-destructive" : ""}`}
+                    data-testid="input-kyc-otp"
+                  />
+                  {otpError && <p className="text-xs text-destructive" role="alert">{otpError}</p>}
+                </div>
+
+                <Button
+                  className="w-full h-11 font-semibold"
+                  disabled={otpValue.length < 6 || otpVerifyMutation.isPending}
+                  onClick={() => otpVerifyMutation.mutate()}
+                  data-testid="button-verify-kyc-otp"
+                >
+                  {otpVerifyMutation.isPending ? (
+                    <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Verifying...</>
+                  ) : (
+                    <><ShieldCheck className="w-4 h-4 mr-2" /> Verify OTP</>
+                  )}
+                </Button>
+
+                <div className="text-center pt-1">
+                  <button
+                    onClick={() => {
+                      setOtpStep(false);
+                      setOtpValue("");
+                      setOtpError("");
+                      setTransactionRef("");
+                      setMaskedPhone("");
+                    }}
+                    className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mx-auto transition-colors"
+                    data-testid="button-otp-back"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" /> Back to BVN form
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* BVN Input Form */}
+              <h2 className="text-xl font-bold mb-1">BVN Verification</h2>
+              <p className="text-sm text-muted-foreground mb-6">Enter your Bank Verification Number to confirm your identity and unlock wallet features.</p>
+              <div className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Bank Verification Number (BVN)</Label>
+                  <Input placeholder="Enter your 11-digit BVN" maxLength={11} value={bvn} onChange={(e) => setBvn(e.target.value.replace(/\D/g, ""))} className="h-11" data-testid="input-bvn" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Date of Birth</Label>
+                  <Input type="date" value={dob} onChange={(e) => setDob(e.target.value)} className="h-11" data-testid="input-dob" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Phone Number</Label>
+                  <Input placeholder="Phone number linked to your BVN" value={phone} onChange={(e) => setPhone(e.target.value)} className="h-11" data-testid="input-kyc-phone" />
+                </div>
+                <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-muted/60 text-xs text-muted-foreground">
+                  <ShieldCheck className="w-4 h-4 shrink-0 text-primary/70" />
+                  <span>Your information is encrypted and processed securely. We never store sensitive identity data.</span>
+                </div>
+                <Button className="w-full h-11 font-semibold" disabled={bvn.length !== 11 || !dob || !phone || tier1Mutation.isPending} onClick={() => tier1Mutation.mutate()} data-testid="button-verify-bvn">
+                  {tier1Mutation.isPending ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Verifying Identity...</> : <><ShieldCheck className="w-4 h-4 mr-2" /> Verify BVN</>}
+                </Button>
+              </div>
+            </>
+          )}
         </div>
       </Layout>
     );
