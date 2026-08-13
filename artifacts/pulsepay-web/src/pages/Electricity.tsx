@@ -2,184 +2,365 @@ import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
+import { UnifiedReceipt, type UnifiedReceiptProps } from "@/components/UnifiedReceipt";
 import { useLocation } from "wouter";
-import { Loader2, Zap } from "lucide-react";
+import { Loader2, Zap, ChevronLeft, ArrowRight } from "lucide-react";
 
 const DISCOS = [
-  "IKEDC (Ikeja)","EKEDC (Eko)","AEDC (Abuja)","KEDCO (Kano)",
-  "PHED (Port Harcourt)","JED (Jos)","EEDC (Enugu)","IBEDC (Ibadan)","KAEDCO (Kaduna)",
+  { id: "IKEDC (Ikeja)", label: "IKEDC", subtitle: "Ikeja" },
+  { id: "EKEDC (Eko)", label: "EKEDC", subtitle: "Eko" },
+  { id: "AEDC (Abuja)", label: "AEDC", subtitle: "Abuja" },
+  { id: "KEDCO (Kano)", label: "KEDCO", subtitle: "Kano" },
+  { id: "PHED (Port Harcourt)", label: "PHED", subtitle: "Port Harcourt" },
+  { id: "JED (Jos)", label: "JED", subtitle: "Jos" },
+  { id: "EEDC (Enugu)", label: "EEDC", subtitle: "Enugu" },
+  { id: "IBEDC (Ibadan)", label: "IBEDC", subtitle: "Ibadan" },
+  { id: "KAEDCO (Kaduna)", label: "KAEDCO", subtitle: "Kaduna" },
 ];
 
 const QUICK_AMOUNTS = [1000, 2000, 3000, 5000, 10000, 20000];
 
-const electricitySchema = z.object({
-  disco: z.string().min(1, "Select a DISCO"),
-  meterNumber: z.string().min(10, "Enter a valid meter number"),
-  type: z.enum(["prepaid","postpaid"]),
-  amount: z.string().refine(v => parseFloat(v.replace(/,/g,"")) >= 500, { message: "Minimum ₦500" }),
-});
-type ElectricityForm = z.infer<typeof electricitySchema>;
+type ElectricityStep = "provider" | "meter" | "amount" | "review" | "processing" | "result";
 
 export default function Electricity() {
   const { data: wallet } = useWallet();
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
-  const [rawAmount, setRawAmount] = useState("");
-  const [meterType, setMeterType] = useState<"prepaid"|"postpaid">("prepaid");
 
-  const form = useForm<ElectricityForm>({
-    resolver: zodResolver(electricitySchema),
-    defaultValues: { disco: "", meterNumber: "", type: "prepaid", amount: "" },
-  });
+  // Step state
+  const [step, setStep] = useState<ElectricityStep>("provider");
+
+  // Form state
+  const [selectedDisco, setSelectedDisco] = useState("");
+  const [meterNumber, setMeterNumber] = useState("");
+  const [meterType, setMeterType] = useState<"prepaid" | "postpaid">("prepaid");
+  const [rawAmount, setRawAmount] = useState("");
+
+  // Result
+  const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
 
   const balance = parseFloat(wallet?.balance ?? "0");
   const numericAmount = parseFloat(rawAmount.replace(/,/g, "")) || 0;
   const insufficient = numericAmount > 0 && numericAmount > balance;
 
   const mutation = useMutation({
-    mutationFn: async (v: ElectricityForm) => {
-      const res = await apiRequest("POST", "/api/electricity/pay", { ...v, amount: String(numericAmount) });
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/electricity/pay", {
+        disco: selectedDisco,
+        meterNumber,
+        type: meterType,
+        amount: String(numericAmount),
+      });
       return res.json();
     },
     onSuccess: (data) => {
-      // Only claim success when the provider actually vended. This previously said
-      // "Payment successful!" unconditionally and printed whatever token the API
-      // returned — which, when no provider was configured, was a randomly generated
-      // number that a real meter rejects.
-      if (data?.providerStatus === "delivered") {
-        toast({
-          title: "Payment successful",
-          description: data?.token
-            ? `Token: ${data.token}`
-            : "Your meter has been credited.",
-        });
-      } else {
-        toast({
-          title: "Payment is being confirmed",
-          description:
-            "We have sent this to the provider and are waiting for confirmation. " +
-            "Your token will appear in Transactions once it completes. You have not been charged twice.",
-        });
-      }
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
-      form.reset(); setRawAmount(""); setMeterType("prepaid");
+
+      const isDelivered = data?.providerStatus === "delivered";
+      setReceiptData({
+        status: isDelivered ? "success" : "pending",
+        type: "electricity",
+        amount: numericAmount,
+        reference: data?.reference ?? `PP-ELEC-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        disco: selectedDisco,
+        meterNumber: meterNumber,
+        electricityToken: data?.token || undefined,
+        onDone: () => { resetForm(); navigate("/dashboard"); },
+        onSendAgain: () => { resetForm(); },
+      });
+      setStep("result");
     },
     onError: (e: any) => {
-      if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") { setShowDuplicateModal(true); return; }
+      if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") {
+        setShowDuplicateModal(true);
+        setStep("review");
+        return;
+      }
+      // Show failed receipt
+      setReceiptData({
+        status: "failed",
+        type: "electricity",
+        amount: numericAmount,
+        reference: `PP-ELEC-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        disco: selectedDisco,
+        meterNumber: meterNumber,
+        onDone: () => { resetForm(); navigate("/dashboard"); },
+        onSendAgain: () => { setStep("review"); setReceiptData(null); },
+      });
+      setStep("result");
       toast({ title: "Failed", description: e.message, variant: "destructive" });
     },
   });
 
+  function resetForm() {
+    setStep("provider");
+    setSelectedDisco("");
+    setMeterNumber("");
+    setMeterType("prepaid");
+    setRawAmount("");
+    setReceiptData(null);
+  }
+
+  function goBack() {
+    const stepOrder: ElectricityStep[] = ["provider", "meter", "amount", "review"];
+    const idx = stepOrder.indexOf(step);
+    if (idx > 0) setStep(stepOrder[idx - 1]);
+  }
+
   function handleAmountInput(val: string) {
     const clean = val.replace(/[^0-9]/g, "");
     setRawAmount(clean ? Number(clean).toLocaleString() : "");
-    form.setValue("amount", clean);
+  }
+
+  function handleSubmit() {
+    setStep("processing");
+    mutation.mutate();
+  }
+
+  // RESULT STEP
+  if (step === "result" && receiptData) {
+    return (
+      <Layout>
+        <UnifiedReceipt {...receiptData} />
+      </Layout>
+    );
+  }
+
+  // PROCESSING STEP
+  if (step === "processing") {
+    return (
+      <Layout>
+        <div className="max-w-md mx-auto flex flex-col items-center justify-center min-h-[60vh] gap-6">
+          <div className="relative">
+            <div className="w-20 h-20 rounded-full bg-warning/10 flex items-center justify-center">
+              <Loader2 className="w-10 h-10 text-warning animate-spin" />
+            </div>
+            <div className="absolute inset-0 rounded-full border-2 border-warning/30 animate-ping" style={{ animationDuration: "1.5s" }} />
+          </div>
+          <div className="text-center space-y-2">
+            <p className="text-lg font-bold text-foreground">Processing Payment</p>
+            <p className="text-sm text-muted-foreground">Please wait while we process your electricity payment...</p>
+          </div>
+        </div>
+      </Layout>
+    );
   }
 
   return (
     <Layout>
       <div className="max-w-md mx-auto pb-10">
 
+        {/* Back button */}
+        {step !== "provider" && (
+          <button
+            onClick={goBack}
+            className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 transition-colors"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            Back
+          </button>
+        )}
+
         {/* Balance */}
         <div className="flex items-center justify-between bg-warning-surface border border-warning/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
-            <p className="text-lg font-bold text-foreground">₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
+            <p className="text-lg font-bold text-foreground">{"\u20A6"}{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-warning-surface flex items-center justify-center">
             <Zap className="w-5 h-5 text-warning" />
           </div>
         </div>
 
-        <form onSubmit={form.handleSubmit(d => mutation.mutate({ ...d, type: meterType, amount: String(numericAmount) }))} className="space-y-5">
+        {/* STEP: PROVIDER */}
+        {step === "provider" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">Electricity Bill</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">Select your electricity provider</p>
+            </div>
 
-          {/* DISCO */}
-          <div>
-            <label className="text-sm font-semibold text-foreground mb-1.5 block">Electricity Provider (DISCO)</label>
-            <Select onValueChange={v => form.setValue("disco", v)}>
-              <SelectTrigger className="h-13 rounded-xl border-border/60">
-                <SelectValue placeholder="Select DISCO" />
-              </SelectTrigger>
-              <SelectContent>
-                {DISCOS.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            {form.formState.errors.disco && <p className="text-xs text-destructive mt-1">{form.formState.errors.disco.message}</p>}
-          </div>
-
-          {/* Meter type toggle */}
-          <div>
-            <label className="text-sm font-semibold text-foreground mb-1.5 block">Meter Type</label>
-            <div className="grid grid-cols-2 gap-2.5">
-              {(["prepaid","postpaid"] as const).map(t => (
-                <button key={t} type="button" onClick={() => { setMeterType(t); form.setValue("type", t); }}
-                  className={`py-3 rounded-xl text-sm font-semibold border-2 capitalize transition-all ${
-                    meterType === t ? "border-primary bg-primary/5 text-primary" : "border-border/50 bg-card text-foreground"
-                  }`}
-                >{t}</button>
+            <div className="grid grid-cols-3 gap-2.5">
+              {DISCOS.map(d => (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => { setSelectedDisco(d.id); setStep("meter"); }}
+                  className="flex flex-col items-center gap-1.5 p-3.5 rounded-2xl border-2 border-border/50 bg-card hover:border-primary/40 hover:shadow-md transition-all active:scale-95 text-center"
+                >
+                  <Zap className="w-5 h-5 text-warning" />
+                  <span className="text-xs font-bold text-foreground">{d.label}</span>
+                  <span className="text-micro text-muted-foreground">{d.subtitle}</span>
+                </button>
               ))}
             </div>
           </div>
+        )}
 
-          {/* Meter number */}
-          <div>
-            <label className="text-sm font-semibold text-foreground mb-1.5 block">Meter Number</label>
-            <Input {...form.register("meterNumber")} inputMode="numeric"
-              placeholder="e.g. 4502234512" className="h-13 text-base rounded-xl border-border/60" />
-            {form.formState.errors.meterNumber && <p className="text-xs text-destructive mt-1">{form.formState.errors.meterNumber.message}</p>}
-          </div>
-
-          {/* Amount */}
-          <div>
-            <label className="text-sm font-semibold text-foreground mb-1.5 block">Amount</label>
-            <div className="relative">
-              <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-bold text-lg">₦</span>
-              <Input value={rawAmount} onChange={e => handleAmountInput(e.target.value)}
-                inputMode="numeric" placeholder="0"
-                className="h-14 text-xl font-bold pl-8 rounded-xl border-border/60" />
+        {/* STEP: METER */}
+        {step === "meter" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">Meter Details</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">{selectedDisco}</p>
             </div>
-            <div className="grid grid-cols-3 gap-2 mt-3">
-              {QUICK_AMOUNTS.map(a => (
-                <button key={a} type="button" onClick={() => handleAmountInput(String(a))}
-                  className={`py-2 rounded-xl text-sm font-semibold border transition-all active:scale-95 ${
-                    numericAmount === a ? "bg-primary text-white border-primary" : "border-border/50 bg-card text-foreground"
-                  }`}>₦{a.toLocaleString()}</button>
-              ))}
-            </div>
-            {form.formState.errors.amount && <p className="text-xs text-destructive mt-1">{form.formState.errors.amount.message}</p>}
-          </div>
 
-          {numericAmount > 0 && (
-            <div className="bg-muted/40 border border-border/50 rounded-2xl p-4">
-              <div className="flex justify-between">
-                <span className="text-sm text-muted-foreground">Total</span>
-                <span className="font-bold text-primary text-lg">₦{numericAmount.toLocaleString()}</span>
+            {/* Meter type toggle */}
+            <div>
+              <label className="text-sm font-semibold text-foreground mb-1.5 block">Meter Type</label>
+              <div className="grid grid-cols-2 gap-2.5">
+                {(["prepaid", "postpaid"] as const).map(t => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setMeterType(t)}
+                    className={`py-3 rounded-xl text-sm font-semibold border-2 capitalize transition-all ${
+                      meterType === t ? "border-primary bg-primary/5 text-primary" : "border-border/50 bg-card text-foreground"
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
               </div>
-              {insufficient && <p className="text-xs text-destructive font-medium mt-1">Insufficient balance</p>}
             </div>
-          )}
 
-          <Button type="submit" className="w-full h-14 rounded-2xl text-base font-bold"
-            disabled={mutation.isPending || insufficient || numericAmount < 500}>
-            {mutation.isPending ? <><Loader2 className="w-5 h-5 animate-spin mr-2"/>Processing...</> : "Pay Electricity Bill"}
-          </Button>
-        </form>
+            {/* Meter number */}
+            <div>
+              <label className="text-sm font-semibold text-foreground mb-1.5 block">Meter Number</label>
+              <Input
+                value={meterNumber}
+                onChange={(e) => setMeterNumber(e.target.value.replace(/\D/g, ""))}
+                inputMode="numeric"
+                placeholder="e.g. 4502234512"
+                className="h-13 text-base rounded-xl border-border/60"
+              />
+            </div>
+
+            <Button
+              className="w-full h-12 rounded-xl font-bold"
+              disabled={meterNumber.length < 10}
+              onClick={() => setStep("amount")}
+            >
+              Continue <ArrowRight className="w-4 h-4 ml-2" />
+            </Button>
+          </div>
+        )}
+
+        {/* STEP: AMOUNT */}
+        {step === "amount" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">Enter Amount</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">Minimum {"\u20A6"}500</p>
+            </div>
+
+            <div>
+              <div className="relative">
+                <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground font-bold text-lg">{"\u20A6"}</span>
+                <Input
+                  value={rawAmount}
+                  onChange={e => handleAmountInput(e.target.value)}
+                  inputMode="numeric"
+                  placeholder="0"
+                  className="h-14 text-xl font-bold pl-8 rounded-xl border-border/60"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2 mt-3">
+                {QUICK_AMOUNTS.map(a => (
+                  <button
+                    key={a}
+                    type="button"
+                    onClick={() => handleAmountInput(String(a))}
+                    className={`py-2 rounded-xl text-sm font-semibold border transition-all active:scale-95 ${
+                      numericAmount === a ? "bg-primary text-white border-primary" : "border-border/50 bg-card text-foreground"
+                    }`}
+                  >
+                    {"\u20A6"}{a.toLocaleString()}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {numericAmount > 0 && (
+              <div className="bg-muted/40 border border-border/50 rounded-2xl p-4">
+                <div className="flex justify-between">
+                  <span className="text-sm text-muted-foreground">Total</span>
+                  <span className="font-bold text-primary text-lg">{"\u20A6"}{numericAmount.toLocaleString()}</span>
+                </div>
+                {insufficient && <p className="text-xs text-destructive font-medium mt-1">Insufficient balance</p>}
+              </div>
+            )}
+
+            <Button
+              className="w-full h-12 rounded-xl font-bold"
+              disabled={insufficient || numericAmount < 500}
+              onClick={() => setStep("review")}
+            >
+              Continue to Review <ArrowRight className="w-4 h-4 ml-2" />
+            </Button>
+          </div>
+        )}
+
+        {/* STEP: REVIEW */}
+        {step === "review" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">Review Payment</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">Confirm your electricity payment</p>
+            </div>
+
+            <div className="rounded-2xl border border-border/60 bg-card overflow-hidden">
+              <div className="px-5 py-3 border-b border-border/40 flex items-center gap-2">
+                <Zap className="w-4 h-4 text-warning" />
+                <span className="text-sm font-bold text-foreground">Electricity Payment</span>
+              </div>
+
+              <div className="px-5 py-4 space-y-3.5">
+                <div className="flex items-start justify-between gap-4">
+                  <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Provider</span>
+                  <span className="text-sm font-semibold text-right text-foreground">{selectedDisco}</span>
+                </div>
+                <div className="flex items-start justify-between gap-4">
+                  <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Meter Number</span>
+                  <span className="text-sm font-semibold text-right text-foreground">{meterNumber}</span>
+                </div>
+                <div className="flex items-start justify-between gap-4">
+                  <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Meter Type</span>
+                  <span className="text-sm font-semibold text-right text-foreground capitalize">{meterType}</span>
+                </div>
+                <div className="border-t border-border/40 pt-3 flex items-start justify-between gap-4">
+                  <span className="text-xs font-bold text-foreground shrink-0">Amount</span>
+                  <span className="text-base font-black text-primary">{"\u20A6"}{numericAmount.toLocaleString()}</span>
+                </div>
+              </div>
+            </div>
+
+            <Button
+              className="w-full h-14 rounded-2xl text-base font-bold"
+              onClick={handleSubmit}
+              disabled={mutation.isPending}
+            >
+              {mutation.isPending ? <><Loader2 className="w-5 h-5 animate-spin mr-2" />Processing...</> : `Pay ${"\u20A6"}${numericAmount.toLocaleString()}`}
+            </Button>
+          </div>
+        )}
       </div>
 
-      <DuplicateTransactionModal open={showDuplicateModal} onClose={() => setShowDuplicateModal(false)}
-        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }} />
+      <DuplicateTransactionModal
+        open={showDuplicateModal}
+        onClose={() => setShowDuplicateModal(false)}
+        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
+      />
     </Layout>
   );
 }
