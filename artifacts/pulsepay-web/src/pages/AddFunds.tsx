@@ -77,7 +77,7 @@ function AccountCard({ acct, isFirst }: { acct: BankAccount; isFirst: boolean })
           data-testid={`btn-copy-account-${acct.bankCode}`}
           title="Copy account number"
         >
-          {copied ? <CheckCircle2 className="w-4 h-4 text-green-500" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
+          {copied ? <CheckCircle2 className="w-4 h-4 text-success" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
         </button>
       </div>
       <p className="text-xs text-muted-foreground mt-1">Account Name: <span className="font-medium text-foreground">{acct.accountName}</span></p>
@@ -119,8 +119,8 @@ function PayWithCard({ walletId }: { walletId?: number }) {
   return (
     <div className="rounded-2xl border border-border/60 bg-card p-5 space-y-4">
       <div className="flex items-center gap-3">
-        <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/20 flex items-center justify-center shrink-0">
-          <CreditCard className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+        <div className="w-10 h-10 rounded-xl bg-success-surface flex items-center justify-center shrink-0">
+          <CreditCard className="w-5 h-5 text-success" />
         </div>
         <div>
           <p className="font-semibold text-sm">Pay with Debit / Credit Card</p>
@@ -159,7 +159,7 @@ function PayWithCard({ walletId }: { walletId?: number }) {
         </div>
 
         <Button
-          className="w-full h-11 bg-emerald-600 hover:bg-emerald-700 text-white"
+          className="w-full h-11 bg-success hover:bg-success/90 text-success-foreground"
           onClick={handlePay}
           disabled={!amount || parseFloat(amount) < 100 || initMutation.isPending}
           data-testid="btn-pay-with-card"
@@ -330,9 +330,9 @@ export default function AddFunds() {
               ))}
 
               {/* How it works */}
-              <div className="flex gap-2.5 p-3.5 rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
-                <Info className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
-                <div className="text-xs text-blue-700 dark:text-blue-300 leading-relaxed">
+              <div className="flex gap-2.5 p-3.5 rounded-xl bg-info-surface border border-info/30">
+                <Info className="w-4 h-4 text-info shrink-0 mt-0.5" />
+                <div className="text-xs text-info leading-relaxed">
                   Transfer any amount to the account number(s) above from any Nigerian bank. Your wallet will be credited automatically within minutes.
                 </div>
               </div>
@@ -410,8 +410,8 @@ function RecentTopups({ walletId }: { walletId?: number }) {
       <div className="space-y-3">
         {topups.map((tx: any) => (
           <div key={tx.id} className="flex items-center gap-3" data-testid={`row-topup-${tx.id}`}>
-            <div className="w-10 h-10 rounded-xl bg-green-100 dark:bg-green-900/20 flex items-center justify-center shrink-0">
-              <ArrowDownLeft className="w-5 h-5 text-green-600 dark:text-green-400" />
+            <div className="w-10 h-10 rounded-xl bg-money-in-surface flex items-center justify-center shrink-0">
+              <ArrowDownLeft className="w-5 h-5 text-money-in" />
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium truncate text-foreground">
@@ -421,7 +421,7 @@ function RecentTopups({ walletId }: { walletId?: number }) {
                 {tx.createdAt ? format(new Date(tx.createdAt), "MMM d, yyyy · h:mm a") : ""}
               </p>
             </div>
-            <p className="text-sm font-bold text-green-600 dark:text-green-400 shrink-0" data-testid={`text-topup-amount-${tx.id}`}>
+            <p className="text-sm font-bold text-money-in shrink-0" data-testid={`text-topup-amount-${tx.id}`}>
               +₦{Number(tx.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
             </p>
           </div>

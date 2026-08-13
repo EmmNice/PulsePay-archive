@@ -284,7 +284,7 @@ export default function FundWallet() {
                 ))}
               </div>
 
-              <div className="rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/50 px-4 py-3 text-xs text-amber-800 dark:text-amber-300 space-y-1">
+              <div className="rounded-xl bg-warning-surface border border-warning/30 px-4 py-3 text-xs text-warning space-y-1">
                 <p className="font-semibold">How it works</p>
                 <p>Enter an amount, then securely pay with your debit or ATM card. Your wallet is credited instantly after payment.</p>
               </div>
@@ -316,15 +316,15 @@ export default function FundWallet() {
                       ₦{pendingRef.amount.toLocaleString()} will be credited to your wallet
                     </p>
                   </div>
-                  <div className="rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-700/40 px-4 py-3 text-xs text-blue-700 dark:text-blue-300">
+                  <div className="rounded-xl bg-info-surface border border-info/30 px-4 py-3 text-xs text-info">
                     <p className="font-semibold">Test Mode Active</p>
                     <p>Flutterwave API keys not yet configured. This is a simulated payment — no real card is charged.</p>
                   </div>
                 </div>
               ) : (
                 <div className="rounded-2xl border border-border/60 bg-muted/30 p-5 space-y-3 text-center">
-                  <div className="w-12 h-12 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center mx-auto">
-                    <CheckCircle2 className="w-6 h-6 text-green-600" />
+                  <div className="w-12 h-12 rounded-full bg-success-surface flex items-center justify-center mx-auto">
+                    <CheckCircle2 className="w-6 h-6 text-success" />
                   </div>
                   <div>
                     <p className="font-bold text-base">Payment Page Opened</p>
@@ -375,19 +375,19 @@ export default function FundWallet() {
           {/* Step: Success */}
           {cardStep === "success" && cardResult && (
             <div className="space-y-5 pt-1">
-              <div className="rounded-2xl border border-green-200 dark:border-green-700/40 bg-green-50 dark:bg-green-900/20 p-6 text-center space-y-3">
-                <div className="w-14 h-14 rounded-full bg-green-100 dark:bg-green-900/40 flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-7 h-7 text-green-600 dark:text-green-400" />
+              <div className="rounded-2xl border border-success/30 bg-success-surface p-6 text-center space-y-3">
+                <div className="w-14 h-14 rounded-full bg-success-surface flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-7 h-7 text-success" />
                 </div>
                 <div>
-                  <p className="font-bold text-lg text-green-800 dark:text-green-200">
+                  <p className="font-bold text-lg text-success">
                     ₦{Number(cardResult.amount).toLocaleString()} Credited!
                   </p>
-                  <p className="text-sm text-green-700 dark:text-green-300 mt-1">
+                  <p className="text-sm text-success mt-1">
                     Your wallet has been funded successfully.
                   </p>
                 </div>
-                <div className="text-xs text-green-600 dark:text-green-400 bg-green-100 dark:bg-green-900/40 rounded-xl px-4 py-2">
+                <div className="text-xs text-success bg-success-surface rounded-xl px-4 py-2">
                   New Balance: <span className="font-bold">₦{Number(cardResult.newBalance).toLocaleString()}</span>
                 </div>
               </div>
