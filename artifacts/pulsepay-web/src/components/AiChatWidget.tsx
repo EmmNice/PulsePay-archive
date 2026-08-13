@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Sparkles, X, Send, Loader2, MessageCircle, ChevronDown } from "lucide-react";
+import { Sparkles, X, Send, Loader2, MessageCircle, ChevronDown, HelpCircle } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 
@@ -17,7 +17,7 @@ interface AiChatWidgetProps {
   userName?: string;
 }
 
-const WELCOME = "Hi! I'm **PulseAssist**, your PulsePay AI assistant.\n\nI can help you with airtime, data, transfers, KYC, Pulse Vault, virtual cards, and any questions about your account. What can I help you with today?";
+const WELCOME = "Hi! I'm **PulsePay Support**, your account assistant.\n\nI can help you with airtime, data, transfers, KYC, Pulse Vault, virtual cards, and any questions about your account. What can I help you with today?";
 
 export function AiChatWidget({ isAuthenticated = true, userName }: AiChatWidgetProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -87,9 +87,11 @@ export function AiChatWidget({ isAuthenticated = true, userName }: AiChatWidgetP
     return text
       .split("\n")
       .map((line, i) => {
-        const bold = line.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+        const parts = line.split(/\*\*(.+?)\*\*/g);
         return (
-          <span key={i} dangerouslySetInnerHTML={{ __html: bold }} className="block" />
+          <span key={i} className="block">
+            {parts.map((part, j) => j % 2 === 1 ? <strong key={j}>{part}</strong> : part)}
+          </span>
         );
       });
   };
@@ -103,13 +105,13 @@ export function AiChatWidget({ isAuthenticated = true, userName }: AiChatWidgetP
           "fixed bottom-24 right-4 z-[9998] w-14 h-14 rounded-full shadow-lg flex items-center justify-center transition-all duration-300",
           "bg-primary text-primary-foreground hover:scale-110 active:scale-95",
         )}
-        aria-label="Open PulseAssist AI chat"
+        aria-label="Open PulsePay Support chat"
         data-testid="button-pulse-assist"
       >
         {isOpen ? (
           <ChevronDown className="w-6 h-6" />
         ) : (
-          <Sparkles className="w-6 h-6" />
+          <HelpCircle className="w-6 h-6" />
         )}
       </button>
 
@@ -122,11 +124,11 @@ export function AiChatWidget({ isAuthenticated = true, userName }: AiChatWidgetP
           {/* Header */}
           <div className="flex items-center gap-3 px-4 py-3 bg-primary text-primary-foreground shrink-0">
             <div className="w-9 h-9 rounded-full bg-white/20 flex items-center justify-center shrink-0">
-              <Sparkles className="w-5 h-5" />
+              <HelpCircle className="w-5 h-5" />
             </div>
             <div className="flex-1 min-w-0">
-              <p className="font-bold text-sm">PulseAssist</p>
-              <p className="text-xs opacity-80">PulsePay AI · Always here to help</p>
+              <p className="font-bold text-sm">PulsePay Support</p>
+              <p className="text-xs opacity-80">Help & Support · Get help with your account</p>
             </div>
             <button
               onClick={() => setIsOpen(false)}
@@ -189,7 +191,7 @@ export function AiChatWidget({ isAuthenticated = true, userName }: AiChatWidgetP
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKey}
-              placeholder="Ask PulseAssist anything…"
+              placeholder="Ask PulsePay Support anything..."
               className="flex-1 rounded-xl border-border/60 text-sm"
               disabled={loading}
               data-testid="input-pulse-assist"
