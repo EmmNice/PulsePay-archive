@@ -2,7 +2,7 @@
   "id": "FEAT-002",
   "type": "feat",
   "description": "Upgrade all email notification templates to professional branded HTML with PulsePay brand colors (#0052FF blue), Inter font, clean layout. Covers: device verification OTP, login alerts, debit/credit alerts, large transaction alerts. These templates currently use basic layouts - upgrade them to match the professional standard of the already-good templates (welcome, bill paid, transfer, statement).",
-  "status": "in_progress",
+  "status": "completed",
   "steps": [
     "In artifacts/api-server/src/email.ts: Update the emailWrapper function header gradient to use the brand primary color #0052FF (instead of current #1d4ed8). Update font-family references from Segoe UI to Inter. This single change upgrades ALL templates that use the wrapper.",
     "Update loginAlertEmailHtml() - currently a basic layout. Upgrade to use a warning-themed header badge, clear device/IP info table using detailRow(), and a prominent 'Report Suspicious Activity' CTA button. Follow the pattern of bvnVerifiedEmailHtml.",
@@ -26,5 +26,5 @@
     "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm --filter @workspace/api-server run build"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "All email templates upgraded. emailWrapper now uses #0052FF brand primary and Inter font. All #1d4ed8 references across the entire file (buttons, links, badges) replaced with #0052FF. Login alert, password changed, account locked templates got professional badges. Debit/credit alerts got security advisory notes. Large tx alert got warning badge and security advisory. No CBN/bank claims in any template. Typecheck and API build both pass cleanly."
 }
