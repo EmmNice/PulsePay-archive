@@ -2,7 +2,7 @@
   "id": "FEAT-003",
   "type": "feat",
   "description": "Two-AI architecture: Create PulsePay Money AI (financial intelligence that reads real transaction data, spending patterns, insights) and separate PulsePay General AI (support/help). Add transaction details page at /transactions/:id.",
-  "status": "pending",
+  "status": "in_progress",
   "steps": [
     "1. Create a new API endpoint POST /api/ai/money-chat in artifacts/api-server/src/routes/routes.ts (near the existing /api/ai/chat endpoints around line 5415). This endpoint: (a) Requires authentication (isAuthenticated middleware), (b) Fetches the user's recent transactions, wallet balance, and spending summary, (c) Passes this financial context to the Gemini API alongside the user's question, (d) Uses a specialized Money AI system prompt that focuses on financial insights, spending analysis, budgeting advice, and transaction explanations. The system prompt should instruct the AI to analyze real data, not make up numbers.",
     "2. Create a new page at artifacts/pulsepay-web/src/pages/MoneyAI.tsx: A full-page chat interface for the Money AI. It should: (a) Have a clean header with 'Money AI' branding, (b) Show suggested prompts like 'How much did I spend this week?', 'What are my top spending categories?', 'Am I spending more than last month?', (c) Chat interface similar to AiChatWidget but full-page, (d) Call POST /api/ai/money-chat endpoint, (e) Show the user's balance summary at the top.",

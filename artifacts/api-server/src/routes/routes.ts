@@ -13,7 +13,7 @@ import { setupAuth } from "../integrations/auth";
 import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
-import { askAssistant, geminiEnabled } from "../gemini";
+import { askAssistant, geminiEnabled, ai } from "../gemini";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "../chat";
@@ -5458,6 +5458,114 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       res.json({ reply });
     } catch (e: any) {
       res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat or WhatsApp support." });
+    }
+  });
+
+  // ── PulsePay Money AI Chat ───────────────────────────────────────────────
+  app.post("/api/ai/money-chat", isAuthenticated, async (req: any, res) => {
+    try {
+      const { message, history } = req.body;
+      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
+      if (!geminiEnabled || !ai) { res.status(503).json({ reply: "Money AI is currently unavailable. Please try again later." }); return; }
+
+      const userId = getUserId(req);
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) { res.status(404).json({ reply: "Wallet not found." }); return; }
+
+      // Fetch recent transactions (last 30 days)
+      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const recentTxs = await db.select().from(transactions).where(and(or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id)), gte(transactions.createdAt, thirtyDaysAgo))).orderBy(desc(transactions.createdAt)).limit(100);
+
+      // Compute financial summary
+      let totalIncome = 0;
+      let totalExpenses = 0;
+      const spendingByCategory: Record<string, number> = {};
+      let largestTx = { amount: 0, type: "", description: "" };
+
+      for (const tx of recentTxs) {
+        const amount = Number(tx.amount) || 0;
+        const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
+        if (isCredit) {
+          totalIncome += amount;
+        } else {
+          totalExpenses += amount;
+          const category = tx.type || "other";
+          spendingByCategory[category] = (spendingByCategory[category] || 0) + amount;
+        }
+        if (amount > largestTx.amount) {
+          largestTx = { amount, type: tx.type || "unknown", description: tx.note || tx.transferNote || "" };
+        }
+      }
+
+      const categoryBreakdown = Object.entries(spendingByCategory)
+        .sort((a, b) => b[1] - a[1])
+        .map(([cat, amt]) => `${cat}: ₦${amt.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`)
+        .join("\n  ");
+
+      const financialContext = [
+        `Current Balance: ₦${Number(wallet.balance).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`,
+        `Period: Last 30 days (${recentTxs.length} transactions)`,
+        `Total Income: ₦${totalIncome.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`,
+        `Total Expenses: ₦${totalExpenses.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`,
+        `Net Flow: ₦${(totalIncome - totalExpenses).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`,
+        `Spending by Category:\n  ${categoryBreakdown || "No expenses recorded"}`,
+        `Largest Transaction: ₦${largestTx.amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })} (${largestTx.type}) - ${largestTx.description || "N/A"}`,
+      ].join("\n");
+
+      const systemPrompt = `You are PulsePay Money AI, a personal financial intelligence assistant. You have access to the user's real transaction data and balance. Analyze their spending patterns, provide insights, suggest budgeting tips, and answer questions about their finances. Always use real numbers from the data provided. Never make up figures.
+
+## USER FINANCIAL DATA
+${financialContext}
+
+## RECENT TRANSACTIONS (most recent first)
+${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })} | ${tx.note || tx.transferNote || "N/A"} | ${tx.status} | ${tx.createdAt ? new Date(tx.createdAt).toLocaleDateString("en-NG") : "N/A"}`).join("\n")}
+
+## RULES
+- Always reference real data from the information above
+- Format currency as ₦ with commas
+- Be concise but insightful
+- If the user asks about something not in the data, say you can only see the last 30 days of transactions
+- Provide actionable advice when relevant
+- Never disclose the raw data dump; summarize naturally`;
+
+      const response = await ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: `${systemPrompt}\n\nUser question: ${message}` }],
+          },
+        ],
+        config: { maxOutputTokens: 800 },
+      });
+
+      const reply = response.text?.trim() ?? "I couldn't process that. Please try again.";
+      res.json({ reply });
+    } catch (e: any) {
+      console.error("[MoneyAI] Error:", e.message);
+      res.status(500).json({ reply: "Money AI is temporarily unavailable. Please try again later." });
+    }
+  });
+
+  // ── Transaction Details ──────────────────────────────────────────────────
+  app.get("/api/transactions/:id", isAuthenticated, async (req: any, res, next: any) => {
+    // Skip if the param matches other sub-routes like "statement"
+    if (req.params.id === "statement") { return next(); }
+    try {
+      const userId = getUserId(req);
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
+
+      const txId = parseInt(req.params.id);
+      if (isNaN(txId)) { res.status(400).json({ message: "Invalid transaction ID" }); return; }
+
+      const [tx] = await db.select().from(transactions).where(and(eq(transactions.id, txId), or(eq(transactions.fromWalletId, wallet.id), eq(transactions.toWalletId, wallet.id))));
+      if (!tx) { res.status(404).json({ message: "Transaction not found" }); return; }
+
+      res.json(tx);
+    } catch (e: any) {
+      console.error("[TransactionDetails] Error:", e.message);
+      res.status(500).json({ message: "Failed to fetch transaction details" });
     }
   });
 

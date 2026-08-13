@@ -30,6 +30,8 @@ import Vault from "@/pages/Vault";
 import FundWallet from "@/pages/FundWallet";
 import KYC from "@/pages/KYC";
 import Settings from "@/pages/Settings";
+import MoneyAI from "@/pages/MoneyAI";
+import TransactionDetails from "@/pages/TransactionDetails";
 // Information-architecture hubs introduced in the Phase 3 nav rework.
 import MoneyPage from "@/pages/Money";
 import Payments from "@/pages/Payments";
@@ -545,6 +547,7 @@ function Router() {
       <Route path="/data"><ProtectedRoute component={DataTopup} /></Route>
       <Route path="/electricity"><ProtectedRoute component={Electricity} /></Route>
       <Route path="/cable"><ProtectedRoute component={CableTV} /></Route>
+      <Route path="/transactions/:id"><ProtectedRoute component={TransactionDetails} /></Route>
       <Route path="/transactions"><ProtectedRoute component={Transactions} /></Route>
       <Route path="/subscriptions"><ProtectedRoute component={Subscriptions} /></Route>
       <Route path="/support" component={Support} />
@@ -560,6 +563,7 @@ function Router() {
       <Route path="/settings"><ProtectedRoute component={Settings} /></Route>
       {/* Phase 3 information architecture: five primary destinations. */}
       <Route path="/money"><ProtectedRoute component={MoneyPage} /></Route>
+      <Route path="/money-ai"><ProtectedRoute component={MoneyAI} /></Route>
       <Route path="/payments"><ProtectedRoute component={Payments} /></Route>
       <Route path="/more"><ProtectedRoute component={More} /></Route>
       <Route path="/security-center"><ProtectedRoute component={SecurityCenter} /></Route>
