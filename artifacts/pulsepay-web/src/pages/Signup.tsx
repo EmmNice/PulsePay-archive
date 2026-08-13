@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi, MailCheck, RefreshCw, Lock, Building2, Fingerprint, CreditCard, ArrowLeftRight, ShieldCheck } from "lucide-react";
+import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi, MailCheck, RefreshCw, Lock, Fingerprint, CreditCard, ArrowLeftRight, ShieldCheck } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
@@ -35,7 +35,7 @@ type SignupForm = z.infer<typeof signupSchema>;
 /** Trust badges shown below form on auth pages */
 function TrustBadges() {
   const badges = [
-    { icon: Building2, label: "CBN Licensed" },
+    { icon: ShieldCheck, label: "Powered by Licensed Banks" },
     { icon: Lock, label: "256-bit Encryption" },
     { icon: Fingerprint, label: "Bank-grade Security" },
   ];
@@ -110,7 +110,7 @@ function SignupBrandPanel() {
 
       <div className="relative z-10">
         <p className="text-xs text-primary-foreground/40">
-          PulsePay is licensed by the Central Bank of Nigeria. All deposits are insured by the NDIC.
+          Smart Payments. Seamless Life.
         </p>
       </div>
     </div>

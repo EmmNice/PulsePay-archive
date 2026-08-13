@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useToast } from "@/hooks/use-toast";
-import { Eye, EyeOff, MessageCircle, ShieldCheck, ArrowLeft, Clock, Lock, Fingerprint, Building2 } from "lucide-react";
+import { Eye, EyeOff, MessageCircle, ShieldCheck, ArrowLeft, Clock, Lock, Fingerprint } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { motion } from "framer-motion";
 
@@ -74,7 +74,7 @@ function getOrCreateDeviceId(): string {
 /** Trust badges shown below form on auth pages */
 function TrustBadges() {
   const badges = [
-    { icon: Building2, label: "CBN Licensed" },
+    { icon: ShieldCheck, label: "Powered by Licensed Banks" },
     { icon: Lock, label: "256-bit Encryption" },
     { icon: Fingerprint, label: "Bank-grade Security" },
   ];
@@ -128,12 +128,6 @@ function BrandPanel() {
         >
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-full bg-primary-foreground/10 flex items-center justify-center">
-              <ShieldCheck className="w-4 h-4 text-primary-foreground/80" />
-            </div>
-            <span className="text-sm text-primary-foreground/70 font-medium">NDIC Insured</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-full bg-primary-foreground/10 flex items-center justify-center">
               <Lock className="w-4 h-4 text-primary-foreground/80" />
             </div>
             <span className="text-sm text-primary-foreground/70 font-medium">PCI-DSS Compliant</span>
@@ -143,7 +137,7 @@ function BrandPanel() {
 
       <div className="relative z-10">
         <p className="text-xs text-primary-foreground/40">
-          PulsePay is licensed by the Central Bank of Nigeria. All deposits are insured by the NDIC.
+          Smart Payments. Seamless Life.
         </p>
       </div>
     </div>
