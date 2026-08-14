@@ -1,62 +1,39 @@
-const RESEND_API_KEY = process.env.RESEND_API_KEY;
-const FROM = process.env.EMAIL_FROM || "PulsePay <info@pulsepay.com.ng>";
-
 /**
- * Whether email can actually be delivered. Like SMS, sendEmail() returns early
- * and logs when the key is absent — silently, with no thrown error.
+ * Email templates, and the send function every feature calls.
+ *
+ * ── TRANSPORT MOVED OUT ──────────────────────────────────────────────────────
+ *
+ * This file used to BE the Resend integration: it held the API key, the
+ * api.resend.com URL and the vendor's field names. It now holds only PulsePay's
+ * own content, and re-exports the transport from `email/`, which routes through
+ * whichever provider `EMAIL_PROVIDER` names.
+ *
+ * The re-export is not laziness — it is what keeps the change safe. Around thirty
+ * call sites import `sendEmail` from here, several inside database transactions.
+ * Preserving the import path and the never-throw contract means none of them had
+ * to be touched, so none of them could be broken.
+ *
+ * New code should import from `./email/send` directly. Nothing here is
+ * provider-specific any more.
  */
-export const emailConfigured = !!RESEND_API_KEY;
 
-interface EmailPayload {
-  to: string;
-  subject: string;
-  html: string;
-  replyTo?: string;
-  /** File attachments. Content is raw bytes; base64 encoding happens on send. */
-  attachments?: { filename: string; content: Buffer }[];
-}
+export {
+  sendEmail,
+  sendEmailAsync,
+  emailDeliverable,
+  inboundEmailEnabled,
+  activeEmailProviderName,
+} from "./email/send";
+export type { OutboundEmail, SendResult } from "./email/types";
 
-export async function sendEmail({ to, subject, html, replyTo, attachments }: EmailPayload): Promise<void> {
-  if (!RESEND_API_KEY) {
-    console.log(`[email] RESEND_API_KEY not set — skipping send to ${to} (subject: "${subject}")`);
-    return;
-  }
-  try {
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${RESEND_API_KEY}`,
-      },
-      body: JSON.stringify({
-        from: FROM,
-        to: [to],
-        subject,
-        html,
-        ...(replyTo ? { reply_to: replyTo } : {}),
-        // Resend expects base64 content. Added so the statement email can carry
-        // the actual PDF: it previously sent an HTML table while both the API
-        // response and the UI told the customer a PDF was on its way.
-        ...(attachments?.length
-          ? {
-              attachments: attachments.map((a) => ({
-                filename: a.filename,
-                content: a.content.toString("base64"),
-              })),
-            }
-          : {}),
-      }),
-    });
-    if (!res.ok) {
-      const body = await res.text();
-      console.error(`[email] Resend error ${res.status}: ${body}`);
-    } else {
-      console.log(`[email] Sent "${subject}" → ${to}`);
-    }
-  } catch (err) {
-    console.error("[email] Failed to send email:", err);
-  }
-}
+/*
+ * `emailConfigured` (a module-load boolean constant) is deliberately GONE.
+ *
+ * It captured `!!RESEND_API_KEY` at import time, so it reported the environment as
+ * it was at boot and no test could exercise the unconfigured path without
+ * reimporting the module. Its two readers now call `emailDeliverable()`, which
+ * asks the active provider.
+ */
 
 // ─── Shared layout helpers ────────────────────────────────────────────────────
 
@@ -1020,15 +997,8 @@ export function accountStatementEmailHtml(opts: {
   return emailWrapper(content);
 }
 
-/** Fire-and-forget email — does not block the event loop. */
-export function sendEmailAsync(to: string, subject: string, html: string): void {
-  setImmediate(() => {
-    sendEmail({ to, subject, html }).catch((err: any) => {
-      console.error(`[email] Async send failed to ${to}: ${err?.message || err}`);
-    });
-  });
-}
-
+// sendEmailAsync now lives in email/send.ts and is re-exported at the top of this
+// file, so its import path is unchanged for existing callers.
 
 /**
  * Sent when a customer requests account closure.

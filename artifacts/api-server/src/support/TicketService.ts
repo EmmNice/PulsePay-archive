@@ -44,13 +44,34 @@ export interface Actor {
 
 export interface CreateTicketInput {
   userId?: string | null;
-  source: "app" | "transaction" | "public";
+  /**
+   * Where the case came from. "email" was added for the inbound-email channel —
+   * deliberately the CHANNEL, not the vendor, so a provider switch leaves every
+   * historic row still accurate and needs no backfill.
+   */
+  source: "app" | "transaction" | "public" | "email";
   category: string;
   issueType: string;
   subject?: string;
   description: string;
-  contact?: { name?: string; email?: string; phone?: string };
+  contact?: { name?: string; email?: string; phone?: string; phoneNumber?: never };
   transactionId?: number | null;
+}
+
+/**
+ * Email-channel metadata attached to a ticket message.
+ *
+ * Provider-neutral by construction: `emailProvider` records which courier carried
+ * this particular message so an old thread stays auditable after a switch, but no
+ * logic anywhere may branch on its value.
+ */
+export interface EmailChannelMeta {
+  channel: "email";
+  /** RFC-5322 Message-ID (inbound) or the provider's send id (outbound). */
+  providerMessageId?: string | null;
+  emailProvider?: string | null;
+  /** Inbound only — the webhook event id, unique-indexed for idempotency. */
+  inboundProviderEventId?: string | null;
 }
 
 /** Safe subset of a transaction attached to a case. */
@@ -133,7 +154,7 @@ async function recordEvent(params: {
 }
 
 export const TicketService = {
-  async create(input: CreateTicketInput, actor: Actor) {
+  async create(input: CreateTicketInput, actor: Actor, channel?: EmailChannelMeta) {
     const attached =
       input.transactionId && input.userId
         ? await attachTransaction(input.userId, input.transactionId)
@@ -192,6 +213,16 @@ export const TicketService = {
           authorId: input.userId ?? null,
           authorName: actor.name,
           body: input.description,
+          // Carries the inbound event id when the case arrived by email, so the
+          // unique index makes even ticket CREATION idempotent under webhook retry.
+          ...(channel
+            ? {
+                channel: channel.channel,
+                providerMessageId: channel.providerMessageId ?? null,
+                emailProvider: channel.emailProvider ?? null,
+                inboundProviderEventId: channel.inboundProviderEventId ?? null,
+              }
+            : {}),
         });
 
         /*
@@ -388,7 +419,18 @@ export const TicketService = {
     authorName: string;
     body: string;
     isInternalNote?: boolean;
+    /**
+     * Channel metadata, when the message arrived or left over email.
+     *
+     * Optional and provider-neutral. Every existing caller omits it and is
+     * unaffected; the inbound-email pipeline supplies it so a later reply can be
+     * threaded, and the outbound path records the id the provider gave us. No
+     * behaviour in this method branches on the provider name — it is stored for
+     * threading and diagnostics only.
+     */
+    channel?: EmailChannelMeta;
   }) {
+    const email = params.channel;
     const [message] = await db
       .insert(supportTicketMessages)
       .values({
@@ -398,6 +440,14 @@ export const TicketService = {
         authorName: params.authorName,
         body: params.body,
         isInternalNote: params.isInternalNote ?? false,
+        ...(email
+          ? {
+              channel: email.channel,
+              providerMessageId: email.providerMessageId ?? null,
+              emailProvider: email.emailProvider ?? null,
+              inboundProviderEventId: email.inboundProviderEventId ?? null,
+            }
+          : {}),
       })
       .returning();
 

@@ -13,12 +13,12 @@ import { users } from "@workspace/db";
 import { passwordResetTokens, activeSessions, otpVerifications } from "@workspace/db";
 import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { storage } from "./storage";
-import { sendEmail, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
+import { sendEmail, emailDeliverable, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
 import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
 import { authLimiter, registrationLimiter } from "./security";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import { toSafeUser } from "./safeUser";
-import { testModeAllowed } from "./env";
+import { testModeAllowed, isProduction } from "./env";
 import {
   initiateReactivation,
   completeReactivation,
@@ -585,7 +585,24 @@ export function registerLocalAuthRoutes(app: Express) {
         ?? `http://localhost:5000`;
       const resetLink = `${baseUrl}/reset-password?token=${rawToken}`;
 
-      if (process.env.RESEND_API_KEY) {
+      /*
+       * Provider-agnostic, and no longer able to hand out the reset link.
+       *
+       * This previously branched on `process.env.RESEND_API_KEY` and, when it was
+       * absent, returned `dev_link` — the working password-reset link — in the HTTP
+       * response body to an UNAUTHENTICATED caller. Two things were wrong with it:
+       *
+       *   1. It was keyed to one vendor. Switching EMAIL_PROVIDER away from Resend
+       *      would have unset RESEND_API_KEY and silently turned the production
+       *      forgot-password endpoint into an account-takeover oracle: submit any
+       *      email address, receive that account's reset link.
+       *   2. Even on Resend it was one revoked key away from the same outcome.
+       *
+       * The convenience is still available locally, where it is genuinely useful,
+       * but it is now gated on NOT being production as well as on email being
+       * undeliverable — the same both-conditions rule used for test mode.
+       */
+      if (emailDeliverable()) {
         await sendEmail({
           to: user.email!,
           subject: "Reset your PulsePay password",
@@ -594,8 +611,13 @@ export function registerLocalAuthRoutes(app: Express) {
         { res.json({ message: "If that email exists, a reset link has been sent." }); return; }
       }
 
-      // Dev mode — no email service configured, return the link directly
       console.log(`[DEV] Password reset link: ${resetLink}`);
+      if (isProduction) {
+        // Email is down. Say nothing more than usual — the response must not differ
+        // from the success case, or it becomes an account-existence oracle.
+        console.error("[auth] password reset email could not be delivered — no email provider configured.");
+        { res.json({ message: "If that email exists, a reset link has been sent." }); return; }
+      }
       { res.json({
         message: "If that email exists, a reset link has been sent.",
         dev_link: resetLink,

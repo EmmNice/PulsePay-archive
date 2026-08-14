@@ -765,9 +765,103 @@ export const supportTicketMessages = pgTable(
      * chronological thread instead of reconciling two.
      */
     isInternalNote: boolean("is_internal_note").notNull().default(false),
+
+    /**
+     * ── Email-channel metadata ───────────────────────────────────────────────
+     *
+     * Deliberately provider-NEUTRAL. These three columns describe "this message
+     * travelled over email", not "this message travelled over Resend". Switching
+     * EMAIL_PROVIDER therefore needs no migration and no backfill: historic rows
+     * keep the name of the provider that actually carried them, which is what
+     * makes an old thread still auditable after a switch.
+     *
+     * `channel` is how the message reached us. Anything created in the app or the
+     * admin console stays "app"; only the inbound-email pipeline and outbound
+     * email sends set "email".
+     */
+    channel: text("channel").notNull().default("app"),
+
+    /**
+     * The provider's own id for the underlying email — RFC-5322 Message-ID for
+     * inbound, whatever the provider returns at send time for outbound.
+     *
+     * This is what lets a reply that quotes no reference still land on the right
+     * case: an inbound In-Reply-To/References header is matched against the
+     * providerMessageId we stored when we sent the message being replied to.
+     */
+    providerMessageId: text("provider_message_id"),
+
+    /**
+     * Which provider carried it. Diagnostic only — no business logic may branch
+     * on this value, or the abstraction is worthless.
+     */
+    emailProvider: text("email_provider"),
+
+    /**
+     * The provider's unique id for the inbound webhook event, for inbound rows
+     * only.
+     *
+     * The unique index below is the real idempotency guarantee. Postgres permits
+     * unlimited NULLs in a unique index, so app-authored messages are unaffected
+     * while a replayed webhook cannot insert a second copy even if two workers
+     * process it simultaneously — the second insert raises 23505 rather than
+     * duplicating a customer's reply in the thread.
+     */
+    inboundProviderEventId: text("inbound_provider_event_id"),
+
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
-  (t) => [index("idx_support_ticket_messages_ticket").on(t.ticketId)],
+  (t) => [
+    index("idx_support_ticket_messages_ticket").on(t.ticketId),
+    uniqueIndex("support_ticket_messages_inbound_event_idx").on(t.inboundProviderEventId),
+    index("idx_support_ticket_messages_provider_msg").on(t.providerMessageId),
+  ],
+);
+
+/**
+ * Inbound email attachments — metadata only, deliberately.
+ *
+ * The bytes are NOT copied here or onto local disk. Two reasons:
+ *
+ *   1. Railway's filesystem is ephemeral. KYC uploads already prove what that
+ *      costs: documents written to local disk vanish on the next redeploy. There
+ *      is no object store configured yet, so persisting attachment bytes would
+ *      manufacture a second silent data-loss bug rather than a feature.
+ *   2. Providers already host the content behind an expiring signed URL and none
+ *      of them guarantee that URL is durable, so the URL itself must not be
+ *      treated as storage either. It is fetched on demand through the provider
+ *      adapter when an agent actually opens the file.
+ *
+ * `providerAttachmentId` + the message's provider ids are enough to re-request
+ * the content at any time, which is why nothing here is provider-specific beyond
+ * the recorded provider name.
+ */
+export const supportTicketAttachments = pgTable(
+  "support_ticket_attachments",
+  {
+    id: serial("id").primaryKey(),
+    ticketId: integer("ticket_id")
+      .notNull()
+      .references(() => supportTickets.id, { onDelete: "cascade" }),
+    messageId: integer("message_id")
+      .notNull()
+      .references(() => supportTicketMessages.id, { onDelete: "cascade" }),
+    filename: text("filename").notNull(),
+    contentType: text("content_type"),
+    sizeBytes: integer("size_bytes"),
+    /** "inline" | "attachment" — inline images are part of the body, not a document. */
+    contentDisposition: text("content_disposition"),
+    /** The provider's id for this attachment, used to re-request the content. */
+    providerAttachmentId: text("provider_attachment_id"),
+    /** The provider's id for the email carrying it. */
+    providerEmailId: text("provider_email_id"),
+    emailProvider: text("email_provider"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("idx_support_ticket_attachments_ticket").on(t.ticketId),
+    index("idx_support_ticket_attachments_message").on(t.messageId),
+  ],
 );
 
 export const supportTicketEvents = pgTable(
@@ -795,6 +889,7 @@ export type SupportTicket = typeof supportTickets.$inferSelect;
 export type InsertSupportTicket = typeof supportTickets.$inferInsert;
 export type SupportTicketMessage = typeof supportTicketMessages.$inferSelect;
 export type SupportTicketEvent = typeof supportTicketEvents.$inferSelect;
+export type SupportTicketAttachment = typeof supportTicketAttachments.$inferSelect;
 
 // ── Push Subscriptions (Web Push API) ─────────────────────────────────────────
 export const pushSubscriptions = pgTable("push_subscriptions", {

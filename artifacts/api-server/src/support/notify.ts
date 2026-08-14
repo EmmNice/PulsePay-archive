@@ -26,9 +26,11 @@
  */
 
 import { eq } from "drizzle-orm";
-import { notifications, users } from "@workspace/db";
+import { notifications, supportTicketMessages, users } from "@workspace/db";
 import { db } from "../db";
 import { sendEmail } from "../email";
+import { emailConfig } from "../email/config";
+import { lastOutboundMessageId } from "./threading";
 import { slaFor, customerSlaMessage } from "./sla";
 import type { TicketStatus } from "./status";
 
@@ -97,11 +99,56 @@ async function inApp(ticket: NotifiableTicket, title: string, body: string): Pro
   }
 }
 
+/**
+ * Send a support email and remember how the provider identified it.
+ *
+ * The stored `providerMessageId` is what lets an inbound reply be threaded onto
+ * this case even when the customer has deleted the reference from the subject —
+ * their mail client sets `In-Reply-To` to this value automatically.
+ *
+ * `replyTo` points at SUPPORT_EMAIL when one is configured, because that is the
+ * mailbox the inbound webhook is fed from. Without it a customer's reply goes to
+ * the no-reply From address and is never seen. When it is unset the email still
+ * sends — losing an acknowledgement because the reply path is unconfigured would
+ * be the worse failure — and the reference in the subject remains the way back.
+ */
 async function email(ticket: NotifiableTicket, subject: string, html: string): Promise<void> {
   try {
     const to = await recipient(ticket);
     if (!to.email) return;
-    await sendEmail({ to: to.email, subject, html });
+
+    const inReplyTo = await lastOutboundMessageId(ticket.id).catch(() => null);
+    const result = await sendEmail({
+      to: to.email,
+      subject,
+      html,
+      ...(emailConfig.supportEmail ? { replyTo: emailConfig.supportEmail } : {}),
+      ...(inReplyTo ? { headers: { "In-Reply-To": inReplyTo, References: inReplyTo } } : {}),
+    });
+
+    if (result.providerMessageId) {
+      /*
+       * Recorded as a `system` message rather than mutating an existing row: the
+       * outbound notification is a real thing that happened to the case, and the
+       * append-only shape of the thread is what makes the timeline trustworthy.
+       * Marked internal so the customer does not see a duplicate of the email they
+       * just received in their case view — the agent does, which is what an agent
+       * needs when a customer says "I never got anything".
+       */
+      await db
+        .insert(supportTicketMessages)
+        .values({
+          ticketId: ticket.id,
+          authorType: "system",
+          authorName: "PulsePay",
+          body: `Email sent: ${subject}`,
+          isInternalNote: true,
+          channel: "email",
+          providerMessageId: result.providerMessageId,
+          emailProvider: result.provider,
+        })
+        .catch(() => {});
+    }
   } catch (e: any) {
     console.error(`[SupportNotify] email failed for ${ticket.reference}:`, e?.message);
   }
@@ -237,7 +284,7 @@ export async function notifyEscalated(ticket: NotifiableTicket): Promise<void> {
  * to pick the case up.
  */
 export async function alertSlaBreach(ticket: NotifiableTicket, kind: "first_response" | "resolution"): Promise<void> {
-  const to = process.env.SUPPORT_ESCALATION_EMAIL || process.env.ADMIN_EMAIL;
+  const to = emailConfig.escalationEmail;
   if (!to) return;
   try {
     await sendEmail({

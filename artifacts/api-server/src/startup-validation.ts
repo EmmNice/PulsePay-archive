@@ -7,6 +7,8 @@
 
 import { logger } from "./lib/logger";
 import { aiConfig } from "./ai/config/AIConfig";
+import { emailConfig } from "./email/config";
+import { activeEmailProvider, activeEmailProviderProblem } from "./email/registry";
 
 interface EnvCheck {
   name: string;
@@ -93,12 +95,26 @@ function check(): void {
       prodOnly: true,
     },
     {
-      name: "RESEND_API_KEY",
-      valid: () => !!process.env.RESEND_API_KEY,
-      message: "RESEND_API_KEY not set — email notifications will be disabled.",
+      /*
+       * Provider-agnostic. Checking RESEND_API_KEY by name warned about a missing
+       * Resend credential even on a deployment that had deliberately moved to
+       * another provider, and stayed silent about the case that actually matters:
+       * EMAIL_PROVIDER naming a provider this build has no adapter for.
+       */
+      name: "EMAIL_PROVIDER",
+      valid: () => {
+        const provider = activeEmailProvider();
+        return !!provider && provider.enabled && emailConfig.providerSupported;
+      },
+      get message(): string {
+        return (
+          activeEmailProviderProblem() ??
+          `Email is not deliverable — EMAIL_PROVIDER="${emailConfig.providerName}" has no credentials configured.`
+        );
+      },
       severity: "warn",
       prodOnly: true,
-    },
+    } as EnvCheck,
     {
       /*
        * Provider-agnostic on purpose. This used to check GEMINI_API_KEY and warn

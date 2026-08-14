@@ -27,6 +27,7 @@ import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
 import { AIService } from "../ai";
+import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext } from "../ai/finContext";
 import { registerSupportRoutes } from "../support/routes";
 import { users } from "@workspace/db";
@@ -63,8 +64,12 @@ import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, tran
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml,
   accountStatementEmailHtml,
-  emailConfigured
+  emailDeliverable,
+  inboundEmailEnabled,
+  activeEmailProviderName
 } from "../email";
+import { activeEmailProviderProblem, logEmailProviderStatus } from "../email/registry";
+import { registerInboundEmailRoutes } from "../email/inboundRoute";
 import { sendSms, smsCreditAlert, smsKycApproved, smsConfigured } from "../sms";
 import {
   financialLimiter,
@@ -426,9 +431,14 @@ export async function registerRoutes(
       psbVasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
       allaweeEnabled: allawee.allaweeEnabled,
       flutterwaveEnabled: flutterwave.flutterwaveEnabled,
-      emailConfigured,
+      emailConfigured: emailDeliverable(),
+      inboundEmailConfigured: inboundEmailEnabled(),
+      emailProvider: activeEmailProviderName(),
+      emailProviderProblem: activeEmailProviderProblem(),
       smsConfigured,
       vapidConfigured: !!(VAPID_PUBLIC && VAPID_PRIVATE),
+      aiConfigured: AIService.configSummary().bedrock.configured
+        || AIService.configSummary().gemini.configured,
     }));
   });
 
@@ -1087,6 +1097,21 @@ export async function registerRoutes(
     getUserId,
     auditLog,
   });
+
+  /*
+   * Inbound email → the SAME support cases.
+   *
+   * Registered next to the support routes because it is another way into the same
+   * ticket system, not a system of its own. It is unauthenticated by necessity (a
+   * provider cannot hold a session) and therefore signature-verified, fails closed,
+   * and is idempotent on the provider's event id.
+   */
+  registerInboundEmailRoutes(app);
+
+  // Which courier is carrying email, and can it receive? Logged at boot next to the
+  // money webhooks so a misconfiguration is visible without hitting an endpoint.
+  logEmailProviderStatus();
+  logInboundWebhookStatus();
 
   // ── Admin Invite System ──────────────────────────────────────────────────────
 
@@ -6771,8 +6796,19 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         reachable: allaweeReachable,
         error: allaweeError,
       },
+      /*
+       * Reported by capability, not by vendor. The key `resend` is kept so the
+       * existing admin UI does not break, but it no longer means "Resend" — it
+       * means "the configured email provider can send", whichever that is. The
+       * provider name is alongside it for diagnostics.
+       */
+      email: {
+        provider: activeEmailProviderName(),
+        enabled: emailDeliverable(),
+        inboundEnabled: inboundEmailEnabled(),
+      },
       resend: {
-        enabled: !!process.env.RESEND_API_KEY,
+        enabled: emailDeliverable(),
       },
       environment: process.env.NODE_ENV || "development",
     });
@@ -7417,13 +7453,25 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           <p style="color:#ffffff50;font-size:12px;text-align:center">Expires in 5 minutes. Do not share this code with anyone.</p>
         </div>`;
 
-      if (process.env.RESEND_API_KEY) {
+      /*
+       * Provider-agnostic, and no longer able to hand out the admin OTP.
+       *
+       * This branched on `process.env.RESEND_API_KEY` and returned `dev_code` — a
+       * valid admin second factor — in the response when it was absent. Switching
+       * EMAIL_PROVIDER away from Resend would have unset that key and reduced admin
+       * 2FA to "ask the server for the code", defeating the entire second factor on
+       * the most privileged account in the system.
+       */
+      if (emailDeliverable()) {
         await sendEmail({ to: user.email, subject: "PulsePay Admin OTP — " + code, html: otpHtml });
         { res.json({ sent: true }); return; }
       }
 
-      // Dev mode — no email, return code directly
       console.log(`[ADMIN 2FA DEV] OTP for ${user.email}: ${code}`);
+      if (isProductionEnv) {
+        console.error("[admin 2fa] OTP email could not be delivered — no email provider configured.");
+        { res.status(503).json({ message: "Could not send your verification code. Contact your administrator." }); return; }
+      }
       { res.json({ sent: true, dev_code: code }); return; }
     } catch (e: any) {
       res.status(500).json({ message: e.message });
@@ -7603,7 +7651,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * otherwise requires server logs, which the operator may not have to hand.
    */
   app.get("/api/admin/diag/ai-health", isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    res.json({ ...(await AIService.health()), config: AIService.configSummary() });
+    res.json({
+      ...(await AIService.health()),
+      config: AIService.configSummary(),
+      /*
+       * WHICH credential variables the process can actually see.
+       *
+       * `configured: false` alone is undiagnosable — it was the entire symptom of
+       * PulseAssist being dead on the live platform while AWS had, as far as the
+       * operator knew, been "connected". Names and booleans only; no secret value is
+       * read or returned.
+       */
+      credentials: aiConfig.credentialDiagnostics,
+    });
   });
 
   /**

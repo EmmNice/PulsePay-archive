@@ -5,7 +5,10 @@
  *
  * For critical/high severity events:
  *   • Logs prominently to server console
- *   • Sends email alert to ADMIN_EMAIL (if RESEND_API_KEY is set)
+ *   • Sends email alert to ADMIN_EMAIL, if the configured email provider can
+ *     deliver. Asks the provider rather than reading one vendor's key, so alerts
+ *     keep flowing after an EMAIL_PROVIDER change instead of going quiet at
+ *     exactly the moment they matter most.
  */
 
 import { db } from "./db";
@@ -140,7 +143,12 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
   endpoint?: string;
 }) {
   const adminEmail = process.env.ADMIN_EMAIL;
-  if (!adminEmail || !process.env.RESEND_API_KEY) return;
+  if (!adminEmail) return;
+  // Asks the active provider rather than reading one vendor's key, so security
+  // alerts keep flowing after an EMAIL_PROVIDER change instead of going quiet at
+  // exactly the moment they matter most.
+  const { emailDeliverable } = await import("./email/send");
+  if (!emailDeliverable()) return;
   try {
     const { sendEmail } = await import("./email");
     await sendEmail({
