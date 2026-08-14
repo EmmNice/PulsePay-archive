@@ -95,8 +95,8 @@ export interface IStorage {
     userId: string;
     cardId: string;
     maskedNumber?: string;
-    fullCardNumber?: string;
-    cardCvv?: string;
+    /** AES-256-GCM ciphertext. Plaintext PAN must never reach the storage layer. */
+    fullCardNumberEncrypted?: string;
     expiryMonth?: string;
     expiryYear?: string;
     cardType?: string;
@@ -631,12 +631,19 @@ export class DatabaseStorage implements IStorage {
     return await db.select().from(virtualCards).where(eq(virtualCards.userId, userId)).orderBy(desc(virtualCards.createdAt));
   }
 
+  /**
+   * Persist a newly issued card.
+   *
+   * The PAN arrives ALREADY ENCRYPTED (`fullCardNumberEncrypted`) — this layer
+   * never sees or stores plaintext. There is deliberately no `cardCvv` parameter:
+   * PCI DSS forbids retaining the verification value after authorisation, so it
+   * is never written. Do not add it back.
+   */
   async createVirtualCard(params: {
     userId: string;
     cardId: string;
     maskedNumber?: string;
-    fullCardNumber?: string;
-    cardCvv?: string;
+    fullCardNumberEncrypted?: string;
     expiryMonth?: string;
     expiryYear?: string;
     cardType?: string;
@@ -649,8 +656,7 @@ export class DatabaseStorage implements IStorage {
       userId: params.userId,
       cardId: params.cardId,
       maskedNumber: params.maskedNumber,
-      fullCardNumber: params.fullCardNumber,
-      cardCvv: params.cardCvv,
+      fullCardNumberEncrypted: params.fullCardNumberEncrypted,
       expiryMonth: params.expiryMonth,
       expiryYear: params.expiryYear,
       cardType: params.cardType ?? "VISA",

@@ -86,6 +86,23 @@ export async function unfreezeCard(cardId: string): Promise<{ status: string }> 
   return { status: result.status };
 }
 
+/**
+ * Fetch the card from the issuer.
+ *
+ * Used by /reveal to obtain the CVV at request time, because the CVV is not
+ * stored anywhere (PCI DSS). Goes through the adapter so mock cards short-circuit
+ * instead of hitting the provider. Returns null when the issuer has nothing to
+ * say — callers must degrade rather than fabricate.
+ */
+export async function getCard(cardId: string): Promise<{ cvv?: string; status?: string } | null> {
+  try {
+    const card = await getAllawee().getVirtualCard(cardId);
+    return (card as { cvv?: string; status?: string }) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function terminateCard(cardId: string): Promise<void> {
   await getAllawee().terminateVirtualCard(cardId);
 }

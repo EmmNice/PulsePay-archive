@@ -135,8 +135,24 @@ export const virtualCards = pgTable("virtual_cards", {
   nsfDay: integer("nsf_day").default(0).notNull(), // 0=ok, 1=Day1-email, 3=Day3, 7=Day7, 14=Day14-frozen, 30=terminated
   lastMaintenanceDate: timestamp("last_maintenance_date"), // when last $1 monthly fee was charged
   alertsEnabled: boolean("alerts_enabled").default(true).notNull(), // per-card Transaction Alerts toggle
-  fullCardNumber: text("full_card_number"), // full PAN — only stored for mock cards; never returned by list/detail endpoints
-  cardCvv: text("card_cvv"), // 3-digit CVV — only stored for mock cards; returned only by /reveal endpoint
+  /*
+   * ── Card credentials at rest ───────────────────────────────────────────────
+   *
+   * PAN is stored ENCRYPTED (AES-256-GCM, key from KYC_ENCRYPTION_KEY in the
+   * environment — never in this database and never sent to the browser). It is
+   * decrypted only inside the owner-only, rate-limited /reveal handler.
+   *
+   * CVV IS NOT STORED AT ALL. PCI DSS forbids retaining the card verification
+   * value after authorisation, so encrypting it would still be wrong — the
+   * correct fix is not to keep it. `card_cvv` is retained below only as a
+   * tombstone: the PCI migration nulls it for every row and nothing writes to it.
+   * Do not reintroduce CVV persistence.
+   */
+  fullCardNumberEncrypted: text("full_card_number_encrypted"),
+  /** @deprecated plaintext PAN — migrated to fullCardNumberEncrypted and nulled. Do not read or write. */
+  fullCardNumber: text("full_card_number"),
+  /** @deprecated CVV must never be stored (PCI DSS). Nulled by migration; do not write. */
+  cardCvv: text("card_cvv"),
   // ── Card security controls ──────────────────────────────────────────────────
   cardPinHash: text("card_pin_hash"),           // bcrypt hash of 4-digit card PIN for POS/ATM
   onlinePaymentsEnabled: boolean("online_payments_enabled").default(true).notNull(), // toggle online/e-commerce payments
