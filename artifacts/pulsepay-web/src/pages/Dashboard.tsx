@@ -135,24 +135,28 @@ function BannerCarousel({ banners }: { banners: any[] }) {
   if (!b) return null;
 
   return (
-    <div className="relative rounded-2xl overflow-hidden shadow-e1 select-none" data-testid="active-banner">
+    <div className="banner-frame relative rounded-2xl overflow-hidden bg-card select-none" data-testid="active-banner">
       <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
         {b.imageUrl ? (
           <div className="relative">
+            {/* Artwork is admin-owned: rendered as uploaded, never recoloured,
+                filtered or replaced by the app. */}
             <img
               src={b.imageUrl}
               alt={b.title || "Promo"}
               className="w-full object-cover"
               style={{ maxHeight: 180, minHeight: 100 }}
               draggable={false}
+              loading="lazy"
+              decoding="async"
             />
             {(b.title || b.ctaText) && (
-              <div className="absolute inset-0 bg-foreground/60 flex flex-col justify-end p-4">
-                {b.title && <p className="text-primary-foreground font-bold text-sm">{b.title}</p>}
-                {b.message && <p className="text-primary-foreground/80 text-xs mt-0.5">{b.message}</p>}
+              <div className="banner-scrim absolute inset-0 flex flex-col justify-end p-4">
+                {b.title && <p className="font-bold text-sm">{b.title}</p>}
+                {b.message && <p className="text-xs mt-0.5 opacity-85">{b.message}</p>}
                 {b.ctaText && b.ctaUrl && (
                   <a href={b.ctaUrl} target="_blank" rel="noopener noreferrer"
-                    className="inline-block mt-2 text-xs font-bold text-primary-foreground bg-primary-foreground/20 px-3 py-1 rounded-full hover:bg-primary-foreground/30 transition-colors self-start">
+                    className="inline-block mt-2 text-xs font-bold bg-white/20 px-3 py-1 rounded-full hover:bg-white/30 transition-colors self-start">
                     {b.ctaText}
                   </a>
                 )}
@@ -176,7 +180,10 @@ function BannerCarousel({ banners }: { banners: any[] }) {
       {banners.length > 1 && (
         <div className="absolute bottom-2 left-0 right-0 flex justify-center gap-1.5 pointer-events-none">
           {banners.map((_, i) => (
-            <span key={i} className={`h-1.5 rounded-full transition-all duration-300 ${i === current ? "w-4 bg-primary-foreground" : "w-1.5 bg-primary-foreground/50"}`} />
+            /* Dots sit on top of arbitrary artwork, so they are fixed white
+               rather than --primary-foreground, which is near-ink in dark mode
+               and disappeared against darker images. */
+            <span key={i} className={`h-1.5 rounded-full transition-all duration-300 ${i === current ? "w-4 bg-white" : "w-1.5 bg-white/50"} shadow-e1`} />
           ))}
         </div>
       )}
@@ -190,10 +197,11 @@ export default function Dashboard() {
   const [, navigate] = useLocation();
   const { data: walletData, isLoading: walletLoading } = useWallet();
 
-  // Force PIN setup gate
+  // Force PIN setup gate. Points at Security centre because that is where the
+  // PIN flow now lives; it auto-opens the PIN screen when forcesPinReset is set.
   useEffect(() => {
     if (user && (user as any).forcesPinReset) {
-      navigate("/settings");
+      navigate("/security-center");
     }
   }, [(user as any)?.forcesPinReset]);
   const { data: transactions, isLoading: txLoading } = useTransactions();

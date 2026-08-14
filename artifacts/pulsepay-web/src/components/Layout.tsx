@@ -81,7 +81,9 @@ function applyTheme(next: "dark" | "light") {
 }
 
 export function Layout({ children, title }: { children: React.ReactNode; title?: string }) {
-  const { user, logout } = useAuth();
+  // Layout renders no sign-out control — that lives in Services. `logout` used
+  // to be destructured here and never used.
+  const { user } = useAuth();
   const { theme } = useTheme();
 
   // activeTheme drives the class on this layout div AND keeps <html> in sync.

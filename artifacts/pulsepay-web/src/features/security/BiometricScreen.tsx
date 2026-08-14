@@ -1,0 +1,111 @@
+import { useState } from "react";
+import { motion } from "framer-motion";
+import { ArrowLeft, Fingerprint, Smartphone } from "lucide-react";
+
+import { Layout } from "@/components/Layout";
+
+/**
+ * Biometric login preference. Client-only: the actual WebAuthn unlock lives in
+ * the app-lock gate in App.tsx. Moved out of pages/Settings.tsx so Security
+ * centre owns it.
+ */
+
+export const BIOMETRIC_STORAGE_KEY = "pulsepay_biometric_enabled";
+
+export function isBiometricEnabled(): boolean {
+  try { return localStorage.getItem(BIOMETRIC_STORAGE_KEY) === "true"; } catch { return false; }
+}
+
+export function BiometricScreen({ onBack }: { onBack: () => void }) {
+  const [enabled, setEnabled] = useState(isBiometricEnabled);
+
+  function toggle() {
+    const next = !enabled;
+    setEnabled(next);
+    try { localStorage.setItem(BIOMETRIC_STORAGE_KEY, String(next)); } catch { /* storage unavailable */ }
+  }
+
+  const isWebAuthnAvailable = !!(
+    typeof window !== "undefined" &&
+    window.PublicKeyCredential &&
+    navigator.credentials
+  );
+
+  return (
+    <Layout>
+      <div className="max-w-md mx-auto">
+        <div className="flex items-center gap-3 px-1 pt-2 pb-6">
+          <button
+            onClick={onBack}
+            className="w-9 h-9 flex items-center justify-center rounded-xl hover:bg-muted transition-colors"
+            data-testid="biometric-back-btn"
+          >
+            <ArrowLeft className="w-5 h-5 text-foreground" />
+          </button>
+          <h1 className="text-lg font-bold text-foreground">Biometric Login</h1>
+        </div>
+
+        {/* Icon */}
+        <div className="flex flex-col items-center py-8">
+          <div className="w-24 h-24 rounded-3xl bg-primary/10 flex items-center justify-center mb-5">
+            <Fingerprint className="w-12 h-12 text-primary" />
+          </div>
+          <p className="text-xl font-bold text-foreground mb-2">Face ID &amp; Fingerprint</p>
+          <p className="text-sm text-muted-foreground text-center max-w-xs leading-relaxed">
+            Use your device's biometric sensor to log in quickly and securely without typing your password.
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4">
+          <div className="flex items-center gap-4 px-5 py-4">
+            <div className="w-9 h-9 rounded-xl bg-muted flex items-center justify-center shrink-0">
+              <Fingerprint className="w-4 h-4 text-muted-foreground" />
+            </div>
+            <div className="flex-1">
+              <p className="font-semibold text-sm text-foreground">Enable Biometric Login</p>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {isWebAuthnAvailable ? "Your device supports biometric authentication" : "Available in the PulsePay mobile app"}
+              </p>
+            </div>
+            <button
+              onClick={toggle}
+              data-testid="toggle-biometric"
+              className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${enabled ? "bg-primary" : "bg-muted-foreground/30"}`}
+              aria-label="Toggle biometric login"
+              aria-pressed={enabled}
+            >
+              <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-primary-foreground rounded-full shadow transition-transform ${enabled ? "translate-x-5" : ""}`} />
+            </button>
+          </div>
+        </div>
+
+        {!isWebAuthnAvailable && (
+          <div className="rounded-2xl border border-border/50 bg-card px-5 py-4 mb-4">
+            <div className="flex items-start gap-3">
+              <Smartphone className="w-5 h-5 text-muted-foreground shrink-0 mt-0.5" />
+              <div>
+                <p className="text-sm font-semibold text-foreground">Mobile App Required</p>
+                <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                  Full biometric login (Face ID / Fingerprint) is available in the PulsePay mobile app. Your preference is saved and will be applied when you use the app.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {enabled && (
+          <motion.div
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="rounded-2xl bg-primary/5 border border-primary/20 px-5 py-4"
+          >
+            <p className="text-sm font-semibold text-primary mb-1">Biometric login enabled</p>
+            <p className="text-xs text-muted-foreground">
+              Your preference is saved. You'll be prompted for biometric authentication on your next login via the mobile app.
+            </p>
+          </motion.div>
+        )}
+      </div>
+    </Layout>
+  );
+}

@@ -1,14 +1,9 @@
 import { useRef, useState } from "react";
 import { AvatarPicker } from "@/components/AvatarPicker";
-import { useLocation } from "wouter";
 import { Layout } from "@/components/Layout";
 import { useAuth } from "@/hooks/use-auth";
-import {
-  ShieldCheck, User, ChevronRight, Settings, Camera,
-  Mail, Phone, CheckCircle2, Pencil, X, Loader2,
-  BadgeCheck, HelpCircle, Star,
-} from "lucide-react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { CheckCircle2, Pencil, X } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient, API_BASE } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
@@ -18,19 +13,16 @@ import { toUserMessage } from "@/lib/errors";
 /**
  * KYC tier presentation.
  *
- * Colours come from the design-system status tokens rather than raw Tailwind
- * palette shades, so the tiers stay legible in dark mode and match the tone
- * used for the same concept elsewhere in the product:
- *   Tier 0 - action needed  -> warning
- *   Tier 1 - part-way       -> info
- *   Tier 2 - fully verified -> success
- *   Tier 3 - premium        -> brand
+ * Only the avatar ring and the single status chip use this now — the tier
+ * progress stepper that used to live on this page belongs to the KYC page, and
+ * the tier badge belongs to My account. Kept here purely so the photo ring
+ * reflects verification state.
  */
-const TIER_CONFIG: Record<number, { label: string; badge: string; desc: string; badgeColor: string; ring: string }> = {
-  0: { label: "Unverified",   badge: "Tier 0", desc: "Verify your BVN to unlock transfers", badgeColor: "bg-warning-surface text-warning", ring: "ring-warning/30" },
-  1: { label: "BVN Verified", badge: "Tier 1", desc: "Verify NIN to unlock higher limits",  badgeColor: "bg-info-surface text-info",       ring: "ring-info/30" },
-  2: { label: "Full KYC",     badge: "Tier 2", desc: "All limits unlocked",                 badgeColor: "bg-success-surface text-success", ring: "ring-success/30" },
-  3: { label: "Premium",      badge: "Tier 3", desc: "Maximum access, premium member",      badgeColor: "bg-primary-surface text-accent-foreground", ring: "ring-primary/30" },
+const TIER_CONFIG: Record<number, { label: string; badge: string; badgeColor: string; ring: string }> = {
+  0: { label: "Unverified",   badge: "Tier 0", badgeColor: "bg-warning-surface text-warning", ring: "ring-warning/30" },
+  1: { label: "BVN Verified", badge: "Tier 1", badgeColor: "bg-info-surface text-info",       ring: "ring-info/30" },
+  2: { label: "Full KYC",     badge: "Tier 2", badgeColor: "bg-success-surface text-success", ring: "ring-success/30" },
+  3: { label: "Premium",      badge: "Tier 3", badgeColor: "bg-primary-surface text-accent-foreground", ring: "ring-primary/30" },
 };
 
 function InfoRow({ label, value, verified }: { label: string; value: string; verified?: boolean }) {
@@ -45,28 +37,18 @@ function InfoRow({ label, value, verified }: { label: string; value: string; ver
   );
 }
 
-function NavRow({ icon: Icon, label, desc, onClick, iconBg }: { icon: any; label: string; desc?: string; onClick: () => void; iconBg: string }) {
-  return (
-    <button onClick={onClick}
-      className="w-full flex items-center gap-4 px-5 py-4 hover:bg-muted/40 transition-colors active:scale-[0.99] text-left">
-      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${iconBg}`}>
-        <Icon className="w-4.5 h-4.5" />
-      </div>
-      <div className="flex-1 min-w-0">
-        <p className="text-sm font-semibold text-foreground">{label}</p>
-        {desc && <p className="text-xs text-muted-foreground mt-0.5">{desc}</p>}
-      </div>
-      <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
-    </button>
-  );
-}
-
-type View = "hub" | "details";
-
+/**
+ * Personal details.
+ *
+ * This page used to open on its own hub — a second identity card, a second tier
+ * badge, a second account-number panel, a duplicate KYC link and rows into
+ * Settings and Support. My account (/account) owns the account area and the KYC
+ * page owns verification progress, so the hub is gone and this page is now only
+ * what its name says: the customer's personal information.
+ */
 export default function Profile() {
   const { user } = useAuth();
   const { toast } = useToast();
-  const [, navigate] = useLocation();
 
   const kycTier = (user as any)?.kycTier ?? 0;
   const tierCfg = TIER_CONFIG[kycTier] ?? TIER_CONFIG[0];
@@ -74,7 +56,6 @@ export default function Profile() {
   const fullName = [user?.firstName, (user as any)?.middleName, user?.lastName].filter(Boolean).join(" ") || "—";
   const allowNameEdit = !!(user as any)?.allowNameEdit;
 
-  const [view, setView] = useState<View>("hub");
   const [showNameEdit, setShowNameEdit] = useState(false);
   const [editFirstName, setEditFirstName] = useState(user?.firstName || "");
   const [editMiddleName, setEditMiddleName] = useState((user as any)?.middleName || "");
@@ -138,178 +119,75 @@ export default function Profile() {
   };
   const avatarSrc = avatarPreview || user?.profileImageUrl || null;
 
-  // ── Details view ──────────────────────────────────────────────────────────
-  if (view === "details") {
-    return (
-      <Layout>
-        <div className="max-w-md mx-auto pb-10">
-          <h2 className="text-xl font-bold mb-6">Profile Details</h2>
-          <div className="flex flex-col items-center mb-8">
-            <div className="relative">
-              <div className={`w-24 h-24 rounded-2xl overflow-hidden ring-4 shadow-lg ${tierCfg.ring}`}>
-                {avatarSrc
-                  ? <img src={avatarSrc} alt="Profile" className="w-full h-full object-cover" />
-                  : <div className="w-full h-full bg-primary flex items-center justify-center text-primary-foreground font-black text-3xl">{initials}</div>
-                }
-              </div>
-              <AvatarPicker
-                currentUrl={avatarSrc}
-                onSelectAvatar={url => selectAvatarMutation.mutate(url)}
-                onSelectFile={file => avatarMutation.mutate(file)}
-                uploading={avatarMutation.isPending}
-              />
-              <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleAvatarChange} />
-            </div>
-            <p className="font-bold text-lg text-foreground mt-4">{fullName}</p>
-            <span className={`text-xs font-bold px-3 py-1 rounded-full mt-1.5 ${tierCfg.badgeColor}`}>
-              {tierCfg.badge} · {tierCfg.label}
-            </span>
-          </div>
-
-          <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4">
-            <div className="px-5 pt-4 pb-1">
-              <p className="text-caption font-bold text-muted-foreground uppercase tracking-wider mb-1">Personal Information</p>
-            </div>
-            <div className="px-5 pb-3">
-              <InfoRow label="Full Name" value={fullName} />
-              <InfoRow label="Email" value={user?.email || "—"} verified />
-              <InfoRow label="Phone" value={(user as any)?.phone || "—"} />
-              <InfoRow label="Date of Birth" value={(user as any)?.dateOfBirth || "Not provided"} />
-              <InfoRow label="Account No." value={(user as any)?.accountNumber || "—"} />
-            </div>
-          </div>
-
-          {/* Name edit */}
-          {allowNameEdit && (
-            <div className="rounded-2xl border border-primary/30 bg-primary/5 dark:bg-primary/10 overflow-hidden mb-4">
-              <button className="w-full flex items-center justify-between px-5 py-4"
-                onClick={() => { setShowNameEdit(v => !v); if (!showNameEdit) { setEditFirstName(user?.firstName || ""); setEditMiddleName((user as any)?.middleName || ""); setEditLastName((user as any)?.lastName || ""); } }}>
-                <div className="flex items-center gap-3">
-                  {showNameEdit ? <X className="w-4 h-4 text-primary" /> : <Pencil className="w-4 h-4 text-primary" />}
-                  <div>
-                    <p className="font-semibold text-sm text-primary">Update Your Name</p>
-                    <p className="text-xs text-muted-foreground">One-time edit granted by support</p>
-                  </div>
-                </div>
-              </button>
-              {showNameEdit && (
-                <div className="px-5 pb-5 space-y-3 border-t border-primary/20">
-                  <div className="space-y-1 pt-3"><Label className="text-xs">First Name</Label>
-                    <Input value={editFirstName} onChange={e => setEditFirstName(e.target.value)} placeholder="First name" className="rounded-xl h-10 text-sm" /></div>
-                  <div className="space-y-1"><Label className="text-xs">Middle Name</Label>
-                    <Input value={editMiddleName} onChange={e => setEditMiddleName(e.target.value)} placeholder="Middle name (optional)" className="rounded-xl h-10 text-sm" /></div>
-                  <div className="space-y-1"><Label className="text-xs">Last Name</Label>
-                    <Input value={editLastName} onChange={e => setEditLastName(e.target.value)} placeholder="Last name" className="rounded-xl h-10 text-sm" /></div>
-                  <button className="w-full h-12 rounded-xl bg-primary text-primary-foreground text-sm font-bold hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50"
-                    disabled={updateMutation.isPending || !editFirstName.trim()}
-                    onClick={() => updateMutation.mutate({ firstName: editFirstName.trim(), middleName: editMiddleName.trim(), lastName: editLastName.trim() })}>
-                    {updateMutation.isPending ? "Saving..." : "Save Name"}
-                  </button>
-                  <p className="text-caption text-muted-foreground text-center">Permission auto-expires after saving.</p>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </Layout>
-    );
-  }
-
-  // ── Hub view ──────────────────────────────────────────────────────────────
   return (
-    <Layout>
-      <div className="max-w-md mx-auto pb-10 select-none">
-
-        {/* Hero card */}
-        <div className="relative rounded-3xl bg-primary text-primary-foreground p-6 mb-5 overflow-hidden shadow-xl ">
-          {/* Subtle pattern */}
-          <div className="absolute inset-0 opacity-[0.04]" style={{backgroundImage:"radial-gradient(circle at 30% 20%, currentColor 1px, transparent 1px), radial-gradient(circle at 70% 80%, currentColor 1px, transparent 1px)", backgroundSize:"40px 40px"}} />
-
-          <div className="relative flex items-start gap-4">
-            {/* Avatar */}
-            <div className="relative shrink-0">
-              <div className="w-20 h-20 rounded-2xl overflow-hidden ring-4 ring-primary-foreground/20 shadow-lg">
-                {avatarSrc
-                  ? <img src={avatarSrc} alt="Profile" className="w-full h-full object-cover" />
-                  : <div className="w-full h-full bg-primary-foreground/20 flex items-center justify-center font-black text-2xl text-primary-foreground">{initials}</div>
-                }
-              </div>
-              <AvatarPicker
-                currentUrl={avatarSrc}
-                onSelectAvatar={url => selectAvatarMutation.mutate(url)}
-                onSelectFile={file => avatarMutation.mutate(file)}
-                uploading={avatarMutation.isPending}
-              />
-              <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleAvatarChange} />
+    <Layout title="Personal details">
+      <div className="max-w-md mx-auto pb-10">
+        <div className="flex flex-col items-center mb-8">
+          <div className="relative">
+            <div className={`w-24 h-24 rounded-2xl overflow-hidden ring-4 shadow-lg ${tierCfg.ring}`}>
+              {avatarSrc
+                ? <img src={avatarSrc} alt="Profile" className="w-full h-full object-cover" />
+                : <div className="w-full h-full bg-primary flex items-center justify-center text-primary-foreground font-black text-3xl">{initials}</div>
+              }
             </div>
-
-            {/* Name + tier */}
-            <div className="flex-1 min-w-0 pt-1">
-              <p className="font-black text-xl text-primary-foreground leading-tight truncate">{fullName}</p>
-              <p className="text-primary-foreground/70 text-sm mt-0.5 truncate">{user?.email || ""}</p>
-              <div className="flex items-center gap-2 mt-2.5 flex-wrap">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-primary-foreground/20 text-caption font-bold text-primary-foreground">
-                  <BadgeCheck className="w-3 h-3" />
-                  {tierCfg.badge} · {tierCfg.label}
-                </span>
-              </div>
-            </div>
+            <AvatarPicker
+              currentUrl={avatarSrc}
+              onSelectAvatar={url => selectAvatarMutation.mutate(url)}
+              onSelectFile={file => avatarMutation.mutate(file)}
+              uploading={avatarMutation.isPending}
+            />
+            <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleAvatarChange} />
           </div>
+          <p className="font-bold text-lg text-foreground mt-4">{fullName}</p>
+          <span className={`text-xs font-bold px-3 py-1 rounded-full mt-1.5 ${tierCfg.badgeColor}`}>
+            {tierCfg.badge} · {tierCfg.label}
+          </span>
+        </div>
 
-          {/* Account number */}
-          {(user as any)?.accountNumber && (
-            <div className="relative mt-4 pt-4 border-t border-primary-foreground/15">
-              <div className="flex items-center justify-between">
+        <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4">
+          <div className="px-5 pt-4 pb-1">
+            <p className="text-caption font-bold text-muted-foreground uppercase tracking-wider mb-1">Personal Information</p>
+          </div>
+          <div className="px-5 pb-3">
+            <InfoRow label="Full Name" value={fullName} />
+            <InfoRow label="Email" value={user?.email || "—"} verified />
+            <InfoRow label="Phone" value={(user as any)?.phone || "—"} />
+            <InfoRow label="Date of Birth" value={(user as any)?.dateOfBirth || "Not provided"} />
+            <InfoRow label="Account No." value={(user as any)?.accountNumber || "—"} />
+          </div>
+        </div>
+
+        {/* Name edit */}
+        {allowNameEdit && (
+          <div className="rounded-2xl border border-primary/30 bg-primary/5 dark:bg-primary/10 overflow-hidden mb-4">
+            <button className="w-full flex items-center justify-between px-5 py-4"
+              onClick={() => { setShowNameEdit(v => !v); if (!showNameEdit) { setEditFirstName(user?.firstName || ""); setEditMiddleName((user as any)?.middleName || ""); setEditLastName((user as any)?.lastName || ""); } }}>
+              <div className="flex items-center gap-3">
+                {showNameEdit ? <X className="w-4 h-4 text-primary" /> : <Pencil className="w-4 h-4 text-primary" />}
                 <div>
-                  <p className="text-micro text-primary-foreground/60 uppercase tracking-widest font-semibold">Account Number</p>
-                  <p className="font-mono font-bold text-lg text-primary-foreground tracking-widest mt-0.5">
-                    {(user as any).accountNumber}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <p className="text-micro text-primary-foreground/60 uppercase tracking-widest font-semibold">Bank</p>
-                  <p className="text-sm font-bold text-primary-foreground mt-0.5">PulsePay</p>
+                  <p className="font-semibold text-sm text-primary">Update Your Name</p>
+                  <p className="text-xs text-muted-foreground">One-time edit granted by support</p>
                 </div>
               </div>
-            </div>
-          )}
-        </div>
-
-        {/* KYC progress bar */}
-        <div className="rounded-2xl border border-border/50 bg-card p-4 mb-4">
-          <div className="flex items-center justify-between mb-3">
-            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Verification Level</p>
-            <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${tierCfg.badgeColor}`}>{tierCfg.desc}</span>
-          </div>
-          <div className="flex gap-1.5 mb-2.5">
-            {[0,1,2,3].map(i => (
-              <div key={i} className={`h-1.5 flex-1 rounded-full transition-all duration-500 ${
-                i <= kycTier ? "bg-primary" : "bg-muted"
-              }`} />
-            ))}
-          </div>
-          <div className="flex justify-between">
-            {["BVN", "NIN", "Address", "Premium"].map((s,i) => (
-              <div key={i} className="flex flex-col items-center gap-0.5">
-                <div className={`w-4 h-4 rounded-full flex items-center justify-center ${i < kycTier ? "bg-primary" : i === kycTier ? "bg-primary/30" : "bg-muted"}`}>
-                  {i < kycTier && <svg className="w-2.5 h-2.5 text-primary-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>}
-                </div>
-                <span className="text-micro text-muted-foreground font-medium">{s}</span>
+            </button>
+            {showNameEdit && (
+              <div className="px-5 pb-5 space-y-3 border-t border-primary/20">
+                <div className="space-y-1 pt-3"><Label className="text-xs">First Name</Label>
+                  <Input value={editFirstName} onChange={e => setEditFirstName(e.target.value)} placeholder="First name" className="rounded-xl h-10 text-sm" /></div>
+                <div className="space-y-1"><Label className="text-xs">Middle Name</Label>
+                  <Input value={editMiddleName} onChange={e => setEditMiddleName(e.target.value)} placeholder="Middle name (optional)" className="rounded-xl h-10 text-sm" /></div>
+                <div className="space-y-1"><Label className="text-xs">Last Name</Label>
+                  <Input value={editLastName} onChange={e => setEditLastName(e.target.value)} placeholder="Last name" className="rounded-xl h-10 text-sm" /></div>
+                <button className="w-full h-12 rounded-xl bg-primary text-primary-foreground text-sm font-bold hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50"
+                  disabled={updateMutation.isPending || !editFirstName.trim()}
+                  onClick={() => updateMutation.mutate({ firstName: editFirstName.trim(), middleName: editMiddleName.trim(), lastName: editLastName.trim() })}>
+                  {updateMutation.isPending ? "Saving..." : "Save Name"}
+                </button>
+                <p className="text-caption text-muted-foreground text-center">Permission auto-expires after saving.</p>
               </div>
-            ))}
+            )}
           </div>
-        </div>
-
-        {/* Quick links */}
-        <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4 divide-y divide-border/40">
-          <NavRow icon={User} label="Profile Details" desc="Name, email, phone, date of birth"
-            onClick={() => setView("details")} iconBg="bg-info-surface text-info" />
-          <NavRow icon={ShieldCheck} label="KYC Verification" desc={tierCfg.desc}
-            onClick={() => navigate("/kyc")} iconBg="bg-success-surface text-success" />
-        </div>
-        {/* Settings and Help deliberately removed: they live in My account and
-            Services respectively. Repeating them here recreated the duplicate
-            Profile → Settings → Security path. */}
+        )}
 
         {/* Member since */}
         {(user as any)?.createdAt && (

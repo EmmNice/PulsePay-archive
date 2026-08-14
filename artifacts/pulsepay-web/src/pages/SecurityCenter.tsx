@@ -1,13 +1,18 @@
+import { useEffect, useState } from "react";
 import { Link } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   ChevronRight,
+  Fingerprint,
   KeyRound,
   Laptop,
   Lock,
+  LockKeyhole,
   Monitor,
   Smartphone,
   ShieldCheck,
+  X,
 } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
@@ -21,6 +26,10 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { formatRelative } from "@/lib/format";
 import { toUserMessage } from "@/lib/errors";
+import { PinScreen } from "@/features/security/PinScreen";
+import { BiometricScreen, isBiometricEnabled } from "@/features/security/BiometricScreen";
+import { AppLockSettingsScreen, lockModeSummary } from "@/features/security/AppLockScreen";
+import { ChangePasswordForm } from "@/features/security/ChangePasswordForm";
 
 /**
  * Security centre.
@@ -31,11 +40,21 @@ import { toUserMessage } from "@/lib/errors";
  *   - whether a transfer PIN is set, from the user record
  *   - identity verification tier, from the user record
  *
- * Controls that PulsePay does not yet implement — biometrics, trusted-device
- * pinning, per-device push approval — are deliberately absent rather than shown
+ * This page is the SINGLE home for account security. The PIN, password,
+ * biometric and app-lock controls used to live inside pages/Settings.tsx, and
+ * this page merely deep-linked to bare /settings — where the security accordion
+ * was collapsed and the password form hidden, so "Password" led nowhere
+ * obvious. They now live here.
+ *
+ * Controls that PulsePay does not yet implement — trusted-device pinning,
+ * per-device push approval, 2FA — remain deliberately absent rather than shown
  * as inert toggles. A security screen that displays a protection the customer
- * does not actually have is worse than one that omits it.
+ * does not actually have is worse than one that omits it. Biometric and app
+ * lock are shown because they are real client-side protections enforced by the
+ * app-lock gate, and are labelled honestly about that scope.
  */
+
+type SecurityScreen = "main" | "pin" | "biometric" | "app-lock";
 
 type SessionRow = {
   id: number;
@@ -87,6 +106,14 @@ function deviceName(ua: string | null): string {
 export default function SecurityCenter() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const [screen, setScreen] = useState<SecurityScreen>("main");
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+
+  // An administrator can force a PIN reset. That gate used to live in Settings;
+  // it belongs with the PIN flow, which is now here.
+  useEffect(() => {
+    if ((user as any)?.forcesPinReset) setScreen("pin");
+  }, [(user as any)?.forcesPinReset]);
 
   const {
     data: sessions,
@@ -122,9 +149,19 @@ export default function SecurityCenter() {
       toast({ title: "Could not sign out other devices", description: toUserMessage(e, "auth"), variant: "destructive" }),
   });
 
-  const hasPin = Boolean((user as any)?.transferPin || (user as any)?.hasTransferPin);
+  // GET /api/auth/user returns `hasPin: !!user.transferPinHash` (see
+  // routes.ts). This page previously checked `transferPin`/`hasTransferPin`,
+  // neither of which is in the payload, so the badge below always read
+  // "Not set" even for customers who had a PIN.
+  const hasPin = Boolean((user as any)?.hasPin);
   const kycTier = (user as any)?.kycTier ?? 0;
+  const isLocalAuth = user?.authProvider !== "replit";
   const others = (sessions ?? []).filter((s) => !s.isCurrent);
+  const biometricOn = isBiometricEnabled();
+
+  if (screen === "pin") return <PinScreen onBack={() => setScreen("main")} user={user} />;
+  if (screen === "biometric") return <BiometricScreen onBack={() => setScreen("main")} />;
+  if (screen === "app-lock") return <AppLockSettingsScreen onBack={() => setScreen("main")} />;
 
   return (
     <Layout title="Security centre">
@@ -153,6 +190,25 @@ export default function SecurityCenter() {
                     ? "Set a transfer PIN so nobody else can move your money."
                     : "Verify your identity to protect your account and raise your limits."}
               </p>
+              {/* Contextual prompt, not a menu entry — only rendered while the
+                  gap is real. */}
+              {!hasPin ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-3"
+                  onClick={() => setScreen("pin")}
+                  data-testid="button-posture-set-pin"
+                >
+                  Set your transfer PIN
+                </Button>
+              ) : kycTier === 0 ? (
+                <Link href="/kyc">
+                  <Button variant="outline" size="sm" className="mt-3" data-testid="button-posture-verify">
+                    Verify your identity
+                  </Button>
+                </Link>
+              ) : null}
             </div>
           </div>
         </Card>
@@ -162,49 +218,100 @@ export default function SecurityCenter() {
           <SectionHeader id="sec-controls" title="Sign-in and authorisation" className="mb-2 px-1" />
           <Card className="overflow-hidden p-0">
             <div className="divide-y divide-border">
-              <Link href="/settings">
-                <button className="flex w-full items-center gap-3.5 px-card py-3.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground" aria-hidden="true">
-                    <KeyRound className="h-4 w-4" />
+              <button
+                onClick={() => setScreen("pin")}
+                className="flex w-full items-center gap-3.5 px-card py-3.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                data-testid="row-transaction-pin"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground" aria-hidden="true">
+                  <KeyRound className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-body-strong text-foreground">Transfer PIN</span>
+                  <span className="mt-0.5 block text-label text-muted-foreground">
+                    {hasPin ? "Change or reset your 4-digit transfer PIN" : "Required to authorise every payment"}
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-body-strong text-foreground">Transfer PIN</span>
-                    <span className="mt-0.5 block text-label text-muted-foreground">
-                      Required to authorise every payment
+                </span>
+                <Badge variant={hasPin ? "success" : "warning"}>{hasPin ? "Set" : "Not set"}</Badge>
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </button>
+
+              {/* Password — local-auth accounts only. Replit-OIDC accounts have
+                  no PulsePay password to change. */}
+              {isLocalAuth && (
+                <div>
+                  <button
+                    onClick={() => setShowPasswordForm((v) => !v)}
+                    className="flex w-full items-center gap-3.5 px-card py-3.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    data-testid="row-change-password"
+                    aria-expanded={showPasswordForm}
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground" aria-hidden="true">
+                      <Lock className="h-4 w-4" />
                     </span>
-                  </span>
-                  <Badge variant={hasPin ? "success" : "warning"}>{hasPin ? "Set" : "Not set"}</Badge>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                </button>
-              </Link>
-              <Link href="/settings">
-                <button className="flex w-full items-center gap-3.5 px-card py-3.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground" aria-hidden="true">
-                    <Lock className="h-4 w-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-body-strong text-foreground">Password</span>
-                    <span className="mt-0.5 block text-label text-muted-foreground">
-                      Change the password you sign in with
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-body-strong text-foreground">Password</span>
+                      <span className="mt-0.5 block text-label text-muted-foreground">
+                        Change the password you sign in with
+                      </span>
                     </span>
+                    {showPasswordForm
+                      ? <X className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      : <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />}
+                  </button>
+                  <AnimatePresence>
+                    {showPasswordForm && (
+                      <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: "auto", opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ duration: 0.18 }}
+                        className="overflow-hidden"
+                      >
+                        <ChangePasswordForm onDone={() => setShowPasswordForm(false)} />
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              )}
+
+              <button
+                onClick={() => setScreen("biometric")}
+                className="flex w-full items-center gap-3.5 px-card py-3.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                data-testid="row-biometric"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground" aria-hidden="true">
+                  <Fingerprint className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-body-strong text-foreground">Biometric login</span>
+                  <span className="mt-0.5 block text-label text-muted-foreground">
+                    Face ID or fingerprint instead of your password
                   </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                </button>
-              </Link>
-              <Link href="/kyc">
-                <button className="flex w-full items-center gap-3.5 px-card py-3.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground" aria-hidden="true">
-                    <ShieldCheck className="h-4 w-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-body-strong text-foreground">Identity verification</span>
-                    <span className="mt-0.5 block text-label text-muted-foreground">
-                      Tier {kycTier} of 3
-                    </span>
-                  </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                </button>
-              </Link>
+                </span>
+                {biometricOn && <Badge variant="success">Enabled</Badge>}
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </button>
+
+              <button
+                onClick={() => setScreen("app-lock")}
+                className="flex w-full items-center gap-3.5 px-card py-3.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                data-testid="row-app-lock"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground" aria-hidden="true">
+                  <LockKeyhole className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-body-strong text-foreground">App lock</span>
+                  <span className="mt-0.5 block text-label text-muted-foreground">{lockModeSummary()}</span>
+                </span>
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </button>
+
+              {/* Identity verification is intentionally NOT a row here. My
+                  account → Identity verification is its one menu home; a second
+                  row would be a third route to /kyc. The posture card above
+                  prompts for it when it is actually outstanding. */}
             </div>
           </Card>
         </section>

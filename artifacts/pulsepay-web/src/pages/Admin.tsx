@@ -1574,27 +1574,44 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 
+  /**
+   * Banner mutations refresh BOTH the admin list and the customer-facing
+   * active-banner query.
+   *
+   * These previously only called refetchBanners(), which refreshes
+   * ["/api/admin/banners"]. Nothing invalidated
+   * ["/api/marketing/active-banners"], so an admin who published, activated or
+   * deleted a banner kept seeing the old one on their own customer dashboard
+   * until that query's stale window expired — making it look as though the
+   * change had not applied.
+   */
+  const refreshBanners = () => {
+    refetchBanners();
+    queryClient.invalidateQueries({ queryKey: ["/api/marketing/active-banners"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/marketing/active-banner"] });
+  };
+
   const createBannerMutation = useMutation({
     mutationFn: (data: any) => apiRequest("POST", "/api/admin/banners", data),
-    onSuccess: () => { refetchBanners(); setNewBanner({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "" }); toast({ title: "Banner created" }); },
+    onSuccess: () => { refreshBanners(); setNewBanner({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "" }); toast({ title: "Banner created" }); },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 
   const activateBannerMutation = useMutation({
     mutationFn: (id: number) => apiRequest("PATCH", `/api/admin/banners/${id}/activate`, {}),
-    onSuccess: () => { refetchBanners(); toast({ title: "Banner activated" }); },
+    onSuccess: () => { refreshBanners(); toast({ title: "Banner activated" }); },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 
   const deactivateBannersMutation = useMutation({
     mutationFn: () => apiRequest("PATCH", "/api/admin/banners/deactivate/all", {}),
-    onSuccess: () => { refetchBanners(); toast({ title: "All banners deactivated" }); },
+    onSuccess: () => { refreshBanners(); toast({ title: "All banners deactivated" }); },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 
   const deleteBannerMutation = useMutation({
     mutationFn: (id: number) => apiRequest("DELETE", `/api/admin/banners/${id}`, {}),
-    onSuccess: () => { refetchBanners(); toast({ title: "Banner deleted" }); },
+    onSuccess: () => { refreshBanners(); toast({ title: "Banner deleted" }); },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 

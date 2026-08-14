@@ -1,4 +1,5 @@
 import { useState, useRef } from "react";
+import { Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
@@ -1748,7 +1749,9 @@ export default function VirtualCards() {
             <ShieldCheck className="w-4 h-4 text-warning shrink-0 mt-0.5" />
             <p className="text-xs text-warning leading-relaxed">
               Complete your BVN verification to create virtual cards.{" "}
-              <a href="/kyc" className="underline font-semibold">Verify now →</a>
+              {/* wouter Link, not a raw anchor: a bare href reloaded the whole
+                  SPA and threw away the customer's session state. */}
+              <Link href="/kyc" className="underline font-semibold">Verify now →</Link>
             </p>
           </div>
         )}

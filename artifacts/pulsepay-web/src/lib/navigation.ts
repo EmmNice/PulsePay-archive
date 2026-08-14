@@ -5,6 +5,7 @@ import {
   Bell,
   CreditCard,
   FileText,
+  Gift,
   HeadphonesIcon,
   Home,
   LayoutGrid,
@@ -136,6 +137,18 @@ export const SERVICE_GROUPS: NavGroup[] = [
     ],
   },
   {
+    id: "rewards",
+    title: "Rewards",
+    items: [
+      {
+        href: "/rewards",
+        label: "Refer and earn",
+        description: "Share your code and earn free transfers",
+        icon: Gift,
+      },
+    ],
+  },
+  {
     id: "support",
     title: "Support",
     items: [
@@ -223,19 +236,6 @@ export const ACCOUNT_GROUPS: NavGroup[] = [
 ];
 
 /* -------------------------------------------------------------------------- */
-/* Money hub                                                                  */
-/* -------------------------------------------------------------------------- */
-
-export const MONEY_ITEMS: NavItem[] = [
-  {
-    href: "/transactions",
-    label: "All transactions",
-    description: "Search and filter your full history",
-    icon: Receipt,
-  },
-];
-
-/* -------------------------------------------------------------------------- */
 /* Titles and active-tab resolution                                           */
 /* -------------------------------------------------------------------------- */
 
@@ -257,6 +257,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/cable": "Cable TV",
   "/vault": "Pulse Vault",
   "/subscriptions": "Scheduled payments",
+  "/rewards": "Rewards",
   "/add-funds": "Add money",
   "/support": "Help and support",
   "/faq": "FAQs",
@@ -305,6 +306,7 @@ const TAB_OWNERSHIP: { tab: string; matches: (path: string) => boolean }[] = [
         "/cable",
         "/vault",
         "/subscriptions",
+        "/rewards",
         "/support",
         "/faq",
         "/contact",
@@ -325,8 +327,8 @@ export function activeTabFor(path: string): string | null {
  * redirects to `/services` for links issued before the rename.
  *
  * Note that `/security` is the PUBLIC marketing page about how PulsePay
- * protects customers. The authenticated security area is `/security-center`.
- * They are deliberately different routes; do not alias one onto the other.
+ * protects customers, while the authenticated security area is
+ * `/security-center`. They are deliberately different routes; do not alias one
+ * onto the other. (Both were previously also exported as constants that nothing
+ * imported — the paths are written literally where they are used.)
  */
-export const SECURITY_MARKETING_PATH = "/security";
-export const SECURITY_CENTRE_PATH = "/security-center";
