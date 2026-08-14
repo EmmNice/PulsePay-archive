@@ -22,7 +22,7 @@
  * `perTransaction` did not exist anywhere in the codebase before this module.
  */
 
-import { sql, and, eq, gte, ne } from "drizzle-orm";
+import { sql, and, eq, gte, ne, notInArray } from "drizzle-orm";
 import { transactions, users, wallets } from "@workspace/db";
 import { db } from "./db";
 
@@ -92,6 +92,24 @@ export function balanceCapFor(raw: number | null | undefined): number | undefine
 // ── Daily spend measurement ──────────────────────────────────────────────────
 
 /**
+ * Debits that PulsePay levies, rather than spending the customer chose to do.
+ *
+ * A daily transaction limit is a promise about how much the customer may move.
+ * Charging our own fees against that allowance quietly shrinks it: a customer
+ * who broke a vault would find their remaining daily headroom reduced by our
+ * penalty, and a card maintenance fee could contribute to a "daily limit
+ * reached" error on a transfer the customer had every right to make.
+ *
+ * These rows still appear on the statement and still move the balance. They
+ * simply do not consume the customer's allowance.
+ */
+export const PLATFORM_FEE_TYPES = [
+  "vault_break_penalty",
+  "card_maintenance_fee",
+  "kyc_lookup_fee",
+] as const;
+
+/**
  * Rows that count against a wallet's daily SPEND.
  *
  * An internal PulsePay→PulsePay transfer is written as a double entry where
@@ -107,6 +125,7 @@ export function dailySpendScope(walletId: number, since: Date) {
   return and(
     eq(transactions.fromWalletId, walletId),
     ne(transactions.type, "transfer_in"),
+    notInArray(transactions.type, [...PLATFORM_FEE_TYPES]),
     eq(transactions.status, "completed"),
     gte(transactions.createdAt, since),
   );

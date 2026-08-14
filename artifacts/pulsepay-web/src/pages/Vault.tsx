@@ -46,6 +46,20 @@ function isLockActive(v: VaultSaving): boolean {
   return !!(v.isLocked && v.lockUntil && new Date() < new Date(v.lockUntil));
 }
 
+/**
+ * Early-break rate for STATIC PRODUCT COPY only — a button label and the
+ * create-vault explainer, neither of which has a vault to quote against yet.
+ *
+ * The server is authoritative. Every figure the customer actually confirms comes
+ * from GET /api/vault/:id/withdraw-preview, which is computed by the same
+ * function that performs the charge. This constant exists so the two remaining
+ * pieces of prose are not two more independent copies of the number; it must
+ * never be used to compute a payout.
+ *
+ * Mirrors VAULT_EARLY_BREAK_PENALTY_LABEL in api-server/src/vault/policy.ts.
+ */
+export const EARLY_BREAK_RATE_COPY = "2.5%";
+
 export default function Vault() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -116,6 +130,24 @@ export default function Vault() {
     },
   });
 
+  /**
+   * Authoritative penalty quote for the vault being withdrawn.
+   *
+   * Withdrawal is irreversible, so the customer must be shown the real cost
+   * before confirming — and it must be the server's figure, not a number the
+   * client derived for itself.
+   */
+  const withdrawVaultId = view.screen === "withdraw" ? view.vault.id : null;
+  const { data: quote, isLoading: quoteLoading, isError: quoteError } = useQuery<{
+    saved: number; penalty: number; payout: number; isEarlyBreak: boolean;
+    penaltyRate: number; penaltyRateLabel: string; lockUntil: string | null; message: string;
+  }>({
+    queryKey: ["/api/vault", withdrawVaultId, "withdraw-preview"],
+    queryFn: () => apiRequest("GET", `/api/vault/${withdrawVaultId}/withdraw-preview`).then((r) => r.json()),
+    enabled: withdrawVaultId !== null,
+    staleTime: 0,
+  });
+
   const withdrawMutation = useMutation({
     mutationFn: (id: number) => apiRequest("POST", `/api/vault/${id}/withdraw`, undefined, {
       idempotencyKey: newIdempotencyKey(),
@@ -144,11 +176,18 @@ export default function Vault() {
   /* ── WITHDRAWAL SCREEN ── */
   if (view.screen === "withdraw") {
     const v = view.vault;
-    const saved = parseFloat(v.savedAmount);
-    const locked = isLockActive(v);
-    const PENALTY_RATE = 0.025;
-    const penalty = locked ? parseFloat((saved * PENALTY_RATE).toFixed(2)) : 0;
-    const payout = saved - penalty;
+
+    // The figures shown here are QUOTED BY THE SERVER, from the same function
+    // that performs the charge. They used to be recalculated in this component
+    // from its own hardcoded rate, which made the client a second, independent
+    // definition of the fee. If the two ever disagreed, the customer would
+    // confirm one number and be charged another — and the client's copy is the
+    // one they actually read before deciding.
+    const saved = quote ? quote.saved : parseFloat(v.savedAmount);
+    const locked = quote ? quote.isEarlyBreak : isLockActive(v);
+    const penalty = quote ? quote.penalty : 0;
+    const payout = quote ? quote.payout : saved;
+    const penaltyRateLabel = quote?.penaltyRateLabel ?? "";
 
     return (
       <Layout>
@@ -165,9 +204,9 @@ export default function Vault() {
               <span className="text-sm text-muted-foreground">Original Principal</span>
               <span className="font-semibold text-sm">₦{saved.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
             </div>
-            {locked && (
+            {locked && penalty > 0 && (
               <div className="flex items-center justify-between px-4 py-3.5">
-                <span className="text-sm text-destructive">Early Break Penalty (2.5%)</span>
+                <span className="text-sm text-destructive">Early Break Penalty ({penaltyRateLabel})</span>
                 <span className="font-semibold text-sm text-destructive">− ₦{penalty.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
               </div>
             )}
@@ -177,26 +216,45 @@ export default function Vault() {
             </div>
           </div>
 
-          {locked && (
+          {locked && penalty > 0 && (
             <div className="flex gap-2.5 p-3.5 rounded-xl bg-warning-surface border border-warning/30 mb-5">
               <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
               <div className="text-xs text-warning leading-relaxed">
                 <strong>Early withdrawal warning.</strong> This vault is locked until{" "}
                 {format(new Date(v.lockUntil!), "dd MMM yyyy")}. Breaking it early incurs a{" "}
-                <strong>2.5% penalty</strong> on your saved principal.
+                <strong>{penaltyRateLabel} penalty</strong> on your saved principal.
               </div>
             </div>
           )}
 
+          {quoteError && (
+            <div className="flex gap-2.5 p-3.5 rounded-xl bg-destructive/10 border border-destructive/30 mb-5">
+              <AlertTriangle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
+              <div className="text-xs text-destructive leading-relaxed">
+                We couldn't work out what this withdrawal would cost. Please try again in a moment
+                — we won't withdraw anything until we can show you the exact figure.
+              </div>
+            </div>
+          )}
+
+          {/*
+            Confirmation is blocked until the server has quoted the cost. Letting
+            the customer confirm against a placeholder would be agreeing to a
+            charge they were never shown.
+          */}
           <Button
             variant="destructive"
             className="w-full h-11 font-semibold"
             onClick={() => withdrawMutation.mutate(v.id)}
-            disabled={withdrawMutation.isPending}
+            disabled={withdrawMutation.isPending || quoteLoading || !quote}
             data-testid={`button-confirm-withdraw-${v.id}`}
           >
-            {withdrawMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
-            Confirm — Receive ₦{payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+            {withdrawMutation.isPending || quoteLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
+            {quoteLoading
+              ? "Working out your payout…"
+              : !quote
+                ? "Payout unavailable"
+                : `Confirm — Receive ₦${payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
           </Button>
         </div>
       </Layout>
@@ -384,7 +442,7 @@ export default function Vault() {
                 data-testid={`button-withdraw-${v.id}`}
               >
                 {locked ? (
-                  <><Lock className="w-4 h-4 mr-2" />Break Vault (2.5% penalty)</>
+                  <><Lock className="w-4 h-4 mr-2" />Break Vault ({EARLY_BREAK_RATE_COPY} penalty)</>
                 ) : (
                   "Withdraw All Funds"
                 )}
@@ -492,7 +550,7 @@ export default function Vault() {
               <p className={`text-xs leading-relaxed ${lockOption === "flexible" ? "text-muted-foreground" : "text-warning"}`}>
                 {lockOption === "flexible"
                   ? "Flexible vault. Stash or withdraw your money anytime for free."
-                  : "Locked vault. Breaking this vault before the maturity date will incur a 2.5% early break penalty."}
+                  : `Locked vault. Breaking this vault before the maturity date will incur a ${EARLY_BREAK_RATE_COPY} early break penalty.`}
               </p>
             </div>
             <Button

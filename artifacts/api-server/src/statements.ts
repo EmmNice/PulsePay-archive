@@ -121,6 +121,10 @@ function prettyType(type: string): string {
     card_withdrawal: "Card withdrawal",
     vault_deposit: "Vault deposit",
     vault_withdrawal: "Vault withdrawal",
+    // Without an entry here this rendered as "Vault break penalty" via the
+    // fallback, which reads like a system code on a customer statement.
+    vault_break_penalty: "Early withdrawal fee",
+    card_maintenance_fee: "Card maintenance fee",
   };
   return map[type] ?? type.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 }

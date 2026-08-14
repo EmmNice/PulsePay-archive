@@ -152,6 +152,7 @@ import {
   assertSpendWithinLimits,
   LimitExceededError,
 } from "../limits";
+import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
 
 // Helper: fetch user email+name for notifications (non-blocking)
 async function notifyUser(userId: string, subject: string, html: string) {
@@ -5764,6 +5765,56 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: e.message });
+    }
+  });
+
+  /**
+   * What breaking this vault would cost, BEFORE it is broken.
+   *
+   * Withdrawal is irreversible and takes no body, so until this existed the only
+   * way for a customer to find out the penalty was to incur it. The response is
+   * computed by `quoteVaultBreak`, the same pure function the withdrawal itself
+   * uses, so the quote and the charge cannot disagree.
+   *
+   * Read-only and owner-scoped. Deliberately no `isLocked` short-circuit: a
+   * matured vault correctly quotes a zero penalty, which is exactly what the
+   * confirmation screen needs to say.
+   */
+  app.get("/api/vault/:id/withdraw-preview", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const vaultId = parseInt(req.params.id);
+      if (!Number.isFinite(vaultId)) { res.status(400).json({ message: "Invalid vault id" }); return; }
+
+      const [vault] = await db
+        .select()
+        .from(vaultSavings)
+        .where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId)));
+      if (!vault) { res.status(404).json({ message: "Vault not found" }); return; }
+      if (vault.isBroken) { res.status(409).json({ message: "This vault has already been withdrawn" }); return; }
+
+      const quote = quoteVaultBreak({
+        savedAmount: vault.savedAmount,
+        isLocked: vault.isLocked,
+        lockUntil: vault.lockUntil,
+      });
+
+      res.json({
+        vaultId: vault.id,
+        name: vault.name,
+        saved: quote.saved,
+        penalty: quote.penalty,
+        payout: quote.payout,
+        isEarlyBreak: quote.isEarlyBreak,
+        penaltyRate: quote.penaltyRate,
+        penaltyRateLabel: VAULT_EARLY_BREAK_PENALTY_LABEL,
+        lockUntil: quote.lockUntil ? quote.lockUntil.toISOString() : null,
+        message: quote.isEarlyBreak
+          ? `Breaking this lock early means a ${VAULT_EARLY_BREAK_PENALTY_LABEL} penalty of ₦${quote.penalty.toLocaleString("en-NG", { minimumFractionDigits: 2 })}. You'll receive ₦${quote.payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`
+          : `Your lock has matured, so there's no penalty. You'll receive the full ₦${quote.payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Could not price this withdrawal" });
     }
   });
 
