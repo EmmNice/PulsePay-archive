@@ -41,6 +41,17 @@ export function toSafeUser<T extends Record<string, any>>(user: T): Record<strin
 
   // Presence flags: what the UI actually needs, without the secret itself.
   safe.hasPin = !!user.transferPinHash;
+  // `pinReady` is the flag the payment flows must gate on: a hash exists AND the
+  // customer is not being forced through a reset. It is derived here rather than
+  // in a single route because it used to be emitted by GET /api/auth/user alone.
+  // POST /api/auth/login returns this sanitiser's output, the web app primes the
+  // ["/api/auth/user"] cache with that response, and the cache is fresh for five
+  // minutes — so for five minutes after every login `pinReady` was `undefined`.
+  // Transfer.tsx gates on it, so a customer who already had a PIN was told to
+  // create one, and the create then failed OLD_PIN_REQUIRED because the modal had
+  // been told there was no existing PIN. Deriving both flags in one place is what
+  // makes "does this user have a usable PIN" a single question with one answer.
+  safe.pinReady = !!user.transferPinHash && !user.forcesPinReset;
   safe.hasPassword = !!user.passwordHash;
   safe.bvnOnFile = !!user.bvnEncrypted;
   return safe;

@@ -433,6 +433,53 @@ export const webhookLogs = pgTable("webhook_logs", {
 }));
 export type WebhookLog = typeof webhookLogs.$inferSelect;
 
+// ── Outbound Request Idempotency ──────────────────────────────────────────────
+//
+// webhook_logs above makes INBOUND provider events idempotent. This table does
+// the same for OUTBOUND money movement initiated by a customer, which previously
+// had no database-level protection at all.
+//
+// What it replaces: three `checkDuplicate*` helpers that ran an unlocked SELECT
+// over "same amount + same counterparty in the last 120 seconds". That predicate
+// was wrong in both directions. It rejected legitimate repeat payments (paying
+// the same person twice in two minutes is a normal thing to do), and because the
+// SELECT ran outside the transaction that performed the debit, two concurrent
+// submissions could both observe "no duplicate" and both pay. A time window
+// cannot express intent; only the client can say "this is a retry of that
+// request, not a new one", and that is what an idempotency key is.
+//
+// The UNIQUE index is the actual mutex. Everything else here is bookkeeping so a
+// retry can be answered with the original outcome instead of a second payment.
+export const idempotencyKeys = pgTable("idempotency_keys", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  // Route-level namespace, e.g. "transfer.external". Keeps a key reused across
+  // two different operations from colliding.
+  scope: text("scope").notNull(),
+  // Client-supplied Idempotency-Key, or a server-derived "auto:<hash>" when the
+  // caller did not send one.
+  requestKey: text("request_key").notNull(),
+  // Hash of the semantic request fields. Guards against a client reusing one key
+  // for two genuinely different payments, which must be an error rather than a
+  // silent replay of the wrong response.
+  fingerprint: text("fingerprint").notNull(),
+  // in_progress   — claimed, handler still running. A concurrent retry must wait.
+  // completed     — handler finished; response_status/body replay verbatim.
+  // indeterminate — the provider call may or may not have moved money (timeout).
+  //                 The key is deliberately NOT released: re-running is how you
+  //                 pay twice. Requires reconciliation, not a retry.
+  state: text("state").notNull().default("in_progress"),
+  responseStatus: integer("response_status"),
+  responseBody: text("response_body"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  settledAt: timestamp("settled_at"),
+}, (t) => ({
+  uniqueUserScopeKey: uniqueIndex("idempotency_keys_user_scope_key_idx").on(
+    t.userId, t.scope, t.requestKey,
+  ),
+}));
+export type IdempotencyKey = typeof idempotencyKeys.$inferSelect;
+
 // ── Admin Invites ─────────────────────────────────────────────────────────────
 export const adminInvites = pgTable("admin_invites", {
   id: serial("id").primaryKey(),
