@@ -58,15 +58,27 @@ function AnimatedNumber({ from, to, prefix = "", suffix = "", decimals = 2 }: {
   return <>{prefix}{formatted}{suffix}</>;
 }
 
+/*
+ * Quick actions all wear the brand.
+ *
+ * These previously had a different hue each — amber Airtime, blue Data, green Add
+ * Funds, red Cards — which made Home read as a tray of unrelated coloured chips
+ * instead of one product. Colour here carried no meaning: nothing about buying
+ * data is "informational", and nothing about the Cards shortcut is destructive.
+ *
+ * Semantic colours are reserved for state that MEANS something (success, error,
+ * warning, pending). A shortcut is not a state, so every tile now uses the coral
+ * brand surface and the icon alone distinguishes the action.
+ */
 const quickActions = [
-  { href: "/airtime",    label: "Airtime",     icon: Smartphone,   bg: "bg-warning-surface",   color: "text-warning" },
-  { href: "/data",       label: "Data",        icon: Wifi,         bg: "bg-info-surface",       color: "text-info" },
+  { href: "/airtime",    label: "Airtime",     icon: Smartphone,     bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/data",       label: "Data",        icon: Wifi,           bg: "bg-primary-surface", color: "text-primary" },
   { href: "/transfer",   label: "Transfer",    icon: ArrowLeftRight, bg: "bg-primary-surface", color: "text-primary" },
-  { href: "/add-funds",  label: "Add Funds",   icon: Wallet,       bg: "bg-success-surface",    color: "text-success" },
-  { href: "/electricity",label: "Electricity", icon: Zap,          bg: "bg-pending-surface",  color: "text-pending" },
-  { href: "/cable",      label: "Cable TV",    icon: Tv,           bg: "bg-primary-surface",  color: "text-primary" },
-  { href: "/vault",      label: "Vault",       icon: PiggyBank,    bg: "bg-success-surface",      color: "text-success" },
-  { href: "/cards",      label: "Cards",       icon: CreditCard,   bg: "bg-destructive-surface",      color: "text-destructive" },
+  { href: "/add-funds",  label: "Add Funds",   icon: Wallet,         bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/electricity",label: "Electricity", icon: Zap,            bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/cable",      label: "Cable TV",    icon: Tv,             bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/vault",      label: "Vault",       icon: PiggyBank,      bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/cards",      label: "Cards",       icon: CreditCard,     bg: "bg-primary-surface", color: "text-primary" },
 ];
 
 function getTxIcon(type: string) {
