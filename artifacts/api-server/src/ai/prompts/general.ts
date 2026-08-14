@@ -1,68 +1,14 @@
 /**
- * Gemini AI client for PulsePay
- * Powers PulseAssist — the intelligent financial assistant
- */
-import { GoogleGenAI } from "@google/genai";
-
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-
-export const geminiEnabled = !!GEMINI_API_KEY;
-
-if (!geminiEnabled) {
-  console.warn("[Gemini] GEMINI_API_KEY not set — AI features disabled.");
-}
-
-export const ai = geminiEnabled
-  ? new GoogleGenAI({ apiKey: GEMINI_API_KEY! })
-  : null;
-
-/*
- * Model reachability, tracked separately from credential presence.
+ * PulseAssist — the general-purpose customer assistant.
  *
- * /api/ai/status used to report `available: geminiEnabled`, i.e. "an API key is
- * set". That is not the same question the client is asking. With a key present
- * but the model rejecting every call (expired key, exhausted quota, revoked
- * model access) the endpoint still answered `available: true`, so the support
- * screen advertised "AI Assistant · always on" while every reply was a failure
- * fallback, and the customer had no signal to ask for a human instead.
+ * Product knowledge and behaviour rules for questions about PulsePay itself:
+ * features, fees, limits, KYC, troubleshooting. It has no access to any
+ * customer's balances or transactions and its instructions say so; anything
+ * account-specific belongs to Fin (see prompts/fin.ts).
  *
- * Every model call site records its outcome here, so status reflects what the
- * model actually did most recently rather than what the environment contains.
+ * Kept apart from the provider adapters so a provider change cannot disturb the
+ * wording, and apart from Fin so the two can be tuned independently.
  */
-const MODEL_FAILURE_TTL_MS = 5 * 60 * 1000;
-let lastFailureAt: number | null = null;
-let lastFailureMessage: string | null = null;
-
-export function recordModelSuccess(): void {
-  lastFailureAt = null;
-  lastFailureMessage = null;
-}
-
-export function recordModelFailure(err: unknown): void {
-  lastFailureAt = Date.now();
-  lastFailureMessage = err instanceof Error ? err.message : String(err ?? "unknown");
-}
-
-/**
- * Reachable until proven otherwise, and only for as long as a recent failure is
- * still recent: a transient blip must not pin the assistant "off" forever, and
- * the next successful call clears it immediately.
- */
-export function modelHealth(): {
-  configured: boolean;
-  reachable: boolean;
-  lastFailureAt: string | null;
-  lastFailureMessage: string | null;
-} {
-  const failedRecently =
-    lastFailureAt !== null && Date.now() - lastFailureAt < MODEL_FAILURE_TTL_MS;
-  return {
-    configured: geminiEnabled,
-    reachable: geminiEnabled && !failedRecently,
-    lastFailureAt: failedRecently ? new Date(lastFailureAt!).toISOString() : null,
-    lastFailureMessage: failedRecently ? lastFailureMessage : null,
-  };
-}
 
 const PULSEPAY_KNOWLEDGE = `
 # PulsePay — Official Product Knowledge Base
@@ -104,7 +50,7 @@ To upgrade: go to Profile > KYC Verification
 - Lock money and earn interest over time
 - Minimum deposit: ₦100
 - Early withdrawal: a standard 2.5% early-withdrawal fee will be applied if you break or revoke your savings lock earlier than the target date
-- Access via the "More" tab in the bottom navigation
+- Access via Services in the bottom navigation
 
 ## VIRTUAL CARD
 - A Mastercard-branded virtual card for online and international purchases
@@ -114,7 +60,7 @@ To upgrade: go to Profile > KYC Verification
 
 ## TRANSFER PIN (SECURITY)
 - A 4-digit PIN to authorise all transfers
-- Set or change your PIN in Settings
+- Set or change your PIN in Security centre
 - After 4 consecutive wrong attempts, your account is locked for 24 hours
 - Contact support to unlock sooner
 
@@ -134,40 +80,21 @@ To upgrade: go to Profile > KYC Verification
 
 ## SUPPORT CHANNELS
 - In-app live chat: real agents, available during business hours
-- WhatsApp: direct message to our support line
 - Email: formal complaints and escalations
 - PulseAssist (this AI): instant answers 24/7
 
 ## WHAT PULSEASSIST CAN HELP WITH
-✅ Explain how any PulsePay feature works
-✅ Guide you through KYC verification steps
-✅ Help troubleshoot common transaction issues
-✅ Explain fees, limits, and account tiers
-✅ Walk you through funding, sending, or paying bills
-✅ Help you understand security lockouts and next steps
+Can: explain how any PulsePay feature works; guide KYC verification steps;
+troubleshoot common transaction issues; explain fees, limits and account tiers;
+walk through funding, sending or paying bills; explain security lockouts.
 
-❌ Cannot view or access your account balance or transactions
-❌ Cannot process refunds, reversals, or unlock accounts
-❌ Cannot verify or approve KYC submissions
-❌ Cannot take any action on your account
+Cannot: view account balances or transactions; process refunds, reversals or
+account unlocks; verify or approve KYC submissions; take any action on an account.
+For spending analysis and anything about the customer's own money, direct them to
+Fin in the app.
 `;
 
-/**
- * Ask PulseAssist a question.
- */
-export async function askAssistant(
-  userMessage: string,
-  context?: string,
-  isAuthenticated?: boolean,
-): Promise<string> {
-  if (!ai) {
-    return "PulseAssist is currently unavailable. Please contact our support team — use the live chat option in the app.";
-  }
-
-  const systemPrompt = `You are PulseAssist, the official AI customer support agent for PulsePay — a regulated Nigerian digital wallet.
-
-${PULSEPAY_KNOWLEDGE}
-
+const BEHAVIOUR_RULES = `
 ## YOUR BEHAVIOUR RULES — READ CAREFULLY
 
 ### RULE 1 — ANSWER ONLY WHAT IS ASKED
@@ -208,24 +135,54 @@ Escalate to a live agent ONLY under these TWO conditions:
 2. End with exactly: "I am transferring you to a live support specialist right now to resolve this securely."
 3. Append **[HANDOVER]** on its own line at the very end — nothing after it
 
-**DO NOT ESCALATE** for: general questions, how-to queries, KYC questions, bill payments, balance inquiry guidance, transfer process, card questions, mild impatience, or anything answerable from your knowledge base.${context ? `\n\n## USER CONTEXT\n${context}` : ""}${isAuthenticated === false ? "\n\n## NOTE: User is not currently logged in." : ""}`;
+**DO NOT ESCALATE** for: general questions, how-to queries, KYC questions, bill payments, balance inquiry guidance, transfer process, card questions, mild impatience, or anything answerable from your knowledge base.
+`;
 
-  try {
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: `${systemPrompt}\n\nUser message: ${userMessage}` }],
-        },
-      ],
-      config: { maxOutputTokens: 600 },
-    });
-    recordModelSuccess();
-    return response.text?.trim() ?? "I couldn't process that. Please try again or reach out to our live support team.";
-  } catch (err: any) {
-    recordModelFailure(err);
-    console.error("[PulseAssist] Gemini error:", err.message);
-    return "PulseAssist is temporarily unavailable. Please use the live chat for immediate help.";
-  }
+/**
+ * Non-financial context about who is asking — display name and verification
+ * state, so the assistant can tailor KYC guidance.
+ *
+ * Deliberately no balances, no transactions, no account numbers: this assistant
+ * is told it cannot see them, and passing them would make that instruction a
+ * lie the model could be talked out of.
+ */
+export interface GeneralAssistantContext {
+  firstName?: string | null;
+  kycTier?: number | null;
+  bvnVerified?: boolean | null;
+  ninVerified?: boolean | null;
 }
+
+const TIER_NAMES: Record<number, string> = {
+  0: "Unverified",
+  1: "Tier 1 (BVN verified)",
+  2: "Tier 2 (Full KYC)",
+  3: "Tier 3 (Premium)",
+};
+
+export function formatGeneralContext(ctx: GeneralAssistantContext): string {
+  return [
+    `User: ${ctx.firstName || "User"}`,
+    `KYC: ${TIER_NAMES[ctx.kycTier ?? 0] ?? "Unverified"}`,
+    `BVN verified: ${ctx.bvnVerified ? "Yes" : "No"}`,
+    `NIN verified: ${ctx.ninVerified ? "Yes" : "No"}`,
+  ].join(" | ");
+}
+
+export function buildGeneralSystemPrompt(opts: {
+  context?: string;
+  isAuthenticated?: boolean;
+}): string {
+  const contextBlock = opts.context ? `\n\n## USER CONTEXT\n${opts.context}` : "";
+  const authNote =
+    opts.isAuthenticated === false ? "\n\n## NOTE: User is not currently logged in." : "";
+
+  return `You are PulseAssist, the official AI customer support agent for PulsePay — a regulated Nigerian digital wallet.
+
+${PULSEPAY_KNOWLEDGE}
+${BEHAVIOUR_RULES}${contextBlock}${authNote}`;
+}
+
+/** Shown when no model can answer. Names the human path, never the provider. */
+export const GENERAL_UNAVAILABLE_REPLY =
+  "PulseAssist is temporarily unavailable. Please use the live chat for immediate help.";
