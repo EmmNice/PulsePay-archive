@@ -43,6 +43,7 @@ const TransactionDetails = lazy(() => import("@/pages/TransactionDetails"));
 const MoneyPage = lazy(() => import("@/pages/Money"));
 const Payments = lazy(() => import("@/pages/Payments"));
 const Services = lazy(() => import("@/pages/Services"));
+const Rewards = lazy(() => import("@/pages/Rewards"));
 const Account = lazy(() => import("@/pages/Account"));
 const SecurityCenter = lazy(() => import("@/pages/SecurityCenter"));
 const NotificationsPage = lazy(() => import("@/pages/Notifications"));
@@ -439,7 +440,7 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
 }
 
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
-  const { isAuthenticated, isLoading, user } = useAuth();
+  const { isAuthenticated, isLoading, user, logout } = useAuth();
   const [, navigate] = useLocation();
   const { toast } = useToast();
   const [warnShown, setWarnShown] = useState(false);
@@ -494,7 +495,10 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
             Contact Support
           </button>
           <button
-            onClick={() => { navigate("/login"); }}
+            /* Previously navigated to /login without ending the session, so the
+               customer stayed signed in on the server and bounced straight back
+               into the suspended screen. */
+            onClick={() => { logout(); }}
             className="px-6 py-2.5 rounded-xl border border-border bg-card text-foreground text-sm font-semibold hover:bg-muted transition-colors"
             data-testid="button-signout-suspended"
           >
@@ -655,6 +659,7 @@ function Router() {
       <Route path="/money-ai"><ProtectedRoute component={MoneyAI} /></Route>
       <Route path="/payments"><ProtectedRoute component={Payments} /></Route>
       <Route path="/services"><ProtectedRoute component={Services} /></Route>
+      <Route path="/rewards"><ProtectedRoute component={Rewards} /></Route>
       <Route path="/account"><ProtectedRoute component={Account} /></Route>
       {/* "More" is retired. Keep the path working for old links, bookmarks and
           push notifications rather than 404ing them. */}

@@ -325,6 +325,41 @@
 }
 
 /* ==========================================================================
+   ADMIN-SUPPLIED BANNER ARTWORK
+   --------------------------------------------------------------------------
+   The promotional banner image is uploaded by an administrator, so the app
+   cannot assume anything about its colours — today's artwork is bright white
+   and blue, tomorrow's may not be. The app therefore owns only the CONTAINER,
+   never the content:
+
+     .banner-frame  a themed edge so any artwork reads as an intentional card
+                    on the ink canvas instead of a bright rectangle bleeding
+                    off it.
+     .banner-scrim  a fixed dark, bottom-weighted scrim for overlay text. It
+                    must NOT be built from --foreground: that token inverts
+                    between light and dark, so the previous bg-foreground/60
+                    became a white wash in dark mode and made the admin's title
+                    unreadable. Text over arbitrary artwork needs a scrim that
+                    is dark in both themes.
+   ========================================================================== */
+.banner-frame {
+  border: 1px solid hsl(var(--card-border));
+  box-shadow:
+    inset 0 0 0 1px hsl(220 60% 4% / 0.06),
+    var(--shadow-e1);
+}
+
+.banner-scrim {
+  background-image: linear-gradient(
+    to top,
+    hsl(220 60% 4% / 0.90) 0%,
+    hsl(220 60% 4% / 0.60) 45%,
+    hsl(220 60% 4% / 0.15) 100%
+  );
+  color: hsl(0 0% 100%);
+}
+
+/* ==========================================================================
    HERO SURFACE
    --------------------------------------------------------------------------
    The single exception to "no coloured glows". Reserved for the balance card,
