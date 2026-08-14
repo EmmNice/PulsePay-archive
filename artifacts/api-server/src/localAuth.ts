@@ -10,6 +10,7 @@ import { sendEmail, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml, logi
 import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
 import { authLimiter, registrationLimiter } from "./security";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
+import { toSafeUser } from "./safeUser";
 import {
   initiateReactivation,
   completeReactivation,
@@ -194,7 +195,7 @@ export function registerLocalAuthRoutes(app: Express) {
       req.session.authProvider = "local";
 
       logSecurityEvent("signup_verified", { userId: user.id, ipAddress: getClientIp(req), endpoint: "/api/auth/verify-otp", details: "Email verified, account activated" });
-      const { passwordHash: _, ...safeUser } = user;
+      const safeUser = toSafeUser(user as any);
       { res.status(200).json(safeUser); return; }
     } catch (err: any) {
       console.error("verify-otp error:", err);
@@ -243,7 +244,7 @@ export function registerLocalAuthRoutes(app: Express) {
       }
 
       logSecurityEvent("signup_verified", { userId: updatedUser.id, ipAddress: getClientIp(req), endpoint: "/api/auth/test-verify", details: "Test-mode auto-verify" });
-      const { passwordHash: _, ...safeUser } = updatedUser;
+      const safeUser = toSafeUser(updatedUser as any);
       res.status(200).json(safeUser);
     } catch (err: any) {
       console.error("test-verify error:", err);
@@ -439,7 +440,7 @@ export function registerLocalAuthRoutes(app: Express) {
           sendSms(user.phone, smsLoginAlert(time)).catch(() => {});
         }
       }
-      const { passwordHash: _, ...safeUser } = user;
+      const safeUser = toSafeUser(user as any);
       res.json(safeUser);
     } catch (err: any) {
       console.error("Login error:", err);
@@ -602,7 +603,8 @@ export function registerLocalAuthRoutes(app: Express) {
         endpoint: "/api/auth/reactivate",
       }).catch(() => {});
 
-      const { passwordHash: _, reactivationOtp: __, ...safeUser } = user as any;
+      const { reactivationOtp: _reactivationOtp, ...rest } = user as any;
+      const safeUser = toSafeUser(rest);
       res.json({ ...safeUser, reactivationLimitActive: true });
     } catch (err: any) {
       console.error("Reactivation error:", err);
@@ -707,7 +709,7 @@ export function registerLocalAuthRoutes(app: Express) {
       }
       const [user] = await db.select().from(users).where(eq(users.id, req.session.userId));
       if (!user) { res.status(401).json({ message: "User not found" }); return; }
-      const { passwordHash: _, ...safeUser } = user;
+      const safeUser = toSafeUser(user as any);
       res.json(safeUser);
     } catch (err) {
       res.status(500).json({ message: "Internal server error" });
