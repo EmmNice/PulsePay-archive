@@ -16,15 +16,51 @@
  * to know "does this user have a PIN" keeps working without seeing the material.
  */
 
-const SECRET_USER_FIELDS = [
+export const SECRET_USER_FIELDS = [
   "passwordHash",
   "transferPinHash",
   // Admin second factor — never send the code or its expiry to a client.
   "adminOtpCode",
   "adminOtpExpiresAt",
-  // Encrypted BVN. Ciphertext, but there is no reason for a browser to hold it.
+  // Encrypted identity numbers. Ciphertext, but there is no reason for a browser
+  // to hold either. ninEncrypted was missing from this list while bvnEncrypted was
+  // present, so the NIN ciphertext shipped on every login response — found by
+  // reading an actual response body rather than by reading this file.
   "bvnEncrypted",
-  // Signup / device / reset one-time codes, if present on the row.
+  "ninEncrypted",
+  /*
+   * Device-reactivation OTP.
+   *
+   * This is the same bug as adminOtpCode described above, in a second factor added
+   * later: the code required to bind a NEW DEVICE to an account was returned by
+   * every endpoint that serialised a user. Anyone holding a session could read the
+   * code that exists to prove they hold the device, which reduces the
+   * new-device check to decoration.
+   *
+   * The attempt counter goes too — it tells an attacker how much budget is left.
+   */
+  "reactivationOtp",
+  "reactivationOtpExpiresAt",
+  "reactivationOtpAttempts",
+  /*
+   * Lockout budget counters.
+   *
+   * These are the same disclosure that `attemptsLeft` was removed from the login
+   * response for: they tell whoever holds the session how many attempts remain
+   * before lockout. Broadcasting the number on every user fetch undoes that fix
+   * under a different name.
+   *
+   * Nothing in the UI reads either. The PIN flow gets its remaining count from
+   * POST /api/pin/verify, which is scoped to an actual verification attempt rather
+   * than attached to every serialisation of the customer.
+   */
+  "passwordAttempts",
+  "pinAttempts",
+  // Device fingerprint. Not a credential, but nothing in the UI needs it and it
+  // identifies the customer's hardware.
+  "boundDeviceId",
+  // Signup / device / reset one-time codes. Some of these are not columns today;
+  // they are listed so that adding one cannot leak it by default.
   "otpCode",
   "otpExpiresAt",
   "emailOtpCode",
@@ -32,6 +68,25 @@ const SECRET_USER_FIELDS = [
   "resetToken",
   "resetPasswordToken",
   "resetTokenExpiresAt",
+] as const;
+
+/**
+ * Columns that LOOK sensitive by name but are safe to send, with the reason.
+ *
+ * This exists so the guard test below can be exhaustive. A denylist is only as
+ * good as someone remembering to extend it — which is precisely how ninEncrypted
+ * and reactivationOtp were missed — so the test asserts that every users column
+ * matching /hash|encrypted|otp|token|secret|pin|device/ is either denied above or
+ * named here on purpose.
+ */
+export const NON_SECRET_SENSITIVE_LOOKING = [
+  // Presence/behaviour flags the UI legitimately renders.
+  "forcesPinReset",
+  "adminOtpVerifiedAt",
+  // The customer's own referral code — meant to be shared.
+  "referralCode",
+  // A count of free-transfer tokens, shown in the transfer flow.
+  "freeTransferTokens",
 ] as const;
 
 export function toSafeUser<T extends Record<string, any>>(user: T): Record<string, any> {
@@ -54,5 +109,7 @@ export function toSafeUser<T extends Record<string, any>>(user: T): Record<strin
   safe.pinReady = !!user.transferPinHash && !user.forcesPinReset;
   safe.hasPassword = !!user.passwordHash;
   safe.bvnOnFile = !!user.bvnEncrypted;
+  // Symmetry with bvnOnFile: the UI needs to know a NIN is held without seeing it.
+  safe.ninOnFile = !!user.ninEncrypted;
   return safe;
 }
