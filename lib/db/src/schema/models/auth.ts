@@ -155,6 +155,20 @@ export const users = pgTable("users", {
   // Compliance risk profile
   riskRating: text("risk_rating").default("LOW").notNull(),            // LOW | MEDIUM | HIGH | BLOCKED
   failedVerificationCount: integer("failed_verification_count").default(0).notNull(),
+  /*
+   * INDIVIDUAL | BUSINESS — which limit table applies.
+   *
+   * Only ever written by the admin approval path (see business_verifications).
+   * A customer cannot set this, directly or indirectly: the KYB submission
+   * endpoint writes an application, never this column. Granting it lifts every
+   * PulsePay balance and spend ceiling, so it is the single most valuable field
+   * in this table to an attacker.
+   *
+   * "Unlimited" applies ONLY to the tier ceiling. Fraud scoring, compliance
+   * blocks, provider limits and admin controls all still apply — see
+   * BUSINESS_LIMITS in api-server/src/limits.ts.
+   */
+  accountType: text("account_type").default("INDIVIDUAL").notNull(),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

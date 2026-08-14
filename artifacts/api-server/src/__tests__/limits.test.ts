@@ -77,6 +77,9 @@ beforeAll(async () => {
     CREATE TABLE users (
       id text PRIMARY KEY,
       kyc_tier integer NOT NULL DEFAULT 0,
+      -- assertSpendWithinLimits reads this to decide whether business (unlimited)
+      -- limits apply. Defaults to INDIVIDUAL, so every case here is tier-limited.
+      account_type text NOT NULL DEFAULT 'INDIVIDUAL',
       reactivation_limit_until timestamp
     );
     CREATE TABLE wallets (

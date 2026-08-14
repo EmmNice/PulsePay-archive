@@ -43,7 +43,7 @@ import { checkAndProcessMilestone } from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
 import { issueAdminToken, verifyAdminToken } from "../admin-token";
-import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushSubscriptions, passwordResetTokens, fraudAlerts, fraudAlertReviews } from "@workspace/db";
+import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushSubscriptions, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
@@ -149,6 +149,8 @@ import {
   balanceCapFor,
   balanceCapForWallet,
   formatLimit,
+  limitsFor,
+  normalizeAccountType,
   assertSpendWithinLimits,
   LimitExceededError,
 } from "../limits";
@@ -3241,10 +3243,25 @@ export async function registerRoutes(
         }
       }
 
-      // Always: save address and set status to PENDING_REVIEW (admin must approve)
+      /*
+       * Save the address and record that we are now waiting on the customer's
+       * document.
+       *
+       * `kycStatus` used to be left untouched here, and only the document upload
+       * set it to PENDING_REVIEW. Since GET /api/admin/kyc/pending filters on
+       * kycStatus = 'PENDING_REVIEW', a customer who submitted their address and
+       * then never uploaded a document was INVISIBLE to the review queue: they sat
+       * indefinitely believing they had applied for Tier 3, and nobody at PulsePay
+       * could see that they existed or chase them.
+       *
+       * AWAITING_DOCUMENT makes that state explicit and queryable, so the admin
+       * queue can show stalled applicants separately from ones ready to review.
+       * The upload route still moves them to PENDING_REVIEW.
+       */
       await db.update(users).set({
         address: `${address}, ${city}, ${state}`,
         allaweeStatus: allaweeIsLive ? "PENDING_ADDRESS" : "PENDING_REVIEW",
+        kycStatus: "AWAITING_DOCUMENT",
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
@@ -3544,7 +3561,21 @@ export async function registerRoutes(
   // GET /api/admin/kyc/pending — List users awaiting Tier 3 address document review
   app.get("/api/admin/kyc/pending", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try {
-      const pending = await db.select({
+      /*
+       * Both halves of the Tier 3 queue.
+       *
+       * This used to return only kycStatus = 'PENDING_REVIEW'. A Tier 3 applicant
+       * who saved their address but never uploaded a document never reached that
+       * status, so they were invisible here — waiting indefinitely on a review
+       * nobody knew was outstanding. Those applicants now carry
+       * 'AWAITING_DOCUMENT' and are returned in their own bucket.
+       *
+       * The two are kept separate rather than merged because the required action
+       * differs: PENDING_REVIEW needs an admin to make a decision, whereas
+       * AWAITING_DOCUMENT needs the CUSTOMER to be chased. Merging them would put
+       * items in a review queue that cannot be reviewed.
+       */
+      const rows = await db.select({
         id: users.id,
         email: users.email,
         firstName: users.firstName,
@@ -3552,10 +3583,39 @@ export async function registerRoutes(
         kycTier: users.kycTier,
         kycStatus: users.kycStatus,
         kycDocPath: users.kycDocPath,
+        address: users.address,
+        allaweeStatus: users.allaweeStatus,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
-      }).from(users).where(eq(users.kycStatus, "PENDING_REVIEW"));
-      res.json(pending);
+      }).from(users).where(inArray(users.kycStatus, ["PENDING_REVIEW", "AWAITING_DOCUMENT"]));
+
+      const withWait = rows.map((r) => ({
+        ...r,
+        // How long this applicant has been stuck, so the oldest can be worked
+        // first instead of the queue being an undifferentiated list.
+        waitingDays: r.updatedAt
+          ? Math.floor((Date.now() - new Date(r.updatedAt).getTime()) / (24 * 60 * 60 * 1000))
+          : null,
+      }));
+
+      const pendingReview = withWait.filter((r) => r.kycStatus === "PENDING_REVIEW");
+      const awaitingDocument = withWait.filter((r) => r.kycStatus === "AWAITING_DOCUMENT");
+      const bySlowest = (a: any, b: any) => (b.waitingDays ?? 0) - (a.waitingDays ?? 0);
+
+      /*
+       * The bare array is preserved as the response body for backward
+       * compatibility: the existing admin client reads `pending.map(...)` directly,
+       * and changing that shape would blank the review screen. The extra buckets
+       * ride along as properties on the same array.
+       */
+      const payload: any = pendingReview.sort(bySlowest);
+      payload.pendingReview = pendingReview.sort(bySlowest);
+      payload.awaitingDocument = awaitingDocument.sort(bySlowest);
+      payload.counts = {
+        pendingReview: pendingReview.length,
+        awaitingDocument: awaitingDocument.length,
+      };
+      res.json(payload);
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to load pending KYC reviews" });
     }
@@ -9758,6 +9818,474 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // GET /api/admin/compliance/audit-logs — paginated compliance audit log
+  // ── Admin: Vault visibility ─────────────────────────────────────────────────
+  //
+  // There were previously NO /api/admin/vault* routes of any kind. Customer money
+  // locked in vaults — a real balance-sheet liability, and the subject of the
+  // early-break penalty that is booked as platform revenue — was invisible to
+  // operations. Support could not answer "how much do I have locked and when does
+  // it mature", and nobody could reconcile vault liability against the wallet
+  // balances it came out of.
+  //
+  // READ-ONLY, deliberately. There is no admin endpoint to break a customer's
+  // vault or waive a penalty: that would move customer money on an admin's word,
+  // and the customer-facing withdrawal path already books the penalty correctly.
+  // Visibility was the gap; write access was not asked for and would be the more
+  // dangerous thing to add.
+
+  /** Portfolio-level vault position. */
+  app.get("/api/admin/vault/summary", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
+    try {
+      const [totals] = await db.execute(sql`
+        SELECT
+          COUNT(*)::int                                                              AS all_vaults,
+          COUNT(*) FILTER (WHERE NOT is_broken AND NOT is_completed)::int             AS active_vaults,
+          COUNT(*) FILTER (WHERE is_locked AND lock_until > now()
+                             AND NOT is_broken AND NOT is_completed)::int             AS locked_vaults,
+          COUNT(*) FILTER (WHERE is_broken)::int                                      AS broken_vaults,
+          COUNT(*) FILTER (WHERE is_completed)::int                                   AS completed_vaults,
+          COUNT(*) FILTER (WHERE is_locked AND lock_until <= now()
+                             AND NOT is_broken AND NOT is_completed)::int             AS matured_awaiting_sweep,
+          -- Only open vaults are a liability. Broken and completed vaults have
+          -- already been paid back into the wallet, so counting them would report
+          -- the same naira twice.
+          COALESCE(SUM(saved_amount) FILTER (WHERE NOT is_broken AND NOT is_completed), 0) AS liability
+        FROM vault_savings
+      `) as unknown as any[];
+
+      const [penalties] = await db.execute(sql`
+        SELECT COUNT(*)::int AS count, COALESCE(SUM(amount), 0) AS total
+        FROM platform_revenue WHERE type = 'vault_break_penalty'
+      `) as unknown as any[];
+
+      res.json({
+        counts: {
+          all: totals?.all_vaults ?? 0,
+          active: totals?.active_vaults ?? 0,
+          locked: totals?.locked_vaults ?? 0,
+          broken: totals?.broken_vaults ?? 0,
+          completed: totals?.completed_vaults ?? 0,
+          // A non-zero figure here that does not clear within the hour means the
+          // maturity sweep is not running.
+          maturedAwaitingSweep: totals?.matured_awaiting_sweep ?? 0,
+        },
+        customerFunds: {
+          lockedLiability: Number(totals?.liability ?? 0),
+          note: "Customer money held in open vaults. A liability, not revenue. Excludes broken and completed vaults, whose funds are already back in the wallet.",
+        },
+        breakPenalties: {
+          count: penalties?.count ?? 0,
+          total: Number(penalties?.total ?? 0),
+          rate: VAULT_EARLY_BREAK_PENALTY_LABEL,
+        },
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /** Individual vaults, filterable, with the owner attached. */
+  app.get("/api/admin/vault/list", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Math.min(200, parseInt(req.query.limit as string) || 50);
+      const page = Math.max(1, parseInt(req.query.page as string) || 1);
+      const offset = (page - 1) * limit;
+      const status = (req.query.status as string) || "active";
+
+      const filters: any[] = [];
+      if (status === "active") filters.push(sql`NOT v.is_broken AND NOT v.is_completed`);
+      else if (status === "locked") filters.push(sql`v.is_locked AND v.lock_until > now() AND NOT v.is_broken AND NOT v.is_completed`);
+      else if (status === "matured") filters.push(sql`v.is_locked AND v.lock_until <= now() AND NOT v.is_broken AND NOT v.is_completed`);
+      else if (status === "broken") filters.push(sql`v.is_broken`);
+      else if (status === "completed") filters.push(sql`v.is_completed`);
+      if (req.query.userId) filters.push(sql`v.user_id = ${req.query.userId}`);
+      const where = filters.length ? sql`WHERE ${sql.join(filters, sql` AND `)}` : sql``;
+
+      const rows = await db.execute(sql`
+        SELECT v.id, v.user_id, v.name, v.target_amount, v.saved_amount, v.lock_until,
+               v.is_locked, v.is_broken, v.is_completed, v.created_at,
+               u.email, u.first_name, u.last_name
+        FROM vault_savings v
+        LEFT JOIN users u ON u.id = v.user_id
+        ${where}
+        ORDER BY v.created_at DESC
+        LIMIT ${limit} OFFSET ${offset}
+      `) as unknown as any[];
+
+      const [countRow] = await db.execute(sql`
+        SELECT COUNT(*)::int AS total FROM vault_savings v ${where}
+      `) as unknown as any[];
+
+      res.json({
+        vaults: rows.map((r: any) => {
+          // Quoted with the SAME function the customer-facing preview and the
+          // withdrawal itself use, so an admin advising a customer on the phone
+          // cannot quote a different penalty from the one they will be charged.
+          const quote = quoteVaultBreak({
+            savedAmount: r.saved_amount,
+            isLocked: r.is_locked,
+            lockUntil: r.lock_until,
+          });
+          return {
+            id: r.id,
+            userId: r.user_id,
+            owner: {
+              email: r.email,
+              name: [r.first_name, r.last_name].filter(Boolean).join(" ") || null,
+            },
+            name: r.name,
+            targetAmount: Number(r.target_amount),
+            savedAmount: quote.saved,
+            lockUntil: r.lock_until,
+            isLocked: r.is_locked,
+            isBroken: r.is_broken,
+            isCompleted: r.is_completed,
+            createdAt: r.created_at,
+            // Only meaningful while the vault is open.
+            ifBrokenNow: r.is_broken || r.is_completed
+              ? null
+              : { penalty: quote.penalty, payout: quote.payout, isEarlyBreak: quote.isEarlyBreak },
+          };
+        }),
+        total: parseInt(countRow?.total ?? "0", 10),
+        page,
+        limit,
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // ── Business (KYB) verification ─────────────────────────────────────────────
+  //
+  // A business account has NO PulsePay balance or spend ceiling, which makes
+  // approval the most consequential decision in the product. The split below is
+  // the point: the customer-facing endpoint records an APPLICATION and grants
+  // nothing at all. Only the admin route writes users.account_type.
+  //
+  // Nothing here lets a customer change their own limits. There is deliberately
+  // no endpoint that accepts an accountType from the client.
+
+  /** The signed-in customer's own KYB application, if any. */
+  app.get("/api/business/verification", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [application] = await db
+        .select()
+        .from(businessVerifications)
+        .where(eq(businessVerifications.userId, userId))
+        .orderBy(desc(businessVerifications.createdAt))
+        .limit(1);
+
+      const [user] = await db
+        .select({ accountType: users.accountType, kycTier: users.kycTier })
+        .from(users)
+        .where(eq(users.id, userId));
+
+      const effective = limitsFor({ tier: user?.kycTier, accountType: user?.accountType });
+
+      res.json({
+        accountType: normalizeAccountType(user?.accountType),
+        application: application
+          ? {
+              id: application.id,
+              businessName: application.businessName,
+              registrationNumber: application.registrationNumber,
+              tin: application.tin,
+              status: application.status,
+              reviewNote: application.reviewNote,
+              reviewedAt: application.reviewedAt,
+              createdAt: application.createdAt,
+            }
+          : null,
+        // What actually applies right now, so the customer is never guessing.
+        limits: {
+          label: effective.label,
+          perTransaction: Number.isFinite(effective.perTransaction) ? effective.perTransaction : null,
+          daily: Number.isFinite(effective.daily) ? effective.daily : null,
+          balanceCap: Number.isFinite(effective.balanceCap) ? effective.balanceCap : null,
+          perTransactionLabel: formatLimit(effective.perTransaction),
+          dailyLabel: formatLimit(effective.daily),
+          balanceCapLabel: formatLimit(effective.balanceCap),
+        },
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Could not load business verification" });
+    }
+  });
+
+  /**
+   * Submit a KYB application.
+   *
+   * Writes a PENDING row and NOTHING else. In particular it does not touch
+   * users.account_type, so submitting does not raise a single limit. Tier 2
+   * (NIN) is required first, because a business is still operated by a verified
+   * individual and approving a company whose director is unverified would defeat
+   * the individual KYC chain entirely.
+   */
+  app.post("/api/business/verification", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db
+        .select({ kycTier: users.kycTier, accountType: users.accountType })
+        .from(users)
+        .where(eq(users.id, userId));
+
+      if (normalizeAccountType(user?.accountType) === "BUSINESS") {
+        res.status(409).json({ code: "ALREADY_BUSINESS", message: "This account is already verified as a business." });
+        return;
+      }
+      if ((user?.kycTier ?? 0) < 2) {
+        res.status(403).json({
+          code: "KYC_TIER_REQUIRED",
+          requiredTier: 2,
+          message: "Complete Tier 2 (NIN) verification before applying for a business account.",
+        });
+        return;
+      }
+
+      const { businessName, registrationNumber, tin, businessType, incorporationDate, businessAddress, directors, documents } = req.body ?? {};
+      if (!businessName?.trim() || !registrationNumber?.trim()) {
+        res.status(400).json({ message: "Business name and CAC registration number are required." });
+        return;
+      }
+
+      // One open application at a time, enforced by a partial unique index too.
+      const [existingOpen] = await db
+        .select({ id: businessVerifications.id, status: businessVerifications.status })
+        .from(businessVerifications)
+        .where(
+          and(
+            eq(businessVerifications.userId, userId),
+            inArray(businessVerifications.status, ["PENDING", "UNDER_REVIEW"]),
+          ),
+        );
+      if (existingOpen) {
+        res.status(409).json({
+          code: "APPLICATION_IN_PROGRESS",
+          message: "You already have a business verification under review. We'll email you when it's decided.",
+          applicationId: existingOpen.id,
+        });
+        return;
+      }
+
+      const [created] = await db
+        .insert(businessVerifications)
+        .values({
+          userId,
+          businessName: businessName.trim(),
+          registrationNumber: registrationNumber.trim(),
+          tin: tin?.trim() || null,
+          businessType: businessType?.trim() || null,
+          incorporationDate: incorporationDate?.trim() || null,
+          businessAddress: businessAddress?.trim() || null,
+          directors: directors ? JSON.stringify(directors) : null,
+          documents: documents ? JSON.stringify(documents) : null,
+          status: "PENDING",
+        })
+        .returning();
+
+      await logComplianceAudit({
+        actorId: userId,
+        actionType: "BUSINESS_VERIFICATION_SUBMITTED",
+        provider: "SYSTEM",
+        payload: { applicationId: created.id, businessName: created.businessName, registrationNumber: created.registrationNumber },
+        severity: "INFO",
+      });
+
+      res.status(201).json({
+        id: created.id,
+        status: created.status,
+        message: "Business verification submitted. Our compliance team will review it and email you the outcome.",
+        // Explicit, so nobody builds a client that assumes submitting is enough.
+        limitsChanged: false,
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Could not submit business verification" });
+    }
+  });
+
+  /** Pending KYB queue. */
+  app.get("/api/admin/business/verifications", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const status = (req.query.status as string) || "PENDING";
+      const rows = await db
+        .select()
+        .from(businessVerifications)
+        .where(status === "all" ? sql`true` : eq(businessVerifications.status, status))
+        .orderBy(desc(businessVerifications.createdAt))
+        .limit(200);
+
+      const userIds = [...new Set(rows.map((r) => r.userId))];
+      const owners = userIds.length
+        ? await db
+            .select({ id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName, kycTier: users.kycTier, accountType: users.accountType, riskRating: users.riskRating })
+            .from(users)
+            .where(inArray(users.id, userIds))
+        : [];
+      const byId = new Map(owners.map((o) => [o.id, o]));
+
+      res.json({
+        verifications: rows.map((r) => ({
+          ...r,
+          directors: (() => { try { return r.directors ? JSON.parse(r.directors) : null; } catch { return r.directors; } })(),
+          documents: (() => { try { return r.documents ? JSON.parse(r.documents) : null; } catch { return r.documents; } })(),
+          owner: byId.get(r.userId) ?? null,
+        })),
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /**
+   * Approve or reject a KYB application.
+   *
+   * The ONLY path that writes users.account_type. Approval removes every PulsePay
+   * balance and spend ceiling for that customer, so it requires super-admin, is
+   * recorded in the compliance trail, and states in its response exactly which
+   * controls remain in force — because "unlimited" is the word most likely to be
+   * misread as "unchecked".
+   */
+  app.post("/api/admin/business/verifications/:id/decide", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      if (!Number.isFinite(id)) { res.status(400).json({ message: "Invalid application id" }); return; }
+
+      const { decision, note } = req.body ?? {};
+      if (decision !== "APPROVED" && decision !== "REJECTED") {
+        res.status(400).json({ message: "decision must be APPROVED or REJECTED" });
+        return;
+      }
+      if (decision === "REJECTED" && !note?.trim()) {
+        // A rejection the customer cannot act on just generates a support ticket.
+        res.status(400).json({ message: "A note explaining the rejection is required." });
+        return;
+      }
+
+      const adminId = getUserId(req);
+
+      const result = await db.transaction(async (tx) => {
+        // Conditional claim: an application can only be decided from an open
+        // state, so two admins clicking at once cannot both apply a decision.
+        const [decided] = await tx
+          .update(businessVerifications)
+          .set({
+            status: decision,
+            reviewNote: note?.trim() || null,
+            reviewedBy: adminId,
+            reviewedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(businessVerifications.id, id),
+              inArray(businessVerifications.status, ["PENDING", "UNDER_REVIEW"]),
+            ),
+          )
+          .returning();
+        if (!decided) return null;
+
+        if (decision === "APPROVED") {
+          await tx
+            .update(users)
+            .set({ accountType: "BUSINESS", updatedAt: new Date() })
+            .where(eq(users.id, decided.userId));
+        }
+        return decided;
+      });
+
+      if (!result) {
+        res.status(409).json({ message: "This application has already been decided." });
+        return;
+      }
+
+      await logComplianceAudit({
+        actorId: adminId,
+        actionType: decision === "APPROVED" ? "BUSINESS_VERIFICATION_APPROVED" : "BUSINESS_VERIFICATION_REJECTED",
+        provider: "SYSTEM",
+        payload: {
+          applicationId: id,
+          subjectUserId: result.userId,
+          businessName: result.businessName,
+          registrationNumber: result.registrationNumber,
+          note: note ?? null,
+          // Record what the grant actually did, so an auditor reading this row
+          // alone can see that limits were lifted.
+          accountTypeSet: decision === "APPROVED" ? "BUSINESS" : null,
+        },
+        severity: "CRITICAL",
+      });
+      await auditLog(req, `BUSINESS_VERIFICATION_${decision}`, "user", result.userId, { applicationId: id, note: note ?? null });
+
+      notifyUser(
+        result.userId,
+        decision === "APPROVED" ? "Your PulsePay business account is verified" : "About your business verification",
+        decision === "APPROVED"
+          ? `<p>Good news — <strong>${result.businessName}</strong> is now verified on PulsePay.</p><p>Your wallet no longer has a balance or daily transfer ceiling. Transactions are still checked for fraud and compliance as normal, and your provider's own limits continue to apply.</p><p>PulsePay Team</p>`
+          : `<p>We couldn't verify <strong>${result.businessName}</strong> yet.</p><p><strong>Reason:</strong> ${note?.trim()}</p><p>You can correct this and submit again from Profile → Business Verification.</p><p>PulsePay Team</p>`,
+      );
+
+      res.json({
+        ok: true,
+        applicationId: id,
+        decision,
+        accountType: decision === "APPROVED" ? "BUSINESS" : "INDIVIDUAL",
+        // Spelled out because "unlimited" is routinely misread as "unchecked".
+        stillEnforced: decision === "APPROVED"
+          ? [
+              "Fraud and transaction-risk scoring (never consults account type)",
+              "Compliance blocks (BLOCKED accounts cannot transact)",
+              "Wallet balance arithmetic",
+              "Provider-side transaction limits",
+              "Admin suspension, restriction and service toggles",
+              "CBN 24-hour device-change ceiling",
+            ]
+          : [],
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Could not record decision" });
+    }
+  });
+
+  /**
+   * Revoke business status.
+   *
+   * Needed because approval is otherwise irreversible, which would make a
+   * mistaken or compromised approval permanent. Returns the account to individual
+   * tier limits immediately — `assertSpendWithinLimits` re-reads account_type
+   * inside the debit transaction, so this takes effect on the very next payment.
+   */
+  app.post("/api/admin/business/:userId/revoke", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const { note } = req.body ?? {};
+      if (!note?.trim()) { res.status(400).json({ message: "A note explaining the revocation is required." }); return; }
+
+      const [user] = await db.select({ accountType: users.accountType }).from(users).where(eq(users.id, userId));
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (normalizeAccountType(user.accountType) !== "BUSINESS") {
+        res.status(409).json({ message: "This account is not a business account." });
+        return;
+      }
+
+      await db.update(users).set({ accountType: "INDIVIDUAL", updatedAt: new Date() }).where(eq(users.id, userId));
+
+      await logComplianceAudit({
+        actorId: getUserId(req),
+        actionType: "BUSINESS_VERIFICATION_REVOKED",
+        provider: "SYSTEM",
+        payload: { subjectUserId: userId, note: note.trim() },
+        severity: "CRITICAL",
+      });
+      await auditLog(req, "BUSINESS_VERIFICATION_REVOKED", "user", userId, { note: note.trim() });
+
+      res.json({ ok: true, userId, accountType: "INDIVIDUAL" });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
   // ── Fraud monitoring ────────────────────────────────────────────────────────
   //
   // Before this, PulsePay had no fraud queue at all: nothing detected suspicious
