@@ -146,6 +146,20 @@ export function resolveProviderBaseUrl(
 ): string {
   const value = (configured ?? "").trim();
 
+  /*
+   * NOTE ON WHEN THIS THROWS
+   *
+   * Callers must invoke this LAZILY — inside the request path, not at module load.
+   * See `lazyProviderBaseUrl` below.
+   *
+   * Throwing at import time would stop the process before it could serve /health
+   * or /api/diag/readiness, so an operator would get a container that dies on
+   * startup with the reason only in logs, and no way to ask the running system what
+   * was wrong. Failing on first USE keeps the refusal absolute — no request ever
+   * reaches a sandbox from production — while still letting the app boot far enough
+   * to say why it cannot work.
+   */
+
   if (!value) {
     if (isProduction) {
       throw new Error(
@@ -191,4 +205,32 @@ export function providerUrlWarnings(env: NodeJS.ProcessEnv = process.env): strin
     check(name);
   }
   return warnings;
+}
+
+
+/**
+ * A provider base URL resolved on first use and then cached.
+ *
+ * Deliberately lazy. Resolving at module load would throw during import on a
+ * production deploy with a missing variable, killing the process before it could
+ * serve /health or /api/diag/readiness — so the operator gets a container that
+ * dies on startup and no way to ask the running system what is wrong. It also
+ * breaks the bundle-boot CI gate, which exists precisely to prove the production
+ * bundle can start without real credentials.
+ *
+ * Failing on first use is just as absolute: no request ever reaches a sandbox host
+ * from production, because every call site goes through this. The difference is that
+ * the app boots, reports itself unhealthy, and names the variable.
+ */
+export function lazyProviderBaseUrl(
+  name: string,
+  read: () => string | undefined,
+  devDefault: string,
+): () => string {
+  let cached: string | null = null;
+  return () => {
+    if (cached !== null) return cached;
+    cached = resolveProviderBaseUrl(name, read(), devDefault);
+    return cached;
+  };
 }

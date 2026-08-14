@@ -100,6 +100,49 @@ describe("the readiness report exposes go-live blockers", () => {
   });
 });
 
+describe("the guard is lazy, so the app can boot to report the problem", () => {
+  it("resolves on first use rather than at module load", async () => {
+    /*
+     * This was found by the bundle-boot gate. Resolving eagerly threw during
+     * import, so a production deploy with PSB_BASE_URL unset died before it could
+     * serve /health or /api/diag/readiness — the operator gets a container that
+     * dies on startup with the reason only in logs, and no way to ask the running
+     * system what is wrong. It also broke the CI gate that proves the production
+     * bundle starts without real credentials.
+     *
+     * Failing on first USE is just as absolute: every call site goes through the
+     * accessor, so no request reaches a sandbox from production.
+     */
+    const { lazyProviderBaseUrl } = await import("../env");
+    let reads = 0;
+    const get = lazyProviderBaseUrl("TEST_URL", () => { reads++; return "https://real.example"; }, "http://sandbox.example");
+    // Creating it must not read the environment.
+    expect(reads).toBe(0);
+    expect(get()).toBe("https://real.example");
+    expect(reads).toBe(1);
+    // And it caches, so a hot path does not re-validate on every request.
+    get(); get();
+    expect(reads).toBe(1);
+  });
+
+  it("exposes the base URL as a function, not a resolved constant", async () => {
+    // As a constant, `psbBaseUrlInUse` evaluated at module load and reintroduced
+    // the eager-throw it was meant to avoid.
+    const fs = await import("fs");
+    const path = await import("path");
+    const src = fs.readFileSync(path.join(__dirname, "..", "psb-waas.ts"), "utf8");
+    expect(src).toMatch(/export function psbBaseUrlInUse\(\)/);
+    expect(src).not.toMatch(/export const psbBaseUrlInUse\s*=/);
+  });
+
+  it("lets the diagnostic endpoint report the fault instead of throwing", async () => {
+    const fs = await import("fs");
+    const path = await import("path");
+    const routes = fs.readFileSync(path.join(__dirname, "..", "routes", "routes.ts"), "utf8");
+    expect(routes).toContain("UNRESOLVED");
+  });
+});
+
 describe("nothing needs a code edit to go live", () => {
   it("reads every provider base URL from the environment", async () => {
     // If any of these were hardcoded, going live would mean editing and
@@ -122,7 +165,7 @@ describe("nothing needs a code edit to go live", () => {
     const path = await import("path");
     for (const f of ["psb-waas.ts", "psb-vas.ts"]) {
       const text = fs.readFileSync(path.join(__dirname, "..", f), "utf8");
-      expect(text, `${f} must refuse a sandbox fallback in production`).toContain("resolveProviderBaseUrl");
+      expect(text, `${f} must refuse a sandbox fallback in production`).toContain("lazyProviderBaseUrl");
     }
   });
 

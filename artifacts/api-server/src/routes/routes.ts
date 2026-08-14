@@ -7764,7 +7764,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           sentRef: ref,
           // Field names only — never the values, which are identity data.
           sentFields: Object.keys(body),
-          baseUrl: psbWaas.psbBaseUrlInUse,
+          baseUrl: (() => { try { return psbWaas.psbBaseUrlInUse(); } catch (e: any) { return `UNRESOLVED: ${e?.message ?? "PSB_BASE_URL not set"}`; } })(),
           ...raw,
         });
       } catch (e: any) {
@@ -7859,7 +7859,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     const fingerprint = (v: string | undefined) =>
       v ? { set: true, length: v.length, last4: v.slice(-4) } : { set: false };
     res.json({
-      baseUrl: psbWaas.psbBaseUrlInUse,
+      baseUrl: (() => { try { return psbWaas.psbBaseUrlInUse(); } catch (e: any) { return `UNRESOLVED: ${e?.message ?? "PSB_BASE_URL not set"}`; } })(),
       waasEnabled: psbWaas.psbWaasEnabled,
       username: fingerprint(process.env.PSB_WAAS_USERNAME),
       clientId: fingerprint(process.env.PSB_WAAS_CLIENT_ID),
