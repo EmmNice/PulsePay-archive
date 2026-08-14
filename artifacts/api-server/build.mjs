@@ -29,6 +29,29 @@ async function buildAll() {
     // - use path traversal to read files (e.g. @google-cloud/secret-manager loads sibling .proto files)
     external: [
       "*.node",
+      /*
+       * pdfkit MUST stay external. It is the textbook case this list exists for.
+       *
+       * Bundling it broke production silently and completely:
+       *
+       *   1. pdfkit -> fontkit -> @swc/helpers/cjs/_define_property.cjs could not be
+       *      resolved inside the bundle, so `import PDFDocument from "pdfkit"` threw
+       *      MODULE_NOT_FOUND at module load. statements.ts imports it at the top
+       *      level, so the process died before the server ever listened, the Railway
+       *      health check failed, and the previous deploy kept serving. Nothing was
+       *      down, so nothing alerted — five subsequent merges queued up behind a
+       *      build that could never boot.
+       *
+       *   2. Even past that, pdfkit reads its standard-font metrics with a path
+       *      relative to its own package directory (data/Helvetica.afm and 13
+       *      others). Bundled, those resolve against dist/, which has no data/
+       *      directory, so every PDF would have failed with ENOENT.
+       *
+       * External means Node resolves it from node_modules at runtime, where both its
+       * font data and fontkit's own dependencies are present.
+       */
+      "pdfkit",
+      "fontkit",
       "pg",
       "pg-pool",
       "pg-types",
