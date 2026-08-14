@@ -33,7 +33,7 @@ import { useTheme } from "@/hooks/use-theme";
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { format } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
-import { PRIMARY_TABS, activeTabFor, pageTitleFor } from "@/lib/navigation";
+import { ACCOUNT_PATH, PRIMARY_TABS, activeTabFor, pageTitleFor } from "@/lib/navigation";
 import { initials } from "@/lib/format";
 
 const NOTIF_TYPE_STYLES: Record<string, { icon: any; bg: string; iconColor: string }> = {
@@ -218,7 +218,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
           /* Home: Avatar LEFT → greeting · AI chat + Bell RIGHT */
           <>
             {user && (
-              <AvatarButton user={user} onClick={() => navigate("/more")} />
+              <AvatarButton user={user} onClick={() => navigate(ACCOUNT_PATH)} />
             )}
             <div className="flex-1 pl-2.5">
               <p className="text-xs text-muted-foreground leading-none">

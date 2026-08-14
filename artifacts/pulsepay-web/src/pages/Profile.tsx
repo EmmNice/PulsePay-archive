@@ -307,13 +307,9 @@ export default function Profile() {
           <NavRow icon={ShieldCheck} label="KYC Verification" desc={tierCfg.desc}
             onClick={() => navigate("/kyc")} iconBg="bg-success-surface text-success" />
         </div>
-
-        <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4 divide-y divide-border/40">
-          <NavRow icon={Settings} label="Settings" desc="Security, notifications & preferences"
-            onClick={() => navigate("/settings")} iconBg="bg-muted text-muted-foreground" />
-          <NavRow icon={HelpCircle} label="Help & Support" desc="Chat with PulseAssist or live support"
-            onClick={() => navigate("/support")} iconBg="bg-info-surface text-info" />
-        </div>
+        {/* Settings and Help deliberately removed: they live in My account and
+            Services respectively. Repeating them here recreated the duplicate
+            Profile → Settings → Security path. */}
 
         {/* Member since */}
         {(user as any)?.createdAt && (
