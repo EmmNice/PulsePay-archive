@@ -30,15 +30,12 @@ import { storage } from "../storage";
 import { toKobo } from "../flutterwave";
 import { computeInboundFee } from "../fees";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
+import { balanceCapFor } from "../limits";
 import type { InboundWebhookProvider, NormalizedInboundEvent } from "./InboundWebhookProvider";
 
-/** KYC receiving caps by tier. Tier 3 is unlimited. */
-const KYC_BALANCE_CAPS: Record<number, number> = {
-  0: 20_000,
-  1: 300_000,
-  2: 500_000,
-  3: Number.MAX_SAFE_INTEGER,
-};
+// KYC receiving caps used to be a local KYC_BALANCE_CAPS table here. It now
+// comes from ../limits so it cannot drift from what the rest of the system
+// enforces (this copy still had Tier 3 as MAX_SAFE_INTEGER, i.e. uncapped).
 
 /** Exact amount comparison in integer minor units. Never float equality. */
 function amountsDiffer(a: string | undefined, b: string | undefined): boolean {
@@ -369,7 +366,7 @@ export async function handleInboundWebhook(
           .select({ kycTier: users.kycTier })
           .from(users)
           .where(eq(users.id, userId));
-        const capLimit = KYC_BALANCE_CAPS[capUser?.kycTier ?? 0] ?? KYC_BALANCE_CAPS[0];
+        const capLimit = balanceCapFor(capUser?.kycTier);
 
         let updated;
         try {

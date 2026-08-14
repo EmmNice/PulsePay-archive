@@ -17,7 +17,9 @@ import { eq, sql } from "drizzle-orm";
 import { sendEmail } from "./email";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 
-export const CBN_REACTIVATION_DAILY_LIMIT = 20_000;
+// Re-exported from ./limits rather than redeclared: this file used to carry its
+// own copy of the 20_000 figure, a fifth independent definition of the same rule.
+export { CBN_REACTIVATION_DAILY_LIMIT } from "./limits";
 export const CBN_REACTIVATION_HOURS = 24;
 const OTP_EXPIRY_MINUTES = 5;
 const MAX_OTP_ATTEMPTS = 5; // burn the OTP after this many wrong guesses (brute-force protection)

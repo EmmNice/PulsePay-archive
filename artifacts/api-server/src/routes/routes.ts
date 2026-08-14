@@ -142,9 +142,16 @@ import {
   verifyDocToken,
   kycUpload,
   KYC_UPLOAD_DIR,
-  KYC_TIERS,
 
 } from "../kyc";
+import {
+  getTierLimits,
+  balanceCapFor,
+  balanceCapForWallet,
+  formatLimit,
+  assertSpendWithinLimits,
+  LimitExceededError,
+} from "../limits";
 
 // Helper: fetch user email+name for notifications (non-blocking)
 async function notifyUser(userId: string, subject: string, html: string) {
@@ -1640,26 +1647,31 @@ export async function registerRoutes(
         // KYC balance cap — admin cannot credit beyond tier limit
         const [userRecord] = await db.select().from(users).where(eq(users.id, userId));
         const kycTier: number = userRecord?.kycTier ?? 0;
-        const ADMIN_BALANCE_CAPS: Record<number, number> = {
-          0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER,
-        };
-        const balanceCap = ADMIN_BALANCE_CAPS[kycTier] ?? 50_000;
+        // Cap comes from ../limits. This was a local ADMIN_BALANCE_CAPS table
+        // with a stray `?? 50_000` fallback, so an unrecognised tier silently
+        // got a 50k cap that matched no tier at all.
+        const balanceCap = getTierLimits(kycTier).balanceCap;
         const currentBalance = Number(wallet.balance);
         if (currentBalance + parsed > balanceCap) {
           const maxCredit = Math.max(0, balanceCap - currentBalance);
           { res.status(400).json({
-            message: `Credit would exceed user's KYC Tier ${kycTier} balance limit of ₦${balanceCap.toLocaleString("en-NG")}. ` +
+            message: `Credit would exceed user's KYC Tier ${kycTier} balance limit of ${formatLimit(balanceCap)}. ` +
               `Current balance: ₦${currentBalance.toLocaleString("en-NG")}. Maximum credit allowed: ₦${maxCredit.toLocaleString("en-NG")}.`,
           }); return; }
         }
 
-        // Credit: add funds atomically
+        // Credit: add funds atomically.
+        // The pre-flight check above exists only to return a helpful message.
+        // `capLimit` is what actually binds: creditWallet re-checks the cap
+        // inside its locked UPDATE, so two admins crediting the same wallet at
+        // once cannot both pass a stale balance read and push it over the cap.
         const txNarrative = note?.trim() || "System Adjustment";
         const { wallet: updated, transaction: tx } = await storage.creditWallet(
           wallet.id,
           parsed,
           txNarrative,
           "credit",
+          { capLimit: balanceCapFor(kycTier) },
         );
         await auditLog(req, "BALANCE_CREDIT", "user", userId, { amount: parsed, note: txNarrative });
         { res.json({ wallet: updated, transaction: tx }); return; }
@@ -1676,6 +1688,13 @@ export async function registerRoutes(
         { res.json({ wallet: updated, transaction: tx }); return; }
       }
     } catch (e: any) {
+      if (e?.message === "CAP_EXCEEDED") {
+        res.status(400).json({
+          code: "KYC_BALANCE_CAP_EXCEEDED",
+          message: "Credit would exceed the user's KYC tier balance limit.",
+        });
+        return;
+      }
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: e.message || "Failed to adjust balance" });
     }
@@ -4086,6 +4105,18 @@ export async function registerRoutes(
       let recipientNewBalance = 0;
       let persistedRef = "";
       await db.transaction(async (tx) => {
+        // BINDING limit check. enforceKycLimits already ran in middleware, but
+        // it committed nothing, so N parallel transfers all read the same
+        // "spent so far" and all passed it. This re-check takes a per-user
+        // advisory lock and recomputes inside the same transaction as the
+        // debit, so the check and the debit are atomic with respect to each
+        // other. Throws LimitExceededError, mapped to 400 below.
+        await assertSpendWithinLimits(tx, {
+          userId: senderId,
+          walletId: senderWallet.id,
+          amount: parsed,
+        });
+
         const [senderUpdated] = await tx
           .update(wallets)
           .set({ balance: sql`${wallets.balance} - ${parsed.toFixed(2)}::numeric` })
@@ -4096,8 +4127,24 @@ export async function registerRoutes(
           throw new Error(`Insufficient balance. Available: ₦${parseFloat(existing?.balance || "0").toLocaleString()}`);
         }
         senderNewBalance = parseFloat(senderUpdated.balance);
-        const [recipientUpdated] = await tx.update(wallets).set({ balance: sql`${wallets.balance} + ${parsed.toFixed(2)}::numeric` }).where(eq(wallets.id, recipientWallet.id)).returning();
-        recipientNewBalance = parseFloat(recipientUpdated?.balance || "0");
+
+        // The recipient's KYC balance cap is enforced here. This credit used to
+        // be an unconditional `+ amount`, which made an internal transfer the
+        // one credit path in the system that ignored the tier balance cap
+        // entirely: a Tier 0 wallet capped at ₦20,000 could be filled without
+        // limit as long as the money arrived from another PulsePay user.
+        const recipientCap = await balanceCapForWallet(tx, recipientWallet.id);
+        const [recipientUpdated] = await tx
+          .update(wallets)
+          .set({ balance: sql`${wallets.balance} + ${parsed.toFixed(2)}::numeric` })
+          .where(
+            recipientCap === undefined
+              ? sql`${wallets.id} = ${recipientWallet.id}`
+              : sql`${wallets.id} = ${recipientWallet.id} AND ${wallets.balance} + ${parsed.toFixed(2)}::numeric <= ${recipientCap.toFixed(2)}::numeric`,
+          )
+          .returning();
+        if (!recipientUpdated) throw new Error("RECIPIENT_CAP_EXCEEDED");
+        recipientNewBalance = parseFloat(recipientUpdated.balance);
         // Two transaction records
         // Module 5B: each leg records the snapshot for ITS OWN wallet — the sender's
         // row reflects the debit, the recipient's the credit.
@@ -4109,7 +4156,7 @@ export async function registerRoutes(
           { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_out", status: "completed", note: note || `Transfer to user`,
             ...runningBalance(senderUpdated.balance, parsed.toFixed(2), "DEBIT") },
           { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_in", status: "completed", note: note || `Transfer received`,
-            ...runningBalance(recipientUpdated?.balance ?? "0", parsed.toFixed(2), "CREDIT") },
+            ...runningBalance(recipientUpdated.balance, parsed.toFixed(2), "CREDIT") },
         ]).returning({ ref: transactions.walletTransactionReference });
         // The receipt used to quote a freshly minted `PP-INT-<random>` string that
         // was never written to any table, so a customer reading it back to support
@@ -4167,6 +4214,25 @@ export async function registerRoutes(
       });
       res.status(outcome.status).json(outcome.body);
     } catch (e: any) {
+      // A limit breached by a concurrent request only surfaces here, from the
+      // in-transaction re-check. Return the same shape the middleware returns so
+      // the client handles both identically.
+      if (e instanceof LimitExceededError) {
+        res.status(400).json({
+          code: e.rejection.code,
+          limit: e.rejection.limit,
+          ...(e.rejection.remaining !== undefined ? { remaining: e.rejection.remaining } : {}),
+          message: e.rejection.message,
+        });
+        return;
+      }
+      if (e?.message === "RECIPIENT_CAP_EXCEEDED") {
+        res.status(400).json({
+          code: "RECIPIENT_BALANCE_CAP_EXCEEDED",
+          message: "This transfer would push the recipient's wallet past the balance limit for their verification tier. Ask them to complete the next KYC tier, or send a smaller amount.",
+        });
+        return;
+      }
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: e.message || "Transfer failed" });
     }
@@ -4214,22 +4280,11 @@ export async function registerRoutes(
     }
   });
 
-  // KYC tier daily outflow limits (₦/day) and max wallet balance (₦)
-  // These MUST match KYC_TIERS in server/kyc.ts — enforceKycLimits middleware
-  // enforces them on all financial routes. Values here are used only for the
-  // external-transfer-specific daily limit check until full middleware coverage.
-  const TIER_DAILY_LIMITS: Record<number, number> = {
-    0: 3_000,
-    1: 50_000,
-    2: 200_000,
-    3: 2_000_000,
-  };
-  const TIER_BALANCE_LIMITS: Record<number, number> = {
-    0: 20_000,
-    1: 300_000,
-    2: 500_000,
-    3: Number.MAX_SAFE_INTEGER,
-  };
+  // TIER_DAILY_LIMITS / TIER_BALANCE_LIMITS used to be declared here. They were
+  // dead code — never read by any route — while still claiming in a comment to
+  // be the authoritative external-transfer limits, and they had already drifted
+  // from the values actually enforced (Tier 2 daily 200_000 vs 100_000, Tier 3
+  // balance MAX_SAFE_INTEGER vs 5_000_000). Limits now come from ../limits only.
 
   // External transfer
   app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
@@ -4300,6 +4355,15 @@ export async function registerRoutes(
       let feeType = "standard";
       let total = parsed;
       const transfer = await db.transaction(async (tx) => {
+        // BINDING limit check — see the internal transfer route for why the
+        // middleware pre-flight is not sufficient on its own. The limit applies
+        // to the amount the customer is sending, not the fee we add on top.
+        await assertSpendWithinLimits(tx, {
+          userId,
+          walletId: wallet.id,
+          amount: parsed,
+        });
+
         // Calculate tier-based fee, atomically consuming a token if available
         const feeResult = await applyTransferFee(userId, parsed, tx);
         TRANSFER_FEE = feeResult.fee;
@@ -4471,6 +4535,15 @@ export async function registerRoutes(
       });
       res.status(outcome.status).json(outcome.body);
     } catch (e: any) {
+      if (e instanceof LimitExceededError) {
+        res.status(400).json({
+          code: e.rejection.code,
+          limit: e.rejection.limit,
+          ...(e.rejection.remaining !== undefined ? { remaining: e.rejection.remaining } : {}),
+          message: e.rejection.message,
+        });
+        return;
+      }
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: e.message || "Transfer failed" });
     }
