@@ -116,6 +116,53 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS business_verifications_one_open_idx
      ON business_verifications(user_id) WHERE status IN ('PENDING','UNDER_REVIEW')`,
 
+  // ── Support: service levels, structured outcomes, case linking ────────────
+  // There was no SLA concept at all, and closing a case required only free text —
+  // so nobody could say how many cases were overdue or how many disputes ended in
+  // a refund. `IF NOT EXISTS` throughout: support_tickets already exists in every
+  // environment, created by migrate_support_tickets.ts.
+  `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS first_response_due_at timestamp`,
+  `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS resolution_due_at timestamp`,
+  `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS first_responded_at timestamp`,
+  `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS sla_breached_at timestamp`,
+  `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS resolution_code text`,
+  `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS refund_issued boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS refund_amount numeric(12,2)`,
+  `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS chargeback_id integer`,
+  `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS linked_ticket_id integer`,
+  // The overdue queue sorts on these, and it is read on every admin page load.
+  `CREATE INDEX IF NOT EXISTS idx_support_tickets_first_response_due ON support_tickets(first_response_due_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_support_tickets_resolution_due ON support_tickets(resolution_due_at)`,
+  /*
+   * Backfill deadlines for tickets that predate the SLA columns.
+   *
+   * Derived from each ticket's OWN created_at and priority rather than from now(),
+   * so a three-day-old unanswered case shows as breached — which it is. Stamping
+   * now() would have quietly reset every overdue case to on-time, hiding exactly
+   * the backlog this feature exists to surface.
+   *
+   * Hours match SLA_TARGETS in support/sla.ts.
+   */
+  `UPDATE support_tickets SET
+     first_response_due_at = created_at + (CASE priority
+       WHEN 'urgent' THEN interval '1 hour'
+       WHEN 'high'   THEN interval '4 hours'
+       WHEN 'low'    THEN interval '48 hours'
+       ELSE               interval '24 hours' END),
+     resolution_due_at = created_at + (CASE priority
+       WHEN 'urgent' THEN interval '24 hours'
+       WHEN 'high'   THEN interval '48 hours'
+       WHEN 'low'    THEN interval '240 hours'
+       ELSE               interval '120 hours' END)
+   WHERE first_response_due_at IS NULL`,
+  /*
+   * Backfill first_responded_at from the existing message history, so historic
+   * cases that WERE answered are not reported as never-answered breaches.
+   * `last_agent_reply_at` is the closest existing signal.
+   */
+  `UPDATE support_tickets SET first_responded_at = last_agent_reply_at
+     WHERE first_responded_at IS NULL AND last_agent_reply_at IS NOT NULL`,
+
   // ── Card lifecycle / provider synchronisation ─────────────────────────────
   //
   // A card action is not complete when PulsePay's row changes; it is complete

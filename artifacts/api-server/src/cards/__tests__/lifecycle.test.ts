@@ -147,6 +147,16 @@ beforeAll(async () => {
       actor_id text NOT NULL, action_type text NOT NULL, provider text NOT NULL,
       payload text NOT NULL, severity text NOT NULL DEFAULT 'INFO'
     );
+    -- The migration adds SLA and outcome columns to support_tickets and backfills
+    -- deadlines from created_at + priority, so those two columns must exist.
+    CREATE TABLE support_tickets (
+      id serial PRIMARY KEY,
+      reference text NOT NULL UNIQUE,
+      status text NOT NULL DEFAULT 'SUBMITTED',
+      priority text NOT NULL DEFAULT 'normal',
+      last_agent_reply_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now()
+    );
   `);
   // Run the real migration so the sync columns, the lifecycle table and the
   // append-only trigger are exactly what production gets.

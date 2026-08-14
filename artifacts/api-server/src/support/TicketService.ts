@@ -17,6 +17,14 @@ import {
   type TicketStatus,
 } from "./status.js";
 import { defaultSubject, initialPriority, isSensitiveIssue } from "./taxonomy.js";
+import { deadlinesFor, evaluateSla, isTicketPriority } from "./sla.js";
+import {
+  notifyAgentReply,
+  notifyEscalated,
+  notifyInformationRequested,
+  notifyResolved,
+  notifyTicketCreated,
+} from "./notify.js";
 
 /**
  * The support case service.
@@ -133,6 +141,9 @@ export const TicketService = {
 
     const subject = input.subject?.trim() || defaultSubject(input.category, input.issueType);
 
+    const priority = initialPriority(input.category, input.issueType);
+    const deadlines = deadlinesFor(priority);
+
     /*
      * Retry on reference collision rather than pre-checking for one. A SELECT
      * followed by an INSERT is not atomic across replicas; the unique constraint
@@ -152,7 +163,12 @@ export const TicketService = {
             subject,
             description: input.description,
             status: "SUBMITTED",
-            priority: initialPriority(input.category, input.issueType),
+            priority,
+            // Stored at creation, not derived on read: the overdue queue becomes a
+            // WHERE clause, and a case opened under one promise is never
+            // retroactively judged against a later one.
+            firstResponseDueAt: deadlines.firstResponseDueAt,
+            resolutionDueAt: deadlines.resolutionDueAt,
             contactName: input.contact?.name ?? null,
             contactEmail: input.contact?.email ?? null,
             contactPhone: input.contact?.phone ?? null,
@@ -188,7 +204,19 @@ export const TicketService = {
           name: "PulsePay",
         });
 
-        return this.getById(ticket.id);
+        const created = await this.getById(ticket.id);
+
+        /*
+         * Acknowledge to the customer, with the reference AND the response target.
+         *
+         * Nothing was sent before — no email, no in-app notification, on any event.
+         * A customer reporting missing money had no way to know anyone had read it
+         * except by sitting on the case page while it polled, which is how one
+         * complaint becomes three.
+         */
+        if (created) void notifyTicketCreated(created as any).catch(() => {});
+
+        return created;
       } catch (err: any) {
         const isDuplicateReference =
           String(err?.code) === "23505" && String(err?.constraint ?? "").includes("reference");
@@ -252,7 +280,13 @@ export const TicketService = {
     ticketId: number,
     to: TicketStatus,
     actor: Actor,
-    opts: { detail?: string; resolution?: string } = {},
+    opts: {
+      detail?: string;
+      resolution?: string;
+      resolutionCode?: string;
+      refundIssued?: boolean;
+      refundAmount?: number | null;
+    } = {},
   ) {
     const ticket = await this.getById(ticketId);
     if (!ticket) return null;
@@ -265,9 +299,44 @@ export const TicketService = {
     if (to === "RESOLVED") {
       patch.resolvedAt = now;
       if (opts.resolution) patch.resolution = opts.resolution;
+      // Structured outcome alongside the free text, so disposals are countable
+      // rather than only readable. See support/resolution.ts.
+      if (opts.resolutionCode) patch.resolutionCode = opts.resolutionCode;
+      if (opts.refundIssued !== undefined) patch.refundIssued = opts.refundIssued;
+      if (opts.refundAmount !== undefined && opts.refundAmount !== null) {
+        patch.refundAmount = String(opts.refundAmount);
+      }
     }
     if (to === "CLOSED") patch.closedAt = now;
-    if (to === "ESCALATED") patch.escalatedAt = now;
+    if (to === "ESCALATED") {
+      patch.escalatedAt = now;
+      /*
+       * Escalation raises priority, which shortens the SLA — and the deadline has
+       * to move with it, or a case escalated because it is urgent would still be
+       * measured against the leisurely target it was created with.
+       *
+       * Only ever tightened, never relaxed: the first-response clock is not reset
+       * by escalation, because the customer has been waiting since they filed.
+       */
+      const raised = ticket.priority === "urgent" ? "urgent" : "high";
+      patch.priority = raised;
+      const tightened = deadlinesFor(raised, new Date(ticket.createdAt));
+      patch.firstResponseDueAt = tightened.firstResponseDueAt;
+      patch.resolutionDueAt = tightened.resolutionDueAt;
+    }
+
+    /*
+     * Stamp the breach before the status changes.
+     *
+     * Once a case is RESOLVED the SLA evaluates as MET, so a case that was late and
+     * then resolved would look as though it had always been on time. Recording the
+     * breach at the moment it is observed keeps the history honest — which is the
+     * whole point of measuring it.
+     */
+    if (!ticket.slaBreachedAt) {
+      const sla = evaluateSla(ticket as any, now);
+      if (sla.firstResponseBreached || sla.resolutionBreached) patch.slaBreachedAt = now;
+    }
 
     const [updated] = await db
       .update(supportTickets)
@@ -290,6 +359,24 @@ export const TicketService = {
       toStatus: to,
       detail: opts.detail ?? null,
     });
+
+    // Tell the customer something changed. Best-effort throughout: a mail failure
+    // must never roll back the case update itself.
+    if (updated) {
+      if (to === "RESOLVED") {
+        void notifyResolved(updated as any, opts.resolution ?? "Your case has been resolved.", {
+          issued: !!opts.refundIssued,
+          amount: opts.refundAmount ?? null,
+        }).catch(() => {});
+      } else if (to === "ESCALATED") {
+        void notifyEscalated(updated as any).catch(() => {});
+      } else if (to === "ACTION_REQUIRED") {
+        void notifyInformationRequested(
+          updated as any,
+          opts.detail ?? "Please see the latest message on your case.",
+        ).catch(() => {});
+      }
+    }
 
     return updated;
   },
@@ -324,7 +411,29 @@ export const TicketService = {
     if (params.authorType === "agent") patch.lastAgentReplyAt = now;
     if (params.authorType === "ai") patch.aiAssisted = true;
 
+    /*
+     * First response is satisfied by a HUMAN agent only.
+     *
+     * An AI reply is useful but it is not the platform taking responsibility for
+     * the case, and counting it would let the SLA read green while nobody had
+     * looked. `firstRespondedAt` is therefore set for `agent` and never for `ai`.
+     *
+     * Written with a guard rather than blindly, so a second agent reply does not
+     * move the first-response timestamp forward and erase a breach.
+     */
+    const existing = await this.getById(params.ticketId);
+    if (params.authorType === "agent" && existing && !existing.firstRespondedAt) {
+      patch.firstRespondedAt = now;
+    }
+
     await db.update(supportTickets).set(patch).where(eq(supportTickets.id, params.ticketId));
+
+    // Tell the customer. The module previously sent nothing at all on any event,
+    // so the only way to discover a reply was to sit on the case page and let it
+    // poll. Best-effort: a mail failure must never undo the message itself.
+    if (existing && params.authorType === "agent") {
+      void notifyAgentReply(existing as any, params.body).catch(() => {});
+    }
 
     /*
      * A customer replying to ACTION_REQUIRED has given us what we asked for, so
@@ -364,6 +473,46 @@ export const TicketService = {
         body: "This case has been passed to our support team. An agent will review your case and reply here.",
       });
     }
+    return updated;
+  },
+
+  /**
+   * Change a case's priority and re-derive its deadlines.
+   *
+   * Priority was set once at creation by a keyword rule and then immutable — no
+   * route updated it and no admin control existed — so an agent who realised a
+   * "normal" query was actually an account takeover could not reflect that, and
+   * the case kept the leisurely target it was created with.
+   *
+   * Deadlines are recomputed from the ORIGINAL `createdAt`, never from now. The
+   * customer has been waiting since they filed; restarting the clock on
+   * reprioritisation would erase that wait and could turn a breach into an
+   * apparent success.
+   */
+  async setPriority(ticketId: number, priority: string, actor: Actor, reason: string) {
+    if (!isTicketPriority(priority)) return null;
+    const ticket = await this.getById(ticketId);
+    if (!ticket) return null;
+
+    const deadlines = deadlinesFor(priority, new Date(ticket.createdAt));
+    const [updated] = await db
+      .update(supportTickets)
+      .set({
+        priority,
+        firstResponseDueAt: deadlines.firstResponseDueAt,
+        resolutionDueAt: deadlines.resolutionDueAt,
+        updatedAt: new Date(),
+      })
+      .where(eq(supportTickets.id, ticketId))
+      .returning();
+
+    await recordEvent({
+      ticketId,
+      type: "status_changed",
+      actor,
+      detail: `Priority ${ticket.priority} → ${priority}: ${reason}`,
+    });
+
     return updated;
   },
 
