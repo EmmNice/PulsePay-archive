@@ -32,7 +32,10 @@ const TERMINATED = new Set([
  */
 export function normalizeProviderCardStatus(raw: unknown): CardStatus | null {
   if (typeof raw !== "string") return null;
-  const s = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  // Strip every separator rather than converting them, so "un-blocked",
+  // "un blocked" and "unblocked" all match. An earlier version mapped
+  // separators to "_", which left hyphenated provider vocabulary unrecognised.
+  const s = raw.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
   if (ACTIVE.has(s)) return "active";
   if (FROZEN.has(s)) return "frozen";
   if (TERMINATED.has(s)) return "terminated";

@@ -216,6 +216,49 @@ describe("AllaweeAdapter — LIVE MODE (live_ key present)", () => {
     expect(result.status).toBe("frozen");
   });
 
+  it("unfreezeVirtualCard calls allawee.unblockCard for live card IDs", async () => {
+    vi.mocked(allawee.unfreezeCard).mockResolvedValueOnce({
+      id: "allawee-card-001",
+      cardNumber: "•••• •••• •••• 1234",
+      expiryMonth: "12",
+      expiryYear: "2028",
+      currency: "USD",
+      balance: 0,
+      status: "active",
+      cardType: "MASTERCARD",
+      createdAt: new Date().toISOString(),
+    });
+
+    const result = await adapter.unfreezeVirtualCard("allawee-card-001");
+    expect(allawee.unfreezeCard).toHaveBeenCalledWith("allawee-card-001");
+    expect(result.status).toBe("active");
+  });
+
+  /*
+   * Termination is the single most consequential card operation: it is
+   * irreversible at the issuer and there is no reactivate endpoint. The whole
+   * lifecycle design rests on the claim that we never record "terminated"
+   * locally unless the provider actually terminated the card — yet nothing
+   * asserted the provider is contacted at all. These two tests pin that.
+   */
+  it("terminateVirtualCard reaches the provider for live card IDs", async () => {
+    vi.mocked(allawee.terminateCard).mockResolvedValueOnce(undefined as any);
+
+    await adapter.terminateVirtualCard("allawee-card-001");
+
+    expect(allawee.terminateCard).toHaveBeenCalledOnce();
+    expect(allawee.terminateCard).toHaveBeenCalledWith("allawee-card-001");
+  });
+
+  it("terminateVirtualCard propagates an issuer failure instead of reporting success", async () => {
+    // If this ever swallows the error, the route above it will write
+    // status:"terminated" for a card the issuer still considers live — the exact
+    // divergence the lifecycle is designed to prevent.
+    vi.mocked(allawee.terminateCard).mockRejectedValueOnce(new Error("Allawee 502"));
+
+    await expect(adapter.terminateVirtualCard("allawee-card-001")).rejects.toThrow(/502|terminate/i);
+  });
+
   it("createCustomer maps AllaweeCustomer to CustomerDTO", async () => {
     vi.mocked(allawee.createCustomer).mockResolvedValueOnce({
       id: "allawee-customer-001",
