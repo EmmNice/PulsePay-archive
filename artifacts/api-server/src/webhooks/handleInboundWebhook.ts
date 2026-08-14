@@ -510,7 +510,7 @@ async function resolveUserId(evt: NormalizedInboundEvent, tag: string): Promise<
  * transfer's money, and crediting here as well would pay the user twice.
  *
  * `flagTransferForRefund` is idempotent — it only acts on a transfer still
- * `pending` — so 9PSB's retries (up to 5) cannot queue multiple refunds.
+ * `pending` — so 9PSB's retries (up to 10, v3.1 §9) cannot queue multiple refunds.
  */
 async function applyPayoutReversal(evt: NormalizedInboundEvent, tag: string): Promise<void> {
   const ref = evt.reversalOriginalRef ?? evt.merchantRef ?? evt.providerRef;
