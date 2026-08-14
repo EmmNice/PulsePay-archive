@@ -18,6 +18,8 @@ export const MOCK_MODE = !process.env.ALLAWEE_API_KEY;
 // Only a key starting with "live_" triggers real Allawee API calls.
 const ALLAWEE_IS_LIVE = process.env.ALLAWEE_API_KEY?.startsWith("live_") ?? false;
 export const EFFECTIVE_MOCK = MOCK_MODE || !ALLAWEE_IS_LIVE;
+/** Exported so diagnostics can report which issuing environment cards point at. */
+export const ALLAWEE_LIVE = ALLAWEE_IS_LIVE;
 
 if (MOCK_MODE) {
   console.warn("[CardAdapter] Allawee not configured — SAFE MOCK MODE active.");

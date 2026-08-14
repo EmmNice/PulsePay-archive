@@ -16,6 +16,7 @@
 
 import * as allawee from "../../allawee.js";
 import { paymentConfig } from "../config/PaymentConfig.js";
+import { recordProviderFailure } from "../../providerDiag.js";
 import { classifyProviderError, UnsupportedOperationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
 import type {
@@ -214,7 +215,16 @@ export class AllaweeAdapter implements IPaymentProvider {
       // payment attempt would fail with no explanation. Surface the real error.
       const msg = (err as Error).message;
       console.error(`[AllaweeAdapter] createVirtualCard FAILED for ${params.currency}: ${msg}`);
-      throw new Error(`Card issuance failed at the provider: ${msg}`);
+      /*
+       * Recorded here, at the boundary, rather than in the route.
+       *
+       * Wrapping discards the provider's status, code and field-level detail —
+       * the route sees only this sentence — so a refusal recorded upstream of
+       * the wrap is the only place the diagnosis survives. `cause` keeps the
+       * original for anything that wants to inspect it.
+       */
+      recordProviderFailure("allawee", (err as any)?.operation ?? "POST /cards", err);
+      throw new Error(`Card issuance failed at the provider: ${msg}`, { cause: err });
     }
   }
 
