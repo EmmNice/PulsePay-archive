@@ -1,5 +1,5 @@
 import express, { type Express } from "express";
-import { isDevelopment, RAW_NODE_ENV, NODE_ENV as NORMALISED_NODE_ENV, nodeEnvHasWhitespace } from "./env";
+import { isDevelopment, RAW_NODE_ENV, NODE_ENV as NORMALISED_NODE_ENV, nodeEnvHasWhitespace, testModeRequestedButRefused } from "./env";
 import { createServer } from "http";
 import fs from "fs";
 import path from "path";
@@ -178,6 +178,25 @@ if (nodeEnvHasWhitespace) {
     `[env] NODE_ENV is ${JSON.stringify(RAW_NODE_ENV)} — it has surrounding whitespace. ` +
     `Treating it as ${JSON.stringify(NORMALISED_NODE_ENV)}. Fix the variable: the raw value is ` +
     "still read by startup validation, so leaving it will keep causing confusing behaviour.",
+  );
+}
+
+/*
+ * ALLOW_TEST_MODE fabricates state a real customer would have to earn: skipping an
+ * email OTP, revealing a fixed OTP, crediting a wallet with no payment behind it.
+ * The production deployment was found running with it set, which left
+ * /api/auth/test-verify reachable unauthenticated in production.
+ *
+ * The switches now also require a non-production environment, so the flag is
+ * inert here — but it must be shouted about, because an operator who set it
+ * believes those shortcuts are working and will otherwise not find out they are not.
+ */
+if (testModeRequestedButRefused) {
+  console.error(
+    "[env] ALLOW_TEST_MODE=true is set on a PRODUCTION deployment. Every test-mode " +
+    "shortcut is being REFUSED (they fabricate identity and money, so they are " +
+    "environment-gated as well as flag-gated). Remove ALLOW_TEST_MODE from this " +
+    "environment: leaving it set is misleading and will mask a real misconfiguration.",
   );
 }
 

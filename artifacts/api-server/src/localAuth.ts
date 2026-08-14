@@ -18,6 +18,7 @@ import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } 
 import { authLimiter, registrationLimiter } from "./security";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import { toSafeUser } from "./safeUser";
+import { testModeAllowed } from "./env";
 import {
   initiateReactivation,
   completeReactivation,
@@ -229,10 +230,22 @@ export function registerLocalAuthRoutes(app: Express) {
     }
   });
 
-  // Test mode — auto-verify a pending user without OTP (guarded by env flag)
+  /*
+   * Test mode — auto-verify a pending user without OTP.
+   *
+   * This is an unauthenticated endpoint that marks an account email-verified on
+   * nothing but a posted email address. It was guarded by
+   * `process.env.ALLOW_TEST_MODE === "true"` alone, and the production deployment
+   * was found running with that flag set — so it was live, and anyone who knew a
+   * pending customer's email address could complete their signup verification
+   * without ever receiving the OTP.
+   *
+   * `testModeAllowed` additionally requires a non-production environment, so a
+   * flag copied into production is inert.
+   */
   app.post("/api/auth/test-verify", authLimiter, async (req: any, res) => {
     try {
-      if (process.env.ALLOW_TEST_MODE !== "true") {
+      if (!testModeAllowed) {
         res.status(403).json({ message: "Test mode is not enabled." });
         return;
       }
