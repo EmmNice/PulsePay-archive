@@ -57,6 +57,10 @@ export async function runMigrations() {
       // chargebacks and audit, so "remove this card from my list" is an archive
       // flag. archived_at is only ever set on an already-terminated card.
       "ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS archived_at timestamp",
+      // PAN is encrypted at rest from here on; the plaintext column is emptied by
+      // runCardPciMigration and must never be written again. CVV is destroyed
+      // outright rather than encrypted — PCI DSS forbids retaining it.
+      "ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS full_card_number_encrypted text",
       // The last status string the provider reported, stored verbatim, plus when we
       // last confirmed it. Previously nothing recorded what the ISSUER thought, so
       // provider/DB divergence was undetectable.

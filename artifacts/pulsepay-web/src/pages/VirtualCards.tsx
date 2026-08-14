@@ -1353,11 +1353,16 @@ export default function VirtualCards() {
           <button
             onClick={async () => {
               if (showDetails) {
+                /*
+                 * Hiding DISCARDS the credentials rather than parking them in
+                 * component state. Previously the PAN stayed in memory for the
+                 * rest of the visit and re-showing it skipped the server
+                 * entirely — so a single authorisation revealed the card
+                 * indefinitely. Every reveal now goes back through the
+                 * owner-checked, rate-limited endpoint.
+                 */
                 setShowDetails(false);
-                return;
-              }
-              if (revealedCard) {
-                setShowDetails(true);
+                setRevealedCard(null);
                 return;
               }
               setRevealLoading(true);

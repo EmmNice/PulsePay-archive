@@ -4585,7 +4585,13 @@ export async function registerRoutes(
    */
   function toSafeCard(card: any) {
     if (!card) return card;
-    const { fullCardNumber: _pan, cardCvv: _cvv, cardPinHash: _pin, ...safe } = card;
+    const {
+      fullCardNumber: _pan,
+      fullCardNumberEncrypted: _panEnc,
+      cardCvv: _cvv,
+      cardPinHash: _pin,
+      ...safe
+    } = card;
     return { ...safe, hasCardPin: !!card.cardPinHash };
   }
 
@@ -4629,17 +4635,44 @@ export async function registerRoutes(
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
       if (card.status === "terminated") { res.status(403).json({ message: "Card is terminated" }); return; }
 
-      let fullNum = card.fullCardNumber;
-      let cvvVal  = card.cardCvv;
+      /*
+       * PAN is decrypted here and nowhere else. CVV is NOT stored (PCI DSS
+       * forbids retaining it after authorisation), so it can only come from the
+       * issuer at the moment of the request — never from our database.
+       */
+      let fullNum: string | null = null;
+      if (card.fullCardNumberEncrypted) {
+        try {
+          fullNum = decryptPii(card.fullCardNumberEncrypted);
+        } catch {
+          // Wrong/rotated key or corrupted ciphertext. Never fall back to
+          // plaintext and never fabricate digits.
+          console.error(`[VirtualCard] Could not decrypt PAN for ${cardId}`);
+          res.status(500).json({
+            message: "We could not decrypt your card details. Please contact support.",
+            code: "CARD_DECRYPT_FAILED",
+          });
+          return;
+        }
+      }
+
+      let cvvVal: string | null = null;
+      try {
+        // Live cards only: ask the issuer. Mock cards have no issuer to ask.
+        const live = await cardAdapter.getCard(cardId);
+        cvvVal = (live as any)?.cvv ?? null;
+      } catch {
+        cvvVal = null;
+      }
 
       // NO FABRICATED CARD DETAILS. This previously invented a PAN and CVV for any
       // card missing them, PERSISTED them, and returned them to the customer as
       // their card credentials. Those digits belong to no card: every attempted
       // payment fails, and the customer has been handed numbers that look real.
       // A PAN and CVV can only come from the card issuer.
-      if (!fullNum || !cvvVal) {
+      if (!fullNum) {
         console.error(
-          `[VirtualCard] Card ${cardId} has no stored PAN/CVV and none can be invented. ` +
+          `[VirtualCard] Card ${cardId} has no stored PAN and none can be invented. ` +
           "It predates credential storage, or was created while the issuer was unavailable.",
         );
         res.status(409).json({
@@ -4653,9 +4686,16 @@ export async function registerRoutes(
 
       const formatted = fullNum.replace(/\D/g, "").match(/.{1,4}/g)?.join(" ") ?? fullNum;
 
+      // Cache-Control matters here: without it an intermediary or the browser
+      // could retain payment credentials on disk.
+      res.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
+      res.set("Pragma", "no-cache");
       res.json({
         fullCardNumber: formatted,
-        cvv: cvvVal,
+        // Omitted rather than faked when the issuer does not supply it. The client
+        // keeps showing dots for the CVV in that case.
+        ...(cvvVal ? { cvv: cvvVal } : {}),
+        cvvAvailable: !!cvvVal,
         expiryMonth: card.expiryMonth ?? "12",
         expiryYear: card.expiryYear ?? "2028",
       });
@@ -4746,8 +4786,9 @@ export async function registerRoutes(
         userId,
         cardId: card.cardId,
         maskedNumber: card.maskedNumber,
-        fullCardNumber: card.fullCardNumber,
-        cardCvv: card.cvv,
+        // Encrypt before it touches the database. The CVV the issuer returned is
+        // deliberately NOT persisted — PCI DSS forbids retaining it.
+        fullCardNumberEncrypted: card.fullCardNumber ? encryptPii(card.fullCardNumber) : undefined,
         expiryMonth: card.expiryMonth,
         expiryYear: card.expiryYear,
         cardType: card.cardType,

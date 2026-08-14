@@ -13,6 +13,7 @@ import {
   adminPortalKeyGuard,
 } from "./security";
 import { runMigrations } from "./migrate_security";
+import { runCardPciMigration } from "./migrate_card_pci";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 import { runFlatPricingMigration } from "./migrate_flat_pricing";
@@ -245,6 +246,16 @@ app.use("/api/", generalApiLimiter);
     await runMigrations();
   } catch (e) {
     logger.error({ err: e }, "Required security/KYC migrations failed — refusing to serve an unsafe partial schema");
+    throw e;
+  }
+  try {
+    // Encrypts any remaining plaintext PAN and destroys every stored CVV.
+    // Fail-closed for the same reason as the security migration: serving the card
+    // product while payment credentials sit in plaintext is not an acceptable
+    // degraded mode.
+    await runCardPciMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Card PCI migration failed — refusing to serve with unprotected card credentials at rest");
     throw e;
   }
   await registerRoutes(httpServer, app);
