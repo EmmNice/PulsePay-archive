@@ -18,7 +18,9 @@ import {
   ChevronRight, Settings, Bell, BellOff, HelpCircle, Wifi,
   X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw,
   History, Trash2, AlertTriangle, Globe, DollarSign, KeyRound, Smartphone, WifiOff,
+  Archive,
 } from "lucide-react";
+import { PulsePayMark } from "@/components/brand/PulsePayMark";
 
 interface VirtualCard {
   id: number;
@@ -130,8 +132,25 @@ function EMVChip({ variant = "gold" }: { variant?: "gold" | "silver" }) {
   );
 }
 
-function NetworkLogo({ cardType: _ }: { cardType: string }) {
-  return <MastercardLogo size={30} />;
+/**
+ * Card network mark.
+ *
+ * This previously ignored `cardType` entirely and stamped Mastercard on every
+ * card — including Verve NGN cards. Network branding is factual information about
+ * the instrument, so it must follow what the issuer actually returned. Unknown
+ * networks render the provider's own string rather than a guessed logo.
+ */
+function NetworkLogo({ cardType }: { cardType: string }) {
+  const network = (cardType || "").trim().toUpperCase();
+  if (network === "MASTERCARD") return <MastercardLogo size={30} />;
+  return (
+    <span
+      className="text-white/85 font-bold tracking-[0.1em]"
+      style={{ fontSize: 10, textShadow: "0 1px 3px rgba(0,0,0,0.5)" }}
+    >
+      {network || "CARD"}
+    </span>
+  );
 }
 
 function CardVisual({ card, showDetails, revealedCard }: {
@@ -153,46 +172,88 @@ function CardVisual({ card, showDetails, revealedCard }: {
     ? `${card.expiryMonth}/${card.expiryYear}` : "MM/YY";
   const cvvDisplay = showDetails && revealedCard?.cvv ? revealedCard.cvv : "\u2022\u2022\u2022";
 
-  // USD = Deep matte black to charcoal (Revolut Metal / Apple Card premium)
-  // NGN = Deep navy/midnight blue with gold accents (Amex Platinum)
-  const usdActiveBg = "linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 30%, #1a1a1a 60%, #0d0d0d 100%)";
-  const ngnActiveBg = "linear-gradient(135deg, #0a1628 0%, #132040 30%, #0d1a35 60%, #061020 100%)";
+  /*
+   * CARD ARTWORK — two distinct PulsePay products, one brand.
+   *
+   * USD = "Midnight & Aqua": the deep ink navy of the product design system
+   *       (#0B1220 → #111A2E) with an aqua (#00C2A8) edge. International,
+   *       modern, restrained.
+   * NGN = "Premium Dark": a near-black graphite with a colder blue-steel fold and
+   *       a much quieter aqua presence, so the two cards are unmistakably
+   *       different objects while still reading as the same issuer.
+   *
+   * Both use one directional gradient plus a single sheen — no neon, no glass.
+   * Frozen and terminated states desaturate rather than restyle, so status is
+   * legible at a glance without the card becoming a different design.
+   */
+  const usdActiveBg =
+    "linear-gradient(135deg, #0B1220 0%, #111A2E 38%, #14243C 62%, #0A1420 100%)";
+  const ngnActiveBg =
+    "linear-gradient(135deg, #121417 0%, #1B1F26 40%, #14181E 70%, #0C0E12 100%)";
 
   const activeBg = isUsd ? usdActiveBg : ngnActiveBg;
 
   const cardBg = terminated
-    ? "linear-gradient(135deg, #3a3a3a 0%, #2d2d2d 40%, #252525 70%, #1a1a1a 100%)"
+    ? "linear-gradient(135deg, #2A2E33 0%, #23262B 45%, #1C1F23 100%)"
     : frozen
-    ? "linear-gradient(135deg, #2a3040 0%, #1a2030 40%, #252f40 70%, #141c2e 100%)"
+    ? "linear-gradient(135deg, #16202E 0%, #1B2738 45%, #131C28 100%)"
     : activeBg;
 
-  // Accent colors: USD uses silver/platinum, NGN uses gold
-  const accentColor = isUsd ? "rgba(192,192,210,0.12)" : "rgba(212,175,55,0.10)";
-  const labelColor = isUsd ? "rgba(180,185,200,0.6)" : "rgba(212,195,140,0.6)";
-  const borderAccent = isUsd ? "rgba(255,255,255,0.08)" : "rgba(212,175,55,0.12)";
+  // Aqua is the shared brand accent. On NGN it is deliberately weaker, with a
+  // steel-blue supporting tone, so the currency is distinguishable in the dark.
+  const aqua = "0,194,168";
+  const accentStrength = isUsd ? 0.5 : 0.26;
+  const labelColor = isUsd ? "rgba(148,196,190,0.66)" : "rgba(168,178,192,0.6)";
+  const borderAccent = terminated
+    ? "rgba(255,255,255,0.06)"
+    : isUsd
+      ? `rgba(${aqua},0.22)`
+      : "rgba(255,255,255,0.09)";
 
   return (
     <div
       className="relative rounded-2xl overflow-hidden aspect-[1.586/1] w-full select-none"
       style={{
         background: cardBg,
-        boxShadow: isUsd
-          ? "0 25px 50px rgba(0,0,0,0.6), 0 8px 20px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.06)"
-          : "0 25px 50px rgba(6,16,32,0.7), 0 8px 20px rgba(19,32,64,0.4), inset 0 1px 0 rgba(212,175,55,0.06)",
+        boxShadow: terminated
+          ? "0 10px 24px rgba(0,0,0,0.35)"
+          : isUsd
+            ? `0 24px 48px -18px rgba(4,10,20,0.85), 0 6px 16px rgba(0,0,0,0.4), inset 0 1px 0 rgba(${aqua},0.14)`
+            : "0 24px 48px -18px rgba(0,0,0,0.8), 0 6px 16px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.05)",
         border: `1px solid ${borderAccent}`,
       }}
     >
-      {/* Subtle metallic sheen - single diagonal highlight */}
+      {/* Single directional sheen — the only decorative layer. */}
       {!terminated && (
         <div
           className="absolute inset-0 pointer-events-none"
           style={{
             background: isUsd
-              ? "linear-gradient(125deg, transparent 30%, rgba(255,255,255,0.03) 45%, rgba(255,255,255,0.05) 50%, rgba(255,255,255,0.03) 55%, transparent 70%)"
-              : "linear-gradient(125deg, transparent 30%, rgba(212,175,55,0.03) 45%, rgba(212,175,55,0.05) 50%, rgba(212,175,55,0.03) 55%, transparent 70%)",
+              ? `linear-gradient(125deg, transparent 28%, rgba(${aqua},0.05) 46%, rgba(${aqua},0.09) 51%, rgba(${aqua},0.04) 58%, transparent 72%)`
+              : "linear-gradient(125deg, transparent 30%, rgba(255,255,255,0.035) 47%, rgba(255,255,255,0.055) 52%, rgba(255,255,255,0.03) 58%, transparent 72%)",
           }}
         />
       )}
+
+      {/*
+        BRAND WATERMARK — oversized symbol bled off the trailing edge.
+        This is how an issuer brands a physical card: large, low-contrast, behind
+        the data. It sits at z-0 under the content grid and is clipped by the card
+        radius, and it is anchored to the right so it can never collide with the
+        PAN, holder name, expiry or CVV on the left/bottom.
+      */}
+      <div
+        className="absolute pointer-events-none"
+        style={{
+          right: "-14%",
+          top: "6%",
+          opacity: terminated ? 0.05 : isUsd ? 0.14 : 0.1,
+          filter: "saturate(0.2)",
+        }}
+        aria-hidden="true"
+      >
+        <PulsePayMark size={168} variant="white" />
+      </div>
 
       {/* Minimal geometric accent - single angular line */}
       {!terminated && (
@@ -203,21 +264,21 @@ function CardVisual({ card, showDetails, revealedCard }: {
             right: 0,
             width: "40%",
             height: "100%",
-            background: `linear-gradient(155deg, transparent 45%, ${accentColor} 50%, transparent 55%)`,
+            background: `linear-gradient(155deg, transparent 45%, rgba(${aqua},${accentStrength * 0.24}) 50%, transparent 55%)`,
           }}
         />
       )}
 
-      {/* Subtle corner accent */}
+      {/* Aqua edge glow, bottom-left — the brand accent, kept off the data area. */}
       {!terminated && (
         <div
           className="absolute pointer-events-none"
           style={{
             bottom: 0,
             left: 0,
-            width: "30%",
-            height: "30%",
-            background: `radial-gradient(ellipse at 0% 100%, ${accentColor}, transparent 70%)`,
+            width: "34%",
+            height: "34%",
+            background: `radial-gradient(ellipse at 0% 100%, rgba(${aqua},${accentStrength * 0.3}), transparent 70%)`,
           }}
         />
       )}
@@ -241,28 +302,42 @@ function CardVisual({ card, showDetails, revealedCard }: {
         </div>
       )}
 
-      <div className="absolute inset-0 p-5 flex flex-col justify-between">
+      <div className="absolute inset-0 p-5 flex flex-col justify-between z-[1]">
         {/* Row 1: Brand name (left) + NFC icon (right) */}
         <div className="flex items-center justify-between">
-          <div className="flex flex-col gap-0.5">
-            <span
-              className="text-white font-bold tracking-[0.22em] uppercase"
-              style={{ fontSize: 11, textShadow: "0 1px 3px rgba(0,0,0,0.5)" }}
-            >
-              PulsePay
-            </span>
-            <span style={{ color: labelColor }} className="text-micro font-medium tracking-widest uppercase">
-              {card.currency} {"\u00b7"} Virtual
-            </span>
+          {/*
+            Primary brand lock-up, top-left: the real symbol plus the wordmark, the
+            position an issuer uses. This was previously the word "PulsePay" typed
+            out in letter-spaced caps — the actual mark never appeared on the card.
+            The white variant is the brand-approved treatment for dark surfaces.
+          */}
+          <div className="flex items-center gap-2">
+            <PulsePayMark size={22} variant="white" />
+            <div className="flex flex-col gap-0.5">
+              <span
+                className="text-white font-bold tracking-[0.12em]"
+                style={{ fontSize: 11, textShadow: "0 1px 3px rgba(0,0,0,0.5)" }}
+              >
+                PulsePay
+              </span>
+              <span style={{ color: labelColor }} className="text-micro font-medium tracking-widest uppercase">
+                {card.currency} {"\u00b7"} Virtual
+              </span>
+            </div>
           </div>
           {/* NFC / contactless icon */}
-          <Wifi className="w-5 h-5 rotate-90" style={{ color: isUsd ? "rgba(180,185,200,0.3)" : "rgba(212,175,55,0.3)" }} />
+          <Wifi
+            className="w-5 h-5 rotate-90"
+            style={{ color: isUsd ? `rgba(${aqua},0.4)` : "rgba(190,198,210,0.28)" }}
+          />
         </div>
 
         {/* Row 2: EMV Chip */}
         <div className="mt-1">
           <EMVChip variant={isUsd ? "silver" : "gold"} />
         </div>
+        {/* z-index note: the content grid sits above the watermark, so card data
+            is always fully legible over the brand mark. */}
 
         {/* Row 3: PAN */}
         <div
@@ -535,6 +610,7 @@ export default function VirtualCards() {
   const [activeCardIdx, setActiveCardIdx] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [terminatePin, setTerminatePin] = useState("");
   const [revokeTarget, setRevokeTarget] = useState<MerchantToken | null>(null);
   const carouselRef = useRef<HTMLDivElement>(null);
 
@@ -558,7 +634,25 @@ export default function VirtualCards() {
   const canCreate = kycTier >= 1;
 
   const { data: cards = [], isLoading } = useQuery<VirtualCard[]>({ queryKey: ["/api/cards"] });
-  const safeCards = Array.isArray(cards) ? cards : [];
+  const allCards = Array.isArray(cards) ? cards : [];
+
+  /*
+   * CARD LIFECYCLE SPLIT.
+   *
+   * A terminated card is DEAD — the issuer has DELETEd it and it can never
+   * transact again. Previously every card, terminated ones included, sat in the
+   * same swipeable carousel looking like a usable payment instrument.
+   *
+   * `liveCards` (active + frozen) are the customer's real cards and drive the
+   * carousel, totals and quick actions. Terminated cards move to a separate
+   * "Previous cards" section, from which they can be archived out of sight — the
+   * record is retained server-side for reconciliation either way.
+   */
+  const liveCards = allCards.filter((c) => c.status !== "terminated");
+  const terminatedCards = allCards.filter((c) => c.status === "terminated");
+  // The carousel indexes into liveCards, so keep the old name pointing at it to
+  // avoid resurrecting terminated cards in the swipe/quick-action paths.
+  const safeCards = liveCards;
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
@@ -587,9 +681,40 @@ export default function VirtualCards() {
     onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
+  /*
+   * Termination is irreversible at the issuer, so it carries a transaction-PIN
+   * step-up (the server requires it whenever the customer has a PIN set) and a
+   * two-stage confirmation in the UI. It is never a one-tap action.
+   */
   const terminateMutation = useMutation({
-    mutationFn: (cardId: string) => apiRequest("DELETE", `/api/cards/${cardId}`).then((r) => r.json()),
-    onSuccess: () => { invalidate(); toast({ title: "Card terminated" }); setView({ screen: "list" }); },
+    mutationFn: ({ cardId, transferPin }: { cardId: string; transferPin?: string }) =>
+      apiRequest("DELETE", `/api/cards/${cardId}`, transferPin ? { transferPin } : {}).then((r) => r.json()),
+    onSuccess: () => {
+      invalidate();
+      toast({
+        title: "Card terminated",
+        description: "The card was permanently cancelled with the issuer and can no longer be used.",
+      });
+      setDeleteConfirm(false);
+      setTerminatePin("");
+      setSettingsOpen(false);
+      setView({ screen: "list" });
+    },
+    onError: (e: any) => toast({ title: "Could not terminate card", description: toUserMessage(e, "card"), variant: "destructive" }),
+  });
+
+  /*
+   * Archive is a PRESENTATION action on an already-terminated card: it hides it
+   * from this list. It is deliberately separate from termination and never
+   * described as deleting the card, because the issuer record and our own
+   * transaction history both remain.
+   */
+  const archiveMutation = useMutation({
+    mutationFn: (cardId: string) => apiRequest("POST", `/api/cards/${cardId}/archive`).then((r) => r.json()),
+    onSuccess: () => {
+      invalidate();
+      toast({ title: "Card removed from your list", description: "Its transaction history is still available to support." });
+    },
     onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
@@ -1527,27 +1652,59 @@ export default function VirtualCards() {
                 </button>
               </div>
 
-              {/* Delete Card Confirm Dialog */}
+              {/*
+                Terminate confirmation.
+                Wording matters here: this cancels the card WITH THE ISSUER and is
+                irreversible, so it must not be called "delete" (which implies the
+                record simply disappears) and it must not promise a refund the
+                backend does not perform. A transaction PIN is required when the
+                customer has one — the server enforces the same rule.
+              */}
               {deleteConfirm && (
                 <div className="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-4 space-y-3">
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="w-5 h-5 text-destructive shrink-0 mt-0.5" />
                     <div>
-                      <p className="text-sm font-bold text-destructive">Delete this card permanently?</p>
-                      <p className="text-xs text-muted-foreground mt-1">This will immediately close the card and notify our card provider. Any remaining balance will be refunded to your wallet. <strong>This cannot be undone.</strong></p>
+                      <p className="text-sm font-bold text-destructive">Terminate this card?</p>
+                      <ul className="text-xs text-muted-foreground mt-1.5 space-y-1 list-disc pl-4">
+                        <li>The card will be cancelled with our card issuer and will stop working immediately.</li>
+                        <li><strong>This cannot be undone.</strong> A terminated card can never be reactivated.</li>
+                        <li>You will need to create a new card if you want another one.</li>
+                        <li>Withdraw any remaining balance first — terminate does not move funds for you.</li>
+                      </ul>
                     </div>
                   </div>
+
+                  {hasPin && (
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-foreground">Transaction PIN</label>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={terminatePin}
+                        onChange={(e) => setTerminatePin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                        placeholder="••••"
+                        className="w-full h-11 rounded-xl border border-border bg-background px-4 text-center tracking-[0.5em] font-mono text-sm focus:outline-none focus:ring-2 focus:ring-destructive/40"
+                        data-testid="input-terminate-pin"
+                      />
+                    </div>
+                  )}
+
                   <div className="flex gap-2">
-                    <Button variant="outline" size="sm" className="flex-1" onClick={() => setDeleteConfirm(false)} data-testid="cancel-delete-card">Cancel</Button>
+                    <Button variant="outline" size="sm" className="flex-1" onClick={() => { setDeleteConfirm(false); setTerminatePin(""); }} data-testid="cancel-delete-card">Cancel</Button>
                     <Button
                       size="sm"
                       variant="destructive"
                       className="flex-1"
-                      disabled={terminateMutation.isPending}
-                      onClick={() => { terminateMutation.mutate(card.cardId); setSettingsOpen(false); setDeleteConfirm(false); }}
+                      disabled={terminateMutation.isPending || (hasPin && terminatePin.length !== 4)}
+                      onClick={() => terminateMutation.mutate({
+                        cardId: card.cardId,
+                        ...(hasPin ? { transferPin: terminatePin } : {}),
+                      })}
                       data-testid="confirm-delete-card"
                     >
-                      {terminateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Trash2 className="w-4 h-4 mr-1.5" />Delete Card</>}
+                      {terminateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Trash2 className="w-4 h-4 mr-1.5" />Terminate card</>}
                     </Button>
                   </div>
                 </div>
@@ -1853,6 +2010,69 @@ export default function VirtualCards() {
                 </div>
               )}
             </div>
+
+            {/*
+              ── Previous cards ──
+              Terminated cards, kept out of the active carousel. They are shown as
+              flat rows, never as usable card art, and offer no payment actions —
+              only history and "remove from list" (archive). The record itself is
+              retained server-side for reconciliation and disputes.
+            */}
+            {terminatedCards.length > 0 && (
+              <section className="space-y-2" data-testid="section-previous-cards">
+                <div className="flex items-center justify-between px-1">
+                  <h2 className="text-overline text-muted-foreground">Previous cards</h2>
+                  <span className="text-caption text-muted-foreground">{terminatedCards.length}</span>
+                </div>
+                <div className="rounded-2xl border border-border bg-card divide-y divide-border overflow-hidden">
+                  {terminatedCards.map((card) => (
+                    <div
+                      key={card.id}
+                      className="flex items-center gap-3 px-4 py-3.5"
+                      data-testid={`terminated-card-${card.id}`}
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                        <CreditCard className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <p className="text-body-strong text-foreground truncate">
+                            {card.cardType} {card.currency}
+                          </p>
+                          <StatusBadge status={card.status} />
+                        </div>
+                        <p className="mt-0.5 font-mono text-caption text-muted-foreground truncate">
+                          {card.maskedNumber || "•••• •••• •••• ••••"}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setView({ screen: "detail", card })}
+                          data-testid={`button-view-terminated-${card.id}`}
+                        >
+                          <History className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={archiveMutation.isPending}
+                          onClick={() => archiveMutation.mutate(card.cardId)}
+                          data-testid={`button-archive-${card.id}`}
+                        >
+                          <Archive className="mr-1.5 h-4 w-4" />
+                          Remove
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className="px-1 text-caption text-muted-foreground">
+                  Removing a card only hides it here. Its transactions stay on record for disputes and statements.
+                </p>
+              </section>
+            )}
 
             {/* ── Security Badge ── */}
             <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-success/5 border border-success/10">

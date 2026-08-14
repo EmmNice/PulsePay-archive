@@ -7,6 +7,7 @@ import { storage } from "../storage";
 import { db, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, and, or, sql, gte, lte, isNull, gt, inArray } from "drizzle-orm";
+import { normalizeProviderCardStatus, canTransition } from "../cards/status.js";
 import { api } from "../shared-routes";
 import { z } from "zod/v4";
 import { setupAuth } from "../integrations/auth";
@@ -3818,6 +3819,81 @@ export async function registerRoutes(
         console.log(`[Allawee Webhook] KYC rejected for user ${user.id}: ${reason}`);
       }
 
+      /*
+       * Card STATUS events — keep the issuer and our DB in agreement.
+       *
+       * Nothing previously consumed card-status events, and no job polled the
+       * provider, so an issuer-initiated block, fraud freeze, expiry or
+       * cancellation never reached our database: the customer could be shown an
+       * "active" card the issuer had already stopped.
+       *
+       * The provider's vocabulary is normalised (never cast blindly), and a
+       * terminated card is never walked back to active — termination is final.
+       */
+      if (
+        event === "card.status.changed" || event === "card.updated" ||
+        event === "card.blocked" || event === "card.frozen" ||
+        event === "card.unblocked" || event === "card.activated" ||
+        event === "card.terminated" || event === "card.cancelled" ||
+        event === "card.canceled" || event === "card.deleted" || event === "card.expired"
+      ) {
+        const statusCardId = data?.cardId || data?.card_id || data?.card?.id;
+        const reportedRaw =
+          data?.status ?? data?.cardStatus ?? data?.card?.status ??
+          // Fall back to the event name when no explicit status is supplied.
+          event.replace(/^card\./, "");
+        const normalized = normalizeProviderCardStatus(reportedRaw);
+
+        if (!statusCardId) { res.json({ ok: true }); return; }
+
+        const [statusCard] = await db.select().from(virtualCards)
+          .where(eq(virtualCards.cardId, statusCardId));
+        if (!statusCard) { res.json({ ok: true }); return; }
+
+        if (!normalized) {
+          // Unknown vocabulary: record what the issuer said, change nothing else.
+          console.warn(`[Allawee Webhook] Unmapped card status "${String(reportedRaw)}" for ${statusCardId}`);
+          await storage.updateVirtualCard(statusCardId, {
+            providerStatus: String(reportedRaw).slice(0, 64),
+            statusSyncedAt: new Date(),
+          } as any);
+          res.json({ ok: true });
+          return;
+        }
+
+        const patch: Record<string, unknown> = {
+          providerStatus: String(reportedRaw).slice(0, 64),
+          statusSyncedAt: new Date(),
+          updatedAt: new Date(),
+        };
+        if (canTransition(statusCard.status, normalized)) {
+          patch.status = normalized;
+        } else {
+          console.warn(
+            `[Allawee Webhook] Refusing ${statusCard.status} → ${normalized} for ${statusCardId}: ` +
+            "termination is final.",
+          );
+        }
+        await storage.updateVirtualCard(statusCardId, patch as any);
+
+        if (patch.status && patch.status !== statusCard.status) {
+          const label = normalized === "terminated"
+            ? "Your card was terminated by the issuer."
+            : normalized === "frozen"
+              ? "Your card was blocked by the issuer."
+              : "Your card is active again.";
+          storage.createNotification({
+            userId: statusCard.userId,
+            title: "Card status updated",
+            body: label,
+            type: "alert",
+          }).catch(() => {});
+        }
+        console.log(`[Allawee Webhook] Card ${statusCardId} status → ${patch.status ?? statusCard.status}`);
+        res.json({ ok: true });
+        return;
+      }
+
       // Card spend / debit event — record transaction + notify user
       if (event === "card.transaction.created" || event === "card.transaction.approved" || event === "card.debit" || event === "transaction.debit") {
         const cardIdFromEvent = data?.cardId || data?.card_id || data?.card?.id;
@@ -3829,6 +3905,32 @@ export async function registerRoutes(
 
         const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardIdFromEvent));
         if (!card) { res.json({ ok: true }); return; }
+
+        /*
+         * IDEMPOTENCY. This handler had none: a replayed card.debit deducted the
+         * balance a second time and inserted a duplicate card_transactions row.
+         * Providers retry, so replays are expected, not exceptional.
+         *
+         * The key prefers the provider's own reference and otherwise derives a
+         * stable fingerprint from the event. A duplicate insert violates the
+         * UNIQUE constraint, which we treat as "already processed".
+         */
+        const providerRef =
+          data?.reference ?? data?.transactionId ?? data?.transaction_id ??
+          data?.id ?? data?.rrn ?? null;
+        const eventKey = providerRef
+          ? `${event}:${providerRef}`
+          : `${event}:${cardIdFromEvent}:${rawAmount}:${data?.timestamp ?? data?.createdAt ?? ""}`;
+        try {
+          await db.execute(sql`
+            INSERT INTO card_webhook_events (event_key, event_type, card_id)
+            VALUES (${eventKey}, ${event}, ${cardIdFromEvent})
+          `);
+        } catch {
+          console.log(`[Allawee Webhook] Duplicate ${event} for ${cardIdFromEvent} ignored`);
+          res.json({ ok: true, duplicate: true });
+          return;
+        }
 
         // Update card balance (deduct spend)
         const currentBalance = parseFloat(card.balance);
@@ -3844,7 +3946,8 @@ export async function registerRoutes(
           type: "DEBIT",
           status: "SUCCESS",
           description,
-        });
+          providerRef: providerRef ? String(providerRef) : null,
+        } as any);
 
         // Notify user of card spend
         const spendLabel = currency === "NGN" ? `₦${rawAmount.toLocaleString("en-NG")}` : `$${rawAmount.toFixed(2)}`;
@@ -4472,11 +4575,42 @@ export async function registerRoutes(
 
   // ── Virtual Card Routes (Allawee) ───────────────────────────────────────────
 
+  /**
+   * Strip payment credentials from a card row before it leaves the server.
+   *
+   * `full_card_number`, `card_cvv` and `card_pin_hash` must never appear in a
+   * list/create/update response. The PAN and CVV are available only through the
+   * owner-only, rate-limited /reveal endpoint; the PIN hash must never leave the
+   * server at all.
+   */
+  function toSafeCard(card: any) {
+    if (!card) return card;
+    const { fullCardNumber: _pan, cardCvv: _cvv, cardPinHash: _pin, ...safe } = card;
+    return { ...safe, hasCardPin: !!card.cardPinHash };
+  }
+
+  /**
+   * GET /api/cards — the customer's cards.
+   *
+   * Two deliberate behaviours:
+   *
+   * 1. REDACTION. This used to return `db.select().from(virtualCards)` verbatim,
+   *    which shipped `full_card_number`, `card_cvv` AND `card_pin_hash` to the
+   *    browser on every poll — the schema comment claimed the PAN was "never
+   *    returned by list/detail endpoints", but it was. Sensitive credentials now
+   *    leave the server only through /reveal, which is owner-checked, rate
+   *    limited and PIN-gated.
+   * 2. ARCHIVED CARDS are excluded unless ?include=archived. Terminated cards a
+   *    customer has dismissed must not clutter the active card list, but they are
+   *    never deleted — see virtual_cards.archivedAt.
+   */
   app.get("/api/cards", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
+      const includeArchived = String(req.query.include ?? "") === "archived";
       const cards = await storage.getVirtualCards(userId);
-      res.json(cards);
+      const visible = includeArchived ? cards : cards.filter((c: any) => !c.archivedAt);
+      res.json(visible.map(toSafeCard));
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to load cards" });
     }
@@ -4484,7 +4618,9 @@ export async function registerRoutes(
 
   // GET /api/cards/:cardId/reveal — returns full card number + CVV for the owner only
   // Never logged to audit trail to avoid PCI violations. Only available to card owner.
-  app.get("/api/cards/:cardId/reveal", isAuthenticated, checkSuspension, async (req: any, res) => {
+  // financialLimiter is applied because this endpoint hands out payment credentials:
+  // it previously had no rate limit at all and could be polled freely.
+  app.get("/api/cards/:cardId/reveal", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -4557,6 +4693,35 @@ export async function registerRoutes(
       const normalizedCurrency = (currency === "NGN" ? "NGN" : "USD") as "NGN" | "USD";
       const nameOnCard = `${user?.firstName || ""} ${user?.lastName || ""}`.trim().toUpperCase() || "PULSEPAY USER";
 
+      /*
+       * Per-currency live-card limit.
+       *
+       * There was previously NO limit of any kind: each POST issued another real
+       * card at the provider, so a customer (or a double-tapped button) could mint
+       * cards without bound — every one of them a real payment instrument, and for
+       * USD one that accrues a $1/month maintenance fee.
+       *
+       * Terminated cards are excluded from the count, so terminating and creating
+       * a replacement always works. The limit is operator-tunable via card_settings.
+       */
+      const [limitSetting] = await db.select().from(cardSettings)
+        .where(eq(cardSettings.key, "max_live_cards_per_currency"));
+      const maxPerCurrency = Math.max(1, parseInt(limitSetting?.value ?? "1", 10) || 1);
+      const existing = await storage.getVirtualCards(userId);
+      const liveSameCurrency = existing.filter(
+        (c: any) => c.currency === normalizedCurrency && c.status !== "terminated",
+      );
+      if (liveSameCurrency.length >= maxPerCurrency) {
+        res.status(409).json({
+          code: "CARD_LIMIT_REACHED",
+          message:
+            maxPerCurrency === 1
+              ? `You already have a ${normalizedCurrency} card. Terminate it before creating another.`
+              : `You can hold at most ${maxPerCurrency} ${normalizedCurrency} cards. Terminate one before creating another.`,
+        });
+        return;
+      }
+
       // Ensure Allawee customer is registered before card creation (lazy guarantee)
       if (allawee.allaweeEnabled && !user.allaweeCustomerId) {
         try {
@@ -4591,7 +4756,10 @@ export async function registerRoutes(
         nameOnCard,
         status: card.status,
       } as any);
-      res.json(dbCard);
+      // The PAN/CVV the issuer just returned are persisted, but the response is
+      // redacted like every other card response — the client fetches credentials
+      // through /reveal so there is exactly one audited path to them.
+      res.json(toSafeCard(dbCard));
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to create card" });
     }
@@ -4604,9 +4772,21 @@ export async function registerRoutes(
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
+      if (card.status === "terminated") {
+        res.status(409).json({
+          message: "This card was permanently terminated. There is nothing left to freeze.",
+          code: "CARD_TERMINATED",
+        });
+        return;
+      }
+
+      // Provider first: if the issuer refuses, we must NOT record a freeze locally.
       await cardAdapter.freezeCard(cardId);
-      const updated = await storage.updateVirtualCard(cardId, { status: "frozen" });
-      res.json(updated);
+      const updated = await storage.updateVirtualCard(cardId, {
+        status: "frozen",
+        updatedAt: new Date(),
+      } as any);
+      res.json(toSafeCard(updated));
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -4619,26 +4799,148 @@ export async function registerRoutes(
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
+      // A terminated card is DELETEd at the issuer and can never transact again.
+      // Without this guard, unfreeze wrote status:"active" unconditionally — so a
+      // terminated card could be resurrected in our DB while the provider had
+      // already destroyed it, presenting a dead card to the customer as usable.
+      if (card.status === "terminated") {
+        res.status(409).json({
+          message: "This card was permanently terminated and cannot be reactivated. Create a new card instead.",
+          code: "CARD_TERMINATED",
+        });
+        return;
+      }
+
       await cardAdapter.unfreezeCard(cardId);
-      const updated = await storage.updateVirtualCard(cardId, { status: "active" });
-      res.json(updated);
+      const updated = await storage.updateVirtualCard(cardId, {
+        status: "active",
+        updatedAt: new Date(),
+      } as any);
+      res.json(toSafeCard(updated));
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
   });
 
-  app.delete("/api/cards/:cardId", isAuthenticated, checkSuspension, async (req: any, res) => {
+  /**
+   * DELETE /api/cards/:cardId — TERMINATE the card at the issuer.
+   *
+   * This is irreversible. Allawee's termination IS an HTTP DELETE /cards/{id};
+   * there is no cancel/close/reactivate operation, so a terminated card can never
+   * come back. Ordering therefore matters absolutely:
+   *
+   *     provider DELETE succeeds  →  then we record "terminated"
+   *
+   * If the provider call throws we deliberately leave our status untouched, so we
+   * never end up claiming a card is dead while the issuer still considers it live.
+   *
+   * Step-up: a customer with a transfer PIN must supply it. Terminating a payment
+   * instrument is at least as consequential as moving money, and this route
+   * previously required nothing beyond a session.
+   */
+  app.delete("/api/cards/:cardId", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
+      if (card.status === "terminated") {
+        // Idempotent: already terminated at the issuer, nothing more to do.
+        res.json(toSafeCard(card));
+        return;
+      }
+
+      const [pinRec] = await db.select({ transferPinHash: users.transferPinHash })
+        .from(users).where(eq(users.id, userId));
+      if (pinRec?.transferPinHash) {
+        const supplied = String(req.body?.transferPin ?? "");
+        if (!supplied) {
+          res.status(400).json({ code: "PIN_REQUIRED", message: "Enter your transaction PIN to terminate this card." });
+          return;
+        }
+        const ok = await bcrypt.compare(supplied, pinRec.transferPinHash);
+        if (!ok) {
+          logSecurityEvent("card_terminate_bad_pin", {
+            userId,
+            endpoint: "/api/cards/:cardId",
+            severity: "medium",
+            details: `Wrong transaction PIN supplied when terminating card ending ${card.maskedNumber?.slice(-4) ?? "????"}`,
+          });
+          res.status(401).json({ code: "PIN_INVALID", message: "Incorrect transaction PIN." });
+          return;
+        }
+      }
+
       await cardAdapter.terminateCard(cardId);
-      const updated = await storage.updateVirtualCard(cardId, { status: "terminated" });
-      res.json(updated);
+      const updated = await storage.updateVirtualCard(cardId, {
+        status: "terminated",
+        providerStatus: "terminated",
+        statusSyncedAt: new Date(),
+        updatedAt: new Date(),
+      } as any);
+
+      logSecurityEvent("card_terminated", {
+        userId,
+        endpoint: "/api/cards/:cardId",
+        severity: "low",
+        details: `Card ending ${card.maskedNumber?.slice(-4) ?? "????"} terminated at provider`,
+      });
+      res.json(toSafeCard(updated));
     } catch (e: any) {
       res.status(500).json({ message: e.message });
+    }
+  });
+
+  /**
+   * POST /api/cards/:cardId/archive — hide a terminated card from the active list.
+   *
+   * This is a PRESENTATION action, not a provider action and not a delete. It is
+   * only permitted once the card is already terminated at the issuer, so it can
+   * never be mistaken for "deleting" a live card. The row, its transactions and
+   * any chargeback history remain intact for reconciliation and compliance.
+   */
+  app.post("/api/cards/:cardId/archive", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const [card] = await db.select().from(virtualCards)
+        .where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+
+      if (card.status !== "terminated") {
+        res.status(409).json({
+          message: "Only a terminated card can be removed from your list. Terminate the card first.",
+          code: "CARD_NOT_TERMINATED",
+        });
+        return;
+      }
+
+      const updated = await storage.updateVirtualCard(cardId, {
+        archivedAt: new Date(),
+        updatedAt: new Date(),
+      } as any);
+      res.json(toSafeCard(updated));
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to archive card" });
+    }
+  });
+
+  /** Restore an archived card back into the visible list. */
+  app.post("/api/cards/:cardId/unarchive", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const [card] = await db.select().from(virtualCards)
+        .where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+      const updated = await storage.updateVirtualCard(cardId, {
+        archivedAt: null,
+        updatedAt: new Date(),
+      } as any);
+      res.json(toSafeCard(updated));
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to restore card" });
     }
   });
 

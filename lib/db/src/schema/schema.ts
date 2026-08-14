@@ -144,6 +144,20 @@ export const virtualCards = pgTable("virtual_cards", {
   spendingLimitUsd: numeric("spending_limit_usd", { precision: 10, scale: 2 }),     // per-transaction USD limit (null = no limit)
   cardPinAttempts: integer("card_pin_attempts").default(0).notNull(),               // wrong PIN counter (max 3 → freeze)
   createdAt: timestamp("created_at").defaultNow(),
+  // ── Lifecycle ───────────────────────────────────────────────────────────────
+  // Allawee exposes no "delete my record" concept: termination is DELETE /cards/{id}
+  // at the issuer, after which the card can never transact again. We must still
+  // keep the row for reconciliation, chargebacks and audit, so "remove from my
+  // cards" is expressed as an archive flag rather than a row deletion.
+  //
+  // archivedAt is ONLY ever set on an already-terminated card — it hides the card
+  // from the customer's active list. It is deliberately NOT a soft-delete of the
+  // card itself: it says nothing to the provider and must never be used to imply
+  // the issuer forgot the card.
+  archivedAt: timestamp("archived_at"),
+  providerStatus: text("provider_status"), // last status string the provider reported, verbatim
+  statusSyncedAt: timestamp("status_synced_at"), // when provider status was last confirmed
+  updatedAt: timestamp("updated_at").defaultNow(),
 });
 
 // ── Pulse Vault (savings pots) ───────────────────────────────────────────────
