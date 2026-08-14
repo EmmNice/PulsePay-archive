@@ -665,11 +665,35 @@ export default function VirtualCards() {
     queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
   };
 
+  /**
+   * Server-quoted card pricing. The USD issuance price is converted at an FX rate
+   * only the server knows, so the client must not compute or assume it.
+   */
+  const { data: pricing, isLoading: pricingLoading, isError: pricingError } = useQuery<{
+    ngnPerUsd: number;
+    issuance: Record<"USD" | "NGN", { amountNgn: number; priced: string }>;
+    maintenance: Record<"USD" | "NGN", { amountNgn: number; priced: string; everyDays: number | null; freeForFirstDays: number | null }>;
+    nonPayment: { warningAfterDays: number; terminatedAfterDays: number };
+  }>({
+    queryKey: ["/api/cards/pricing"],
+    queryFn: () => apiRequest("GET", "/api/cards/pricing").then((r) => r.json()),
+  });
+
+  const issuanceFeeNgn = pricing ? pricing.issuance[newCurrency].amountNgn : null;
+  const maintenanceFeeNgn = pricing ? pricing.maintenance[newCurrency].amountNgn : null;
+  const maintenanceEveryDays = pricing ? pricing.maintenance[newCurrency].everyDays : null;
+
   const createMutation = useMutation({
     mutationFn: () => apiRequest("POST", "/api/cards/create", { currency: newCurrency }).then((r) => r.json()),
     onSuccess: (card) => {
       invalidate();
-      toast({ title: `${newCurrency} card created!` });
+      const charged = Number(card?.issuanceFeeNgn ?? 0);
+      toast({
+        title: `${newCurrency} card created!`,
+        description: charged > 0
+          ? `₦${charged.toLocaleString("en-NG", { minimumFractionDigits: 2 })} issuance fee debited from your wallet.`
+          : undefined,
+      });
       setView({ screen: "detail", card });
     },
     onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
@@ -1762,20 +1786,68 @@ export default function VirtualCards() {
             ))}
           </div>
 
+          {/*
+            Creating a card is a real, immediate wallet debit. The price is quoted
+            by the server (which owns the FX rate the USD price converts at) and
+            shown before the customer commits — the button is disabled until it
+            has loaded, so nobody is ever charged a figure they were not shown.
+          */}
+          <div className="rounded-2xl border border-border/60 bg-card divide-y divide-border/50">
+            <div className="flex items-center justify-between px-4 py-3.5">
+              <span className="text-sm text-muted-foreground">One-off issuance fee</span>
+              <span className="font-semibold text-sm" data-testid="text-issuance-fee">
+                {pricingLoading
+                  ? "…"
+                  : issuanceFeeNgn === null
+                    ? "Unavailable"
+                    : `₦${issuanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+              </span>
+            </div>
+            <div className="flex items-center justify-between px-4 py-3.5">
+              <span className="text-sm text-muted-foreground">
+                Maintenance{maintenanceEveryDays ? ` (every ${maintenanceEveryDays} days)` : ""}
+              </span>
+              <span className="font-semibold text-sm">
+                {pricingLoading
+                  ? "…"
+                  : maintenanceFeeNgn === null
+                    ? "Unavailable"
+                    : maintenanceFeeNgn === 0
+                      ? "Free"
+                      : `₦${maintenanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+              </span>
+            </div>
+          </div>
+
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground leading-relaxed">
             {newCurrency === "USD"
-              ? "USD cards are powered by Allawee and funded from your wallet at the current NGN/USD rate plus our FX spread."
-              : "NGN cards are funded directly from your wallet in Naira with no FX conversion."}
+              ? `USD cards are powered by Allawee and funded from your wallet at the current NGN/USD rate plus our FX spread.${
+                  pricing ? ` The first ${pricing.maintenance.USD.freeForFirstDays} days are free; after that, an unpaid maintenance fee suspends the card after ${pricing.nonPayment.warningAfterDays} days and terminates it after ${pricing.nonPayment.terminatedAfterDays}.` : ""
+                }`
+              : "NGN cards are funded directly from your wallet in Naira with no FX conversion, and carry no recurring maintenance fee."}
           </div>
+
+          {pricingError && (
+            <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-xs text-destructive leading-relaxed">
+              We couldn't load the current card pricing. We won't create a card until
+              we can show you exactly what it costs — please try again in a moment.
+            </div>
+          )}
 
           <Button
             className="w-full h-11"
             onClick={() => createMutation.mutate()}
-            disabled={createMutation.isPending}
+            disabled={createMutation.isPending || pricingLoading || !pricing}
             data-testid="button-confirm-create"
           >
-            {createMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Plus className="w-4 h-4 mr-2" />}
-            Create {newCurrency} Card
+            {createMutation.isPending || pricingLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Plus className="w-4 h-4 mr-2" />}
+            {pricingLoading
+              ? "Checking price…"
+              : !pricing
+                ? "Pricing unavailable"
+                : issuanceFeeNgn === 0
+                  ? `Create ${newCurrency} Card`
+                  : `Create ${newCurrency} Card — ₦${issuanceFeeNgn!.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
           </Button>
         </div>
       </Layout>

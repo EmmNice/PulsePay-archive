@@ -6,7 +6,7 @@ import fs from "fs";
 import { storage } from "../storage";
 import { db, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
-import { eq, desc, and, or, sql, gte, lte, isNull, gt, inArray } from "drizzle-orm";
+import { eq, desc, and, or, sql, gte, lte, lt, isNull, gt, inArray } from "drizzle-orm";
 import { normalizeProviderCardStatus, canTransition } from "../cards/status.js";
 import { toSafeUser } from "../safeUser.js";
 import { api } from "../shared-routes";
@@ -153,6 +153,7 @@ import {
   LimitExceededError,
 } from "../limits";
 import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
+import * as cardFees from "../cards/fees";
 
 // Helper: fetch user email+name for notifications (non-blocking)
 async function notifyUser(userId: string, subject: string, html: string) {
@@ -4688,6 +4689,48 @@ export async function registerRoutes(
     }
   });
 
+  /**
+   * What a card costs, before the customer commits to buying one.
+   *
+   * Card creation now carries a real, non-refundable-on-success charge. Debiting
+   * a customer without having told them the price first is not acceptable, and
+   * the figure has to come from the server because the server is what sets the
+   * FX rate the USD price is converted at.
+   */
+  app.get("/api/cards/pricing", isAuthenticated, async (_req: any, res) => {
+    try {
+      const [usdIssuance, ngnIssuance, maintenance, rate] = await Promise.all([
+        cardFees.issuanceFeeNgn(db, "USD"),
+        cardFees.issuanceFeeNgn(db, "NGN"),
+        cardFees.maintenanceFeeNgn(db),
+        cardFees.ngnPerUsd(db),
+      ]);
+      res.json({
+        ngnPerUsd: rate,
+        issuance: {
+          USD: { amountNgn: usdIssuance, priced: `$${cardFees.CARD_ISSUANCE_FEE_USD}` },
+          NGN: { amountNgn: ngnIssuance, priced: `₦${cardFees.CARD_ISSUANCE_FEE_NGN.toLocaleString("en-NG")}` },
+        },
+        maintenance: {
+          // Only USD cards are billed, so NGN is reported as free rather than omitted.
+          USD: {
+            amountNgn: maintenance,
+            priced: `$${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)}`,
+            everyDays: cardFees.MAINTENANCE_CYCLE_DAYS,
+            freeForFirstDays: cardFees.MAINTENANCE_CYCLE_DAYS,
+          },
+          NGN: { amountNgn: 0, priced: "Free", everyDays: null, freeForFirstDays: null },
+        },
+        nonPayment: {
+          warningAfterDays: cardFees.NSF_FINAL_WARNING_DAY,
+          terminatedAfterDays: cardFees.NSF_TERMINATION_DAY,
+        },
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Could not load card pricing" });
+    }
+  });
+
   app.post("/api/cards/create", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -4792,26 +4835,126 @@ export async function registerRoutes(
         }
       }
 
-      const card = await cardAdapter.createCard({ userId, currency: normalizedCurrency, nameOnCard });
-      const dbCard = await storage.createVirtualCard({
-        userId,
-        cardId: card.cardId,
-        maskedNumber: card.maskedNumber,
-        // Encrypt before it touches the database. The CVV the issuer returned is
-        // deliberately NOT persisted — PCI DSS forbids retaining it.
-        fullCardNumberEncrypted: card.fullCardNumber ? encryptPii(card.fullCardNumber) : undefined,
-        expiryMonth: card.expiryMonth,
-        expiryYear: card.expiryYear,
-        cardType: card.cardType,
-        currency: card.currency,
-        balance: card.balance,
-        nameOnCard,
-        status: card.status,
-      } as any);
+      /*
+       * ── Issuance fee ─────────────────────────────────────────────────────────
+       *
+       * There was NO issuance fee anywhere in the codebase: every card ever
+       * created was free, against a spec that prices them at $3 USD / ₦2,000 NGN.
+       *
+       * Charged BEFORE the issuer is called, and refunded if issuance then fails.
+       * That ordering is deliberate. Charging afterwards would leave a live card
+       * at the provider whenever the debit failed — a real payment instrument we
+       * never got paid for, and no way to tell it apart from a paid one. Taking
+       * the money first means the only failure mode is a refund, which is
+       * recoverable and visible on the statement.
+       */
+      const feeWallet = await getOrCreateWallet(userId);
+      const issuanceFee = await cardFees.issuanceFeeNgn(db, normalizedCurrency);
+      const feeLabel = normalizedCurrency === "NGN"
+        ? `₦${cardFees.CARD_ISSUANCE_FEE_NGN.toLocaleString("en-NG")}`
+        : `$${cardFees.CARD_ISSUANCE_FEE_USD}`;
+
+      let feeCharged = false;
+      if (issuanceFee > 0) {
+        const [debited] = await db
+          .update(wallets)
+          .set({ balance: sql`${wallets.balance} - ${issuanceFee.toFixed(2)}::numeric` })
+          .where(sql`${wallets.id} = ${feeWallet.id} AND ${wallets.balance} >= ${issuanceFee.toFixed(2)}::numeric`)
+          .returning();
+        if (!debited) {
+          // The balance guard is in the WHERE clause, so this is also the
+          // concurrency answer: two simultaneous create requests cannot both
+          // pass on the same funds.
+          const shortfall = issuanceFee - parseFloat(feeWallet.balance);
+          res.status(400).json({
+            code: "INSUFFICIENT_BALANCE_FOR_CARD_FEE",
+            message:
+              `Creating a ${normalizedCurrency} card costs ${feeLabel} (₦${issuanceFee.toLocaleString("en-NG", { minimumFractionDigits: 2 })}). ` +
+              `Top up your wallet with at least ₦${Math.max(0, shortfall).toLocaleString("en-NG", { minimumFractionDigits: 2 })} and try again.`,
+            feeNgn: issuanceFee,
+          });
+          return;
+        }
+        feeCharged = true;
+        await db.insert(transactions).values({
+          fromWalletId: feeWallet.id,
+          toWalletId: null,
+          amount: issuanceFee.toFixed(2),
+          type: "card_issuance_fee",
+          status: "completed",
+          note: `${normalizedCurrency} card issuance fee (${feeLabel})`,
+          ...runningBalance(debited.balance, issuanceFee.toFixed(2), "DEBIT"),
+        });
+      }
+
+      /** Give the fee back. Used on every path where issuance does not complete. */
+      const refundIssuanceFee = async (reason: string) => {
+        if (!feeCharged) return;
+        try {
+          await storage.creditWallet(
+            feeWallet.id,
+            issuanceFee,
+            `Refund — ${normalizedCurrency} card issuance fee (${reason})`,
+            "card_issuance_refund",
+          );
+          console.log(`[Cards] Refunded ₦${issuanceFee.toFixed(2)} issuance fee to ${userId}: ${reason}`);
+        } catch (refundErr: any) {
+          // The customer is owed money and we could not return it. This must be
+          // loud and must name the amount, because it needs manual settlement.
+          console.error(
+            `[Cards] CRITICAL: issuance fee refund FAILED for user ${userId}, amount ₦${issuanceFee.toFixed(2)} — requires manual credit:`,
+            refundErr?.message,
+          );
+        }
+      };
+
+      let card;
+      try {
+        card = await cardAdapter.createCard({ userId, currency: normalizedCurrency, nameOnCard });
+      } catch (issueErr) {
+        await refundIssuanceFee("card could not be issued");
+        throw issueErr;
+      }
+
+      let dbCard;
+      try {
+        dbCard = await storage.createVirtualCard({
+          userId,
+          cardId: card.cardId,
+          maskedNumber: card.maskedNumber,
+          // Encrypt before it touches the database. The CVV the issuer returned is
+          // deliberately NOT persisted — PCI DSS forbids retaining it.
+          fullCardNumberEncrypted: card.fullCardNumber ? encryptPii(card.fullCardNumber) : undefined,
+          expiryMonth: card.expiryMonth,
+          expiryYear: card.expiryYear,
+          cardType: card.cardType,
+          currency: card.currency,
+          balance: card.balance,
+          nameOnCard,
+          status: card.status,
+        } as any);
+      } catch (persistErr) {
+        await refundIssuanceFee("card record could not be saved");
+        throw persistErr;
+      }
+
+      if (feeCharged) {
+        // Card-side record of the fee, so the card's own statement shows it too.
+        await db.insert(cardTransactions).values({
+          cardId: card.cardId,
+          userId,
+          amount: normalizedCurrency === "USD" ? (-cardFees.CARD_ISSUANCE_FEE_USD).toFixed(2) : (-issuanceFee).toFixed(2),
+          currency: normalizedCurrency,
+          type: "FEE",
+          status: "SUCCESS",
+          description: "Card issuance fee",
+        }).catch((e: any) => console.error(`[Cards] issuance fee card-tx insert failed for ${card.cardId}:`, e.message));
+      }
+
       // The PAN/CVV the issuer just returned are persisted, but the response is
       // redacted like every other card response — the client fetches credentials
       // through /reveal so there is exactly one audited path to them.
-      res.json(toSafeCard(dbCard));
+      res.json({ ...toSafeCard(dbCard), issuanceFeeNgn: feeCharged ? issuanceFee : 0 });
     } catch (e: any) {
       /*
        * An issuer rejection is not a PulsePay bug and its text is not for the
@@ -6385,117 +6528,222 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     console.log("[VaultCron] Started — checking every hour");
   })();
 
-  // ── Card Maintenance Cron: $1/month fee + NSF escalation pipeline ─────────
+  // ── Card Maintenance Cron: $0.50/cycle USD-card fee + non-payment pipeline ──
   (function startCardMaintenanceCron() {
-    const FX_RATE_NGN_PER_USD = 1600; // approximate; charged from NGN wallet
+    /**
+     * One card's maintenance charge, as a single atomic claim-and-debit.
+     *
+     * The old version called `storage.debitWallet` and then, in a SEPARATE
+     * statement, set `lastMaintenanceDate`. A crash or restart between the two
+     * meant the customer had paid but the card did not know it, so the next run
+     * charged them again. There was also no idempotency key and no claim, so two
+     * overlapping runs could both charge the same cycle.
+     *
+     * Claiming the cycle and moving the money now happen in ONE transaction. The
+     * conditional UPDATE is the claim: it can succeed at most once per cycle. If
+     * the wallet cannot cover the fee the transaction throws and rolls back, which
+     * releases the claim for free — no compensating write to get wrong.
+     *
+     * Returns "charged" | "nsf" | "already" so the caller decides what to tell
+     * the customer.
+     */
+    async function chargeMaintenance(opts: {
+      card: typeof virtualCards.$inferSelect;
+      walletId: number;
+      feeNgn: number;
+      dueAt: Date;
+      now: Date;
+      restoreFromNsfFreeze: boolean;
+    }): Promise<"charged" | "nsf" | "already"> {
+      const { card, walletId, feeNgn, dueAt, now, restoreFromNsfFreeze } = opts;
+      try {
+        return await db.transaction(async (tx) => {
+          const [claimed] = await tx
+            .update(virtualCards)
+            .set({
+              lastMaintenanceDate: now,
+              nsfDay: 0,
+              // A card frozen for non-payment becomes usable again the moment the
+              // arrears are settled. A card the CUSTOMER froze must stay frozen,
+              // which is why this is conditional on it having been an NSF freeze.
+              ...(restoreFromNsfFreeze ? { status: "active" as const } : {}),
+            })
+            .where(
+              and(
+                eq(virtualCards.id, card.id),
+                or(
+                  isNull(virtualCards.lastMaintenanceDate),
+                  lt(virtualCards.lastMaintenanceDate, dueAt),
+                ),
+              ),
+            )
+            .returning();
+          if (!claimed) return "already";
+
+          // Balance guard lives in the WHERE clause, so a concurrent debit cannot
+          // let this overdraw the wallet.
+          const [debited] = await tx
+            .update(wallets)
+            .set({ balance: sql`${wallets.balance} - ${feeNgn.toFixed(2)}::numeric` })
+            .where(sql`${wallets.id} = ${walletId} AND ${wallets.balance} >= ${feeNgn.toFixed(2)}::numeric`)
+            .returning();
+          if (!debited) throw new Error("CARD_FEE_NSF");
+
+          await tx.insert(transactions).values({
+            fromWalletId: walletId,
+            toWalletId: null,
+            amount: feeNgn.toFixed(2),
+            type: "card_maintenance_fee",
+            status: "completed",
+            note: `Card maintenance fee ($${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)}) — ···${card.maskedNumber?.slice(-4) ?? card.cardId.slice(-4)}`,
+            ...runningBalance(debited.balance, feeNgn.toFixed(2), "DEBIT"),
+          });
+
+          await tx.insert(cardTransactions).values({
+            cardId: card.cardId,
+            userId: card.userId,
+            amount: (-cardFees.CARD_MAINTENANCE_FEE_USD).toFixed(2),
+            currency: "USD",
+            type: "FEE",
+            status: "SUCCESS",
+            description: "Monthly card maintenance fee",
+          });
+
+          return "charged";
+        });
+      } catch (e: any) {
+        if (e?.message === "CARD_FEE_NSF") return "nsf";
+        throw e;
+      }
+    }
 
     async function runCardMaintenance() {
       try {
         const now = new Date();
-        const allCards = await db.select().from(virtualCards).where(eq(virtualCards.status, "active"));
+        /*
+         * Frozen cards MUST be included.
+         *
+         * The old query selected only `status = 'active'`. Since the escalation
+         * froze the card partway through, a frozen card stopped matching on the
+         * next run and could never reach termination — every non-paying card
+         * stalled frozen forever, and the "terminated after 30 days" email was
+         * unreachable code. Terminated cards are excluded, being genuinely final.
+         */
+        const allCards = await db
+          .select()
+          .from(virtualCards)
+          .where(inArray(virtualCards.status, [...cardFees.MAINTENANCE_ELIGIBLE_STATUSES]));
+
+        // One rate read per run rather than per card, and from the same
+        // operator-controlled setting that card funding uses.
+        const feeNgn = await cardFees.maintenanceFeeNgn(db);
 
         for (const card of allCards) {
           try {
-            // ── Calendar billing: anchor to card creation date ───────────────
-            // First 30 days are free. After that, charge once per 30-day cycle.
-            // This is idempotent — safe to run multiple times per day.
-            const cardCreatedAt = new Date(card.createdAt!);
-            const msSinceCreation = now.getTime() - cardCreatedAt.getTime();
-            const daysSinceCreation = Math.floor(msSinceCreation / (24 * 60 * 60 * 1000));
-            const currentCycle = Math.floor(daysSinceCreation / 30); // 0 = free first 30 days
-            if (currentCycle < 1) continue; // Skip — card is still in the free period
+            // Per spec, only USD cards carry a maintenance fee. The old cron had
+            // no currency filter and billed NGN cards a dollar-denominated fee.
+            if (!cardFees.attractsMaintenanceFee(card.currency)) continue;
 
-            const thisCycleStart = new Date(cardCreatedAt.getTime() + currentCycle * 30 * 24 * 60 * 60 * 1000);
-            const lastFee = card.lastMaintenanceDate ? new Date(card.lastMaintenanceDate) : null;
-            const needsFeeCharge = !lastFee || lastFee < thisCycleStart;
+            const { dueAt, daysOverdue, isBillable } = cardFees.cycleInfo(
+              new Date(card.createdAt!),
+              now,
+            );
+            if (!isBillable) continue; // still inside the free first 30 days
+            if (cardFees.isCycleAlreadyCharged(card.lastMaintenanceDate, dueAt)) continue;
 
-            if (needsFeeCharge) {
-              const feeNGN = FX_RATE_NGN_PER_USD; // $1 monthly fee
-              const wallet = await storage.getWallet(card.userId);
+            // Never auto-debit an unverified wallet (defence-in-depth: cards
+            // require Tier 2 to create, but an admin downgrade could regress).
+            const [owner] = await db
+              .select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified })
+              .from(users)
+              .where(eq(users.id, card.userId));
+            const ownerVerified = (owner?.kycTier ?? 0) >= 1 || owner?.bvnVerified === true;
+            if (!ownerVerified) continue; // defer the fee until re-verified
 
-              // Never auto-debit an unverified wallet (defence-in-depth: cards
-              // require Tier 2 to create, but an admin downgrade could regress).
-              const [owner] = await db
-                .select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified })
-                .from(users)
-                .where(eq(users.id, card.userId));
-              const ownerVerified = (owner?.kycTier ?? 0) >= 1 || owner?.bvnVerified === true;
-              if (!ownerVerified) continue; // defer the fee until re-verified
+            const wallet = await storage.getWallet(card.userId);
+            if (!wallet) continue;
 
-              if (wallet && parseFloat(wallet.balance) >= feeNGN) {
-                // Sufficient funds — charge fee
-                await storage.debitWallet(wallet.id, feeNGN, "Monthly card maintenance fee ($1)", "card_maintenance_fee");
-                await db.update(virtualCards)
-                  .set({ lastMaintenanceDate: now, nsfDay: 0 })
-                  .where(eq(virtualCards.id, card.id));
+            const outcome = await chargeMaintenance({
+              card,
+              walletId: wallet.id,
+              feeNgn,
+              dueAt,
+              now,
+              restoreFromNsfFreeze: card.status === "frozen" && (card.nsfDay ?? 0) > 0,
+            });
 
-                await db.insert(cardTransactions).values({
-                  cardId: card.cardId,
-                  userId: card.userId,
-                  amount: "-1.00",
-                  currency: "USD",
-                  type: "FEE",
-                  status: "SUCCESS",
-                  description: "Monthly card maintenance fee",
-                });
+            if (outcome === "already") continue;
 
-                console.log(`[CardMaint] Charged $1 fee for card ${card.cardId} (user ${card.userId})`);
-              } else {
-                // NSF — start / advance escalation pipeline
-                const currentNsfDay = card.nsfDay ?? 0;
+            if (outcome === "charged") {
+              console.log(
+                `[CardMaint] Charged $${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)} (₦${feeNgn.toFixed(2)}) for card ${card.cardId}` +
+                  (card.status === "frozen" ? " — card reinstated after arrears settled" : ""),
+              );
+              continue;
+            }
 
-                if (currentNsfDay === 0) {
-                  // Day 1 — first NSF notice
-                  await db.update(virtualCards).set({ nsfDay: 1 }).where(eq(virtualCards.id, card.id));
-                  notifyUser(card.userId,
-                    "Action Required: Card Maintenance Fee Due",
-                    `<p>Hi there,</p><p>Your PulsePay virtual card monthly maintenance fee of <strong>$1 (₦${feeNGN.toLocaleString()})</strong> is due but your wallet balance is insufficient.</p><p>Please top up your wallet to avoid card suspension.</p><p>PulsePay Team</p>`
-                  );
-                  console.log(`[CardMaint] NSF Day 1 — email sent for card ${card.cardId}`);
-                } else if (currentNsfDay === 1) {
-                  // Day 3 follow-up
-                  await db.update(virtualCards).set({ nsfDay: 3 }).where(eq(virtualCards.id, card.id));
-                  notifyUser(card.userId,
-                    "Reminder: Card Maintenance Fee Still Unpaid",
-                    `<p>Hi there,</p><p>Your virtual card maintenance fee is still unpaid. Please top up your wallet with at least ₦${feeNGN.toLocaleString()} to keep your card active.</p><p>Your card will be suspended in 4 days if this is not resolved.</p><p>PulsePay Team</p>`
-                  );
-                  console.log(`[CardMaint] NSF Day 3 — reminder sent for card ${card.cardId}`);
-                } else if (currentNsfDay === 3) {
-                  // Day 7 final warning
-                  await db.update(virtualCards).set({ nsfDay: 7 }).where(eq(virtualCards.id, card.id));
-                  notifyUser(card.userId,
-                    "Final Warning: Card Will Be Suspended Tomorrow",
-                    `<p>Hi there,</p><p><strong>Final notice:</strong> Your virtual card will be suspended tomorrow if the $1 maintenance fee remains unpaid.</p><p>Top up your wallet immediately to prevent suspension.</p><p>PulsePay Team</p>`
-                  );
-                  console.log(`[CardMaint] NSF Day 7 — final warning for card ${card.cardId}`);
-                } else if (currentNsfDay === 7) {
-                  // Day 14 — freeze card
-                  await db.update(virtualCards).set({ nsfDay: 14, status: "frozen" }).where(eq(virtualCards.id, card.id));
-                  if (allawee.allaweeEnabled) {
-                    try { await allawee.freezeCard(card.cardId); } catch (e: any) {
-                      console.error(`[CardMaint] Allawee freeze failed for ${card.cardId}:`, e.message);
-                    }
-                  }
-                  notifyUser(card.userId,
-                    "Your Virtual Card Has Been Suspended",
-                    `<p>Hi there,</p><p>Your PulsePay virtual card has been <strong>suspended</strong> due to an unpaid maintenance fee.</p><p>Top up your wallet and contact support to reinstate your card.</p><p>PulsePay Team</p>`
-                  );
-                  console.log(`[CardMaint] NSF Day 14 — card FROZEN: ${card.cardId}`);
-                } else if (currentNsfDay === 14) {
-                  // Day 30 — hard terminate
-                  await db.update(virtualCards).set({ nsfDay: 30, status: "terminated" }).where(eq(virtualCards.id, card.id));
-                  if (allawee.allaweeEnabled) {
-                    try { await allawee.terminateCard(card.cardId); } catch (e: any) {
-                      console.error(`[CardMaint] Allawee terminate failed for ${card.cardId}:`, e.message);
-                    }
-                  }
-                  notifyUser(card.userId,
-                    "Your Virtual Card Has Been Terminated",
-                    `<p>Hi there,</p><p>Your PulsePay virtual card has been <strong>permanently terminated</strong> after 30 days of unpaid maintenance fees.</p><p>You may create a new card after topping up your wallet.</p><p>PulsePay Team</p>`
-                  );
-                  console.log(`[CardMaint] NSF Day 30 — card TERMINATED: ${card.cardId}`);
+            // ── Non-payment ──────────────────────────────────────────────────
+            // Stage is derived from REAL days overdue, so the dates in these
+            // emails are the dates that actually apply. The old pipeline advanced
+            // one step per run, reaching "day 30" in five days.
+            const stage = cardFees.nsfStageFor(daysOverdue);
+            if (!stage) continue;
+
+            const announcedDay = card.nsfDay ?? 0;
+            const stageDay = cardFees.nsfDayForStage(stage);
+            // Only act when this stage is newer than the last one announced, so a
+            // daily run does not repeat the same warning.
+            if (stageDay <= announcedDay && stage !== "terminate") continue;
+
+            const remaining = cardFees.daysUntilTermination(daysOverdue);
+            const feeLabel = `$${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)} (₦${feeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })})`;
+
+            if (stage === "notice") {
+              await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
+              notifyUser(card.userId,
+                "Action Required: Card Maintenance Fee Due",
+                `<p>Hi there,</p><p>Your PulsePay virtual card maintenance fee of <strong>${feeLabel}</strong> is due, but your wallet balance is not enough to cover it.</p><p>Please top up your wallet. If the fee is still unpaid after ${cardFees.NSF_TERMINATION_DAY} days, the card will be permanently terminated.</p><p>PulsePay Team</p>`,
+              );
+              console.log(`[CardMaint] NSF notice (day ${daysOverdue}) for card ${card.cardId}`);
+            } else if (stage === "reminder") {
+              await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
+              notifyUser(card.userId,
+                "Reminder: Card Maintenance Fee Still Unpaid",
+                `<p>Hi there,</p><p>Your virtual card maintenance fee of <strong>${feeLabel}</strong> is still unpaid.</p><p>Top up your wallet within the next <strong>${remaining} day${remaining === 1 ? "" : "s"}</strong> to keep your card. After that it will be permanently terminated.</p><p>PulsePay Team</p>`,
+              );
+              console.log(`[CardMaint] NSF reminder (day ${daysOverdue}) for card ${card.cardId}`);
+            } else if (stage === "final_warning") {
+              // Freeze here, three days before termination, so the customer has a
+              // clear signal AND time to act. The card remains selectable by this
+              // cron, which is what makes termination reachable.
+              await db.update(virtualCards)
+                .set({ nsfDay: stageDay, status: "frozen" })
+                .where(eq(virtualCards.id, card.id));
+              if (allawee.allaweeEnabled) {
+                try { await allawee.freezeCard(card.cardId); } catch (e: any) {
+                  console.error(`[CardMaint] Allawee freeze failed for ${card.cardId}:`, e.message);
                 }
               }
+              notifyUser(card.userId,
+                `Final Warning: Card Will Be Terminated in ${remaining} Day${remaining === 1 ? "" : "s"}`,
+                `<p>Hi there,</p><p><strong>Your card has been suspended</strong> because the maintenance fee of ${feeLabel} is ${daysOverdue} days overdue.</p><p>It will be <strong>permanently terminated in ${remaining} day${remaining === 1 ? "" : "s"}</strong>. Top up your wallet before then and your card will be reinstated automatically.</p><p>PulsePay Team</p>`,
+              );
+              console.log(`[CardMaint] NSF final warning + freeze (day ${daysOverdue}) for card ${card.cardId}`);
+            } else if (stage === "terminate") {
+              if (card.status === "terminated") continue;
+              await db.update(virtualCards)
+                .set({ nsfDay: stageDay, status: "terminated" })
+                .where(eq(virtualCards.id, card.id));
+              if (allawee.allaweeEnabled) {
+                try { await allawee.terminateCard(card.cardId); } catch (e: any) {
+                  console.error(`[CardMaint] Allawee terminate failed for ${card.cardId}:`, e.message);
+                }
+              }
+              notifyUser(card.userId,
+                "Your Virtual Card Has Been Terminated",
+                `<p>Hi there,</p><p>Your PulsePay virtual card has been <strong>permanently terminated</strong> after ${cardFees.NSF_TERMINATION_DAY} days of unpaid maintenance fees.</p><p>You can create a new card once your wallet is funded.</p><p>PulsePay Team</p>`,
+              );
+              console.log(`[CardMaint] NSF termination (day ${daysOverdue}) for card ${card.cardId}`);
             }
           } catch (err: any) {
             console.error(`[CardMaint] Error processing card ${card.cardId}:`, err.message);
