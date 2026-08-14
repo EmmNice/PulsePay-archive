@@ -2705,7 +2705,17 @@ export async function registerRoutes(
        * to go and fetch it. get_wallet (§16) resolves a wallet by BVN, which is
        * exactly the identifier the provider deduplicated on.
        */
-      const isDuplicate = /already exists/i.test(String(openErr?.message ?? ""));
+      /*
+       * Match on the classified error code, not on wording. 9PSB has at least
+       * two duplicate phrasings — "Possible Duplicate Request" (HTTP 202,
+       * responseCode 96) and "A Wallet Already Exists For This User" — and
+       * classifyProviderError already folds both into DUPLICATE_TRANSACTION. A
+       * first attempt at this matched only the second wording and therefore
+       * missed the one the provider actually returns.
+       */
+      const isDuplicate =
+        String(openErr?.code ?? "") === "DUPLICATE_TRANSACTION" ||
+        /duplicate|already exist/i.test(String(openErr?.message ?? ""));
       if (!isDuplicate) throw openErr;
 
       console.warn(
