@@ -18,6 +18,7 @@ import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 import { runFlatPricingMigration } from "./migrate_flat_pricing";
 import { runSupportTicketMigration } from "./migrate_support_tickets";
+import { runIdempotencyMigration } from "./migrate_idempotency";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -261,6 +262,23 @@ app.use("/api/", generalApiLimiter);
     }
   } catch (e) {
     logger.error({ err: e }, "Support ticket migration FAILED — the support queue may be missing historical cases");
+  }
+  /*
+   * Payment idempotency. FATAL on failure, unlike the migrations above.
+   *
+   * Every money-moving route now claims a key before it moves anything, and
+   * `idempotent()` answers a failed claim with 503 rather than proceeding
+   * unprotected. So a missing table does not quietly disable idempotency — it
+   * stops payments. Serving in that state would look like a total outage with no
+   * obvious cause, and the alternative (degrade to unprotected) is precisely the
+   * double-debit this exists to prevent. Refusing to boot is the honest failure.
+   */
+  try {
+    const idem = await runIdempotencyMigration();
+    if (idem.created) logger.info("Created idempotency_keys — payment idempotency is now enforced");
+  } catch (e) {
+    logger.error({ err: e }, "Idempotency migration FAILED — refusing to serve, as money routes cannot be protected");
+    throw e;
   }
   try {
     await runMigrations();

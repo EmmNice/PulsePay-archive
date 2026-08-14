@@ -11,11 +11,6 @@ import rateLimit from "express-rate-limit";
 import { isProduction as isProductionEnv } from "./env";
 import crypto from "crypto";
 import type { Request, Response, NextFunction } from "express";
-import { db } from "./db";
-import { transactions, bankTransfers } from "@workspace/db";
-import { and, eq, gte, sql } from "drizzle-orm";
-
-const DUPLICATE_WINDOW_MS = 120_000; // 120 seconds
 
 // ── Rate Limiters ─────────────────────────────────────────────────────────────
 
@@ -58,96 +53,22 @@ export const authLimiter = rateLimit({
 });
 
 // ── Duplicate Transaction Prevention ─────────────────────────────────────────
-
-export const DUPLICATE_RESPONSE = {
-  code: "DUPLICATE_TRANSACTION",
-  message:
-    "An identical transaction was detected within the last 2 minutes. " +
-    "To prevent accidental double-debits, this request has been blocked. " +
-    "Please wait 2 minutes or check your transaction history to confirm the first payment went through.",
-  waitSeconds: 120,
-};
-
-/**
- * Detect a duplicate utility debit (airtime / data / cable TV / electricity).
- * Returns true when the same wallet debited the same amount for the same
- * recipient identifier (phone / meter / smartcard number) in the last 120 s.
- */
-export async function checkDuplicateUtilityTx(
-  walletId: number,
-  amount: number,
-  recipientId: string,
-  type: string,
-): Promise<boolean> {
-  const windowStart = new Date(Date.now() - DUPLICATE_WINDOW_MS);
-  const rows = await db
-    .select({ id: transactions.id })
-    .from(transactions)
-    .where(
-      and(
-        eq(transactions.fromWalletId, walletId),
-        eq(transactions.type, type),
-        gte(transactions.createdAt, windowStart),
-        sql`CAST(${transactions.amount} AS numeric) = CAST(${amount.toFixed(2)} AS numeric)`,
-        sql`${transactions.note} ILIKE ${`%${recipientId}%`}`,
-      ),
-    )
-    .limit(1);
-  return rows.length > 0;
-}
-
-/**
- * Detect a duplicate external bank transfer.
- * Returns true when the same user sent the same amount to the same account
- * number within the last 120 s.
- */
-export async function checkDuplicateExternalTransfer(
-  userId: string,
-  amount: number,
-  accountNumber: string,
-): Promise<boolean> {
-  const windowStart = new Date(Date.now() - DUPLICATE_WINDOW_MS);
-  const rows = await db
-    .select({ id: bankTransfers.id })
-    .from(bankTransfers)
-    .where(
-      and(
-        eq(bankTransfers.userId, userId),
-        eq(bankTransfers.recipientAccountNumber, accountNumber),
-        gte(bankTransfers.createdAt, windowStart),
-        sql`CAST(${bankTransfers.amount} AS numeric) = CAST(${amount.toFixed(2)} AS numeric)`,
-      ),
-    )
-    .limit(1);
-  return rows.length > 0;
-}
-
-/**
- * Detect a duplicate internal wallet-to-wallet transfer.
- * Returns true when the same sender sent the same amount to the same recipient
- * wallet within the last 120 s.
- */
-export async function checkDuplicateInternalTransfer(
-  fromWalletId: number,
-  toWalletId: number,
-  amount: number,
-): Promise<boolean> {
-  const windowStart = new Date(Date.now() - DUPLICATE_WINDOW_MS);
-  const rows = await db
-    .select({ id: transactions.id })
-    .from(transactions)
-    .where(
-      and(
-        eq(transactions.fromWalletId, fromWalletId),
-        eq(transactions.toWalletId, toWalletId),
-        eq(transactions.type, "transfer_out"),
-        gte(transactions.createdAt, windowStart),
-        sql`CAST(${transactions.amount} AS numeric) = CAST(${amount.toFixed(2)} AS numeric)`,
-      ),
-    )
-    .limit(1);
-  return rows.length > 0;
-}
+//
+// REMOVED 2026-08-12. Three helpers lived here — checkDuplicateUtilityTx,
+// checkDuplicateExternalTransfer, checkDuplicateInternalTransfer — each running
+// an unlocked SELECT for "same amount to the same counterparty in the last 120
+// seconds" and answering 429 DUPLICATE_TRANSACTION.
+//
+// They were wrong in both directions. A customer who genuinely meant to send the
+// same amount to the same person twice was refused, and because the SELECT ran
+// on the top-level `db` handle rather than inside the transaction that performed
+// the debit, two simultaneous submissions could both observe "no duplicate" and
+// both pay. With no unique constraint anywhere on the transactions table, nothing
+// downstream caught it. The window made double-payment unlikely, not impossible.
+//
+// Replaced by idempotency.ts, which lets the client state whether a request is a
+// retry or a new payment, and enforces it with a UNIQUE index instead of a
+// timing heuristic. See the header of that file for the full reasoning.
 
 // ── Webhook source-IP allowlist (generic, opt-in) ─────────────────────────────
 //
@@ -177,13 +98,25 @@ export function webhookIpAllowlist(req: Request, res: Response, next: NextFuncti
       .map((ip) => ip.trim())
       .filter(Boolean),
   );
-  // Fail OPEN when no list is configured — an empty allowlist would otherwise
-  // reject every webhook and silently stop all inbound settlement processing.
+  // Fail CLOSED. This previously failed open, reasoning that an empty allowlist
+  // would reject every webhook and stop inbound settlement. That turned a
+  // misconfiguration into a silent removal of the control: an operator who set
+  // WEBHOOK_IP_ALLOWLIST_ENABLED=true believed IP filtering was active while it
+  // was doing nothing, and the only signal was one warning line in the logs.
+  //
+  // A security control that disables itself when misconfigured is worse than one
+  // that is switched off deliberately, because it misrepresents the deployment's
+  // posture. Enabling the flag without a list is now a hard 503, which is loud,
+  // immediate, and fixed by either supplying the list or unsetting the flag.
+  // Inbound credits are not lost: 9PSB and Flutterwave both retry on 5xx.
   if (allowed.size === 0) {
-    console.warn(
-      "[Webhook] WEBHOOK_IP_ALLOWLIST_ENABLED=true but WEBHOOK_ALLOWED_IPS is empty — allowlist skipped",
+    console.error(
+      "[Webhook] WEBHOOK_IP_ALLOWLIST_ENABLED=true but WEBHOOK_ALLOWED_IPS is empty — " +
+        "rejecting webhooks rather than silently disabling the allowlist. " +
+        "Set WEBHOOK_ALLOWED_IPS, or unset WEBHOOK_IP_ALLOWLIST_ENABLED.",
     );
-    return next();
+    res.status(503).json({ message: "Webhook allowlist misconfigured" });
+    return;
   }
 
   // Honour X-Forwarded-For when running behind a reverse proxy.

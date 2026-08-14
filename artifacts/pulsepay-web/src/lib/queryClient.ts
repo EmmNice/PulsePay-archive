@@ -87,12 +87,14 @@ export async function apiRequest(
   method: string,
   url: string,
   data?: unknown | undefined,
+  options?: { idempotencyKey?: string },
 ): Promise<Response> {
   const res = await fetch(`${API_BASE}${url}`, {
     method,
     headers: {
       ...(data ? { "Content-Type": "application/json" } : {}),
       ...getCrossOriginAdminHeaders(),
+      ...(options?.idempotencyKey ? { "Idempotency-Key": options.idempotencyKey } : {}),
     },
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
@@ -100,6 +102,30 @@ export async function apiRequest(
 
   await throwIfResNotOk(res);
   return res;
+}
+
+/**
+ * Mint an idempotency key for one logical money-moving action.
+ *
+ * Call this ONCE when the user commits to a payment — on opening the confirmation
+ * sheet, not inside the submit handler. The whole guarantee rests on the key being
+ * stable across retries: generating it per attempt would give every double-tap a
+ * fresh key, the server would see two distinct payments, and the customer would be
+ * debited twice. Generating it per payment is what makes a retry a retry.
+ *
+ * Conversely, a new payment must get a new key, which is why this is not derived
+ * from the request contents: paying the same person the same amount twice is a
+ * legitimate thing to do and must not collapse into one debit.
+ */
+export function newIdempotencyKey(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  // Older Safari/WebView: still needs to be unguessable and collision-free per
+  // user, and it is only ever compared for equality.
+  const bytes = new Uint8Array(16);
+  if (c && typeof c.getRandomValues === "function") c.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 type UnauthorizedBehavior = "returnNull" | "throw";

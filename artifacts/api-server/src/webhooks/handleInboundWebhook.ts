@@ -24,6 +24,7 @@
 import type { Request, Response } from "express";
 import { eq, sql } from "drizzle-orm";
 import { db } from "../db";
+import { creditNoteTag } from "../idempotency";
 import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue, bankTransfers } from "@workspace/db";
 import { storage } from "../storage";
 import { toKobo } from "../flutterwave";
@@ -269,8 +270,17 @@ export async function handleInboundWebhook(
           return;
         }
 
-        // Second idempotency layer shared with the card redirect-callback path.
-        const noteTag = `${provider.name}_ref:${evt.providerRef}`;
+        // Second idempotency layer, genuinely shared with the card
+        // redirect-callback path now that both derive the marker from
+        // creditNoteTag(). This previously built the tag inline as
+        // `<provider>_ref:<ref>` while the redirect path wrote `card_ref:<ref>`,
+        // so the two never matched and a card funding confirmed by the browser
+        // was credited a second time when the webhook arrived.
+        const noteTag = creditNoteTag({
+          kind: evt.kind,
+          provider: provider.name,
+          reference: evt.providerRef,
+        });
         const already = await db
           .select({ id: transactions.id })
           .from(transactions)

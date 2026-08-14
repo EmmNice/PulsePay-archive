@@ -58,10 +58,6 @@ import { sendSms, smsCreditAlert, smsKycApproved, smsConfigured } from "../sms";
 import {
   financialLimiter,
   otpLimiter,
-  checkDuplicateUtilityTx,
-  checkDuplicateExternalTransfer,
-  checkDuplicateInternalTransfer,
-  DUPLICATE_RESPONSE,
   verifyAllaweeSignature,
   webhookIpAllowlist,
   adminAuthLimiter,
@@ -69,6 +65,13 @@ import {
   adminIpBlockCheck,
   recordAdminFailedAttempt,
 } from "../security";
+import {
+  withIdempotency,
+  idempotent,
+  readIdempotencyKey,
+  paymentFingerprint,
+  creditNoteTag,
+} from "../idempotency";
 import rateLimit from "express-rate-limit";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { runVerificationSuite } from "../verification";
@@ -488,8 +491,11 @@ export async function registerRoutes(
       }
       
       const safeUser = toSafeUser(user as any);
+      // hasPin / pinReady come from toSafeUser so that every endpoint returning a
+      // user agrees with this one. They were re-derived here, which is how they
+      // came to exist on this response and nowhere else.
       const isLocked = user.isManuallyLocked || (!!user.accountLockedUntil && user.accountLockedUntil > new Date());
-      res.json({ ...safeUser, hasPin: !!user.transferPinHash, pinReady: !!user.transferPinHash && !user.forcesPinReset, isAccountLocked: isLocked });
+      res.json({ ...safeUser, isAccountLocked: isLocked });
     } catch (error) {
       console.error("Error fetching user:", error);
       res.status(500).json({ message: "Failed to fetch user" });
@@ -547,7 +553,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", paymentFingerprint), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -562,10 +568,6 @@ export async function registerRoutes(
       const discountedAmount = koboToNumber(subKobo(toKobo(amount), airtimeCommissionKobo));
 
       const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical phone + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, discountedAmount, input.phoneNumber, "airtime")) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
-      }
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
         discountedAmount,
@@ -617,7 +619,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", paymentFingerprint), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
@@ -629,10 +631,6 @@ export async function registerRoutes(
       const dataChargeAmount = koboToNumber(subKobo(toKobo(amount), dataCommissionKobo));
 
       const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical phone + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, dataChargeAmount, input.phoneNumber, "data")) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
-      }
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
         dataChargeAmount,
@@ -682,7 +680,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", paymentFingerprint), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -694,10 +692,6 @@ export async function registerRoutes(
       // description and emailed, and is rejected by the meter. A prepaid token can
       // ONLY come from the provider's vend response.
       const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical meter + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, amount, input.meterNumber, "electricity")) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
-      }
       // The real token is only known after a successful vend, so it is appended to
       // the ledger description afterwards rather than invented up front.
       const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}`;
@@ -1218,17 +1212,13 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", paymentFingerprint), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
       const amount = parseFloat(input.amount);
 
       const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical smartcard + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, amount, input.smartcardNumber, "cable")) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
-      }
       const desc = `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`;
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
       // with the bill in a single debit so a partial charge is impossible.
@@ -4044,14 +4034,21 @@ export async function registerRoutes(
       const recipientWallet = await storage.getWallet(toUserId);
       if (!recipientWallet) { res.status(404).json({ message: "Recipient wallet not found" }); return; }
 
-      // Duplicate guard: same sender → same recipient, same amount within 120 s
-      if (await checkDuplicateInternalTransfer(senderWallet.id, recipientWallet.id, parsed)) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
-      }
-
+      // Idempotency replaces the old "same amount + same recipient in 120s"
+      // guard. That guard rejected a customer who genuinely meant to send the
+      // same amount twice, and — because it read outside the writing
+      // transaction — let two simultaneous submissions both pay. See
+      // idempotency.ts.
+      const outcome = await withIdempotency({
+        userId: senderId,
+        scope: "transfer.internal",
+        clientKey: readIdempotencyKey(req),
+        request: { toUserId, amount: parsed.toFixed(2), note: note ?? null },
+        handler: async () => {
       // Atomic: debit sender, credit recipient
       let senderNewBalance = 0;
       let recipientNewBalance = 0;
+      let persistedRef = "";
       await db.transaction(async (tx) => {
         const [senderUpdated] = await tx
           .update(wallets)
@@ -4072,12 +4069,17 @@ export async function registerRoutes(
         // runningBalance() supplies `direction` for each leg. Both rows carry
         // the same from/to pair, so storage.walletStatementScope() routes each
         // leg to the wallet that owns it and neither party sees the other's.
-        await tx.insert(transactions).values([
+        const inserted = await tx.insert(transactions).values([
           { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_out", status: "completed", note: note || `Transfer to user`,
             ...runningBalance(senderUpdated.balance, parsed.toFixed(2), "DEBIT") },
           { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_in", status: "completed", note: note || `Transfer received`,
             ...runningBalance(recipientUpdated?.balance ?? "0", parsed.toFixed(2), "CREDIT") },
-        ]);
+        ]).returning({ ref: transactions.walletTransactionReference });
+        // The receipt used to quote a freshly minted `PP-INT-<random>` string that
+        // was never written to any table, so a customer reading it back to support
+        // was quoting an identifier that existed nowhere. Use the reference the
+        // ledger actually stored, which is what "Report a problem" resolves.
+        persistedRef = inserted[0]?.ref ?? "";
       });
 
       // Email sender and recipient (non-blocking)
@@ -4110,19 +4112,24 @@ export async function registerRoutes(
           .catch(() => {});
       }
 
-      const internalRef = `PP-INT-${new Date().getFullYear()}-${randomBytes(8).toString("hex").toUpperCase()}`;
-      res.json({
-        success: true,
-        message: `₦${parsed.toLocaleString()} sent successfully`,
-        receipt: {
-          reference: internalRef,
-          type: "PulsePay Transfer",
-          amount: parsed,
-          recipient: recipientName,
-          destination: "PulsePay Wallet",
-          timestamp: new Date().toISOString(),
+          return {
+            status: 200,
+            body: {
+              success: true,
+              message: `₦${parsed.toLocaleString()} sent successfully`,
+              receipt: {
+                reference: persistedRef,
+                type: "PulsePay Transfer",
+                amount: parsed,
+                recipient: recipientName,
+                destination: "PulsePay Wallet",
+                timestamp: new Date().toISOString(),
+              },
+            },
+          };
         },
       });
+      res.status(outcome.status).json(outcome.body);
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: e.message || "Transfer failed" });
@@ -4232,16 +4239,26 @@ export async function registerRoutes(
 
       const wallet = await getOrCreateWallet(userId);
 
-      // Duplicate guard: same account number + amount within 120 s
-      if (await checkDuplicateExternalTransfer(userId, parsed, accountNumber)) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
-      }
-
       // Daily limit now enforced by enforceKycLimits middleware upstream
 
       // Get bank name from bank code
       const bankName = req.body.bankName || accountNumber;
 
+      // Idempotency replaces the old "same account number + amount within 120s"
+      // guard, which blocked paying the same person twice legitimately and, being
+      // an unlocked read outside the debit transaction, did not actually stop two
+      // simultaneous submissions. See idempotency.ts.
+      const outcome = await withIdempotency({
+        userId,
+        scope: "transfer.external",
+        clientKey: readIdempotencyKey(req),
+        request: {
+          bankCode,
+          accountNumber,
+          amount: parsed.toFixed(2),
+          narration: narration ?? null,
+        },
+        handler: async () => {
       // Create transfer record + debit wallet atomically (includes token-based fee logic)
       let TRANSFER_FEE = 0;
       let feeType = "standard";
@@ -4292,7 +4309,17 @@ export async function registerRoutes(
       });
 
       // Attempt to send via the active transfer provider (9PSB; see transfers.ts)
+      //
+      // `settled` tracks what actually happened to the payout, because the wallet
+      // history row below used to be written `status: "completed"` unconditionally
+      // — even when the provider threw, and even when the user had no provisioned
+      // source account so no disbursement was attempted at all. The customer's own
+      // statement therefore asserted a completed bank transfer while
+      // `bank_transfers.status` still said `pending`. Statement, admin panel and
+      // provider disagreed about the same payment, and the one the customer sees
+      // was the one that was wrong.
       let capturedExternalRef: string | null = null;
+      let settled: "completed" | "pending" = "pending";
       if (transfers.transferProviderEnabled) {
         try {
           // 9PSB's disbursement source is the user's provisioned 9PSB WAAS
@@ -4320,25 +4347,34 @@ export async function registerRoutes(
               idempotencyKey: `PP-XFER-${transfer.id}`, // Stable: prevents double-debit on retries
             });
             capturedExternalRef = result.transactionReference || null;
-            await storage.updateBankTransferStatus(transfer.id, result.status === "SUCCESS" ? "completed" : "pending", result.transactionReference ?? undefined);
+            settled = result.status === "SUCCESS" ? "completed" : "pending";
+            await storage.updateBankTransferStatus(transfer.id, settled, result.transactionReference ?? undefined);
           }
         } catch (mErr: any) {
           console.error("[Transfer] Disbursement error:", mErr.message);
-          // Don't fail — mark as pending for manual processing
+          // Stays `pending`: the wallet is already debited and the payout may or
+          // may not have reached 9PSB. Pending is the honest state — it is what
+          // POST /api/admin/transfers/:id/requery reconciles against the provider
+          // before anyone is allowed to refund or resend.
         }
       } else {
         // Dev mode: auto-complete with generated reference
         capturedExternalRef = `PP-EXT-${new Date().getFullYear()}-${randomBytes(8).toString("hex").toUpperCase()}`;
+        settled = "completed";
         await storage.updateBankTransferStatus(transfer.id, "completed");
       }
 
-      // Record transaction in wallet history
+      // Record transaction in wallet history. `gatewayTransactionReference` carries
+      // the same deterministic PP-XFER-<id> used as the provider reference, so this
+      // ledger row is joinable to its bank_transfers row — previously there was no
+      // link, and a requery that settled the transfer left this row stale forever.
       await storage.createTransaction({
         fromWalletId: wallet.id,
         toWalletId: null,
         amount: total.toFixed(2),
         type: "bank_transfer",
-        status: "completed",
+        status: settled,
+        gatewayTransactionReference: `PP-XFER-${transfer.id}`,
         note: `Bank transfer to ${accountName} (${accountNumber}) — ${narration || ""}`,
       });
 
@@ -4368,20 +4404,36 @@ export async function registerRoutes(
         .onConflictDoUpdate({ target: [savedBeneficiaries.userId, savedBeneficiaries.accountNumber], set: { accountName, bankCode: bankCode || "external", bankName: bankName || accountNumber, transferType: "external", lastUsedAt: new Date(), useCount: sql`${savedBeneficiaries.useCount} + 1` } })
         .catch(() => {});
 
-      const externalRef = capturedExternalRef ?? `PP-EXT-${new Date().getFullYear()}-${transfer.id.toString().padStart(8, "0")}`;
-      res.json({
-        success: true,
-        transferId: transfer.id,
-        message: "Transfer initiated successfully",
-        receipt: {
-          reference: externalRef,
-          type: "Bank Transfer",
-          amount: parsed,
-          recipient: accountName,
-          destination: bankName || accountNumber,
-          timestamp: new Date().toISOString(),
+      const externalRef = capturedExternalRef ?? `PP-XFER-${transfer.id}`;
+          return {
+            status: 200,
+            body: {
+              success: true,
+              transferId: transfer.id,
+              status: settled,
+              // "Initiated" is accurate for both outcomes and does not overclaim:
+              // the funds have left the wallet either way, but only `completed`
+              // means the provider confirmed the payout.
+              message:
+                settled === "completed"
+                  ? "Transfer completed successfully"
+                  : "Transfer initiated — we are confirming it with the receiving bank",
+              receipt: {
+                reference: externalRef,
+                type: "Bank Transfer",
+                amount: parsed,
+                fee: TRANSFER_FEE,
+                total: total,
+                status: settled,
+                recipient: accountName,
+                destination: bankName || accountNumber,
+                timestamp: new Date().toISOString(),
+              },
+            },
+          };
         },
       });
+      res.status(outcome.status).json(outcome.body);
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: e.message || "Transfer failed" });
@@ -4865,7 +4917,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, idempotent("card.fund", (req) => ({ ...paymentFingerprint(req), cardId: req.params.cardId })), enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -4883,9 +4935,22 @@ export async function registerRoutes(
         // NGN card: fund 1:1 from wallet
         const { amountNgn: credited } = await cardAdapter.fundCardNgn({ cardId, amountNgn: parseFloat(amountNgn) });
         await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
-        const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + credited).toFixed(2) as any });
-        await db.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
-        { res.json(updated); return; }
+        // Card balance is incremented in SQL, not computed in JS from the `card`
+        // row read further up. The previous form was a read-modify-write across
+        // three unsynchronised statements: two concurrent fundings both read the
+        // same starting balance and the second overwrote the first, so one credit
+        // silently vanished while both wallet debits stood. The card credit and its
+        // cardTransactions row are now one transaction, so a card can never gain
+        // balance without a matching ledger line.
+        const updated = await db.transaction(async (tx) => {
+          const [u] = await tx.update(virtualCards)
+            .set({ balance: sql`${virtualCards.balance} + ${credited.toFixed(2)}::numeric`, updatedAt: new Date() })
+            .where(eq(virtualCards.cardId, cardId))
+            .returning();
+          await tx.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
+          return u;
+        });
+        { res.json(toSafeCard(updated)); return; }
       }
 
       // USD card: read FX settings from DB
@@ -4896,17 +4961,24 @@ export async function registerRoutes(
       const { amountUsd, effectiveRate, fxProfit } = await cardAdapter.fundCardUsd({ cardId, amountNgn: parseFloat(amountNgn), fxBaseRate: fxBase, fxMarkupRate: fxMarkup });
 
       await storage.debitWallet(wallet.id, parseFloat(amountNgn), `Fund USD card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
-      const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + amountUsd).toFixed(2) as any });
+      // SQL-relative increment for the same reason as the NGN branch above.
+      const updated = await db.transaction(async (tx) => {
+        const [u] = await tx.update(virtualCards)
+          .set({ balance: sql`${virtualCards.balance} + ${amountUsd.toFixed(2)}::numeric`, updatedAt: new Date() })
+          .where(eq(virtualCards.cardId, cardId))
+          .returning();
+        await tx.insert(cardTransactions).values({ cardId, userId, amount: String(amountUsd), currency: "USD", type: "CREDIT", status: "SUCCESS", description: `Fund from ₦${parseFloat(amountNgn).toLocaleString()} at rate ${effectiveRate.toFixed(2)}` });
+        return u;
+      });
       await storage.recordRevenue("fx_spread", fxProfit, cardId, `FX spread on card funding (rate: ${effectiveRate.toFixed(2)})`);
-      await db.insert(cardTransactions).values({ cardId, userId, amount: String(amountUsd), currency: "USD", type: "CREDIT", status: "SUCCESS", description: `Fund from ₦${parseFloat(amountNgn).toLocaleString()} at rate ${effectiveRate.toFixed(2)}` });
-      res.json(updated);
+      res.json(toSafeCard(updated));
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: e.message });
     }
   });
 
-  app.post("/api/cards/:cardId/withdraw", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/cards/:cardId/withdraw", isAuthenticated, checkSuspension, financialLimiter, idempotent("card.withdraw", (req) => ({ ...paymentFingerprint(req), cardId: req.params.cardId })), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -4928,10 +5000,20 @@ export async function registerRoutes(
       const wallet = await getOrCreateWallet(userId);
       const last4 = card.maskedNumber?.slice(-4) ?? "????";
       await storage.creditWallet(wallet.id, amountNgn, `Withdraw from ${currency} card ···${last4}`, "card_withdrawal");
-      const newBalance = parseFloat((parseFloat(card.balance) - amount).toFixed(4));
-      const updated = await storage.updateVirtualCard(cardId, { balance: newBalance.toFixed(2) as any });
-      await db.insert(cardTransactions).values({ cardId: card.cardId, userId, amount: String(amount), currency, type: "DEBIT", status: "SUCCESS", description: `Withdraw to wallet — ₦${amountNgn.toLocaleString()} received` });
-      res.json({ card: updated, amountNgn });
+      // The sufficiency check above is a plain read, so it cannot be trusted under
+      // concurrency: two withdrawals could both pass it and drive the card
+      // negative. The balance condition is repeated inside the UPDATE, which is
+      // the only place it can be enforced atomically.
+      const updated = await db.transaction(async (tx) => {
+        const [u] = await tx.update(virtualCards)
+          .set({ balance: sql`${virtualCards.balance} - ${amount.toFixed(2)}::numeric`, updatedAt: new Date() })
+          .where(sql`${virtualCards.cardId} = ${cardId} AND ${virtualCards.balance} >= ${amount.toFixed(2)}::numeric`)
+          .returning();
+        if (!u) throw new Error("Insufficient card balance");
+        await tx.insert(cardTransactions).values({ cardId: card.cardId, userId, amount: String(amount), currency, type: "DEBIT", status: "SUCCESS", description: `Withdraw to wallet — ₦${amountNgn.toLocaleString()} received` });
+        return u;
+      });
+      res.json({ card: toSafeCard(updated), amountNgn });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -4982,7 +5064,7 @@ export async function registerRoutes(
       if (!userId) return res.redirect("/add-funds?error=invalid_reference");
 
       const amountNgn = verified.amount;
-      const noteTag = `card_ref:${ref}`;
+      const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference: ref });
 
       // Idempotency: atomically check + credit to prevent double-credit on replayed callbacks
       const wallet = await getOrCreateWallet(userId);
@@ -5510,7 +5592,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/vault/:id/deposit", isAuthenticated, checkSuspension, requireService("vault_enabled"), requireKycVerified, async (req: any, res) => {
+  app.post("/api/vault/:id/deposit", isAuthenticated, idempotent("vault.deposit", (req) => ({ ...paymentFingerprint(req), vaultId: req.params.id })), checkSuspension, requireService("vault_enabled"), requireKycVerified, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -5576,7 +5658,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/vault/:id/withdraw", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/vault/:id/withdraw", isAuthenticated, idempotent("vault.withdraw", (req) => ({ ...paymentFingerprint(req), vaultId: req.params.id })), checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -8532,7 +8614,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) { res.status(400).json({ message: "Invalid amount" }); return; }
 
       // Atomic idempotency check + credit to prevent race conditions
-      const noteTag = `card_ref:${reference}`;
+      const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference });
       const wallet = await getOrCreateWallet(userId);
 
       const result = await db.transaction(async (tx) => {
