@@ -682,6 +682,60 @@ export const supportTickets = pgTable(
     lastAgentReplyAt: timestamp("last_agent_reply_at"),
     /** True once PulseAssist has answered on this ticket. */
     aiAssisted: boolean("ai_assisted").notNull().default(false),
+    /*
+     * ── Service levels ──────────────────────────────────────────────────────
+     *
+     * There was no SLA concept anywhere: no first-response target, no resolution
+     * target, no breach flag, no report. The only commitments were prose in email
+     * copy ("24–72 hours" on a dispute email) with nothing measuring them. So a
+     * customer could not see when to expect a reply, and nobody could answer "how
+     * many cases are overdue right now" — the first question a complaint-handling
+     * function is judged on.
+     *
+     * Deadlines are computed at creation and STORED rather than derived on read,
+     * so the overdue queue is a WHERE clause instead of a full scan, and a case
+     * opened under one promise is not retroactively judged against a later one.
+     */
+    firstResponseDueAt: timestamp("first_response_due_at"),
+    resolutionDueAt: timestamp("resolution_due_at"),
+    /**
+     * When a HUMAN agent first replied. An AI reply deliberately does not set
+     * this: an automated answer is useful but it is not the platform taking
+     * responsibility, and counting it would let the SLA read green while nobody
+     * had actually looked at the case.
+     */
+    firstRespondedAt: timestamp("first_responded_at"),
+    /** Set once a deadline passes unmet, so breaches stay countable afterwards. */
+    slaBreachedAt: timestamp("sla_breached_at"),
+    /*
+     * ── Structured outcome ──────────────────────────────────────────────────
+     *
+     * `resolution` is free text and stays — it is what the customer reads. A code
+     * is recorded alongside it so the same facts are countable: how many disputes
+     * ended in a refund, provider fault vs customer error, and whether one root
+     * cause is generating many cases. See support/resolution.ts.
+     */
+    resolutionCode: text("resolution_code"),
+    /**
+     * Whether money went back to the customer. A flag, not something inferred
+     * from prose — it is the most consequential fact about a payment complaint and
+     * has to be reconcilable against the actual credits.
+     */
+    refundIssued: boolean("refund_issued").notNull().default(false),
+    refundAmount: numeric("refund_amount", { precision: 12, scale: 2 }),
+    /**
+     * Links a case to the card chargeback raised from it. `card_chargebacks` was
+     * admin-only and entirely disconnected from the ticket the customer filed, so
+     * nothing tied "customer reported an unauthorised charge" to "we raised a
+     * chargeback with the issuer".
+     */
+    chargebackId: integer("chargeback_id"),
+    /**
+     * The case this one continues. CLOSED is terminal by design — a closed case is
+     * reopened by creating a linked ticket rather than rewriting history — but
+     * there was no column to record the link, so that design was aspirational.
+     */
+    linkedTicketId: integer("linked_ticket_id"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },

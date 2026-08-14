@@ -6,7 +6,7 @@ import fs from "fs";
 import { storage } from "../storage";
 import { db, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
-import { eq, desc, and, or, sql, gte, lte, lt, isNull, gt, ne, inArray } from "drizzle-orm";
+import { eq, desc, and, or, sql, gte, lte, lt, isNull, gt, ne, inArray, notInArray } from "drizzle-orm";
 import {
   normalizeProviderCardStatus,
   canTransition,
@@ -16,6 +16,9 @@ import {
 } from "../cards/status.js";
 import * as cardLifecycle from "../cards/lifecycle";
 import { validateKycId, listKycIdTypes, DEFAULT_KYC_ID_TYPE } from "../kyc-id-types";
+import { supportTickets } from "@workspace/db";
+import { evaluateSla as evaluateSupportSla } from "../support/sla";
+import { alertSlaBreach as alertSupportSlaBreach } from "../support/notify";
 import { toSafeUser } from "../safeUser.js";
 import { api } from "../shared-routes";
 import { z } from "zod/v4";
@@ -7151,6 +7154,76 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   })();
 
   /*
+   * ── Support SLA breach watcher ────────────────────────────────────────────
+   *
+   * A target nobody is told about when it is missed is not a target. This stamps
+   * `sla_breached_at` the moment a deadline passes unmet, and alerts the support
+   * leads once per case.
+   *
+   * Stamping matters beyond the alert: once a case reaches RESOLVED the SLA
+   * evaluates as MET, so without a persisted stamp a late case that was eventually
+   * answered would report as having always been on time — and the breach rate
+   * would read zero however bad the backlog had been.
+   *
+   * Every 10 minutes. The tightest target is one hour (urgent), so this is fine
+   * enough to catch a breach well inside the window in which it still matters.
+   */
+  (function startSupportSlaWatcher() {
+    const INTERVAL_MS = 10 * 60 * 1000;
+    let running = false;
+
+    async function sweep() {
+      if (running) return;
+      running = true;
+      try {
+        const open = await db
+          .select()
+          .from(supportTickets)
+          .where(
+            and(
+              notInArray(supportTickets.status, ["RESOLVED", "CLOSED"]),
+              isNull(supportTickets.slaBreachedAt),
+            ),
+          )
+          .limit(500);
+
+        const now = new Date();
+        for (const ticket of open) {
+          const sla = evaluateSupportSla(ticket as any, now);
+          if (!sla.firstResponseBreached && !sla.resolutionBreached) continue;
+
+          await db
+            .update(supportTickets)
+            .set({ slaBreachedAt: now })
+            .where(eq(supportTickets.id, ticket.id));
+
+          // Internal only. Telling the customer "we have breached our SLA" invites
+          // a complaint about the complaint; they get the honest wording from
+          // customerSlaMessage instead, and someone senior gets told to pick it up.
+          void alertSupportSlaBreach(
+            ticket as any,
+            sla.firstResponseBreached ? "first_response" : "resolution",
+          ).catch(() => {});
+
+          console.warn(
+            `[SupportSLA] ${ticket.reference} breached ${sla.firstResponseBreached ? "first-response" : "resolution"} target (priority ${ticket.priority})`,
+          );
+        }
+      } catch (e: any) {
+        console.error("[SupportSLA] sweep failed:", e?.message);
+      } finally {
+        running = false;
+      }
+    }
+
+    setTimeout(() => {
+      sweep();
+      setInterval(sweep, INTERVAL_MS);
+    }, 90_000);
+    console.log(`[SupportSLA] Breach watcher scheduled — every ${INTERVAL_MS / 60000} minutes`);
+  })();
+
+  /*
    * ── Card ↔ Allawee reconciliation cron ────────────────────────────────────
    *
    * The mechanism that makes "fail into a pending state" recoverable instead of
@@ -8476,10 +8549,37 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
+  /*
+   * SECURITY: this was completely unauthenticated with no ownership check.
+   *
+   * `sessionId` comes straight from the URL, so anyone could read any guest
+   * support thread by iterating or guessing session ids — and those threads hold
+   * whatever a visitor typed about their account, along with their name and email.
+   *
+   * A guest by definition has no account to authenticate as, so the session id IS
+   * the bearer secret. It is now required to look like one: long and
+   * high-entropy rather than a guessable value, which stops enumeration of short
+   * or sequential ids. Responses are no-store so a shared browser does not retain
+   * someone else's conversation, and a rejected attempt is recorded.
+   *
+   * Long term this surface should go: /api/support/contact already creates a real
+   * case with a reference, and guest_support_messages has no reply path — an admin
+   * can only mark it read.
+   */
   app.get("/api/support/guest/:sessionId", async (req: any, res) => {
     try {
+      const sessionId = String(req.params.sessionId ?? "");
+      if (sessionId.length < 24 || !/^[A-Za-z0-9_-]+$/.test(sessionId)) {
+        logSecurityEvent("idor_attempt", {
+          endpoint: "/api/support/guest/:sessionId",
+          severity: "medium",
+          details: `Rejected guest thread read for an implausible session id (length ${sessionId.length})`,
+        });
+        return res.status(400).json({ code: "INVALID_SESSION", message: "Invalid support session." });
+      }
+      res.setHeader("Cache-Control", "private, no-store");
       const rows = await db.select().from(guestSupportMessages)
-        .where(eq(guestSupportMessages.sessionId, req.params.sessionId));
+        .where(eq(guestSupportMessages.sessionId, sessionId));
       return res.json({ messages: rows.sort((a,b) => +new Date(a.createdAt||0) - +new Date(b.createdAt||0)) });
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });

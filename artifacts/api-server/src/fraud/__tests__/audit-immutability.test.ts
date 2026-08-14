@@ -52,6 +52,16 @@ const PREREQUISITE_DDL = `
     user_id text NOT NULL,
     status text NOT NULL DEFAULT 'active'
   );
+  -- The migration adds SLA and outcome columns to support_tickets and backfills
+  -- deadlines from created_at + priority, so those two columns must exist.
+  CREATE TABLE support_tickets (
+    id serial PRIMARY KEY,
+    reference text NOT NULL UNIQUE,
+    status text NOT NULL DEFAULT 'SUBMITTED',
+    priority text NOT NULL DEFAULT 'normal',
+    last_agent_reply_at timestamp,
+    created_at timestamp NOT NULL DEFAULT now()
+  );
 `;
 
 beforeAll(async () => {

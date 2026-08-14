@@ -1,5 +1,5 @@
 import type { Express, RequestHandler } from "express";
-import { and, eq } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 
 import { AIService } from "../ai/index.js";
 import { db } from "../db.js";
@@ -16,6 +16,8 @@ import {
   type TicketStatus,
 } from "./status.js";
 import { findCategory, findIssue, SUPPORT_CATEGORIES } from "./taxonomy.js";
+import { customerSlaMessage, evaluateSla, isTicketPriority, slaFor, TICKET_PRIORITIES } from "./sla.js";
+import { findResolutionOutcome, listResolutionOutcomes } from "./resolution.js";
 
 /**
  * Support case routes: customer, public and admin.
@@ -58,6 +60,37 @@ function toCustomerTicket(ticket: any) {
     closedAt: ticket.closedAt,
     canReopen: ticket.status === "RESOLVED" && ticket.reopenCount < MAX_REOPENS,
     reopensRemaining: Math.max(0, MAX_REOPENS - ticket.reopenCount),
+    /*
+     * What the customer is told about timing.
+     *
+     * There was no response commitment shown anywhere, so "when will someone look
+     * at this" had no answer in the product and customers chased instead. The
+     * target quoted here is the same number the SLA is measured against, so the
+     * promise and the measurement cannot drift.
+     *
+     * Deliberately NOT exposing the raw deadline, the breach flag or the internal
+     * priority: a customer seeing "SLA breached" tends to complain about the
+     * complaint, and the honest wording in `customerSlaMessage` is more useful to
+     * them than a red badge.
+     */
+    responseTarget: slaFor(ticket.priority).label,
+    timingMessage: customerSlaMessage(ticket),
+    /*
+     * The outcome, in structured form. Only exposed once resolved, and only the
+     * customer-meaningful parts — whether they were refunded and how much. The
+     * internal `upheld` judgement stays internal.
+     */
+    outcome:
+      ticket.status === "RESOLVED" || ticket.status === "CLOSED"
+        ? {
+            code: ticket.resolutionCode ?? null,
+            label: findResolutionOutcome(ticket.resolutionCode)?.label ?? null,
+            refundIssued: !!ticket.refundIssued,
+            refundAmount: ticket.refundAmount === null || ticket.refundAmount === undefined
+              ? null
+              : Number(ticket.refundAmount),
+          }
+        : null,
     /*
      * The assistant is offered only while the case is live. Inviting a customer
      * to chat about a closed case sets up a conversation nobody is going to
@@ -554,6 +587,144 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     res.json({ ok: true, ticket: await TicketService.getById(ticket.id) });
   });
 
+  /**
+   * The resolution outcomes an agent may choose. Served from the server so the
+   * picker cannot offer a code the route will reject.
+   */
+  app.get("/api/admin/support/resolution-outcomes", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    res.json({ outcomes: listResolutionOutcomes(), priorities: TICKET_PRIORITIES });
+  });
+
+  /**
+   * Cases that have missed, or are about to miss, their service target.
+   *
+   * This is the report that did not exist. "How many complaints are overdue right
+   * now" is the first question a complaint-handling function is judged on, and
+   * before this there was no way to answer it — no target, no deadline, no flag.
+   *
+   * Sorted by how late each case is, so the worst one is first rather than the
+   * newest.
+   */
+  app.get("/api/admin/support/sla", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+    try {
+      const open = await db
+        .select()
+        .from(supportTickets)
+        .where(notInArray(supportTickets.status, ["RESOLVED", "CLOSED"]));
+
+      const now = new Date();
+      const assessed = open.map((t: any) => ({ ticket: t, sla: evaluateSla(t, now) }));
+
+      const shape = (x: { ticket: any; sla: any }) => ({
+        reference: x.ticket.reference,
+        subject: x.ticket.subject,
+        category: x.ticket.category,
+        status: x.ticket.status,
+        priority: x.ticket.priority,
+        assignedToAdminId: x.ticket.assignedToAdminId,
+        createdAt: x.ticket.createdAt,
+        firstResponseDueAt: x.ticket.firstResponseDueAt,
+        resolutionDueAt: x.ticket.resolutionDueAt,
+        firstRespondedAt: x.ticket.firstRespondedAt,
+        slaState: x.sla.state,
+        minutesToFirstResponse: x.sla.minutesToFirstResponse,
+        firstResponseBreached: x.sla.firstResponseBreached,
+        resolutionBreached: x.sla.resolutionBreached,
+        // Minutes late, for sorting. Negative means still in time.
+        minutesLate: x.sla.nextDueAt
+          ? Math.round((now.getTime() - new Date(x.sla.nextDueAt).getTime()) / 60000)
+          : 0,
+      });
+
+      const byLatest = (a: any, b: any) => b.minutesLate - a.minutesLate;
+      const breached = assessed.filter((x) => x.sla.state === "BREACHED").map(shape).sort(byLatest);
+      const dueSoon = assessed.filter((x) => x.sla.state === "DUE_SOON").map(shape).sort(byLatest);
+
+      /*
+       * Historic breaches too. A case that was late and then resolved evaluates as
+       * MET, so without the stored `slaBreachedAt` stamp the report would show a
+       * clean sheet the moment the backlog was cleared.
+       */
+      const [historic] = (await db.execute(sql`
+        SELECT
+          COUNT(*) FILTER (WHERE sla_breached_at IS NOT NULL)::int AS ever_breached,
+          COUNT(*) FILTER (WHERE sla_breached_at IS NOT NULL
+                             AND created_at >= now() - interval '30 days')::int AS breached_30d,
+          COUNT(*) FILTER (WHERE created_at >= now() - interval '30 days')::int AS opened_30d,
+          COUNT(*) FILTER (WHERE first_responded_at IS NOT NULL
+                             AND first_responded_at <= first_response_due_at)::int AS met_first_response
+        FROM support_tickets
+      `)) as unknown as any[];
+
+      const opened30 = historic?.opened_30d ?? 0;
+      res.json({
+        openCases: open.length,
+        breached,
+        dueSoon,
+        counts: {
+          breached: breached.length,
+          dueSoon: dueSoon.length,
+          onTime: assessed.filter((x) => x.sla.state === "ON_TIME").length,
+          awaitingFirstResponse: assessed.filter((x) => !x.sla.responded).length,
+        },
+        historic: {
+          everBreached: historic?.ever_breached ?? 0,
+          breachedLast30Days: historic?.breached_30d ?? 0,
+          openedLast30Days: opened30,
+          metFirstResponse: historic?.met_first_response ?? 0,
+          breachRate30Days: opened30 > 0
+            ? Number(((historic?.breached_30d ?? 0) / opened30).toFixed(3))
+            : 0,
+        },
+        targets: Object.fromEntries(TICKET_PRIORITIES.map((p) => [p, slaFor(p)])),
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /**
+   * Change a case's priority.
+   *
+   * Priority was set once at creation by a keyword rule and then never changeable
+   * by anyone — so an agent who realised a "normal" query was actually an
+   * account takeover had no way to reflect that. Changing it re-derives the
+   * deadlines from the ORIGINAL creation time, not from now: the customer has been
+   * waiting since they filed, and restarting the clock on reprioritisation would
+   * hide the wait.
+   */
+  app.patch("/api/admin/support/tickets/:reference/priority", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const reference = normaliseTicketReference(req.params.reference);
+      const ticket = reference ? await TicketService.getByReference(reference) : null;
+      if (!ticket) { res.status(404).json({ message: "Ticket not found" }); return; }
+
+      const priority = String(req.body?.priority ?? "").toLowerCase();
+      if (!isTicketPriority(priority)) {
+        res.status(400).json({ message: `Priority must be one of: ${TICKET_PRIORITIES.join(", ")}` });
+        return;
+      }
+      const reason = String(req.body?.reason ?? "").trim();
+      if (!reason) {
+        res.status(400).json({ message: "Give a reason — it is recorded on the case timeline." });
+        return;
+      }
+
+      const adminId = getUserId(req);
+      const [admin] = await db.select().from(users).where(eq(users.id, adminId));
+      const adminName = [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
+
+      const updated = await TicketService.setPriority(ticket.id, priority, {
+        type: "agent", id: adminId, name: adminName,
+      }, reason);
+
+      await auditLog(req, "SUPPORT_PRIORITY", "support_ticket", ticket.reference, { priority, reason });
+      res.json({ ok: true, ticket: updated });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
   app.patch("/api/admin/support/tickets/:reference/status", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     const reference = normaliseTicketReference(req.params.reference);
     const ticket = reference ? await TicketService.getByReference(reference) : null;
@@ -574,6 +745,48 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       return;
     }
 
+    /*
+     * A structured outcome is required alongside the free text on resolution.
+     *
+     * Free text alone tells one customer what happened and nothing else: you cannot
+     * count how many disputes ended in a refund, separate a provider fault from a
+     * customer error, or notice that one root cause produced forty cases. Both are
+     * recorded — the prose for the customer, the code for everyone else.
+     */
+    const resolutionCode = req.body?.resolutionCode ? String(req.body.resolutionCode).trim() : "";
+    let outcome = null;
+    if (to === "RESOLVED") {
+      outcome = findResolutionOutcome(resolutionCode);
+      if (!outcome) {
+        res.status(400).json({
+          code: "RESOLUTION_CODE_REQUIRED",
+          message: "Choose how this case was resolved.",
+          outcomes: listResolutionOutcomes(),
+        });
+        return;
+      }
+    }
+
+    /*
+     * A refunding outcome must state the amount.
+     *
+     * "Refunded" with no figure cannot be reconciled against the credits actually
+     * issued, which is the one check that catches a refund that was promised and
+     * never paid.
+     */
+    let refundAmount: number | null = null;
+    if (outcome?.refundIssued) {
+      const parsed = Number(req.body?.refundAmount);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        res.status(400).json({
+          code: "REFUND_AMOUNT_REQUIRED",
+          message: `"${outcome.label}" needs the amount refunded, so it can be reconciled against the credit.`,
+        });
+        return;
+      }
+      refundAmount = parsed;
+    }
+
     const adminId = getUserId(req);
     const [admin] = await db.select().from(users).where(eq(users.id, adminId));
     const adminName = [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
@@ -582,7 +795,12 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       ticket.id,
       to,
       { type: "agent", id: adminId, name: adminName },
-      { resolution: resolution || undefined },
+      {
+        resolution: resolution || undefined,
+        resolutionCode: outcome?.code,
+        refundIssued: outcome?.refundIssued,
+        refundAmount,
+      },
     );
     if (!updated) {
       res.status(409).json({
