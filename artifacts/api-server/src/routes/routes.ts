@@ -3150,7 +3150,6 @@ export async function registerRoutes(
 
       let { bvn, dateOfBirth, phone } = req.body ?? {};
       let requestedGender = req.body?.gender as string | undefined;
-      let recoveryTransactionRef: string | null = null;
 
       // Recover server-side state before validating fresh form fields. This lets
       // a browser refresh resume with only `{ resume: true }`; the sensitive
@@ -3165,7 +3164,6 @@ export async function registerRoutes(
           { res.status(202).json(identitySessionResponse(liveSession)); return; }
         }
         const recovered = decryptIdentitySession(liveSession);
-        recoveryTransactionRef = liveSession.transactionRef;
         bvn = recovered.bvn;
         dateOfBirth = recovered.dateOfBirth;
         phone = recovered.phone;
@@ -3190,7 +3188,30 @@ export async function registerRoutes(
       // deployment, timeout, duplicate provider response, or browser refresh can
       // always continue from the same authenticated user.
       if (psbWaas.psbWaasEnabled) {
-        const idRef = recoveryTransactionRef ?? newIdentityRef();
+        /*
+         * A re-initiate always needs a NEW reference.
+         *
+         * This reused the previous one, on the reasoning that a stable reference
+         * is what makes the retry idempotent. It isn't, for this endpoint: 9PSB
+         * consumes the reference on the first initiate even when that call fails,
+         * and rejects the second with responseCode 96, "Duplicate transaction
+         * reference. Check status for previous call."
+         *
+         * Observed end to end: initiate failed on the provider's transient fee
+         * debit (417/02), the retry was refused as a duplicate reference (96), so
+         * no OTP session existed at all, and verify-otp then answered 41 "session
+         * not found". The customer sat in front of an OTP box that could never
+         * accept anything.
+         *
+         * Reference stability only matters while an OTP is outstanding, because
+         * verify-otp is keyed on it — and both of those states (PENDING_OTP,
+         * VERIFYING_OTP) have already returned above. Everything reaching here is
+         * starting a fresh provider attempt, and the durable session is keyed on
+         * the user, so a new reference costs nothing. What recovery still carries
+         * across is the encrypted BVN, date of birth and phone, so the customer
+         * does not retype them.
+         */
+        const idRef = newIdentityRef();
         const acquisition = await acquireInitiatingIdentitySession({
           userId, transactionRef: idRef, bvn, dateOfBirth, phone,
           gender: requestedGender,
