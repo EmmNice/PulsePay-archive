@@ -15,7 +15,7 @@ import { setupAuth } from "../integrations/auth";
 import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
-import { askAssistant, geminiEnabled, ai } from "../gemini";
+import { askAssistant, geminiEnabled, ai, modelHealth, recordModelFailure, recordModelSuccess } from "../gemini";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "../chat";
@@ -33,7 +33,6 @@ import {
   activeBankCreditProvider,
   logInboundWebhookStatus,
 } from "../webhooks/registry";
-import { registerChatRoutes } from "../integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls, isControlKey, validateControlValue, CONTROL_KEYS } from "../controls";
 import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
@@ -389,8 +388,19 @@ export async function registerRoutes(
   // Register local email/password auth routes
   registerLocalAuthRoutes(app);
 
-  // Register AI assistant routes
-  registerChatRoutes(app);
+  /*
+   * The live support assistant is served by the authenticated
+   * /api/chat/rooms/:id/messages route further down this file, which owns the
+   * only Gemini client (gemini.ts askAssistant) and enforces room ownership.
+   *
+   * A second, parallel implementation used to be registered here
+   * (integrations/chat) exposing /api/ai/assistant and /api/ai/generate-title.
+   * It had no frontend consumer, no auth middleware, and no ownership check:
+   * any unauthenticated caller could pass an arbitrary roomId, have another
+   * customer's support history loaded into the model context, and overwrite
+   * that room's title with attacker-supplied text. It has been removed rather
+   * than patched, because the authenticated route already covers the feature.
+   */
 
   // Seed default bank controls (no-op if already seeded)
   seedDefaultControls().catch(e => console.error("[Controls] Seed error:", e));
@@ -6540,9 +6550,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  // GET /api/ai/status — lets frontend know if PulseAssist is available
-  app.get("/api/ai/status", (_req, res) => {
-    res.json({ available: geminiEnabled, model: geminiEnabled ? "gemini-2.5-flash" : null });
+  /*
+   * GET /api/ai/status — is the assistant actually usable right now?
+   *
+   * This reported `available: geminiEnabled` (an API key exists) which stayed
+   * true while every model call was failing, so the support screen kept
+   * promising an assistant that could not answer. It now reports observed model
+   * reachability; `configured` preserves the old environment-level signal for
+   * diagnostics. The failure text is deliberately withheld from customers — it
+   * can carry provider account detail — and exposed only to admins.
+   */
+  app.get("/api/ai/status", (req: any, res) => {
+    const health = modelHealth();
+    const isAdmin = !!req.localUser?.isAdmin;
+    res.json({
+      available: health.reachable,
+      configured: health.configured,
+      model: health.configured ? "gemini-2.5-flash" : null,
+      degraded: health.configured && !health.reachable,
+      lastFailureAt: health.lastFailureAt,
+      ...(isAdmin ? { lastFailureMessage: health.lastFailureMessage } : {}),
+    });
   });
 
   app.post("/api/ai/chat/public", async (req, res) => {
@@ -6650,6 +6678,7 @@ ${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLoca
         ],
       });
 
+      recordModelSuccess();
       const reply = response.text?.trim();
       if (!reply) {
         // gemini-2.5 models spend part of the output budget on internal
@@ -6674,6 +6703,7 @@ ${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLoca
        * transactions and needs no model at all, so it is returned as a graceful
        * degradation with a machine-readable reason for support.
        */
+      recordModelFailure(e);
       console.error("[Fin] money-chat failed:", e?.message ?? e);
       res.status(200).json({
         reply: deterministicSummary(),

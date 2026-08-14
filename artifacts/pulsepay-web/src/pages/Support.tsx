@@ -424,14 +424,25 @@ function ChatView({
   const [adminTyping, setAdminTyping] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [msgsLoaded, setMsgsLoaded] = useState(false);
+  const [requestingHuman, setRequestingHuman] = useState(false);
 
-  // Check if PulseAssist (Gemini) is available
-  const { data: aiStatus } = useQuery<{ available: boolean }>({
+  /*
+   * Is the assistant actually able to answer? /api/ai/status now reports
+   * observed model reachability rather than "an API key is configured", so a
+   * down model surfaces here instead of leaving the customer talking to a bot
+   * that can only return failure text. Polled rather than cached for the
+   * session, because the answer changes on its own when the model recovers.
+   */
+  const { data: aiStatus } = useQuery<{ available: boolean; degraded?: boolean }>({
     queryKey: ["/api/ai/status"],
-    staleTime: 60_000,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
     retry: false,
   });
   const pulseAssistAvailable = aiStatus?.available !== false;
+  const assistantDown = roomMode === "ai" && aiStatus?.available === false;
+
+
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -505,6 +516,33 @@ function ChatView({
     if (roomMode === "human" && roomId && connected) sendTyping(roomId);
   };
 
+  /*
+   * Escalate to a human agent on request.
+   *
+   * The handover endpoint already existed and was enforced server-side, but
+   * nothing in the app ever called it: escalation only happened when the model
+   * itself chose to emit [HANDOVER]. That left the one case where escalation
+   * matters most — the model being unreachable — with no way out, because a
+   * model that cannot answer also cannot ask for help on the customer's behalf.
+   */
+  const requestHuman = async () => {
+    if (requestingHuman) return;
+    setRequestingHuman(true);
+    try {
+      await apiRequest("POST", `/api/chat/rooms/${roomId}/handover`);
+      await onRoomsRefresh();
+      await refetchMessages();
+    } catch {
+      toast({
+        title: "Could not reach support",
+        description: "Please try again, or email support@pulsepay.com.ng.",
+        variant: "destructive",
+      });
+    } finally {
+      setRequestingHuman(false);
+    }
+  };
+
 
   const cfg = statusConfig(room?.status || "open");
 
@@ -533,7 +571,12 @@ function ChatView({
               {isActive ? (
                 <div className="flex items-center gap-1.5 mt-0.5">
                   {roomMode === "ai" ? (
-                    <><span className="w-2 h-2 rounded-full bg-primary animate-pulse" /><span className="text-caption text-primary">AI Assistant · always on</span></>
+                    pulseAssistAvailable ? (
+                      <><span className="w-2 h-2 rounded-full bg-primary animate-pulse" /><span className="text-caption text-primary">AI Assistant · always on</span></>
+                    ) : (
+                      /* Never claim "always on" while the model is unreachable. */
+                      <><AlertCircle className="w-3 h-3 text-warning" /><span className="text-caption text-warning" data-testid="text-assistant-unavailable">AI Assistant unavailable</span></>
+                    )
                   ) : connected ? (
                     <><Wifi className="w-3 h-3 text-success" /><span className="text-caption text-success">Live agent · online</span></>
                   ) : (
@@ -650,11 +693,42 @@ function ChatView({
             </div>
           ) : (
             <div className="border-t border-border/50 shrink-0">
+              {assistantDown && (
+                <div className="px-4 pt-3">
+                  <div className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning-surface px-3 py-2.5">
+                    <AlertCircle className="w-3.5 h-3.5 text-warning shrink-0 mt-0.5" />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs text-foreground">
+                        Our AI assistant can't answer right now. A live agent can help.
+                      </p>
+                      <button
+                        onClick={requestHuman}
+                        disabled={requestingHuman}
+                        className="mt-1.5 text-xs font-semibold text-primary hover:underline disabled:opacity-60"
+                        data-testid="btn-request-human-agent"
+                      >
+                        {requestingHuman ? "Connecting…" : "Talk to a live agent"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
               {roomMode === "ai" && (
-                <div className="px-4 pt-2.5">
+                <div className="px-4 pt-2.5 flex items-center justify-between gap-2">
                   <span className="text-caption text-muted-foreground flex items-center gap-1">
                     <Sparkles className="w-3 h-3 text-primary" />Powered by PulseAssist AI
                   </span>
+                  {!assistantDown && (
+                    <button
+                      onClick={requestHuman}
+                      disabled={requestingHuman}
+                      className="text-caption font-medium text-muted-foreground hover:text-foreground disabled:opacity-60 flex items-center gap-1"
+                      data-testid="btn-request-human"
+                    >
+                      <HeadphonesIcon className="w-3 h-3" />
+                      {requestingHuman ? "Connecting…" : "Talk to a human"}
+                    </button>
+                  )}
                 </div>
               )}
               <div className="px-4 py-3 flex gap-2">

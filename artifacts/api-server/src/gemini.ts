@@ -16,6 +16,54 @@ export const ai = geminiEnabled
   ? new GoogleGenAI({ apiKey: GEMINI_API_KEY! })
   : null;
 
+/*
+ * Model reachability, tracked separately from credential presence.
+ *
+ * /api/ai/status used to report `available: geminiEnabled`, i.e. "an API key is
+ * set". That is not the same question the client is asking. With a key present
+ * but the model rejecting every call (expired key, exhausted quota, revoked
+ * model access) the endpoint still answered `available: true`, so the support
+ * screen advertised "AI Assistant · always on" while every reply was a failure
+ * fallback, and the customer had no signal to ask for a human instead.
+ *
+ * Every model call site records its outcome here, so status reflects what the
+ * model actually did most recently rather than what the environment contains.
+ */
+const MODEL_FAILURE_TTL_MS = 5 * 60 * 1000;
+let lastFailureAt: number | null = null;
+let lastFailureMessage: string | null = null;
+
+export function recordModelSuccess(): void {
+  lastFailureAt = null;
+  lastFailureMessage = null;
+}
+
+export function recordModelFailure(err: unknown): void {
+  lastFailureAt = Date.now();
+  lastFailureMessage = err instanceof Error ? err.message : String(err ?? "unknown");
+}
+
+/**
+ * Reachable until proven otherwise, and only for as long as a recent failure is
+ * still recent: a transient blip must not pin the assistant "off" forever, and
+ * the next successful call clears it immediately.
+ */
+export function modelHealth(): {
+  configured: boolean;
+  reachable: boolean;
+  lastFailureAt: string | null;
+  lastFailureMessage: string | null;
+} {
+  const failedRecently =
+    lastFailureAt !== null && Date.now() - lastFailureAt < MODEL_FAILURE_TTL_MS;
+  return {
+    configured: geminiEnabled,
+    reachable: geminiEnabled && !failedRecently,
+    lastFailureAt: failedRecently ? new Date(lastFailureAt!).toISOString() : null,
+    lastFailureMessage: failedRecently ? lastFailureMessage : null,
+  };
+}
+
 const PULSEPAY_KNOWLEDGE = `
 # PulsePay — Official Product Knowledge Base
 
@@ -173,8 +221,10 @@ Escalate to a live agent ONLY under these TWO conditions:
       ],
       config: { maxOutputTokens: 600 },
     });
+    recordModelSuccess();
     return response.text?.trim() ?? "I couldn't process that. Please try again or reach out to our live support team.";
   } catch (err: any) {
+    recordModelFailure(err);
     console.error("[PulseAssist] Gemini error:", err.message);
     return "PulseAssist is temporarily unavailable. Please use the live chat for immediate help.";
   }
