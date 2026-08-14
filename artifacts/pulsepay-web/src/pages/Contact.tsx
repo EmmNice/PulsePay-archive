@@ -6,34 +6,65 @@ import { useToast } from "@/hooks/use-toast";
 import { API_BASE } from "@/lib/queryClient";
 import { toUserMessage } from "@/lib/errors";
 
+/*
+ * Public enquiry types, mapped to the real support taxonomy.
+ *
+ * These used to be "info" / "success" / "warning" / "alert" — semantic colour
+ * names posted to the server as the issue type. They carried no meaning the
+ * support queue could act on, and they went to /api/support/public-ticket, a
+ * legacy endpoint writing a table the unified case system does not read. A
+ * complaint sent from this form therefore landed somewhere nobody looks.
+ *
+ * Each option now carries a real category and issue id from the server-side
+ * taxonomy, so a public message becomes a case in the same queue as everything
+ * else and gets a reference the sender can quote.
+ */
 const TICKET_TYPES = [
-  { value: "info", label: "General Inquiry", color: "text-info", bg: "bg-info-surface", border: "border-info/30" },
-  { value: "success", label: "Positive Feedback", color: "text-success", bg: "bg-success-surface", border: "border-success/30" },
-  { value: "warning", label: "Account Issue", color: "text-warning", bg: "bg-warning-surface", border: "border-warning/30" },
-  { value: "alert", label: "Urgent Matter", color: "text-destructive", bg: "bg-destructive-surface", border: "border-destructive/30" },
+  { value: "question", category: "other",    issueType: "question",        label: "General Inquiry",   color: "text-info", bg: "bg-info-surface", border: "border-info/30" },
+  { value: "feedback", category: "other",    issueType: "feedback",        label: "Positive Feedback", color: "text-success", bg: "bg-success-surface", border: "border-success/30" },
+  { value: "account",  category: "account",  issueType: "other",           label: "Account Issue",     color: "text-warning", bg: "bg-warning-surface", border: "border-warning/30" },
+  { value: "security", category: "security", issueType: "fraud",           label: "Urgent Matter",     color: "text-destructive", bg: "bg-destructive-surface", border: "border-destructive/30" },
 ];
 
 export default function Contact() {
   const { toast } = useToast();
-  const [form, setForm] = useState({ email: "", type: "info", title: "", message: "" });
+  const [form, setForm] = useState({ name: "", email: "", type: "question", title: "", message: "" });
   const [submitting, setSubmitting] = useState(false);
+  // Shown after submission so the sender has something to quote back to us.
+  const [reference, setReference] = useState<string | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!form.email || !form.title || !form.message) return;
+    if (!form.name || !form.email || !form.title || !form.message) return;
     setSubmitting(true);
     try {
-      const res = await fetch(`${API_BASE}/api/support/public-ticket`, {
+      const selected = TICKET_TYPES.find((t) => t.value === form.type) ?? TICKET_TYPES[0]!;
+      const res = await fetch(`${API_BASE}/api/support/contact`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify({
+          name: form.name,
+          email: form.email,
+          category: selected.category,
+          issueType: selected.issueType,
+          subject: form.title,
+          message: form.message,
+        }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.message || "Submission failed");
       }
-      toast({ title: "Message received", description: "Our support team will respond to your email shortly.", variant: "success" });
-      setForm({ email: "", type: "info", title: "", message: "" });
+      const data = await res.json().catch(() => ({}));
+      setReference(data.reference ?? null);
+      toast({
+        title: "Message received",
+        description: data.reference
+          ? `Your reference is ${data.reference}. Our support team will respond by email.`
+          : "Our support team will respond to your email shortly.",
+        variant: "success",
+      });
+      setForm({ name: "", email: "", type: "question", title: "", message: "" });
     } catch (err: any) {
       toast({ title: "Submission failed", description: toUserMessage(err, "generic"), variant: "destructive" });
     } finally {
@@ -66,6 +97,20 @@ export default function Contact() {
                   </button>
                 ))}
               </div>
+            </div>
+            <div>
+              {/* Required by the unified support endpoint: a case with no name
+                  attached cannot be answered like a person. */}
+              <label className="block text-sm font-semibold text-foreground mb-2">Your name</label>
+              <input
+                type="text"
+                required
+                value={form.name}
+                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                className="w-full rounded-xl border border-border bg-card px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                placeholder="Ada Obi"
+                data-testid="input-contact-name"
+              />
             </div>
             <div>
               <label className="block text-sm font-semibold text-foreground mb-2">Your email</label>
@@ -111,6 +156,14 @@ export default function Contact() {
               or email us at{" "}
               <a href="mailto:support@pulsepay.com.ng" className="text-primary font-medium hover:underline">support@pulsepay.com.ng</a>
             </p>
+            {reference && (
+              <div className="rounded-xl border border-success/30 bg-success-surface p-4" data-testid="contact-reference">
+                <p className="text-sm font-semibold text-success">Reference {reference}</p>
+                <p className="mt-1 text-xs text-success/80">
+                  Keep this reference. Quote it in any reply and we can find your message straight away.
+                </p>
+              </div>
+            )}
           </form>
         </div>
       </section>

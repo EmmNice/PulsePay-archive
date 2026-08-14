@@ -56,8 +56,6 @@ export interface IStorage {
   processRecurringPayments(): Promise<void>;
 
   // Support
-  createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage>;
-  updateSupportMessageStatus(id: number, status: "open" | "resolved"): Promise<SupportMessage>;
 
   // Virtual Accounts (9PSB open_wallet)
   getVirtualAccount(userId: string): Promise<VirtualAccount | undefined>;
@@ -134,7 +132,6 @@ export interface IStorage {
   // Admin
   getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; phone: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean; isSuspended: boolean; suspendedReason: string | null; kycTier: number; bvnVerified: boolean }[]>;
   getAllTransactions(): Promise<Transaction[]>;
-  getAllSupportMessages(): Promise<SupportMessage[]>;
   getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number; totalRevenue: string }>;
   setAdminRole(userId: string, isAdmin: boolean): Promise<void>;
   setSuperAdminRole(userId: string, isSuperAdmin: boolean): Promise<void>;
@@ -428,16 +425,6 @@ export class DatabaseStorage implements IStorage {
         console.error(`[RecurringPayments] Failed for subscription ${sub.id}:`, err?.stack ?? err?.message);
       }
     }
-  }
-
-  async createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage> {
-    const [msg] = await db.insert(supportMessages).values([message]).returning();
-    return msg;
-  }
-
-  async updateSupportMessageStatus(id: number, status: "open" | "resolved"): Promise<SupportMessage> {
-    const [msg] = await db.update(supportMessages).set({ status, resolvedAt: status === "resolved" ? new Date() : null }).where(eq(supportMessages.id, id)).returning();
-    return msg;
   }
 
   // ── Virtual Accounts ───────────────────────────────────────────────────────
@@ -949,10 +936,6 @@ export class DatabaseStorage implements IStorage {
 
   async getAuditTrails(limit = 200): Promise<AdminAuditTrail[]> {
     return db.select().from(adminAuditTrails).orderBy(desc(adminAuditTrails.createdAt)).limit(limit);
-  }
-
-  async getAllSupportMessages(): Promise<SupportMessage[]> {
-    return await db.select().from(supportMessages).orderBy(desc(supportMessages.createdAt));
   }
 
   async getNotifications(userId: string): Promise<Notification[]> {

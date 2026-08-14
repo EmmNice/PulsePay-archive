@@ -1343,11 +1343,13 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Could not update refund", description: e.message, variant: "destructive" }),
   });
 
-  const { data: supportMsgs, isLoading: supportLoading } = useQuery<any[]>({
-    queryKey: ["/api/admin/support"],
-    enabled: tab === "support",
-  });
-
+  /*
+   * The old support queue query lived here, fetching /api/admin/support whenever
+   * the Support tab opened. Nothing rendered it: the tab renders <SupportCenter />,
+   * and supportMsgs only fed filteredMsgs / openCount / resolvedCount, none of
+   * which appeared in any JSX. So every visit to Support made a request to a
+   * replaced table and threw the answer away. Removed with the endpoint.
+   */
   const { data: controls, isLoading: controlsLoading, refetch: refetchControls } = useQuery<any[]>({
     queryKey: ["/api/admin/controls"],
     enabled: tab === "controls",
@@ -1607,17 +1609,6 @@ export default function Admin() {
     mutationFn: (id: number) => apiRequest("DELETE", `/api/admin/banners/${id}`, {}),
     onSuccess: () => { refreshBanners(); toast({ title: "Banner deleted" }); },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
-  });
-
-  const statusMutation = useMutation({
-    mutationFn: ({ id, status }: { id: number; status: "open" | "resolved" }) =>
-      apiRequest("PATCH", `/api/admin/support/${id}/status`, { status }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/support"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
-      toast({ title: "Updated", description: "Ticket status updated." });
-    },
-    onError: () => toast({ title: "Error", description: "Could not update status.", variant: "destructive" }),
   });
 
 
@@ -2058,13 +2049,6 @@ export default function Admin() {
   const filteredTxs = (allTxs ?? []).filter(t =>
     !search || t.type?.toLowerCase().includes(filterText) || t.note?.toLowerCase().includes(filterText)
   );
-  const filteredMsgs = (supportMsgs ?? []).filter(m => {
-    const matchesSearch = !search || m.email?.toLowerCase().includes(filterText) || m.subject?.toLowerCase().includes(filterText) || m.message?.toLowerCase().includes(filterText);
-    const matchesStatus = supportFilter === "all" || m.status === supportFilter;
-    return matchesSearch && matchesStatus;
-  });
-  const openCount = (supportMsgs ?? []).filter(m => m.status === "open").length;
-  const resolvedCount = (supportMsgs ?? []).filter(m => m.status === "resolved").length;
 
   // ── Session guard — placed here so ALL hooks above are always called first ──
   if (adminSessionState === "checking" || authLoading) {

@@ -47,3 +47,10 @@ Thumbs.db
 # Replit
 .cache/
 .local/
+
+# Pre-monorepo source tree, removed 2026-08-12. It was 205 MB / 538 files of dead
+# code that no build config referenced, and it still contained a hardcoded KYC
+# bypass and hardcoded admin credentials that had already been removed from the
+# live tree — so every repo-wide grep for those hazards returned false positives.
+# Recoverable from git history if ever needed.
+.migration-backup/
