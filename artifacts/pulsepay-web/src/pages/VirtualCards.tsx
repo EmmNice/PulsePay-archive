@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest, API_BASE } from "@/lib/queryClient";
+import { apiRequest, API_BASE, newIdempotencyKey } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { format } from "date-fns";
@@ -725,7 +725,10 @@ export default function VirtualCards() {
 
   const fundMutation = useMutation({
     mutationFn: ({ cardId, amount }: { cardId: string; amount: number }) =>
-      apiRequest("POST", `/api/cards/${cardId}/fund`, { amountNgn: amount }).then((r) => r.json()),
+      apiRequest("POST", `/api/cards/${cardId}/fund`, { amountNgn: amount }, {
+        // One key per funding action, so a double-tap tops the card up once.
+        idempotencyKey: newIdempotencyKey(),
+      }).then((r) => r.json()),
     onSuccess: (updated) => {
       invalidate();
       if (updated.alertsEnabled) toast({ title: "Card funded!" });
@@ -737,7 +740,9 @@ export default function VirtualCards() {
 
   const withdrawMutation = useMutation({
     mutationFn: ({ cardId, amount }: { cardId: string; amount: number }) =>
-      apiRequest("POST", `/api/cards/${cardId}/withdraw`, { amountUsd: amount }).then((r) => r.json()),
+      apiRequest("POST", `/api/cards/${cardId}/withdraw`, { amountUsd: amount }, {
+        idempotencyKey: newIdempotencyKey(),
+      }).then((r) => r.json()),
     onSuccess: (updated) => {
       invalidate();
       if (updated.alertsEnabled !== false) toast({ title: "Withdrawn to wallet" });

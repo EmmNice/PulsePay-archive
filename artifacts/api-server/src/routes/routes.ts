@@ -71,6 +71,7 @@ import {
   readIdempotencyKey,
   paymentFingerprint,
   creditNoteTag,
+  countIndeterminateKeys,
 } from "../idempotency";
 import rateLimit from "express-rate-limit";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
@@ -3948,16 +3949,19 @@ export async function registerRoutes(
   //   POST /api/webhooks/psb?event=account-upgrade   — 9PSB upgrade (doc §9b)
   //   POST /api/webhooks/flutterwave                 — card funding settlement
 
-  // Connectivity probes — one per registered provider, no auth required.
+  // Connectivity probes — one per registered provider.
+  //
+  // These exist so a provider (or we) can confirm the URL is reachable before
+  // going live, which needs no authentication. They previously also returned
+  // `configured: wp.enabled`, i.e. whether that provider's webhook credentials
+  // were present — unauthenticated. That tells an attacker which integration is
+  // live and, more usefully to them, which is NOT yet credentialed and therefore
+  // still fails open somewhere. Reachability is the only thing a probe needs to
+  // establish; whether we hold a given secret is reported behind admin auth at
+  // /api/admin/diag/security-config.
   for (const wp of listInboundWebhookProviders()) {
     app.get(`/api/webhooks/${wp.name}/ping`, (_req, res) => {
-      res.json({
-        ok: true,
-        provider: wp.name,
-        configured: wp.enabled,
-        server: "pulsepay",
-        timestamp: new Date().toISOString(),
-      });
+      res.json({ ok: true, provider: wp.name, server: "pulsepay", timestamp: new Date().toISOString() });
     });
   }
 
@@ -6526,6 +6530,86 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /*
+   * GET /api/admin/diag/webhook-failures — inbound credits that were never applied.
+   *
+   * Every inbound webhook that fails to credit does so silently by design: the
+   * provider was already acknowledged with 200 before the credit ran, so a
+   * failure cannot be reported back to it. Previously the only trace was a
+   * console line, and a "retry" cron that flipped a status column nothing read.
+   * A customer's deposit could therefore go missing with no queryable record.
+   *
+   * Two independent lists, because they fail differently:
+   *
+   *   released   — webhook_logs rows whose mutex was freed after a failed
+   *                attempt. The provider's own retry may still fix these, so a
+   *                recent entry is not yet a problem. One older than the
+   *                provider's retry window is money that needs reconciling.
+   *
+   *   exhausted  — webhook_queue rows past 5 attempts. Nothing further will
+   *                happen to these on its own.
+   *
+   * Also reports indeterminate outbound payments, so the one screen covers both
+   * directions of unreconciled money.
+   */
+  app.get("/api/admin/diag/webhook-failures", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const released = await db
+        .select({
+          id: webhookLogs.id,
+          provider: webhookLogs.provider,
+          eventRef: webhookLogs.eventRef,
+          reason: webhookLogs.eventType,
+          at: webhookLogs.processedAt,
+        })
+        .from(webhookLogs)
+        .where(and(eq(webhookLogs.status, "failed"), sql`${webhookLogs.eventRef} LIKE 'released:%'`))
+        .orderBy(desc(webhookLogs.processedAt))
+        .limit(100);
+
+      const exhausted = await db
+        .select({
+          id: webhookQueue.id,
+          provider: webhookQueue.provider,
+          attempts: webhookQueue.attempts,
+          lastError: webhookQueue.lastError,
+          payload: webhookQueue.payload,
+          createdAt: webhookQueue.createdAt,
+        })
+        .from(webhookQueue)
+        .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} >= 5`))
+        .orderBy(desc(webhookQueue.createdAt))
+        .limit(100);
+
+      // Outbound counterpart: payments whose provider outcome is unknown and
+      // which are deliberately blocked from being retried. See idempotency.ts.
+      const indeterminatePayments = await countIndeterminateKeys();
+
+      res.json({
+        released: {
+          count: released.length,
+          note: "Mutex freed after a failed credit. A provider retry may still recover these.",
+          items: released.map((r) => ({
+            ...r,
+            // Strip the release prefix so the original provider ref is readable.
+            eventRef: String(r.eventRef).replace(/^released:\d+:/, ""),
+          })),
+        },
+        exhausted: {
+          count: exhausted.length,
+          note: "Past 5 attempts. These will not recover on their own.",
+          items: exhausted,
+        },
+        indeterminatePayments: {
+          count: indeterminatePayments,
+          note: "Outbound payments with an unconfirmed provider outcome, blocked from retry until reconciled.",
+        },
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to read webhook failures" });
+    }
+  });
+
+  /*
    * 9PSB identity diagnostics — sandbox only, super-admin only.
    *
    * An identity failure passes through two translation layers before a route
@@ -8293,15 +8377,31 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     async function processFailedQueueItems() {
       try {
         // Retry items that failed but haven't exceeded 5 attempts
-        const stale = await db.select().from(webhookQueue)
-          .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} < 5`))
-          .limit(10);
-        if (stale.length > 0) {
-          console.log(`[WebhookQueue] Retrying ${stale.length} failed webhook(s)`);
-          for (const item of stale) {
-            await db.update(webhookQueue).set({ status: "pending", lastError: null }).where(eq(webhookQueue.id, item.id));
-            // The item is now available for the next check cycle
-          }
+        // NOTE ON RECOVERY, 2026-08-12.
+        //
+        // This loop used to flip failed rows back to "pending" and log
+        // "Retrying N failed webhook(s)", with a comment saying the item was "now
+        // available for the next check cycle". No such cycle exists: nothing in
+        // this codebase consumes webhook_queue. The table is write-only, so the
+        // log line asserted a recovery that never ran, and a dropped inbound
+        // credit looked handled.
+        //
+        // Recovery is now the provider's own retry, which works because
+        // handleInboundWebhook releases the (provider, event_ref) mutex on
+        // failure instead of holding it — see markLog() there. Rather than
+        // rebuild a queue consumer that duplicates the provider's retry
+        // semantics, this reports what is genuinely unrecovered so it can be
+        // reconciled. Surfaced by GET /api/admin/diag/webhook-failures.
+        const unrecovered = await db.select({ id: webhookQueue.id })
+          .from(webhookQueue)
+          .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} >= 5`))
+          .limit(50);
+        if (unrecovered.length > 0) {
+          console.warn(
+            `[WebhookQueue] ${unrecovered.length} inbound event(s) exhausted provider ` +
+            `retries and were never credited — manual reconciliation required. ` +
+            `See /api/admin/diag/webhook-failures.`,
+          );
         }
         // Mark items stuck in "processing" for > 10 minutes as failed
         const stuckCutoff = new Date(Date.now() - 10 * 60 * 1000);
