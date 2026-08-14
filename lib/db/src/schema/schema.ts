@@ -844,9 +844,21 @@ export const guestSupportMessages = pgTable("guest_support_messages", {
 
 export type GuestSupportMessage = typeof guestSupportMessages.$inferSelect;
 
-// ── Compliance Audit Logs (immutable — Postgres DENY_AUDIT_MUTATION rule applied at boot) ──
+// ── Compliance Audit Logs (append-only, enforced in the database) ────────────
 // Every webhook event, manual override, and limit trigger writes a row here.
-// The immutable rule is created in registerRoutes() auto-migration on first boot.
+//
+// This comment used to claim a "Postgres DENY_AUDIT_MUTATION rule applied at
+// boot", and compliance.ts claimed the table was "immutable — Postgres rule
+// blocks mutations". Neither was true: `DENY_AUDIT_MUTATION` appeared nowhere in
+// the codebase except that comment, no rule or trigger was ever created, and the
+// table was freely UPDATE-able and DELETE-able. A regulatory audit log that only
+// claims to be tamper-evident is worse than one that makes no claim, because it
+// is trusted.
+//
+// Immutability is now actually enforced by a BEFORE UPDATE OR DELETE trigger
+// installed by runFraudMigration() (server/migrate_fraud.ts), which raises an
+// exception. Triggers are used rather than rules because rules rewrite queries in
+// ways that are easy to get subtly wrong.
 export const complianceAuditLogs = pgTable("compliance_audit_logs", {
   id: serial("id").primaryKey(),
   timestamp: timestamp("timestamp").defaultNow().notNull(),
@@ -857,6 +869,65 @@ export const complianceAuditLogs = pgTable("compliance_audit_logs", {
   severity: text("severity").notNull().default("INFO"), // INFO | WARNING | CRITICAL
 });
 export type ComplianceAuditLog = typeof complianceAuditLogs.$inferSelect;
+
+// ── Fraud / transaction-risk alerts (append-only) ────────────────────────────
+//
+// One row per assessed money movement that scored at or above the review
+// threshold. This is the DETECTION record and is never modified: what the engine
+// saw at the moment of the decision is exactly what an investigator or regulator
+// must be able to read back later. Admin decisions are separate rows in
+// fraud_alert_reviews, so the current state of an alert is derived from its
+// latest review rather than by overwriting the detection.
+//
+// Enforced append-only by a database trigger, not by convention.
+export const fraudAlerts = pgTable("fraud_alerts", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  walletId: integer("wallet_id"),
+  /** What the customer was trying to do, e.g. transfer.external, card.fund. */
+  action: text("action").notNull(),
+  amount: numeric("amount", { precision: 12, scale: 2 }),
+  /** Masked destination (account number / recipient), never a full PAN. */
+  counterparty: text("counterparty"),
+  /** JSON array of rule codes that fired. */
+  ruleCodes: text("rule_codes").notNull(),
+  /** 0–100. Higher is riskier. */
+  score: integer("score").notNull(),
+  /** ALLOW | REVIEW | BLOCK — what the engine decided at the time. */
+  decision: text("decision").notNull(),
+  /**
+   * JSON of the computed signal values behind the score. This is the evidence:
+   * without it an alert is an unfalsifiable accusation, and a reviewer cannot
+   * tell a real pattern from a threshold that was simply too low.
+   */
+  signals: text("signals").notNull(),
+  ipAddress: text("ip_address"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  userIdx: index("fraud_alerts_user_idx").on(t.userId),
+  createdIdx: index("fraud_alerts_created_idx").on(t.createdAt),
+  decisionIdx: index("fraud_alerts_decision_idx").on(t.decision),
+}));
+export type FraudAlert = typeof fraudAlerts.$inferSelect;
+
+// ── Fraud alert reviews (append-only) ────────────────────────────────────────
+// An admin's decision about an alert. Append-only for the same reason as the
+// alert itself: "who cleared this, when, and on what basis" must survive a
+// later change of mind. The newest row for an alert is its current disposition.
+export const fraudAlertReviews = pgTable("fraud_alert_reviews", {
+  id: serial("id").primaryKey(),
+  alertId: integer("alert_id").notNull(),
+  adminId: text("admin_id").notNull(),
+  /** CONFIRMED_FRAUD | FALSE_POSITIVE | ESCALATED | MONITORING */
+  outcome: text("outcome").notNull(),
+  /** NONE | BLOCK_USER | UNBLOCK_USER | RESTRICT | CONTACT_CUSTOMER */
+  actionTaken: text("action_taken").notNull().default("NONE"),
+  note: text("note"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  alertIdx: index("fraud_alert_reviews_alert_idx").on(t.alertId),
+}));
+export type FraudAlertReview = typeof fraudAlertReviews.$inferSelect;
 
 // ── Compliance Document Vault (metadata only — files referenced by URL) ──────
 export const complianceDocuments = pgTable("compliance_documents", {
