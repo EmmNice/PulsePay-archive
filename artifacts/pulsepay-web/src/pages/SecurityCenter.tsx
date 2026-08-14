@@ -286,10 +286,16 @@ export default function SecurityCenter() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-body-strong text-foreground">Biometric login</span>
                   <span className="mt-0.5 block text-label text-muted-foreground">
-                    Face ID or fingerprint instead of your password
+                    Face ID or fingerprint, in the mobile app
                   </span>
                 </span>
-                {biometricOn && <Badge variant="success">Enabled</Badge>}
+                {/*
+                 * "Saved" rather than "Enabled": the toggle records an intent for
+                 * the native apps and protects nothing on the web, so a success
+                 * badge here would overstate the customer's actual posture — the
+                 * exact failure this page exists to avoid.
+                 */}
+                {biometricOn && <Badge variant="muted">Saved</Badge>}
                 <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               </button>
 
