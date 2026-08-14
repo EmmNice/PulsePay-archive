@@ -3403,8 +3403,16 @@ export async function registerRoutes(
           await recordProvisioningFailure(userId, err);
         }
 
-        // Step 3b: Pre-register Allawee customer simultaneously (card readiness)
-        if (allawee.allaweeEnabled) {
+        /*
+         * Step 3b: Pre-register the Allawee customer (card readiness).
+         *
+         * Gated on the card adapter's mock predicate as well as key presence:
+         * when cards are issued locally there is no upstream card for this
+         * registration to enable, so sending the customer's BVN to the provider
+         * would be an unnecessary disclosure of exactly the data KYC is
+         * strictest about.
+         */
+        if (allawee.allaweeEnabled && !cardAdapter.EFFECTIVE_MOCK) {
           try {
             const customer = await allawee.createCustomer({
               firstName: user.firstName || "",
@@ -3421,6 +3429,7 @@ export async function registerRoutes(
             }).where(eq(users.id, userId));
             console.log(`[KYC Tier1] Allawee customer pre-registered: ${customer.id} for user ${userId}`);
           } catch (err: any) {
+            recordProviderFailure("allawee", err?.operation ?? "POST /customers", err);
             console.warn(`[KYC Tier1] Allawee pre-registration failed for ${userId} (will retry at Tier 2):`, err.message);
           }
         }
@@ -4795,8 +4804,19 @@ export async function registerRoutes(
         return;
       }
 
-      // Ensure Allawee customer is registered before card creation (lazy guarantee)
-      if (allawee.allaweeEnabled && !user.allaweeCustomerId) {
+      /*
+       * Ensure the issuer knows this customer before we ask it for a card.
+       *
+       * This is gated on the same predicate the card adapter uses, not merely on
+       * "a key exists". The adapter treats anything other than a live_ key as
+       * mock mode and issues cards locally, but this pre-registration called the
+       * provider regardless — so a deployment deliberately configured to mock
+       * cards still made a real provider write, sending the customer's BVN
+       * upstream to enable a card that was never going to be issued there.
+       * That mismatch is also what made NGN card creation fail in sandbox: the
+       * card call was mocked while its precondition was not.
+       */
+      if (allawee.allaweeEnabled && !cardAdapter.EFFECTIVE_MOCK && !user.allaweeCustomerId) {
         try {
           const [fu] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
           const bvnPlain = fu?.bvnEncrypted ? decryptPii(fu.bvnEncrypted) : "";
