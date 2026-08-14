@@ -1,4 +1,4 @@
-import { Switch, Route, useLocation } from "wouter";
+import { Switch, Route, Redirect, useLocation } from "wouter";
 import { queryClient, API_BASE } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -42,7 +42,8 @@ const MoneyAI = lazy(() => import("@/pages/MoneyAI"));
 const TransactionDetails = lazy(() => import("@/pages/TransactionDetails"));
 const MoneyPage = lazy(() => import("@/pages/Money"));
 const Payments = lazy(() => import("@/pages/Payments"));
-const More = lazy(() => import("@/pages/More"));
+const Services = lazy(() => import("@/pages/Services"));
+const Account = lazy(() => import("@/pages/Account"));
 const SecurityCenter = lazy(() => import("@/pages/SecurityCenter"));
 const NotificationsPage = lazy(() => import("@/pages/Notifications"));
 const Demo = lazy(() => import("@/pages/Demo"));
@@ -653,7 +654,11 @@ function Router() {
       <Route path="/money"><ProtectedRoute component={MoneyPage} /></Route>
       <Route path="/money-ai"><ProtectedRoute component={MoneyAI} /></Route>
       <Route path="/payments"><ProtectedRoute component={Payments} /></Route>
-      <Route path="/more"><ProtectedRoute component={More} /></Route>
+      <Route path="/services"><ProtectedRoute component={Services} /></Route>
+      <Route path="/account"><ProtectedRoute component={Account} /></Route>
+      {/* "More" is retired. Keep the path working for old links, bookmarks and
+          push notifications rather than 404ing them. */}
+      <Route path="/more"><Redirect to="/services" /></Route>
       <Route path="/security-center"><ProtectedRoute component={SecurityCenter} /></Route>
       <Route path="/notifications"><ProtectedRoute component={NotificationsPage} /></Route>
       <Route component={NotFound} />

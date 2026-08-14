@@ -25,23 +25,27 @@ import {
 /**
  * PulsePay information architecture — single source of truth.
  *
- * Phase 1 found 12 flat destinations: four bottom tabs plus an eight-item
- * "More" sheet that dumped Airtime, Data, Electricity, Cable, Vault,
- * Subscriptions, Fund Wallet and Support next to each other with no grouping.
- * Every service was its own top-level destination, so nothing communicated
- * hierarchy and the customer had to remember where things lived.
+ * The organising rule is ownership, and there are only two owners:
  *
- * The structure below has five destinations. Related services are grouped
- * behind them:
+ *   My account (header avatar)  — ME. Identity, verification, security,
+ *                                 preferences. Never a bottom tab, because it
+ *                                 is not a place you "go", it is who you are.
+ *   Services (bottom tab)       — PULSEPAY. The services and tools the product
+ *                                 offers that are not themselves a tab.
+ *
+ * Bottom tabs:
  *
  *   Home      balance, primary actions, recent activity, alerts
  *   Money     where the money went — cash flow, spending, full history
- *   Pay       every way to move or spend money, in one hub
+ *   Pay       moving money: send and add
  *   Cards     virtual card management
- *   More      identity, security, settings, support, legal
+ *   Services  bills and top-ups, saving, scheduled, support, legal
  *
- * Keeping this in one module means the tab bar, the hub pages, the page titles
- * and the redirects cannot drift out of sync.
+ * The previous "More" tab was both a services drawer and a second account
+ * menu, and the header avatar pointed at it — so the avatar and the tab were
+ * the same destination, and account settings existed twice. "More" is gone.
+ * Every destination below appears exactly once. If you are about to add a row
+ * to two groups, the answer is that it belongs to one of them.
  */
 
 export type NavItem = {
@@ -65,13 +69,16 @@ export type NavGroup = {
 export const PRIMARY_TABS: NavItem[] = [
   { href: "/dashboard", label: "Home", icon: Home },
   { href: "/money", label: "Money", icon: Banknote },
-  { href: "/payments", label: "Pay", icon: LayoutGrid },
+  { href: "/payments", label: "Pay", icon: ArrowLeftRight },
   { href: "/cards", label: "Cards", icon: CreditCard },
-  { href: "/more", label: "More", icon: UserCircle },
+  { href: "/services", label: "Services", icon: LayoutGrid },
 ];
 
+/** Header avatar target. Not a tab — see the module comment. */
+export const ACCOUNT_PATH = "/account";
+
 /* -------------------------------------------------------------------------- */
-/* Pay hub                                                                    */
+/* Pay hub — moving money only                                                */
 /* -------------------------------------------------------------------------- */
 
 export const PAYMENT_GROUPS: NavGroup[] = [
@@ -93,9 +100,16 @@ export const PAYMENT_GROUPS: NavGroup[] = [
       },
     ],
   },
+];
+
+/* -------------------------------------------------------------------------- */
+/* Services hub — what PulsePay offers                                        */
+/* -------------------------------------------------------------------------- */
+
+export const SERVICE_GROUPS: NavGroup[] = [
   {
     id: "bills",
-    title: "Bills and top-ups",
+    title: "Payments and bills",
     items: [
       { href: "/airtime", label: "Airtime", description: "All networks", icon: Smartphone },
       { href: "/data", label: "Data", description: "Buy a data bundle", icon: Wifi },
@@ -104,7 +118,7 @@ export const PAYMENT_GROUPS: NavGroup[] = [
     ],
   },
   {
-    id: "scheduled",
+    id: "saving-scheduled",
     title: "Saving and scheduled",
     items: [
       {
@@ -115,33 +129,63 @@ export const PAYMENT_GROUPS: NavGroup[] = [
       },
       {
         href: "/subscriptions",
-        label: "Subscriptions",
+        label: "Scheduled payments",
         description: "Recurring payments you have set up",
         icon: Repeat,
       },
     ],
   },
+  {
+    id: "support",
+    title: "Support",
+    items: [
+      {
+        href: "/support",
+        label: "Help and support",
+        description: "Chat with us, browse answers or report a problem",
+        icon: HeadphonesIcon,
+      },
+      // /faq and /contact deliberately excluded: they are public marketing
+      // pages rendered in marketing chrome, so linking them from inside the
+      // app would drop a signed-in customer out of the app shell. Support
+      // already covers answers, contact routes and problem reports.
+    ],
+  },
+  {
+    id: "information",
+    title: "Information",
+    items: [
+      { href: "/terms", label: "Terms of service", icon: FileText },
+      { href: "/privacy", label: "Privacy policy", icon: FileText },
+    ],
+  },
 ];
 
 /* -------------------------------------------------------------------------- */
-/* More hub                                                                   */
+/* My account — reached from the header avatar, never from Services           */
 /* -------------------------------------------------------------------------- */
 
-export const MORE_GROUPS: NavGroup[] = [
+export const ACCOUNT_GROUPS: NavGroup[] = [
   {
-    id: "account",
-    title: "Account",
+    id: "personal",
+    title: "Personal information",
     items: [
       {
         href: "/profile",
         label: "Personal details",
-        description: "Name, phone, email and address",
+        description: "Name, photo, phone, email and date of birth",
         icon: UserCircle,
       },
+    ],
+  },
+  {
+    id: "verification",
+    title: "Verification",
+    items: [
       {
         href: "/kyc",
         label: "Identity verification",
-        description: "Your tier and limits",
+        description: "Your tier, BVN and NIN status",
         icon: ShieldCheck,
       },
     ],
@@ -153,7 +197,7 @@ export const MORE_GROUPS: NavGroup[] = [
       {
         href: "/security-center",
         label: "Security centre",
-        description: "PIN, devices, sessions and login activity",
+        description: "Transaction PIN, password, devices and sessions",
         icon: ShieldCheck,
       },
     ],
@@ -170,24 +214,10 @@ export const MORE_GROUPS: NavGroup[] = [
       },
       {
         href: "/settings",
-        label: "Settings",
-        description: "App, privacy and payment preferences",
+        label: "App preferences",
+        description: "Appearance, language and privacy",
         icon: Settings,
       },
-    ],
-  },
-  {
-    id: "help",
-    title: "Help and legal",
-    items: [
-      {
-        href: "/support",
-        label: "Help and support",
-        description: "Chat with us or browse answers",
-        icon: HeadphonesIcon,
-      },
-      { href: "/terms", label: "Terms of service", icon: FileText },
-      { href: "/privacy", label: "Privacy policy", icon: FileText },
     ],
   },
 ];
@@ -216,7 +246,8 @@ export const MONEY_ITEMS: NavItem[] = [
 const PAGE_TITLES: Record<string, string> = {
   "/money": "Money",
   "/payments": "Pay",
-  "/more": "More",
+  "/services": "Services",
+  "/account": "My account",
   "/transactions": "Transactions",
   "/transfer": "Send money",
   "/cards": "Cards",
@@ -225,11 +256,13 @@ const PAGE_TITLES: Record<string, string> = {
   "/electricity": "Electricity",
   "/cable": "Cable TV",
   "/vault": "Pulse Vault",
-  "/subscriptions": "Subscriptions",
+  "/subscriptions": "Scheduled payments",
   "/add-funds": "Add money",
   "/support": "Help and support",
+  "/faq": "FAQs",
+  "/contact": "Contact us",
   "/profile": "Personal details",
-  "/settings": "Settings",
+  "/settings": "App preferences",
   "/security-center": "Security centre",
   "/notifications": "Notifications",
   "/kyc": "Identity verification",
@@ -246,6 +279,9 @@ export function pageTitleFor(path: string): string {
  *
  * Every destination reachable from a hub maps back to that hub's tab, so the
  * tab bar always shows where the customer is, even four levels deep.
+ *
+ * Account pages deliberately match no tab: they hang off the header avatar, so
+ * highlighting a tab there would imply a second, competing home for them.
  */
 const TAB_OWNERSHIP: { tab: string; matches: (path: string) => boolean }[] = [
   { tab: "/dashboard", matches: (p) => p === "/dashboard" || p === "/" },
@@ -255,31 +291,23 @@ const TAB_OWNERSHIP: { tab: string; matches: (path: string) => boolean }[] = [
   },
   {
     tab: "/payments",
+    matches: (p) => ["/payments", "/transfer", "/add-funds"].includes(p),
+  },
+  { tab: "/cards", matches: (p) => p === "/cards" },
+  {
+    tab: "/services",
     matches: (p) =>
       [
-        "/payments",
-        "/transfer",
-        "/add-funds",
+        "/services",
         "/airtime",
         "/data",
         "/electricity",
         "/cable",
         "/vault",
         "/subscriptions",
-      ].includes(p),
-  },
-  { tab: "/cards", matches: (p) => p === "/cards" },
-  {
-    tab: "/more",
-    matches: (p) =>
-      [
-        "/more",
-        "/profile",
-        "/settings",
-        "/security-center",
-        "/notifications",
-        "/kyc",
         "/support",
+        "/faq",
+        "/contact",
         "/terms",
         "/privacy",
       ].includes(p),
@@ -291,9 +319,10 @@ export function activeTabFor(path: string): string | null {
 }
 
 /**
- * No existing route was moved or renamed by this rework — the five hubs are
+ * No existing route was moved or renamed by this rework — the hubs are
  * additions layered over the existing paths, so every bookmark, push
- * notification deep link and email link keeps working unchanged.
+ * notification deep link and email link keeps working unchanged. `/more`
+ * redirects to `/services` for links issued before the rename.
  *
  * Note that `/security` is the PUBLIC marketing page about how PulsePay
  * protects customers. The authenticated security area is `/security-center`.

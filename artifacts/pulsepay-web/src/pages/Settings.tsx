@@ -1078,73 +1078,9 @@ export default function Settings() {
           </AnimatePresence>
         </div>
 
-        {/* ── Support & Legal ── */}
-        <SectionHeader label="Support & Legal" />
-        <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4">
-          <SettingsRow
-            icon={HelpCircle}
-            label="Support & Legal"
-            subtitle="Help, privacy, terms"
-            onClick={() => toggle("legal")}
-            rightElement={
-              <ChevronDown
-                className={`w-4 h-4 text-muted-foreground shrink-0 transition-transform ${expanded === "legal" ? "rotate-180" : ""}`}
-              />
-            }
-            data-testid="row-support-legal"
-          />
-
-          <AnimatePresence>
-            {expanded === "legal" && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: "auto", opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.2 }}
-                className="overflow-hidden border-t border-border/40"
-              >
-                <Link href="/support">
-                  <div className="flex items-center gap-4 px-5 py-3.5 hover:bg-muted/30 cursor-pointer" data-testid="row-help-center">
-                    <div className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
-                      <HelpCircle className="w-4 h-4 text-muted-foreground" />
-                    </div>
-                    <div className="flex-1">
-                      <p className="text-sm font-medium">Help Center</p>
-                      <p className="text-xs text-muted-foreground">Chat with support</p>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
-                  </div>
-                </Link>
-                <div className="border-t border-border/30">
-                  <Link href="/privacy">
-                    <div className="flex items-center gap-4 px-5 py-3.5 hover:bg-muted/30 cursor-pointer" data-testid="row-privacy">
-                      <div className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
-                        <FileText className="w-4 h-4 text-muted-foreground" />
-                      </div>
-                      <div className="flex-1">
-                        <p className="text-sm font-medium">Privacy Policy</p>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
-                    </div>
-                  </Link>
-                </div>
-                <div className="border-t border-border/30">
-                  <Link href="/terms">
-                    <div className="flex items-center gap-4 px-5 py-3.5 hover:bg-muted/30 cursor-pointer" data-testid="row-terms">
-                      <div className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
-                        <ScrollText className="w-4 h-4 text-muted-foreground" />
-                      </div>
-                      <div className="flex-1">
-                        <p className="text-sm font-medium">Terms of Service</p>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
-                    </div>
-                  </Link>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
+        {/* Support, privacy and terms deliberately removed: they live in
+            Services → Support / Information. Keeping copies here meant help and
+            legal could be reached from two different menus. */}
 
         {/* ── Log Out ── */}
         <div className="rounded-2xl border border-destructive/20 bg-card overflow-hidden mt-6">
