@@ -106,6 +106,7 @@ export function balanceCapFor(raw: number | null | undefined): number | undefine
 export const PLATFORM_FEE_TYPES = [
   "vault_break_penalty",
   "card_maintenance_fee",
+  "card_issuance_fee",
   "kyc_lookup_fee",
 ] as const;
 

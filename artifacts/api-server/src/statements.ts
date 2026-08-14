@@ -125,6 +125,8 @@ function prettyType(type: string): string {
     // fallback, which reads like a system code on a customer statement.
     vault_break_penalty: "Early withdrawal fee",
     card_maintenance_fee: "Card maintenance fee",
+    card_issuance_fee: "Card issuance fee",
+    card_issuance_refund: "Card issuance fee refund",
   };
   return map[type] ?? type.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 }
