@@ -10,21 +10,31 @@
  */
 
 import { PaymentProviderFactory } from "./payment/PaymentProviderFactory";
+import { paymentConfig } from "./payment/config/PaymentConfig";
 import type { MerchantTokenDTO } from "./payment/types/dtos";
 
-export const MOCK_MODE = !process.env.ALLAWEE_API_KEY;
+/*
+ * Whether card requests reach the issuer is decided by paymentConfig, not here.
+ *
+ * This module used to compute its own answer: MOCK_MODE (no key) and
+ * EFFECTIVE_MOCK (no key OR not a live_ key), with a startup warning that a test
+ * key means "cards will be mocked locally". That model was deliberately retired
+ * in PaymentConfig — fabrication now requires an explicit ALLOW_MOCK_CARDS=true,
+ * precisely so a sandbox key could not silently turn the card product into
+ * invented PANs — but these constants were left behind, unused by any routing
+ * decision and contradicting the adapter they front. Anything reading them, or
+ * the warning they printed, was told cards were mocked while the adapter was
+ * calling the provider for real.
+ *
+ * Exported here so callers that need the same answer as the adapter ask one
+ * question instead of guessing from a key prefix.
+ */
+export const CARDS_ARE_FABRICATED = paymentConfig.allawee.mockCardsAllowed;
 
-// Treat test/sandbox Allawee keys the same as no key — cards are mocked locally.
-// Only a key starting with "live_" triggers real Allawee API calls.
-const ALLAWEE_IS_LIVE = process.env.ALLAWEE_API_KEY?.startsWith("live_") ?? false;
-export const EFFECTIVE_MOCK = MOCK_MODE || !ALLAWEE_IS_LIVE;
-/** Exported so diagnostics can report which issuing environment cards point at. */
-export const ALLAWEE_LIVE = ALLAWEE_IS_LIVE;
-
-if (MOCK_MODE) {
-  console.warn("[CardAdapter] Allawee not configured — SAFE MOCK MODE active.");
-} else if (!ALLAWEE_IS_LIVE) {
-  console.warn("[CardAdapter] Allawee test key detected — cards will be mocked locally (use a live_ key for real cards).");
+if (!paymentConfig.allawee.enabled) {
+  console.warn("[CardAdapter] ALLAWEE_API_KEY not set — card issuance will fail rather than fabricate.");
+} else if (CARDS_ARE_FABRICATED) {
+  console.warn("[CardAdapter] ALLOW_MOCK_CARDS=true — cards are FABRICATED locally and cannot transact.");
 }
 
 // Re-export the MerchantToken type for consumers that import it from here

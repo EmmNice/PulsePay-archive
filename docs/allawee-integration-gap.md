@@ -7,15 +7,17 @@ confirmed against the live provider, and the rest is a direct reading of
 
 ## Why this was invisible
 
-`card_provider_adapter.ts` treats anything other than an `ALLAWEE_API_KEY`
-beginning with `live_` as mock mode (`EFFECTIVE_MOCK`), and issues cards locally
-with `MOCK-USD-…` / `MOCK-NGN-…` identifiers. Every card in the database is a
-mock card, and `isMockCard()` short-circuits freeze, unfreeze and terminate before
-any provider call. So the card lifecycle passes end-to-end while the code that
-would talk to the issuer has never successfully run.
+Every card in the database is a `MOCK-USD-…` / `MOCK-NGN-…` card left over from
+when fabrication switched on automatically for any non-`live_` key, and
+`isMockCard()` short-circuits freeze, unfreeze and terminate before any provider
+call. So the card lifecycle passes end-to-end on those cards without the issuer
+being involved at all.
 
-The one call that was *not* behind that gate was customer pre-registration, which
-is how the mismatch surfaced: it reached Allawee and was rejected.
+Fabrication now requires an explicit `ALLOW_MOCK_CARDS=true`, which is **not**
+set here, so new card requests do reach Allawee — and fail. The audit environment
+uses an Allawee *test* key, so these are real API calls served by the provider's
+test environment: no live financial infrastructure was touched, and the contract
+errors below are the provider's own validation.
 
 ## Confirmed live
 
@@ -32,6 +34,16 @@ detail [{"property":"firstName","error":"property firstName should not exist"},
 Every field is rejected as unknown. The provider validates against a whitelist,
 and the request bears no resemblance to the documented body — this call has never
 succeeded.
+
+`POST /cards`, sent by `allawee.createCard` once pre-registration was taken out of
+the way, fails the same way:
+
+```
+500 Card issuance failed at the provider: Validation failed
+```
+
+So both writes in the issuing path are rejected on contract grounds. No card was
+created.
 
 ## Gap table
 
@@ -56,9 +68,10 @@ Engineering cannot close this alone:
 1. **A card program ID.** `POST /cards` requires `program` (`c.prg.…`), created
    in the Allawee dashboard. There is no environment variable for it because the
    client never sent one.
-2. **A live (`live_`) key** in a non-production environment, or confirmation that
-   Allawee's test keys exercise the real issuing API. With a test key the adapter
-   mocks everything, so no amount of code change can be verified.
+2. **Confirmation of what the test key may do.** Test-key calls do reach the
+   provider, so request shapes can be verified without touching live issuing —
+   but whether a card program and a funded test account exist behind this key is
+   an account question, not a code question.
 3. **Structured address data.** `individualAddress` wants city, state as an
    ISO-3166-2 code (`NG-LA`) and address lines. `users.address` is a single free
    text column, so KYC does not currently collect what the claim requires.
