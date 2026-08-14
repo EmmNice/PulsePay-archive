@@ -38,7 +38,7 @@ const Vault = lazy(() => import("@/pages/Vault"));
 const FundWallet = lazy(() => import("@/pages/FundWallet"));
 const KYC = lazy(() => import("@/pages/KYC"));
 const Settings = lazy(() => import("@/pages/Settings"));
-const MoneyAI = lazy(() => import("@/pages/MoneyAI"));
+const Fin = lazy(() => import("@/pages/MoneyAI"));
 const TransactionDetails = lazy(() => import("@/pages/TransactionDetails"));
 const MoneyPage = lazy(() => import("@/pages/Money"));
 const Payments = lazy(() => import("@/pages/Payments"));
@@ -656,7 +656,10 @@ function Router() {
       <Route path="/settings"><ProtectedRoute component={Settings} /></Route>
       {/* Phase 3 information architecture: five primary destinations. */}
       <Route path="/money"><ProtectedRoute component={MoneyPage} /></Route>
-      <Route path="/money-ai"><ProtectedRoute component={MoneyAI} /></Route>
+      {/* Fin — renamed from "Money AI". /money-ai kept as a redirect so existing
+          links, bookmarks and push deep links do not 404. */}
+      <Route path="/fin"><ProtectedRoute component={Fin} /></Route>
+      <Route path="/money-ai"><Redirect to="/fin" /></Route>
       <Route path="/payments"><ProtectedRoute component={Payments} /></Route>
       <Route path="/services"><ProtectedRoute component={Services} /></Route>
       <Route path="/rewards"><ProtectedRoute component={Rewards} /></Route>

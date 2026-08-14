@@ -186,22 +186,27 @@ function CardVisual({ card, showDetails, revealedCard }: {
    * Frozen and terminated states desaturate rather than restyle, so status is
    * legible at a glance without the card becoming a different design.
    */
+  // USD leads with the brand: deep ink warmed toward coral, coral accent.
+  // NGN is the darker sibling — charcoal into burgundy — so the two are
+  // unmistakably different objects that still share one issuer's accent.
   const usdActiveBg =
-    "linear-gradient(135deg, #0B1220 0%, #111A2E 38%, #14243C 62%, #0A1420 100%)";
+    "linear-gradient(135deg, #14100F 0%, #241512 38%, #3A1D18 62%, #170F0E 100%)";
   const ngnActiveBg =
-    "linear-gradient(135deg, #121417 0%, #1B1F26 40%, #14181E 70%, #0C0E12 100%)";
+    "linear-gradient(135deg, #121013 0%, #21161A 40%, #2C1119 70%, #0E0C0F 100%)";
 
   const activeBg = isUsd ? usdActiveBg : ngnActiveBg;
 
   const cardBg = terminated
-    ? "linear-gradient(135deg, #2A2E33 0%, #23262B 45%, #1C1F23 100%)"
+    ? "linear-gradient(135deg, #2E2A29 0%, #262322 45%, #1F1D1C 100%)"
     : frozen
-    ? "linear-gradient(135deg, #16202E 0%, #1B2738 45%, #131C28 100%)"
+    ? "linear-gradient(135deg, #241A1B 0%, #2E2124 45%, #1D1617 100%)"
     : activeBg;
 
   // Aqua is the shared brand accent. On NGN it is deliberately weaker, with a
   // steel-blue supporting tone, so the currency is distinguishable in the dark.
-  const aqua = "0,194,168";
+  // Pulse Coral #E85D4A. Named `aqua` historically; kept as the single accent
+  // channel for the card artwork so both card designs share one brand accent.
+  const aqua = "232,93,74";
   const accentStrength = isUsd ? 0.5 : 0.26;
   const labelColor = isUsd ? "rgba(148,196,190,0.66)" : "rgba(168,178,192,0.6)";
   const borderAccent = terminated

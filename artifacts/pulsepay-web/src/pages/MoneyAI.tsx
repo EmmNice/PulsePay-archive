@@ -124,7 +124,7 @@ export default function MoneyAI() {
   const showWelcome = messages.length === 0;
 
   return (
-    <Layout title="Money AI">
+    <Layout title="Fin">
       <div className="flex flex-col h-[calc(100vh-8rem)] max-h-[calc(100vh-8rem)]">
         {/* Header */}
         <div className="shrink-0 px-4 pt-4 pb-3">
@@ -133,7 +133,7 @@ export default function MoneyAI() {
               <Brain className="w-5 h-5 text-primary" />
             </div>
             <div>
-              <h1 className="text-lg font-bold text-foreground">Money AI</h1>
+              <h1 className="text-lg font-bold text-foreground">Fin</h1>
               <p className="text-xs text-muted-foreground">Your personal financial intelligence</p>
             </div>
           </div>
