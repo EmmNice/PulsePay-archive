@@ -776,7 +776,10 @@ export default function Home() {
               <div className="space-y-3 text-sm text-muted-foreground">
                 <a href="/privacy" className="block hover:text-foreground transition-colors" data-testid="link-footer-privacy">Privacy Policy</a>
                 <a href="/terms" className="block hover:text-foreground transition-colors" data-testid="link-footer-terms">Terms of Service</a>
-                <a href="/support" className="block hover:text-foreground transition-colors" data-testid="link-footer-support">Support</a>
+                {/* Public footer: /support is a ProtectedRoute, so a visitor
+                    clicking it was bounced to the login screen. /contact is the
+                    public path. */}
+                <a href="/contact" className="block hover:text-foreground transition-colors" data-testid="link-footer-support">Support</a>
               </div>
             </div>
           </div>

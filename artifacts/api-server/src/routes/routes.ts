@@ -15,6 +15,7 @@ import {
   customerLabel as cardCustomerLabel,
 } from "../cards/status.js";
 import * as cardLifecycle from "../cards/lifecycle";
+import { validateKycId, listKycIdTypes, DEFAULT_KYC_ID_TYPE } from "../kyc-id-types";
 import { toSafeUser } from "../safeUser.js";
 import { api } from "../shared-routes";
 import { z } from "zod/v4";
@@ -3284,6 +3285,17 @@ export async function registerRoutes(
   // wallet_upgrade). Requires Tier 1, a provisioned wallet, and the document
   // bundle in `body.documents`. Tier is raised ONLY when the provider returns
   // SUCCESS; a PENDING review is resolved later by the §9b upgrade webhook.
+  /**
+   * The identity documents Tier 2 accepts.
+   *
+   * Served from the server so the picker cannot drift from what the provider and
+   * the validator actually allow — the previous UI offered NIN only because the
+   * route accepted NIN only.
+   */
+  app.get("/api/kyc/id-types", isAuthenticated, async (_req, res) => {
+    res.json({ idTypes: listKycIdTypes(), default: DEFAULT_KYC_ID_TYPE });
+  });
+
   app.post("/api/kyc/nin", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -3292,10 +3304,41 @@ export async function registerRoutes(
       if (user.kycTier < 1) { res.status(400).json({ message: "Complete Tier 1 (BVN verification) first" }); return; }
       if (user.kycTier >= 2) { res.status(400).json({ message: "Already at Tier 2 or higher" }); return; }
 
-      const { nin } = req.body;
-      if (!nin || typeof nin !== "string" || !/^\d{11}$/.test(nin.trim())) {
-        { res.status(400).json({ message: "NIN must be exactly 11 digits" }); return; }
+      /*
+       * ── Identity document ─────────────────────────────────────────────────
+       *
+       * 9PSB WaaS v3.1 §6a accepts four ID types and their own reference payload
+       * for wallet_upgrade sends `"nin": ""` — so the NIN is optional and the
+       * document is described by idType + idNumber.
+       *
+       * This route nevertheless required an 11-digit NIN and rejected everything
+       * else, so a customer holding only a driver's licence, voter's card or
+       * passport could not complete Tier 2 at all, and therefore could not get a
+       * virtual card, even though the provider was willing to verify them.
+       *
+       * `nin` is still accepted as an alias so existing clients keep working; it
+       * simply means idType 1.
+       */
+      const submittedIdType = req.body?.idType ?? req.body?.documents?.idType ?? (req.body?.nin ? "1" : undefined);
+      const submittedIdNumber = req.body?.idNumber ?? req.body?.documents?.idNumber ?? req.body?.nin;
+      const idCheck = validateKycId({
+        idType: submittedIdType,
+        idNumber: submittedIdNumber,
+        idExpiryDate: req.body?.idExpiryDate ?? req.body?.documents?.idExpiryDate,
+      });
+      if (!idCheck.ok) {
+        res.status(400).json({
+          code: idCheck.code,
+          message: idCheck.message,
+          acceptedIdTypes: listKycIdTypes(),
+        });
+        return;
       }
+      const idTypeCode = String(submittedIdType ?? DEFAULT_KYC_ID_TYPE);
+      const idNumber = idCheck.value!;
+      // Only a type-1 document is a NIN. 9PSB's `nin` field must be left empty for
+      // the others rather than being fed a licence or passport number.
+      const isNin = idTypeCode === "1";
 
       const ninPhone = (req.body?.phone ?? (user as any).phone ?? (user as any).phoneNumber ?? "").toString().trim();
       if (!ninPhone) {
@@ -3335,18 +3378,25 @@ export async function registerRoutes(
       const upgradeResult = await PaymentService.upgradeWalletTier({
         accountNumber: upgradeVa.accountNumber,
         bvn: upgradeBvn,
-        nin: nin.trim(),
+        nin: isNin ? idNumber : "",
         accountName: upgradeVa.accountName ?? `${user.firstName ?? ""} ${(user as any).lastName ?? ""}`.trim(),
         phoneNumber: ninPhone,
         tier: "2",
         email: user.email ?? "",
-        documents: req.body?.documents,
+        // idType/idNumber are what actually describe the document to 9PSB. Merged
+        // over the client's bundle so the validated, normalised values win.
+        documents: { ...(req.body?.documents ?? {}), idType: idTypeCode, idNumber },
       });
 
-      // Store the NIN regardless of outcome so a retry doesn't re-ask for it,
+      // Store the document regardless of outcome so a retry doesn't re-ask for it,
       // but do NOT mark it verified or raise the tier unless 9PSB approved.
       await db.update(users).set({
-        ninEncrypted: encryptPii(nin.trim()),
+        // ninEncrypted stays reserved for an actual NIN — writing a passport
+        // number into a column called nin_encrypted would corrupt every downstream
+        // reader of it.
+        ...(isNin ? { ninEncrypted: encryptPii(idNumber) } : {}),
+        kycIdType: idTypeCode,
+        kycIdNumberEncrypted: encryptPii(idNumber),
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
@@ -3400,7 +3450,14 @@ export async function registerRoutes(
             });
           }
           await tx.update(users).set({
-            ninVerified: true, ninEncrypted: encryptPii(nin.trim()), kycTier: 2, updatedAt: new Date(),
+            // ninVerified means "a NIN was verified". For a licence, voter's card
+            // or passport the tier is granted but that flag must stay false, or
+            // every consumer of it starts treating a passport as a NIN.
+            ...(isNin ? { ninVerified: true, ninEncrypted: encryptPii(idNumber) } : {}),
+            kycIdType: idTypeCode,
+            kycIdNumberEncrypted: encryptPii(idNumber),
+            kycTier: 2,
+            updatedAt: new Date(),
           }).where(eq(users.id, userId));
         });
       } catch (feeErr: any) {

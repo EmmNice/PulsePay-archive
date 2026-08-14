@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { useLocation } from "wouter";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Lock, Loader2, Eye, EyeOff, AlertCircle } from "lucide-react";
@@ -100,6 +101,7 @@ export function PinVerifyModal({
   lockedUntil,
   isLocked,
 }: PinVerifyModalProps) {
+  const [, navigate] = useLocation();
   const [pin, setPin] = useState("");
   const [showLocked, setShowLocked] = useState(false);
 
@@ -184,11 +186,25 @@ export function PinVerifyModal({
               </Button>
             </div>
 
+            {/*
+              SPA navigation, not a raw <a href>.
+              A plain anchor triggers a full page load, which tears down the
+              running app and remounts it. /support is a ProtectedRoute, so on the
+              fresh mount it renders before the auth query has resolved and bounces
+              the customer to the login screen — from the middle of a payment. The
+              modal is closed first so the customer is not left with a dialog open
+              behind the page they land on.
+            */}
             <p className="text-center text-xs text-muted-foreground">
               Forgot your PIN?{" "}
-              <a href="/support" className="text-primary hover:underline">
+              <button
+                type="button"
+                onClick={() => { onClose(); navigate("/support"); }}
+                className="text-primary hover:underline"
+                data-testid="link-pin-contact-support"
+              >
                 Contact support
-              </a>
+              </button>
             </p>
           </div>
         </DialogContent>

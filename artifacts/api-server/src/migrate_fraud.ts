@@ -81,6 +81,14 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
   // Defaults to INDIVIDUAL, so every existing account keeps its tier limits.
   // Only the admin approval path ever writes anything else.
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type text NOT NULL DEFAULT 'INDIVIDUAL'`,
+
+  // ── Tier 2 identity documents beyond NIN ──────────────────────────────────
+  // 9PSB WaaS v3.1 §6a accepts four ID types (1 NIN, 2 Driver's Licence,
+  // 3 Voter's Card, 4 International Passport) and their own reference payload
+  // sends `"nin": ""`. Tier 2 nevertheless demanded an 11-digit NIN, locking out
+  // every customer who holds one of the other three.
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_id_type text`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_id_number_encrypted text`,
   `CREATE TABLE IF NOT EXISTS business_verifications (
      id                  serial PRIMARY KEY,
      user_id             varchar NOT NULL,

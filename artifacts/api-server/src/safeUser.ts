@@ -29,6 +29,14 @@ export const SECRET_USER_FIELDS = [
   "bvnEncrypted",
   "ninEncrypted",
   /*
+   * Tier 2 now accepts a driver's licence, voter's card or passport as well as a
+   * NIN, so the submitted document number has its own column. It is ciphertext,
+   * and for the same reason as the two above there is no reason for a browser to
+   * hold it. `kycIdType` (the numeric 1–4 code) is NOT secret — the customer chose
+   * it and the UI needs to show which document is on file.
+   */
+  "kycIdNumberEncrypted",
+  /*
    * Device-reactivation OTP.
    *
    * This is the same bug as adminOtpCode described above, in a second factor added

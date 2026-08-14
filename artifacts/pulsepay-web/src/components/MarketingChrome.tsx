@@ -101,7 +101,13 @@ export function MarketingFooter() {
             <div className="space-y-3 text-sm text-muted-foreground">
               <a href="/privacy" className="block hover:text-foreground transition-colors" data-testid="link-footer-privacy">Privacy Policy</a>
               <a href="/terms" className="block hover:text-foreground transition-colors" data-testid="link-footer-terms">Terms of Service</a>
-              <a href="/support" className="block hover:text-foreground transition-colors" data-testid="link-footer-support">Support</a>
+              {/*
+                /contact, not /support. This is the PUBLIC marketing footer, and
+                /support is a ProtectedRoute — pointing visitors at it bounced them
+                to the login screen from a link labelled "Support". /contact is the
+                public path for exactly this.
+              */}
+              <a href="/contact" className="block hover:text-foreground transition-colors" data-testid="link-footer-support">Support</a>
             </div>
           </div>
         </div>

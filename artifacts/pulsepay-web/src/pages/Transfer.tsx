@@ -500,7 +500,15 @@ export default function Transfer() {
                   <div className="flex-1">
                     <p className="font-bold text-foreground">Bank Transfer</p>
                     <p className="text-sm text-muted-foreground mt-0.5">Send to any Nigerian bank account</p>
-                    <p className="text-xs text-muted-foreground mt-2">Fee applies based on amount</p>
+                    {/*
+                      No fee wording here on purpose.
+                      "Fee applies based on amount" told the customer nothing they
+                      could act on, and there is no amount yet at this step. The
+                      real, server-computed charge is shown on the amount screen
+                      from /api/pricing/fee-preview, and again on the confirmation
+                      screen, so the number the customer sees is always the number
+                      they will be charged.
+                    */}
                   </div>
                   <ArrowRight className="w-5 h-5 text-muted-foreground mt-1 shrink-0" />
                 </div>
