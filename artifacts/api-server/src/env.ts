@@ -96,3 +96,141 @@ export function isTestModeRefused(env: NodeJS.ProcessEnv): boolean {
 function isProductionEnvOf(env: NodeJS.ProcessEnv): boolean {
   return (env.NODE_ENV ?? "").trim().toLowerCase() === "production";
 }
+
+
+/**
+ * Provider base URLs, with production refusing sandbox fallbacks.
+ *
+ * WHY THIS EXISTS
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `PSB_BASE_URL` and `PSB_VAS_BASE_URL` defaulted to `http://102.216.128.75:9090`
+ * — the 9PSB SANDBOX host, over plain HTTP. If the variable was absent or
+ * misspelled in production, PulsePay would silently point every wallet, transfer
+ * and bill operation at a test host and they would appear to succeed: accounts
+ * created, transfers accepted, balances updated. Nothing would surface the
+ * mistake, because the sandbox answers exactly like production.
+ *
+ * That is the single worst go-live failure available to this codebase, and it
+ * needed no misconfiguration beyond forgetting one variable.
+ *
+ * Two rules now:
+ *
+ *   1. In production a sandbox default is never used. The variable is required,
+ *      and its absence stops the boot rather than redirecting money.
+ *   2. In production a plaintext `http://` provider URL is refused. Credentials and
+ *      customer identity data travel on these connections.
+ *
+ * Sandbox and local development keep the convenient default, because that is where
+ * it is genuinely convenient and where the cost of being wrong is zero.
+ */
+
+/** A known sandbox/test host that must never be reached from production. */
+const SANDBOX_HOST_MARKERS = ["102.216.128.75", "sandbox", "staging", "uat", "localhost", "127.0.0.1"];
+
+export function looksLikeSandboxUrl(url: string): boolean {
+  const lowered = url.toLowerCase();
+  return SANDBOX_HOST_MARKERS.some((m) => lowered.includes(m));
+}
+
+/**
+ * Resolve a provider base URL.
+ *
+ * @param name       the environment variable name, for error messages
+ * @param configured the value read from the environment
+ * @param devDefault the fallback used ONLY outside production
+ */
+export function resolveProviderBaseUrl(
+  name: string,
+  configured: string | undefined,
+  devDefault: string,
+): string {
+  const value = (configured ?? "").trim();
+
+  /*
+   * NOTE ON WHEN THIS THROWS
+   *
+   * Callers must invoke this LAZILY — inside the request path, not at module load.
+   * See `lazyProviderBaseUrl` below.
+   *
+   * Throwing at import time would stop the process before it could serve /health
+   * or /api/diag/readiness, so an operator would get a container that dies on
+   * startup with the reason only in logs, and no way to ask the running system what
+   * was wrong. Failing on first USE keeps the refusal absolute — no request ever
+   * reaches a sandbox from production — while still letting the app boot far enough
+   * to say why it cannot work.
+   */
+
+  if (!value) {
+    if (isProduction) {
+      throw new Error(
+        `${name} is not set. Refusing to start: the development fallback for this variable is a ` +
+        `sandbox host (${devDefault}), and using it in production would send real customer money ` +
+        `and identity data to a test system that answers exactly like the live one. Set ${name}.`,
+      );
+    }
+    return devDefault;
+  }
+
+  if (isProduction && looksLikeSandboxUrl(value)) {
+    throw new Error(
+      `${name} is set to "${value}", which looks like a sandbox or local host, but this is a ` +
+      `PRODUCTION deployment. Refusing to start rather than transacting against a test system.`,
+    );
+  }
+
+  if (isProduction && value.startsWith("http://")) {
+    throw new Error(
+      `${name} is set to a plaintext http:// URL ("${value}") on a production deployment. ` +
+      `Provider credentials and customer identity data travel over this connection. Use https://.`,
+    );
+  }
+
+  return value.replace(/\/+$/, "");
+}
+
+/**
+ * Report, without throwing, whether any provider URL is pointing somewhere it
+ * should not be. Used by the readiness endpoint so the problem is visible from
+ * outside the container before anyone tries to go live.
+ */
+export function providerUrlWarnings(env: NodeJS.ProcessEnv = process.env): string[] {
+  const warnings: string[] = [];
+  const check = (name: string) => {
+    const v = (env[name] ?? "").trim();
+    if (!v) return;
+    if (looksLikeSandboxUrl(v)) warnings.push(`${name} points at what looks like a sandbox or local host`);
+    else if (v.startsWith("http://")) warnings.push(`${name} uses plaintext http://`);
+  };
+  for (const name of ["PSB_BASE_URL", "PSB_VAS_BASE_URL", "ALLAWEE_BASE_URL", "FLW_BASE_URL"]) {
+    check(name);
+  }
+  return warnings;
+}
+
+
+/**
+ * A provider base URL resolved on first use and then cached.
+ *
+ * Deliberately lazy. Resolving at module load would throw during import on a
+ * production deploy with a missing variable, killing the process before it could
+ * serve /health or /api/diag/readiness — so the operator gets a container that
+ * dies on startup and no way to ask the running system what is wrong. It also
+ * breaks the bundle-boot CI gate, which exists precisely to prove the production
+ * bundle can start without real credentials.
+ *
+ * Failing on first use is just as absolute: no request ever reaches a sandbox host
+ * from production, because every call site goes through this. The difference is that
+ * the app boots, reports itself unhealthy, and names the variable.
+ */
+export function lazyProviderBaseUrl(
+  name: string,
+  read: () => string | undefined,
+  devDefault: string,
+): () => string {
+  let cached: string | null = null;
+  return () => {
+    if (cached !== null) return cached;
+    cached = resolveProviderBaseUrl(name, read(), devDefault);
+    return cached;
+  };
+}

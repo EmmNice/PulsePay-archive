@@ -1,3 +1,4 @@
+import { lazyProviderBaseUrl } from "./env";
 /**
  * 9PSB VAS (Value Added Services) raw client — bill payments & topup.
  *
@@ -13,7 +14,13 @@
  * updated"), confidential internal doc.
  */
 
-const PSB_VAS_BASE_URL = process.env.PSB_VAS_BASE_URL || process.env.PSB_BASE_URL || "http://102.216.128.75:9090";
+// Same sandbox-fallback hazard as psb-waas.ts: a missing variable in production
+// would have pointed bill payments at a test host that answers like the live one.
+const psbVasBaseUrl = lazyProviderBaseUrl(
+  "PSB_VAS_BASE_URL",
+  () => process.env.PSB_VAS_BASE_URL || process.env.PSB_BASE_URL,
+  "http://102.216.128.75:9090",
+);
 const PSB_VAS_API_KEY = process.env.PSB_VAS_API_KEY;
 const PSB_VAS_SECRET_KEY = process.env.PSB_VAS_SECRET_KEY;
 // The 9PSB account to debit for topup/bills. Falls back to the shared WAAS
@@ -122,7 +129,7 @@ async function getToken(): Promise<string> {
   if (cachedToken && Date.now() < cachedToken.expiresAt) return cachedToken.token;
   if (!psbVasEnabled) throw new Error("9PSB VAS credentials not configured");
 
-  const res = await fetch(`${PSB_VAS_BASE_URL}/identity/api/v1/authenticate`, {
+  const res = await fetch(`${psbVasBaseUrl()}/identity/api/v1/authenticate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username: PSB_VAS_API_KEY, password: PSB_VAS_SECRET_KEY }),
@@ -170,7 +177,7 @@ async function getToken(): Promise<string> {
 
 async function vasRequest<T = any>(method: string, path: string, body?: object, retried = false): Promise<T> {
   const token = await getToken();
-  const res = await fetch(`${PSB_VAS_BASE_URL}${path}`, {
+  const res = await fetch(`${psbVasBaseUrl()}${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${token}`,

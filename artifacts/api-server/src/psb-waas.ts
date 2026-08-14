@@ -15,7 +15,21 @@
 
 import { recordProviderFailure } from "./providerDiag";
 
-const PSB_BASE_URL = process.env.PSB_BASE_URL || "http://102.216.128.75:9090";
+import { lazyProviderBaseUrl } from "./env";
+/*
+ * The sandbox default is used ONLY outside production.
+ *
+ * This was a bare `process.env.PSB_BASE_URL || "http://102.216.128.75:9090"`, so a
+ * missing or misspelled variable in production silently pointed every wallet,
+ * transfer and bill operation at 9PSB's SANDBOX over plain HTTP — and they would
+ * all appear to succeed, because the sandbox answers exactly like production.
+ * `resolveProviderBaseUrl` refuses to start instead. See env.ts.
+ */
+const psbBaseUrl = lazyProviderBaseUrl(
+  "PSB_BASE_URL",
+  () => process.env.PSB_BASE_URL,
+  "http://102.216.128.75:9090",
+);
 const PSB_WAAS_USERNAME      = process.env.PSB_WAAS_USERNAME;
 const PSB_WAAS_PASSWORD      = process.env.PSB_WAAS_PASSWORD;
 const PSB_WAAS_CLIENT_ID     = process.env.PSB_WAAS_CLIENT_ID;
@@ -42,7 +56,7 @@ async function getToken(): Promise<string> {
 
   let res: Response;
   try {
-    res = await fetch(`${PSB_BASE_URL}/waas/api/v1/authenticate`, {
+    res = await fetch(`${psbBaseUrl()}/waas/api/v1/authenticate`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "*/*" },
       body: JSON.stringify({
@@ -102,7 +116,7 @@ async function waasRequest<T = any>(
   method: string,
   path: string,
   body?: object,
-  baseUrl = PSB_BASE_URL,
+  baseUrl = psbBaseUrl(),
 ): Promise<T> {
   const token = await getToken();
   // BUG FOUND 2026-08-04 via live E2E test: every WAAS business endpoint sits
@@ -225,7 +239,7 @@ export async function rawWaasCall(
   body?: object,
 ): Promise<{ url: string; httpStatus: number; ok: boolean; body: unknown }> {
   const token = await getToken();
-  const url = `${PSB_BASE_URL}/waas${path}`;
+  const url = `${psbBaseUrl()}/waas${path}`;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), WAAS_REQUEST_TIMEOUT_MS);
   try {
@@ -248,8 +262,17 @@ export async function rawWaasCall(
   }
 }
 
-/** The identity base URL in use, for diagnostics. Never includes credentials. */
-export const psbBaseUrlInUse = PSB_BASE_URL;
+/**
+ * The base URL in use, for diagnostics. Never includes credentials.
+ *
+ * A FUNCTION, not a resolved constant. As a constant it evaluated at module load,
+ * which reintroduced exactly the eager-throw problem `lazyProviderBaseUrl` exists
+ * to avoid: a production deploy with PSB_BASE_URL unset would die during import,
+ * before it could serve the very diagnostic endpoint that reports the fault.
+ */
+export function psbBaseUrlInUse(): string {
+  return psbBaseUrl();
+}
 
 // ── Standard response envelope ────────────────────────────────────────────────
 export interface PsbEnvelope<T = any> {
@@ -666,7 +689,7 @@ export async function walletTransactions(p: WalletTransactionsParams): Promise<P
 /** Returns the raw fetch response so the caller can pipe the multipart body. */
 export async function walletUpgradeFileUploadRaw(formData: FormData): Promise<Response> {
   const token = await getToken();
-  return fetch(`${PSB_BASE_URL}/wallet_upgrade_file_upload`, {
+  return fetch(`${psbBaseUrl()}/wallet_upgrade_file_upload`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
     // Do NOT set Content-Type — the browser/node sets it with the boundary
@@ -719,7 +742,7 @@ export async function walletUpgrade(p: WalletUpgradeParams): Promise<PsbEnvelope
 
 export async function walletUpgradeTier3MultipartRaw(formData: FormData): Promise<Response> {
   const token = await getToken();
-  return fetch(`${PSB_BASE_URL}/api/v1/walletUpgrade-tier3-multipart`, {
+  return fetch(`${psbBaseUrl()}/api/v1/walletUpgrade-tier3-multipart`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
     body: formData as any,
@@ -1198,7 +1221,7 @@ export function buildCorporateFormData(p: CorporateSubmitParams): FormData {
 /** POST /api/v1/corporates/submit — returns the raw response for the caller to read. */
 export async function corporateSubmitRaw(p: CorporateSubmitParams): Promise<Response> {
   const token = await getToken();
-  return fetch(`${PSB_BASE_URL}/api/v1/corporates/submit`, {
+  return fetch(`${psbBaseUrl()}/api/v1/corporates/submit`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
     // No Content-Type — the runtime sets it with the multipart boundary.
@@ -1209,7 +1232,7 @@ export async function corporateSubmitRaw(p: CorporateSubmitParams): Promise<Resp
 /** POST /api/v1/corporates/update — same body shape, for correcting a submission. */
 export async function corporateUpdateRaw(p: CorporateSubmitParams): Promise<Response> {
   const token = await getToken();
-  return fetch(`${PSB_BASE_URL}/api/v1/corporates/update`, {
+  return fetch(`${psbBaseUrl()}/api/v1/corporates/update`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
     body: buildCorporateFormData(p) as any,
@@ -1237,7 +1260,7 @@ export interface CorporateStatusResult {
 export async function corporateStatus(tin: string): Promise<CorporateStatusResult> {
   const token = await getToken();
   const res = await fetch(
-    `${PSB_BASE_URL}/api/v1/corporates/status?tin=${encodeURIComponent(tin)}`,
+    `${psbBaseUrl()}/api/v1/corporates/status?tin=${encodeURIComponent(tin)}`,
     { method: "GET", headers: { Authorization: `Bearer ${token}` } },
   );
   const text = await res.text();
