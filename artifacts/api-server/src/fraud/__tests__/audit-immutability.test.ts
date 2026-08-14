@@ -32,16 +32,30 @@ const { FRAUD_MIGRATION_STATEMENTS, APPEND_ONLY_TABLES } = await import("../../m
 
 const client = new PGlite();
 
-/** A minimal `users` table, since the migration ALTERs it. */
-const USERS_DDL = `
+/**
+ * Minimal prerequisites for the tables the migration ALTERs.
+ *
+ * Kept deliberately small: this file's job is to prove the append-only triggers
+ * work, not to mirror the whole schema. But the migration is executed verbatim, so
+ * every table it touches has to exist — which is itself a useful signal. When the
+ * migration grew ALTER TABLE virtual_cards statements, this test failed with
+ * `relation "virtual_cards" does not exist` rather than silently skipping them.
+ */
+const PREREQUISITE_DDL = `
   CREATE TABLE users (
     id text PRIMARY KEY,
     updated_at timestamp
   );
+  CREATE TABLE virtual_cards (
+    id serial PRIMARY KEY,
+    card_id text NOT NULL UNIQUE,
+    user_id text NOT NULL,
+    status text NOT NULL DEFAULT 'active'
+  );
 `;
 
 beforeAll(async () => {
-  await client.exec(USERS_DDL);
+  await client.exec(PREREQUISITE_DDL);
   // Run production's migration, statement for statement.
   for (const statement of FRAUD_MIGRATION_STATEMENTS) {
     await client.query(statement);
@@ -62,6 +76,11 @@ async function seed(): Promise<void> {
       VALUES ('u1', 'transfer.external', 500000.00, '["VELOCITY_COUNT"]', 80, 'BLOCK', '{}');
     INSERT INTO fraud_alert_reviews (alert_id, admin_id, outcome, action_taken)
       VALUES (1, 'admin1', 'CONFIRMED_FRAUD', 'BLOCK_USER');
+    INSERT INTO card_lifecycle_events
+      (card_id, user_id, action, actor_type, actor_id, previous_status, new_status,
+       provider_operation, provider_outcome, sync_status)
+      VALUES ('card-1', 'u1', 'FREEZE', 'CUSTOMER', 'u1', 'active', 'frozen',
+              'POST /cards/card-1/block', 'SUCCESS', 'CONFIRMED');
   `);
 }
 
@@ -90,23 +109,35 @@ describe("the migration actually installs the triggers", () => {
     expect(protectedTables).toEqual([...APPEND_ONLY_TABLES].sort());
   });
 
+  it("also installs a TRUNCATE guard on every protected table", async () => {
+    // A row-level BEFORE UPDATE OR DELETE trigger does NOT fire for TRUNCATE, so
+    // without this a single TRUNCATE would have emptied the "immutable" audit
+    // trail with the trigger never running.
+    const r: any = await client.query(`
+      SELECT c.relname AS table_name
+      FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+      WHERE NOT t.tgisinternal AND t.tgname LIKE '%_no_truncate'
+    `);
+    expect(r.rows.map((x: any) => x.table_name).sort()).toEqual([...APPEND_ONLY_TABLES].sort());
+  });
+
   it("is safe to run twice, because it runs on every boot", async () => {
     for (const statement of FRAUD_MIGRATION_STATEMENTS) {
       await client.query(statement);
     }
     const r: any = await client.query(`
       SELECT count(*)::int AS n FROM pg_trigger t
-      WHERE NOT t.tgisinternal AND t.tgname LIKE '%_append_only'
+      WHERE NOT t.tgisinternal AND (t.tgname LIKE '%_append_only' OR t.tgname LIKE '%_no_truncate')
     `);
     // Re-running must not accumulate duplicate triggers, which would fire twice.
-    expect(r.rows[0].n).toBe(APPEND_ONLY_TABLES.length);
+    expect(r.rows[0].n).toBe(APPEND_ONLY_TABLES.length * 2);
   });
 });
 
 describe("history cannot be rewritten", () => {
   beforeAll(seed);
 
-  for (const table of ["compliance_audit_logs", "fraud_alerts", "fraud_alert_reviews"]) {
+  for (const table of ["compliance_audit_logs", "fraud_alerts", "fraud_alert_reviews", "card_lifecycle_events"]) {
     it(`refuses an UPDATE on ${table}`, async () => {
       await expect(
         client.query(`UPDATE ${table} SET id = id WHERE id = 1`),
@@ -121,6 +152,12 @@ describe("history cannot be rewritten", () => {
       // Wiping the table is the move an attacker covering their tracks makes, and
       // a row-level trigger must stop it too.
       await expect(client.query(`DELETE FROM ${table}`)).rejects.toThrow(/append-only/i);
+    });
+
+    it(`refuses TRUNCATE on ${table}`, async () => {
+      // The row-level trigger does not fire for TRUNCATE. Without the separate
+      // statement-level guard this single command would empty the audit trail.
+      await expect(client.query(`TRUNCATE ${table}`)).rejects.toThrow(/append-only/i);
     });
 
     it(`leaves ${table} intact after a rejected tamper attempt`, async () => {

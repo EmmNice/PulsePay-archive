@@ -63,6 +63,18 @@ export type SecurityEventType =
   // The fraud engine itself failed. It fails OPEN, so this event is the only
   // signal that payments are currently going through unscored.
   | "fraud_engine_error"
+  // A card freeze/unfreeze/terminate could not be confirmed with the issuer. The
+  // card is left in a protected pending state, but somebody must know that the
+  // card may still be live at Allawee.
+  | "card_provider_sync_failed"
+  // PulsePay and Allawee disagreed about a card's state and the local record was
+  // corrected to match the issuer. Worth knowing about: it means an earlier action
+  // silently did not land, or the issuer acted on its own.
+  | "card_state_diverged"
+  // A card was frozen automatically to protect the customer.
+  | "card_auto_frozen"
+  // Lost/compromised device reported: cards frozen and sessions revoked.
+  | "device_compromise_reported"
   // Break-glass admin password reset (see /api/admin/force-reset).
   | "admin_force_reset_used"
   | "admin_force_reset_fail"
@@ -109,6 +121,10 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   str_export: "medium",
   fraud_block: "critical",
   fraud_engine_error: "high",
+  card_provider_sync_failed: "critical",
+  card_state_diverged: "high",
+  card_auto_frozen: "high",
+  device_compromise_reported: "critical",
   // A successful break-glass reset is always critical — it must page a human.
   admin_force_reset_used: "critical",
   // A failed attempt means someone is probing the break-glass secret.

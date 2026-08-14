@@ -40,6 +40,9 @@ export const APPEND_ONLY_TABLES = [
   "compliance_audit_logs",
   "fraud_alerts",
   "fraud_alert_reviews",
+  // The whole value of a card-action trail is that it survives someone later
+  // deciding it looks bad.
+  "card_lifecycle_events",
 ] as const;
 
 /**
@@ -105,6 +108,47 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS business_verifications_one_open_idx
      ON business_verifications(user_id) WHERE status IN ('PENDING','UNDER_REVIEW')`,
 
+  // ── Card lifecycle / provider synchronisation ─────────────────────────────
+  //
+  // A card action is not complete when PulsePay's row changes; it is complete
+  // when Allawee agrees. These columns hold the in-between, so a divergence is
+  // visible instead of being silently presented to the customer as protection.
+  `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS sync_status text NOT NULL DEFAULT 'CONFIRMED'`,
+  `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS sync_attempts integer NOT NULL DEFAULT 0`,
+  `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS sync_last_error text`,
+  `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS sync_next_retry_at timestamp`,
+  `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS pending_operation text`,
+  `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS freeze_reason text`,
+  `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS frozen_by text`,
+  `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS frozen_at timestamp`,
+  // The reconciler polls on these, and a full scan of every card on every run
+  // would get slower exactly as the card base grows.
+  `CREATE INDEX IF NOT EXISTS virtual_cards_sync_status_idx ON virtual_cards(sync_status)`,
+  `CREATE INDEX IF NOT EXISTS virtual_cards_sync_retry_idx ON virtual_cards(sync_next_retry_at)`,
+
+  `CREATE TABLE IF NOT EXISTS card_lifecycle_events (
+     id                serial PRIMARY KEY,
+     card_id           text NOT NULL,
+     user_id           varchar NOT NULL,
+     action            text NOT NULL,
+     actor_type        text NOT NULL,
+     actor_id          text NOT NULL,
+     reason            text,
+     note              text,
+     previous_status   text NOT NULL,
+     new_status        text NOT NULL,
+     provider_operation text,
+     provider_outcome  text,
+     provider_response text,
+     sync_status       text NOT NULL,
+     fraud_alert_id    integer,
+     ip_address        text,
+     created_at        timestamp NOT NULL DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS card_lifecycle_events_card_idx ON card_lifecycle_events(card_id)`,
+  `CREATE INDEX IF NOT EXISTS card_lifecycle_events_user_idx ON card_lifecycle_events(user_id)`,
+  `CREATE INDEX IF NOT EXISTS card_lifecycle_events_created_idx ON card_lifecycle_events(created_at)`,
+
   // ── Fraud detection records ───────────────────────────────────────────────
   `CREATE TABLE IF NOT EXISTS fraud_alerts (
      id           serial PRIMARY KEY,
@@ -150,11 +194,24 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
 
   // DROP then CREATE so a re-run picks up a changed function, and so a
   // partially-applied earlier attempt cannot leave a stale trigger behind.
+  //
+  // TWO triggers per table, not one.
+  //
+  // A row-level BEFORE UPDATE OR DELETE trigger does NOT fire for TRUNCATE —
+  // Postgres treats TRUNCATE as a DDL-ish statement operation, so a single
+  // `TRUNCATE compliance_audit_logs` would have emptied the "immutable" audit
+  // trail without the trigger ever running. That is precisely the statement
+  // someone covering their tracks would reach for, so it needs its own
+  // statement-level guard.
   ...APPEND_ONLY_TABLES.flatMap((table) => [
     `DROP TRIGGER IF EXISTS ${table}_append_only ON ${table}`,
     `CREATE TRIGGER ${table}_append_only
        BEFORE UPDATE OR DELETE ON ${table}
        FOR EACH ROW EXECUTE FUNCTION deny_audit_mutation()`,
+    `DROP TRIGGER IF EXISTS ${table}_no_truncate ON ${table}`,
+    `CREATE TRIGGER ${table}_no_truncate
+       BEFORE TRUNCATE ON ${table}
+       FOR EACH STATEMENT EXECUTE FUNCTION deny_audit_mutation()`,
   ]),
 ];
 

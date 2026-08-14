@@ -6,8 +6,15 @@ import fs from "fs";
 import { storage } from "../storage";
 import { db, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
-import { eq, desc, and, or, sql, gte, lte, lt, isNull, gt, inArray } from "drizzle-orm";
-import { normalizeProviderCardStatus, canTransition } from "../cards/status.js";
+import { eq, desc, and, or, sql, gte, lte, lt, isNull, gt, ne, inArray } from "drizzle-orm";
+import {
+  normalizeProviderCardStatus,
+  canTransition,
+  isUsable as isCardUsable,
+  customerStatusMessage as cardStatusMessage,
+  customerLabel as cardCustomerLabel,
+} from "../cards/status.js";
+import * as cardLifecycle from "../cards/lifecycle";
 import { toSafeUser } from "../safeUser.js";
 import { api } from "../shared-routes";
 import { z } from "zod/v4";
@@ -5036,6 +5043,20 @@ export async function registerRoutes(
     }
   });
 
+  /**
+   * POST /api/cards/:cardId/freeze — EMERGENCY FREEZE.
+   *
+   * This is the button a customer presses when their phone or card has been lost
+   * or stolen, so it is deliberately cheap to reach: one call, no PIN, no extra
+   * confirmation screen. Making people authenticate a second time to protect their
+   * own card teaches them not to bother.
+   *
+   * All the sequencing lives in cards/lifecycle.ts. The important guarantee is
+   * that the card is left UNUSABLE even if Allawee cannot be reached: the status
+   * goes to `freeze_pending`, which `isUsable()` refuses, and the reconciler keeps
+   * retrying. We never tell the customer the card is frozen unless the issuer has
+   * confirmed it.
+   */
   app.post("/api/cards/:cardId/freeze", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -5043,23 +5064,41 @@ export async function registerRoutes(
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
-      if (card.status === "terminated") {
-        res.status(409).json({
-          message: "This card was permanently terminated. There is nothing left to freeze.",
-          code: "CARD_TERMINATED",
+      const result = await cardLifecycle.transition({
+        cardId,
+        action: "FREEZE",
+        actorType: "CUSTOMER",
+        actorId: userId,
+        reason: "CUSTOMER",
+        ipAddress: getClientIp(req),
+      });
+
+      const [updated] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      const safe = toSafeCard(updated);
+
+      if (!result.ok) {
+        // 202: we have accepted responsibility for the freeze and the card is
+        // already unusable, but the issuer has not confirmed. Saying "frozen"
+        // here would be the exact lie this refactor exists to prevent.
+        res.status(202).json({
+          ...safe,
+          syncStatus: result.syncStatus,
+          message:
+            "We've blocked this card in PulsePay and it can't be used for payments. " +
+            "We're still confirming with the card issuer and will keep retrying — " +
+            "our team has been alerted.",
         });
         return;
       }
 
-      // Provider first: if the issuer refuses, we must NOT record a freeze locally.
-      await cardAdapter.freezeCard(cardId);
-      const updated = await storage.updateVirtualCard(cardId, {
-        status: "frozen",
-        updatedAt: new Date(),
-      } as any);
-      res.json(toSafeCard(updated));
+      res.json({ ...safe, message: cardStatusMessage(result.status) });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      if (e instanceof cardLifecycle.CardLifecycleError) {
+        res.status(e.httpStatus).json({ code: e.code, message: e.message });
+        return;
+      }
+      console.error("[Cards] freeze failed:", e?.message);
+      res.status(500).json({ message: "We couldn't freeze this card just now. Please try again." });
     }
   });
 
@@ -5082,12 +5121,45 @@ export async function registerRoutes(
         return;
       }
 
-      await cardAdapter.unfreezeCard(cardId);
-      const updated = await storage.updateVirtualCard(cardId, {
-        status: "active",
-        updatedAt: new Date(),
-      } as any);
-      res.json(toSafeCard(updated));
+      /*
+       * Policy check lives in the lifecycle service: a customer may lift a freeze
+       * THEY chose, but not one imposed for suspected fraud, an admin risk action,
+       * a reported device compromise, PIN brute-forcing or unpaid arrears. Those
+       * freezes exist because we are not confident the person holding the
+       * credentials is the customer, so honouring this session's unfreeze would
+       * make the control decorative.
+       */
+      const result = await cardLifecycle.transition({
+        cardId,
+        action: "UNFREEZE",
+        actorType: "CUSTOMER",
+        actorId: userId,
+        ipAddress: getClientIp(req),
+      });
+
+      if (result.refusal) {
+        res.status(403).json({ code: result.refusal.code, message: result.refusal.message });
+        return;
+      }
+
+      const [updated] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      const safe = toSafeCard(updated);
+
+      if (!result.ok) {
+        // The card stays protected — we do NOT report it active on a provider
+        // failure, because the customer would then try to spend on a card the
+        // issuer still has blocked.
+        res.status(202).json({
+          ...safe,
+          syncStatus: result.syncStatus,
+          message:
+            "We've asked the card issuer to unfreeze this card but they haven't confirmed yet. " +
+            "The card stays protected until they do — please check back shortly.",
+        });
+        return;
+      }
+
+      res.json({ ...safe, message: cardStatusMessage(result.status) });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -5143,7 +5215,33 @@ export async function registerRoutes(
         }
       }
 
-      await cardAdapter.terminateCard(cardId);
+      const termination = await cardLifecycle.transition({
+        cardId,
+        action: "TERMINATE",
+        actorType: "CUSTOMER",
+        actorId: userId,
+        ipAddress: getClientIp(req),
+      });
+
+      if (!termination.ok) {
+        /*
+         * The card is in `termination_pending` and therefore already unusable, but
+         * we must NOT report it terminated. Allawee's DELETE is the only
+         * termination operation and it is irreversible, so claiming success we
+         * have not been given would leave a live card at the issuer that PulsePay
+         * has stopped tracking.
+         */
+        const [pendingCard] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+        res.status(202).json({
+          ...toSafeCard(pendingCard),
+          syncStatus: termination.syncStatus,
+          message:
+            "This card is now blocked and cannot be used. We're still completing termination with " +
+            "the card issuer and will keep retrying — our team has been alerted.",
+        });
+        return;
+      }
+
       const updated = await storage.updateVirtualCard(cardId, {
         status: "terminated",
         providerStatus: "terminated",
@@ -5537,13 +5635,50 @@ export async function registerRoutes(
       );
 
       if (!card) { res.status(404).json({ message: "Card not found." }); return; }
-      if (card.status === "frozen") { res.status(403).json({ message: "Card is frozen." }); return; }
+      // Any non-active state — frozen, terminated, or a pending transition — means
+      // the card must not authorise a payment.
+      if (!isCardUsable(card.status)) {
+        res.status(403).json({ code: "CARD_NOT_USABLE", message: cardStatusMessage(card.status) });
+        return;
+      }
       if (!card.cardPinHash) { res.status(400).json({ noPinSet: true, message: "No card PIN set. Please set a PIN first." }); return; }
 
-      // Check lockout (3 wrong attempts → freeze card)
+      /*
+       * Lockout after 3 wrong attempts.
+       *
+       * This used to be a bare `db.update(virtualCards).set({ status: "frozen" })`
+       * with NO Allawee call at all. The customer was told the card was frozen
+       * while it remained unblocked at the issuer — so the card was still spendable
+       * by exactly the person who had just been brute-forcing its PIN. That is the
+       * worst possible instance of local/provider divergence.
+       *
+       * It now goes through the lifecycle service, which blocks the card at Allawee
+       * and records PIN_LOCKOUT as the reason so the customer cannot simply
+       * unfreeze it from the same session.
+       */
       if ((card.cardPinAttempts ?? 0) >= 3) {
-        await db.update(virtualCards).set({ status: "frozen" }).where(eq(virtualCards.cardId, cardId));
-        { res.status(403).json({ message: "Card frozen due to too many wrong PIN attempts. Contact support." }); return; }
+        await cardLifecycle.transition({
+          cardId,
+          action: "FREEZE",
+          actorType: "SYSTEM",
+          actorId: "SYSTEM",
+          reason: "PIN_LOCKOUT",
+          note: `Card PIN entered incorrectly ${card.cardPinAttempts} times`,
+          ipAddress: getClientIp(req),
+        }).catch((e: any) => console.error(`[Cards] PIN lockout freeze failed for ${cardId}:`, e?.message));
+
+        logSecurityEvent("card_auto_frozen", {
+          userId,
+          endpoint: "/api/cards/:cardId/pin/verify",
+          severity: "high",
+          details: `Card ${cardId} frozen after ${card.cardPinAttempts} wrong PIN attempts`,
+        });
+
+        res.status(403).json({
+          code: "CARD_PIN_LOCKED",
+          message: "This card has been frozen after too many incorrect PIN attempts. Reset your card PIN or contact support@pulsepay.com.ng.",
+        });
+        return;
       }
 
       const match = await bcrypt.compare(pin, card.cardPinHash);
@@ -6773,17 +6908,29 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
               );
               console.log(`[CardMaint] NSF reminder (day ${daysOverdue}) for card ${card.cardId}`);
             } else if (stage === "final_warning") {
-              // Freeze here, three days before termination, so the customer has a
-              // clear signal AND time to act. The card remains selectable by this
-              // cron, which is what makes termination reachable.
-              await db.update(virtualCards)
-                .set({ nsfDay: stageDay, status: "frozen" })
-                .where(eq(virtualCards.id, card.id));
-              if (allawee.allaweeEnabled) {
-                try { await allawee.freezeCard(card.cardId); } catch (e: any) {
-                  console.error(`[CardMaint] Allawee freeze failed for ${card.cardId}:`, e.message);
-                }
-              }
+              /*
+               * Freeze here, three days before termination, so the customer has a
+               * clear signal AND time to act. The card remains selectable by this
+               * cron, which is what makes termination reachable.
+               *
+               * This used to write `status: 'frozen'` FIRST and then call Allawee
+               * inside a try whose catch was a console.error — so a provider outage
+               * left the card recorded as frozen in PulsePay while it was still
+               * live at the issuer, with no alert and nothing to reconcile from.
+               * Routing it through the lifecycle service inverts that: the card
+               * goes to freeze_pending (already unusable), the provider is called,
+               * and a failure is recorded as a sync failure with a retry rather
+               * than swallowed.
+               */
+              await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
+              await cardLifecycle.transition({
+                cardId: card.cardId,
+                action: "FREEZE",
+                actorType: "SYSTEM",
+                actorId: "SYSTEM",
+                reason: "NSF",
+                note: `Maintenance fee ${daysOverdue} days overdue`,
+              }).catch((e: any) => console.error(`[CardMaint] NSF freeze failed for ${card.cardId}:`, e?.message));
               notifyUser(card.userId,
                 `Final Warning: Card Will Be Terminated in ${remaining} Day${remaining === 1 ? "" : "s"}`,
                 `<p>Hi there,</p><p><strong>Your card has been suspended</strong> because the maintenance fee of ${feeLabel} is ${daysOverdue} days overdue.</p><p>It will be <strong>permanently terminated in ${remaining} day${remaining === 1 ? "" : "s"}</strong>. Top up your wallet before then and your card will be reinstated automatically.</p><p>PulsePay Team</p>`,
@@ -6791,14 +6938,17 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
               console.log(`[CardMaint] NSF final warning + freeze (day ${daysOverdue}) for card ${card.cardId}`);
             } else if (stage === "terminate") {
               if (card.status === "terminated") continue;
-              await db.update(virtualCards)
-                .set({ nsfDay: stageDay, status: "terminated" })
-                .where(eq(virtualCards.id, card.id));
-              if (allawee.allaweeEnabled) {
-                try { await allawee.terminateCard(card.cardId); } catch (e: any) {
-                  console.error(`[CardMaint] Allawee terminate failed for ${card.cardId}:`, e.message);
-                }
-              }
+              // Same inversion as the freeze branch: termination is irreversible at
+              // Allawee, so PulsePay must not record it until the issuer confirms.
+              await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
+              await cardLifecycle.transition({
+                cardId: card.cardId,
+                action: "TERMINATE",
+                actorType: "SYSTEM",
+                actorId: "SYSTEM",
+                reason: "NSF",
+                note: `Maintenance fee unpaid ${daysOverdue} days — automatic termination`,
+              }).catch((e: any) => console.error(`[CardMaint] NSF terminate failed for ${card.cardId}:`, e?.message));
               notifyUser(card.userId,
                 "Your Virtual Card Has Been Terminated",
                 `<p>Hi there,</p><p>Your PulsePay virtual card has been <strong>permanently terminated</strong> after ${cardFees.NSF_TERMINATION_DAY} days of unpaid maintenance fees.</p><p>You can create a new card once your wallet is funded.</p><p>PulsePay Team</p>`,
@@ -6828,6 +6978,62 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       console.log(`[CardMaint] Maintenance cron scheduled — next run at ${next2AM.toISOString()}`);
     }
     scheduleDailyAt2AM();
+  })();
+
+  /*
+   * ── Card ↔ Allawee reconciliation cron ────────────────────────────────────
+   *
+   * The mechanism that makes "fail into a pending state" recoverable instead of
+   * permanent. Any card whose sync status is not CONFIRMED, or which is stuck in a
+   * transition, gets re-checked against the issuer once its backoff has elapsed:
+   *
+   *   - the operation actually landed and the response was lost → settled, no
+   *     second provider call
+   *   - the provider genuinely has not moved → the operation is re-issued
+   *     (block/unblock are idempotent at Allawee, and a deleted card stays deleted)
+   *   - the provider disagrees with a settled state → the issuer is authoritative
+   *     about its own card, so PulsePay is corrected and a divergence event raised
+   *
+   * Runs every 5 minutes rather than daily: a card sitting in freeze_pending is an
+   * unusable card, and a customer waiting to spend should not wait until 2am.
+   */
+  (function startCardSyncReconciliationCron() {
+    const INTERVAL_MS = 5 * 60 * 1000;
+    let running = false;
+
+    async function reconcileOnce() {
+      // Overlap guard: a slow provider must not have two passes retrying the same
+      // card and doubling the attempt counter.
+      if (running) return;
+      running = true;
+      try {
+        const stuck = await cardLifecycle.findCardsNeedingSync(50);
+        if (!stuck.length) return;
+        console.log(`[CardSync] Reconciling ${stuck.length} card(s) whose issuer state is unconfirmed`);
+        for (const card of stuck) {
+          try {
+            const outcome = await cardLifecycle.retryPendingCard(card.cardId);
+            if (outcome.result !== "settled") {
+              console.warn(`[CardSync] ${card.cardId}: ${outcome.result} (local=${outcome.localStatus}, provider=${outcome.providerStatus ?? "?"})`);
+            }
+          } catch (e: any) {
+            console.error(`[CardSync] ${card.cardId} reconcile threw:`, e?.message);
+          }
+        }
+      } catch (e: any) {
+        console.error("[CardSync] Reconciliation pass failed:", e?.message);
+      } finally {
+        running = false;
+      }
+    }
+
+    // Deliberately delayed rather than immediate, so a boot storm does not hit the
+    // provider while migrations and route registration are still settling.
+    setTimeout(() => {
+      reconcileOnce();
+      setInterval(reconcileOnce, INTERVAL_MS);
+    }, 60_000);
+    console.log(`[CardSync] Reconciliation cron scheduled — every ${INTERVAL_MS / 60000} minutes`);
   })();
 
   // ── Admin 2FA OTP ──────────────────────────────────────────────────────────
@@ -9839,6 +10045,337 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // GET /api/admin/compliance/audit-logs — paginated compliance audit log
+  // ── Admin: card risk controls ───────────────────────────────────────────────
+  //
+  // PulsePay carries its own fraud and customer-protection responsibility, so an
+  // authorised risk officer must be able to act on a card without waiting for the
+  // customer. Before this there was NO admin card freeze of any kind.
+  //
+  // Every route here goes through cards/lifecycle.ts, so an admin cannot change a
+  // status without the Allawee call being attempted, and every action is recorded
+  // with the admin's identity, the reason, the previous and new state, the exact
+  // provider operation and the provider's response. There are no silent
+  // administrative changes.
+
+  /** A reason is mandatory. An unexplained freeze is indistinguishable from abuse. */
+  function requireReason(req: any, res: any): string | null {
+    const reason = String(req.body?.reason ?? "").trim();
+    if (reason.length < 5) {
+      res.status(400).json({
+        code: "REASON_REQUIRED",
+        message: "A reason of at least 5 characters is required and will be recorded in the audit trail.",
+      });
+      return null;
+    }
+    return reason;
+  }
+
+  app.post("/api/admin/cards/:cardId/freeze", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const reason = requireReason(req, res);
+      if (!reason) return;
+      const { cardId } = req.params;
+      const adminId = getUserId(req);
+
+      const result = await cardLifecycle.transition({
+        cardId,
+        action: "FREEZE",
+        actorType: "ADMIN",
+        actorId: adminId,
+        reason: "ADMIN_RISK",
+        note: reason,
+        ipAddress: getClientIp(req),
+      });
+      await auditLog(req, "ADMIN_CARD_FREEZE", "card", cardId, { reason, providerConfirmed: result.ok });
+
+      const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      res.status(result.ok ? 200 : 202).json({
+        card: toSafeCard(card),
+        providerConfirmed: result.ok,
+        syncStatus: result.syncStatus,
+        message: result.ok
+          ? "Card frozen and confirmed with the issuer."
+          : `Card blocked in PulsePay and unusable, but the issuer has NOT confirmed (${result.syncStatus}). Automatic retry scheduled — treat this card as possibly still live at Allawee until sync is CONFIRMED.`,
+      });
+    } catch (e: any) {
+      if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/admin/cards/:cardId/unfreeze", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const reason = requireReason(req, res);
+      if (!reason) return;
+      const { cardId } = req.params;
+      const adminId = getUserId(req);
+
+      // overridePolicy: lifting a risk freeze is exactly what an admin is for. The
+      // customer-facing route refuses these; this one is the review path.
+      const result = await cardLifecycle.transition({
+        cardId,
+        action: "UNFREEZE",
+        actorType: "ADMIN",
+        actorId: adminId,
+        note: reason,
+        overridePolicy: true,
+        ipAddress: getClientIp(req),
+      });
+      await auditLog(req, "ADMIN_CARD_UNFREEZE", "card", cardId, { reason, providerConfirmed: result.ok });
+
+      const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      res.status(result.ok ? 200 : 202).json({
+        card: toSafeCard(card),
+        providerConfirmed: result.ok,
+        syncStatus: result.syncStatus,
+        message: result.ok
+          ? "Card unfrozen and confirmed with the issuer."
+          : `The issuer has not confirmed the unfreeze (${result.syncStatus}). The card remains protected and unusable until they do.`,
+      });
+    } catch (e: any) {
+      if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /**
+   * Admin termination. Irreversible — Allawee's only termination operation is
+   * DELETE /cards/{id}, with no reactivate — so this requires super-admin on top
+   * of the card-admin role, and an explicit acknowledgement.
+   */
+  app.post("/api/admin/cards/:cardId/terminate", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const reason = requireReason(req, res);
+      if (!reason) return;
+      if (req.body?.acknowledgeIrreversible !== true) {
+        res.status(400).json({
+          code: "ACKNOWLEDGEMENT_REQUIRED",
+          message: "Termination is irreversible at the issuer. Send acknowledgeIrreversible: true to confirm.",
+        });
+        return;
+      }
+      const { cardId } = req.params;
+      const adminId = getUserId(req);
+
+      const result = await cardLifecycle.transition({
+        cardId,
+        action: "TERMINATE",
+        actorType: "ADMIN",
+        actorId: adminId,
+        note: reason,
+        ipAddress: getClientIp(req),
+      });
+      await auditLog(req, "ADMIN_CARD_TERMINATE", "card", cardId, { reason, providerConfirmed: result.ok });
+
+      const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      res.status(result.ok ? 200 : 202).json({
+        card: toSafeCard(card),
+        providerConfirmed: result.ok,
+        syncStatus: result.syncStatus,
+        message: result.ok
+          ? "Card terminated at the issuer."
+          : `Card blocked in PulsePay, but termination is NOT confirmed at the issuer (${result.syncStatus}). Automatic retry scheduled.`,
+      });
+    } catch (e: any) {
+      if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /**
+   * Everything a risk officer needs about one card in a single response: state,
+   * sync health, the freeze provenance, the full lifecycle trail, recent card
+   * transactions, and the customer's fraud alerts.
+   */
+  app.get("/api/admin/cards/:cardId/risk", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const { cardId } = req.params;
+      const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+
+      const [owner] = await db
+        .select({
+          id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName,
+          kycTier: users.kycTier, riskRating: users.riskRating, accountType: users.accountType,
+          isSuspended: users.isSuspended,
+        })
+        .from(users).where(eq(users.id, card.userId));
+
+      const [history, cardTxns, alerts] = await Promise.all([
+        cardLifecycle.cardHistory(cardId, 100),
+        db.select().from(cardTransactions).where(eq(cardTransactions.cardId, cardId))
+          .orderBy(desc(cardTransactions.createdAt)).limit(50),
+        db.select().from(fraudAlerts).where(eq(fraudAlerts.userId, card.userId))
+          .orderBy(desc(fraudAlerts.createdAt)).limit(20),
+      ]);
+
+      res.json({
+        card: toSafeCard(card),
+        state: {
+          status: card.status,
+          label: cardCustomerLabel(card.status),
+          usable: isCardUsable(card.status),
+          syncStatus: card.syncStatus,
+          syncAttempts: card.syncAttempts,
+          syncLastError: card.syncLastError,
+          syncNextRetryAt: card.syncNextRetryAt,
+          pendingOperation: card.pendingOperation,
+          providerStatus: card.providerStatus,
+          statusSyncedAt: card.statusSyncedAt,
+          freezeReason: card.freezeReason,
+          frozenBy: card.frozenBy,
+          frozenAt: card.frozenAt,
+          // The one thing a risk officer must not have to work out themselves.
+          divergenceRisk: card.syncStatus !== "CONFIRMED",
+        },
+        customer: owner ?? null,
+        lifecycle: history,
+        transactions: cardTxns,
+        fraudAlerts: alerts.map((a) => ({
+          id: a.id, score: a.score, decision: a.decision, action: a.action,
+          amount: a.amount === null ? null : Number(a.amount),
+          ruleCodes: (() => { try { return JSON.parse(a.ruleCodes); } catch { return []; } })(),
+          signals: (() => { try { return JSON.parse(a.signals); } catch { return null; } })(),
+          createdAt: a.createdAt,
+        })),
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /** Cards whose PulsePay state is not confirmed against Allawee. */
+  app.get("/api/admin/cards/sync-health", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (_req, res) => {
+    try {
+      const [counts] = await db.execute(sql`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE sync_status = 'CONFIRMED')::int AS confirmed,
+          COUNT(*) FILTER (WHERE sync_status = 'PENDING')::int   AS pending,
+          COUNT(*) FILTER (WHERE sync_status = 'FAILED')::int    AS failed,
+          COUNT(*) FILTER (WHERE sync_status = 'UNKNOWN')::int   AS unknown,
+          COUNT(*) FILTER (WHERE status IN ('freeze_pending','unfreeze_pending','termination_pending'))::int AS in_transition
+        FROM virtual_cards
+      `) as unknown as any[];
+
+      const diverged = await db
+        .select({
+          cardId: virtualCards.cardId, userId: virtualCards.userId, status: virtualCards.status,
+          syncStatus: virtualCards.syncStatus, providerStatus: virtualCards.providerStatus,
+          syncAttempts: virtualCards.syncAttempts, syncLastError: virtualCards.syncLastError,
+          syncNextRetryAt: virtualCards.syncNextRetryAt, pendingOperation: virtualCards.pendingOperation,
+          statusSyncedAt: virtualCards.statusSyncedAt,
+        })
+        .from(virtualCards)
+        .where(ne(virtualCards.syncStatus, "CONFIRMED"))
+        .orderBy(desc(virtualCards.syncAttempts))
+        .limit(200);
+
+      res.json({
+        counts: {
+          total: counts?.total ?? 0,
+          confirmed: counts?.confirmed ?? 0,
+          pending: counts?.pending ?? 0,
+          failed: counts?.failed ?? 0,
+          unknown: counts?.unknown ?? 0,
+          inTransition: counts?.in_transition ?? 0,
+        },
+        // Non-empty means at least one card's real state at Allawee is not what
+        // PulsePay believes. Never hidden.
+        needsAttention: diverged,
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /** Force an immediate reconciliation of one card against Allawee. */
+  app.post("/api/admin/cards/:cardId/reconcile", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const outcome = await cardLifecycle.retryPendingCard(req.params.cardId);
+      await auditLog(req, "ADMIN_CARD_RECONCILE", "card", req.params.cardId, outcome);
+      res.json(outcome);
+    } catch (e: any) {
+      if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /**
+   * Lost or compromised device.
+   *
+   * Freezing the card alone is not enough: whoever has the device may still hold a
+   * live session, and could unfreeze the card, change the PIN, or move money. This
+   * does all of it in one action — freeze every live card at Allawee, revoke every
+   * session, and force re-authentication.
+   */
+  app.post("/api/admin/users/:userId/device-compromise", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const reason = requireReason(req, res);
+      if (!reason) return;
+      const { userId } = req.params;
+      const adminId = getUserId(req);
+
+      const [target] = await db.select({ id: users.id, email: users.email }).from(users).where(eq(users.id, userId));
+      if (!target) { res.status(404).json({ message: "User not found" }); return; }
+
+      const frozen = await cardLifecycle.freezeAllCardsForUser({
+        userId,
+        actorType: "ADMIN",
+        actorId: adminId,
+        reason: "DEVICE_COMPROMISE",
+        note: reason,
+        ipAddress: getClientIp(req),
+      });
+
+      // Kill every session so the device holder is logged out immediately, and
+      // force a PIN reset so a PIN they may have observed is useless.
+      const revoked = await db.delete(activeSessions).where(eq(activeSessions.userId, userId)).returning({ id: activeSessions.id });
+      await db.update(users).set({ forcesPinReset: true, updatedAt: new Date() }).where(eq(users.id, userId));
+
+      logSecurityEvent("device_compromise_reported", {
+        userId,
+        endpoint: "/api/admin/users/:userId/device-compromise",
+        severity: "critical",
+        details: `Reported by admin ${adminId}. ${frozen.length} card(s) frozen, ${revoked.length} session(s) revoked. Reason: ${reason}`,
+      });
+      await logComplianceAudit({
+        actorId: adminId,
+        actionType: "DEVICE_COMPROMISE_RESPONSE",
+        provider: "SYSTEM",
+        payload: {
+          subjectUserId: userId, reason,
+          cardsFrozen: frozen.map((f) => ({ status: f.status, providerConfirmed: f.ok })),
+          sessionsRevoked: revoked.length,
+        },
+        severity: "CRITICAL",
+      });
+      await auditLog(req, "DEVICE_COMPROMISE_RESPONSE", "user", userId, { reason, cardsFrozen: frozen.length, sessionsRevoked: revoked.length });
+
+      notifyUser(
+        userId,
+        "We've secured your PulsePay account",
+        `<p>We were told your device may have been lost or compromised, so we've protected your account:</p>
+         <ul><li>Your cards have been frozen</li><li>You've been signed out on every device</li><li>You'll be asked to set a new transaction PIN</li></ul>
+         <p>Sign in again to regain access. If you did not report this, contact support@pulsepay.com.ng immediately.</p><p>PulsePay Team</p>`,
+      );
+
+      const unconfirmed = frozen.filter((f) => !f.ok).length;
+      res.json({
+        ok: true,
+        cardsFrozen: frozen.length,
+        cardsAwaitingIssuerConfirmation: unconfirmed,
+        sessionsRevoked: revoked.length,
+        pinResetForced: true,
+        ...(unconfirmed > 0
+          ? { warning: `${unconfirmed} card(s) are blocked in PulsePay but not yet confirmed frozen at the issuer. Automatic retry is scheduled — check /api/admin/cards/sync-health.` }
+          : {}),
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
   // ── Admin: Vault visibility ─────────────────────────────────────────────────
   //
   // There were previously NO /api/admin/vault* routes of any kind. Customer money

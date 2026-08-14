@@ -131,7 +131,45 @@ export const virtualCards = pgTable("virtual_cards", {
   currency: text("currency").default("USD"),
   balance: numeric("balance", { precision: 10, scale: 2 }).default("0.00").notNull(),
   nameOnCard: text("name_on_card"),
-  status: text("status").default("active").notNull(), // active | frozen | terminated
+  /*
+   * PulsePay's view of the card.
+   *
+   * Settled: active | frozen | terminated
+   * Pending: freeze_pending | unfreeze_pending | termination_pending
+   *
+   * The pending states exist because a card action is NOT complete when this
+   * column changes — it is complete when Allawee agrees. Without them, PulsePay
+   * recorded a card as frozen while it was still unblocked at the issuer, and told
+   * the customer they were protected when they were not.
+   *
+   * `isUsable()` in api-server/src/cards/status.ts treats every pending state as
+   * unusable, on purpose.
+   */
+  status: text("status").default("active").notNull(),
+  /**
+   * Confidence that `status` matches Allawee: CONFIRMED | PENDING | FAILED | UNKNOWN.
+   * A divergence must never be hidden, so this is a first-class column rather
+   * than something inferred from timestamps.
+   */
+  syncStatus: text("sync_status").default("CONFIRMED").notNull(),
+  /** Attempts made to settle the current pending operation. Drives backoff. */
+  syncAttempts: integer("sync_attempts").default(0).notNull(),
+  /** Last provider error, so an admin can see WHY sync failed. */
+  syncLastError: text("sync_last_error"),
+  /** Earliest time the reconciler should retry. */
+  syncNextRetryAt: timestamp("sync_next_retry_at"),
+  /** Which Allawee operation is outstanding, e.g. "POST /cards/{id}/block". */
+  pendingOperation: text("pending_operation"),
+  /**
+   * Why the card is not active — CUSTOMER | ADMIN_RISK | FRAUD_ENGINE | NSF |
+   * PIN_LOCKOUT | DEVICE_COMPROMISE | ISSUER. Decides whether the customer may
+   * lift the freeze themselves: a card frozen for suspected fraud must not be
+   * unfreezable by the same session that triggered the suspicion.
+   */
+  freezeReason: text("freeze_reason"),
+  /** userId or adminId that caused the current non-active state. */
+  frozenBy: text("frozen_by"),
+  frozenAt: timestamp("frozen_at"),
   nsfDay: integer("nsf_day").default(0).notNull(), // 0=ok, 1=Day1-email, 3=Day3, 7=Day7, 14=Day14-frozen, 30=terminated
   lastMaintenanceDate: timestamp("last_maintenance_date"), // when last $1 monthly fee was charged
   alertsEnabled: boolean("alerts_enabled").default(true).notNull(), // per-card Transaction Alerts toggle
@@ -979,6 +1017,57 @@ export const businessVerifications = pgTable("business_verifications", {
   statusIdx: index("business_verifications_status_idx").on(t.status),
 }));
 export type BusinessVerification = typeof businessVerifications.$inferSelect;
+
+// ── Card lifecycle events (append-only) ──────────────────────────────────────
+//
+// One row per attempted card state change, whoever initiated it — customer,
+// admin, fraud engine, maintenance cron, or the issuer via webhook.
+//
+// This exists because "we froze the card" was previously unprovable. A card could
+// be frozen locally with no provider call (the PIN-lockout path did exactly that),
+// or frozen at the provider while the local write failed, and afterwards there was
+// no record of who asked, what was sent, or what came back. For a control that
+// customers are told protects their money, and that a regulator may ask about,
+// that is not good enough.
+//
+// Append-only, enforced by a database trigger: the whole point is that the trail
+// survives someone later deciding it looks bad.
+export const cardLifecycleEvents = pgTable("card_lifecycle_events", {
+  id: serial("id").primaryKey(),
+  /** Allawee card id. Not a FK: the row must outlive the card record. */
+  cardId: text("card_id").notNull(),
+  /** Card owner, for investigation joins. */
+  userId: varchar("user_id").notNull(),
+  /** FREEZE | UNFREEZE | TERMINATE | RECONCILE */
+  action: text("action").notNull(),
+  /** CUSTOMER | ADMIN | FRAUD_ENGINE | SYSTEM | ISSUER_WEBHOOK */
+  actorType: text("actor_type").notNull(),
+  /** userId / adminId / "SYSTEM". Never null — someone or something did this. */
+  actorId: text("actor_id").notNull(),
+  /** Why. Mandatory for admin actions so there are no silent changes. */
+  reason: text("reason"),
+  /** Free-text investigation note. */
+  note: text("note"),
+  previousStatus: text("previous_status").notNull(),
+  newStatus: text("new_status").notNull(),
+  /** The exact Allawee operation attempted, e.g. "POST /cards/{id}/block". */
+  providerOperation: text("provider_operation"),
+  /** SUCCESS | FAILED | SKIPPED | UNKNOWN — SKIPPED covers mock/local-only cards. */
+  providerOutcome: text("provider_outcome"),
+  /** Verbatim provider response or error, truncated. The evidence. */
+  providerResponse: text("provider_response"),
+  /** Sync status after this event. */
+  syncStatus: text("sync_status").notNull(),
+  /** Links a protective freeze back to the alert that caused it. */
+  fraudAlertId: integer("fraud_alert_id"),
+  ipAddress: text("ip_address"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  cardIdx: index("card_lifecycle_events_card_idx").on(t.cardId),
+  userIdx: index("card_lifecycle_events_user_idx").on(t.userId),
+  createdIdx: index("card_lifecycle_events_created_idx").on(t.createdAt),
+}));
+export type CardLifecycleEvent = typeof cardLifecycleEvents.$inferSelect;
 
 // ── Compliance Document Vault (metadata only — files referenced by URL) ──────
 export const complianceDocuments = pgTable("compliance_documents", {
