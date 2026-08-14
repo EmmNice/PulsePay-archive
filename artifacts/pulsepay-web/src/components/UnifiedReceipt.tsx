@@ -86,6 +86,12 @@ export function UnifiedReceipt({
       text: "text-success",
       label: "Successful",
       ringColor: "bg-success",
+      // Foreground for content sitting ON the solid status colour. In dark
+      // mode these colours are light, so white content on them is unreadable
+      // — always pair a solid status fill with its own foreground token.
+      onSolid: "text-success-foreground",
+      onSolidSurface: "bg-success-foreground/25",
+      onSolidChip: "bg-success-foreground/15",
     },
     pending: {
       icon: Clock,
@@ -93,6 +99,9 @@ export function UnifiedReceipt({
       text: "text-pending",
       label: "Pending",
       ringColor: "bg-pending",
+      onSolid: "text-pending-foreground",
+      onSolidSurface: "bg-pending-foreground/25",
+      onSolidChip: "bg-pending-foreground/15",
     },
     failed: {
       icon: XCircle,
@@ -100,6 +109,9 @@ export function UnifiedReceipt({
       text: "text-destructive",
       label: "Failed",
       ringColor: "bg-destructive",
+      onSolid: "text-destructive-foreground",
+      onSolidSurface: "bg-destructive-foreground/25",
+      onSolidChip: "bg-destructive-foreground/15",
     },
   };
 
@@ -191,7 +203,7 @@ export function UnifiedReceipt({
       <div className="flex flex-col items-center gap-3 pt-6">
         <div className="relative">
           <div className={`w-20 h-20 rounded-full ${config.ringColor} flex items-center justify-center shadow-xl`}>
-            <StatusIcon className="w-10 h-10 text-white" />
+            <StatusIcon className={`w-10 h-10 ${config.onSolid}`} />
           </div>
           {status === "success" && (
             <div
@@ -243,14 +255,14 @@ export function UnifiedReceipt({
         {/* Card top band */}
         <div className={`px-5 py-3 flex items-center justify-between ${
           status === "success" ? "bg-primary" : status === "pending" ? "bg-pending" : "bg-destructive"
-        }`}>
+        } ${status === "success" ? "text-primary-foreground" : config.onSolid}`}>
           <div className="flex items-center gap-2">
-            <div className="w-5 h-5 rounded-full bg-white/25 flex items-center justify-center">
-              <StatusIcon className="w-3 h-3 text-white" />
+            <div className={`w-5 h-5 rounded-full ${status === "success" ? "bg-primary-foreground/25" : config.onSolidSurface} flex items-center justify-center`}>
+              <StatusIcon className="w-3 h-3" />
             </div>
-            <p className="text-xs font-bold text-white uppercase tracking-widest">Receipt</p>
+            <p className="text-xs font-bold uppercase tracking-widest">Receipt</p>
           </div>
-          <span className="text-micro text-white/80 font-semibold bg-white/15 px-2 py-0.5 rounded-full">
+          <span className={`text-micro opacity-80 font-semibold ${status === "success" ? "bg-primary-foreground/15" : config.onSolidChip} px-2 py-0.5 rounded-full`}>
             {TYPE_LABELS[type] ?? type}
           </span>
         </div>

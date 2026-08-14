@@ -275,27 +275,28 @@ export default function Dashboard() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, delay: 0.06 }}
         >
-          <div className="relative overflow-hidden rounded-2xl p-6 text-primary-foreground shadow-e3
-            bg-primary
-            dark:bg-primary-surface dark:shadow-e3 dark:border dark:border-primary-border dark:text-foreground">
+          {/* The hero surface. `hero-balance` (index.css) is the only place in
+              the product allowed an aqua glow — see the note there before
+              reusing it anywhere else. */}
+          <div className="hero-balance relative overflow-hidden rounded-2xl border bg-card p-6 text-foreground shadow-e3">
 
             {/* Institutional pattern overlay */}
             <div className="absolute inset-0 pointer-events-none overflow-hidden">
-              <div className="absolute -top-16 -right-16 w-56 h-56 bg-primary-foreground/5 dark:bg-foreground/5 rounded-full" />
-              <div className="absolute -bottom-12 -left-12 w-44 h-44 bg-primary-foreground/5 dark:bg-foreground/5 rounded-full" />
-              <div className="absolute top-1/2 right-1/4 w-20 h-20 bg-primary-foreground/3 dark:bg-foreground/3 rounded-full" />
+              <div className="absolute -top-16 -right-16 w-56 h-56 bg-foreground/5 rounded-full" />
+              <div className="absolute -bottom-12 -left-12 w-44 h-44 bg-foreground/5 rounded-full" />
+              <div className="absolute top-1/2 right-1/4 w-20 h-20 bg-foreground/3 rounded-full" />
             </div>
 
             <div className="relative z-10">
               {/* Header row */}
               <div className="flex items-start justify-between mb-5">
                 <div>
-                  <p className="text-primary-foreground/60 dark:text-foreground/60 text-xs font-bold uppercase tracking-wider">Total Balance</p>
-                  <p className="text-primary-foreground/40 dark:text-foreground/40 text-xs mt-0.5">NGN Wallet</p>
+                  <p className="text-primary text-xs font-bold uppercase tracking-wider">Total Balance</p>
+                  <p className="text-muted-foreground text-xs mt-0.5">NGN Wallet</p>
                 </div>
                 <button
                   onClick={() => setShowBalance(!showBalance)}
-                  className="p-2 rounded-full bg-primary-foreground/10 hover:bg-primary-foreground/20 dark:bg-foreground/10 dark:hover:bg-foreground/20 transition-colors shrink-0"
+                  className="p-2 rounded-full bg-foreground/10 hover:bg-foreground/20 transition-colors shrink-0"
                   data-testid="button-toggle-balance"
                   aria-label={showBalance ? "Hide balance" : "Show balance"}
                   aria-pressed={showBalance}
@@ -306,7 +307,7 @@ export default function Dashboard() {
 
               {/* Balance */}
               {walletLoading ? (
-                <Skeleton className="h-12 w-44 bg-primary-foreground/20 dark:bg-foreground/20 mb-1" />
+                <Skeleton className="h-12 w-44 bg-foreground/20 mb-1" />
               ) : (
                 <div
                   className={`${balanceFontClass} font-extrabold tracking-tight leading-none mb-3 transition-all tabular-nums`}
@@ -326,7 +327,7 @@ export default function Dashboard() {
               {virtualAccount ? (
                 <button
                   onClick={copyAccount}
-                  className="inline-flex items-center gap-1.5 bg-primary-foreground/10 hover:bg-primary-foreground/15 border border-primary-foreground/20 dark:bg-foreground/10 dark:hover:bg-foreground/15 dark:border-foreground/20 rounded-lg px-3 py-1.5 text-xs text-primary-foreground/70 dark:text-foreground/70 font-mono transition-colors mb-5"
+                  className="inline-flex items-center gap-1.5 bg-foreground/10 hover:bg-foreground/15 border border-foreground/20 rounded-lg px-3 py-1.5 text-xs text-foreground/70 font-mono transition-colors mb-5"
                   data-testid="button-copy-account"
                   aria-label={`Copy account number ${accountNumber}`}
                 >
@@ -343,7 +344,7 @@ export default function Dashboard() {
               <div className="flex gap-3">
                 <Link href="/add-funds" className="flex-1">
                   <button
-                    className="w-full flex items-center justify-center gap-2 bg-primary-foreground/10 hover:bg-primary-foreground/18 border border-primary-foreground/20 dark:bg-foreground/10 dark:hover:bg-foreground/18 dark:border-foreground/20 rounded-lg px-4 py-3 text-sm font-semibold transition-all active:scale-95"
+                    className="w-full flex items-center justify-center gap-2 bg-foreground/10 hover:bg-foreground/18 border border-foreground/20 rounded-lg px-4 py-3 text-sm font-semibold transition-all active:scale-95"
                     data-testid="button-add-money"
                   >
                     <PlusCircle className="w-4 h-4" />
@@ -352,7 +353,7 @@ export default function Dashboard() {
                 </Link>
                 <Link href="/transfer" className="flex-1">
                   <button
-                    className="w-full flex items-center justify-center gap-2 bg-primary-foreground text-primary rounded-lg px-4 py-3 text-sm font-bold transition-all active:scale-95 hover:bg-primary-foreground/95 shadow-e2 dark:bg-foreground/10 dark:text-foreground dark:border dark:border-foreground/20"
+                    className="w-full flex items-center justify-center gap-2 bg-primary text-primary-foreground rounded-lg px-4 py-3 text-sm font-bold transition-all active:scale-95 hover:bg-primary-hover shadow-e2"
                     data-testid="button-send"
                   >
                     <ArrowUpRight className="w-4 h-4" />

@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { useTheme } from "@/hooks/use-theme";
 import {
-  Shield, ChevronRight, ChevronDown, Lock, KeyRound, Moon, Sun, Globe,
+  Shield, ChevronRight, ChevronDown, Lock, KeyRound, Moon, Sun, Monitor, Globe,
   Bell, HelpCircle, FileText, ScrollText, LogOut, ShieldCheck, Fingerprint,
   X, Trash2, AlertTriangle, Eye, EyeOff, Loader2, ArrowLeft, Delete,
   Smartphone, RefreshCw, Gift, Copy, Check, Users,
@@ -1017,25 +1017,50 @@ export default function Settings() {
                 transition={{ duration: 0.2 }}
                 className="overflow-hidden border-t border-border/40"
               >
-                {/* Dark mode toggle */}
-                <div className="flex items-center gap-4 px-5 py-3.5">
-                  <div className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
-                    {theme === "dark" ? <Moon className="w-4 h-4 text-muted-foreground" /> : <Sun className="w-4 h-4 text-muted-foreground" />}
+                {/* Appearance. Three explicit choices rather than an on/off
+                    switch: with dark as the default, a binary toggle gives a
+                    customer no way to say "follow my phone". */}
+                <div className="px-5 py-3.5">
+                  <div className="flex items-center gap-4">
+                    <div className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
+                      {theme === "dark" ? <Moon className="w-4 h-4 text-muted-foreground" />
+                        : theme === "light" ? <Sun className="w-4 h-4 text-muted-foreground" />
+                        : <Monitor className="w-4 h-4 text-muted-foreground" />}
+                    </div>
+                    <div className="flex-1">
+                      <p className="text-sm font-medium">Appearance</p>
+                      <p className="text-xs text-muted-foreground">
+                        {theme === "dark" ? "Dark (default)" : theme === "light" ? "Light" : "Match my device"}
+                      </p>
+                    </div>
                   </div>
-                  <div className="flex-1">
-                    <p className="text-sm font-medium">Dark Mode</p>
-                    <p className="text-xs text-muted-foreground">{theme === "dark" ? "On" : "Off"}</p>
-                  </div>
-                  <button
-                    onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-                    className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${theme === "dark" ? "bg-primary" : "bg-muted-foreground/30"}`}
-                    data-testid="toggle-dark-mode"
-                    aria-label="Toggle dark mode"
+                  <div
+                    className="mt-3 grid grid-cols-3 gap-1 rounded-md bg-muted p-1"
+                    role="radiogroup"
+                    aria-label="Appearance"
                   >
-                    <span
-                      className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${theme === "dark" ? "translate-x-5" : ""}`}
-                    />
-                  </button>
+                    {([
+                      { value: "light", label: "Light", Icon: Sun },
+                      { value: "dark", label: "Dark", Icon: Moon },
+                      { value: "system", label: "System", Icon: Monitor },
+                    ] as const).map(({ value, label, Icon }) => (
+                      <button
+                        key={value}
+                        onClick={() => setTheme(value)}
+                        role="radio"
+                        aria-checked={theme === value}
+                        className={`flex h-11 items-center justify-center gap-1.5 rounded-sm text-xs font-semibold transition-colors ${
+                          theme === value
+                            ? "bg-card text-foreground shadow-e1"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                        data-testid={`button-theme-${value}`}
+                      >
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {/* Language */}

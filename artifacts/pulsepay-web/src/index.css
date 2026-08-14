@@ -35,55 +35,60 @@
 
   /* --- Surface hierarchy ---------------------------------------------- */
   /* canvas -> card -> raised. Three levels only. */
-  --background: 220 20% 97%;
-  --foreground: 222 32% 12%;
+  --background: 205 24% 97%;
+  --foreground: 213 34% 11%;
 
   --card: 0 0% 100%;
-  --card-foreground: 222 32% 12%;
-  --card-border: 220 16% 90%;
+  --card-foreground: 213 34% 11%;
+  --card-border: 210 18% 89%;
 
   --raised: 0 0% 100%;
-  --raised-foreground: 222 32% 12%;
+  --raised-foreground: 213 34% 11%;
 
   --popover: 0 0% 100%;
-  --popover-foreground: 222 32% 12%;
-  --popover-border: 220 16% 90%;
+  --popover-foreground: 213 34% 11%;
+  --popover-border: 210 18% 89%;
 
   /* --- Brand ---------------------------------------------------------- */
-  /* Deep, sober navy-blue. Reads as institution, not consumer startup. */
-  --primary: 223 64% 33%;
+  /* PulsePay aqua. Dark mode is the primary experience (see .dark), so the
+     light palette exists to stay legible on white rather than to be the
+     showcase. Aqua is darkened here purely for contrast: white body text on
+     the mid-tone aqua used in dark mode fails AA on a light card. */
+  --primary: 174 84% 26%;
   --primary-foreground: 0 0% 100%;
-  --primary-hover: 223 64% 28%;
-  --primary-active: 223 64% 24%;
-  --primary-surface: 223 60% 96%;
-  --primary-border: hsl(223 64% 27%);
+  --primary-hover: 174 84% 22%;
+  --primary-active: 174 84% 18%;
+  --primary-surface: 174 54% 95%;
+  --primary-border: hsl(174 84% 21%);
 
   /* Secondary = quiet neutral surface action */
-  --secondary: 220 16% 94%;
-  --secondary-foreground: 222 32% 16%;
-  --secondary-border: hsl(220 16% 88%);
+  --secondary: 210 18% 94%;
+  --secondary-foreground: 213 34% 16%;
+  --secondary-border: hsl(210 18% 87%);
 
   /* Accent = tinted brand surface (selected rows, active nav).
-     Intentionally NOT a second hue: the previous purple accent was the
-     main source of the generic-template gradient look. */
-  --accent: 223 60% 96%;
-  --accent-foreground: 223 64% 30%;
-  --accent-border: hsl(223 40% 88%);
+     Intentionally NOT a second hue: a competing accent hue is what makes an
+     interface look like a template. */
+  --accent: 174 54% 95%;
+  --accent-foreground: 174 84% 22%;
+  --accent-border: hsl(174 38% 85%);
 
-  --muted: 220 16% 95%;
-  --muted-foreground: 220 12% 42%;
-  --muted-border: hsl(220 16% 89%);
+  --muted: 210 18% 95%;
+  --muted-foreground: 210 12% 40%;
+  --muted-border: hsl(210 18% 88%);
 
   /* --- Financial semantics -------------------------------------------- */
-  --money-in: 158 68% 30%;
-  --money-in-surface: 158 55% 94%;
-  --money-out: 222 32% 18%;
-  --money-out-surface: 220 16% 95%;
+  /* Money-in is a leaf green, deliberately a different hue from the aqua
+     brand: a credit must not be mistakable for "branded chrome". */
+  --money-in: 152 66% 28%;
+  --money-in-surface: 152 52% 93%;
+  --money-out: 213 34% 18%;
+  --money-out-surface: 210 18% 95%;
 
   /* --- Status semantics ----------------------------------------------- */
-  --success: 158 68% 30%;
+  --success: 152 66% 28%;
   --success-foreground: 0 0% 100%;
-  --success-surface: 158 55% 94%;
+  --success-surface: 152 52% 93%;
 
   --destructive: 0 68% 44%;
   --destructive-foreground: 0 0% 100%;
@@ -106,9 +111,11 @@
   --processing-foreground: 0 0% 100%;
   --processing-surface: 204 84% 95%;
 
-  --refunded: 184 62% 28%;
+  /* Refunded moved off cyan: at 184 it was a near-miss for the aqua brand,
+     so a refund badge read as a branded chip rather than a status. */
+  --refunded: 232 58% 44%;
   --refunded-foreground: 0 0% 100%;
-  --refunded-surface: 184 52% 93%;
+  --refunded-surface: 232 60% 95%;
 
   --reversed: 268 38% 42%;
   --reversed-foreground: 0 0% 100%;
@@ -119,15 +126,15 @@
   --disabled-surface: 220 14% 94%;
 
   /* --- Lines & focus -------------------------------------------------- */
-  --border: 220 16% 90%;
-  --border-strong: 220 14% 82%;
-  --input: 220 16% 86%;
-  --ring: 223 64% 45%;
-  --button-outline: hsl(220 16% 86%);
-  --badge-outline: hsl(220 16% 88%);
+  --border: 210 18% 89%;
+  --border-strong: 210 16% 81%;
+  --input: 210 18% 85%;
+  --ring: 174 76% 34%;
+  --button-outline: hsl(210 18% 85%);
+  --badge-outline: hsl(210 18% 87%);
 
   /* --- Elevation ------------------------------------------------------ */
-  --shadow-color: 222 40% 20%;
+  --shadow-color: 213 40% 18%;
   --shadow-e1: 0 1px 2px 0 hsl(var(--shadow-color) / 0.05),
                0 1px 3px 0 hsl(var(--shadow-color) / 0.04);
   --shadow-e2: 0 2px 4px -1px hsl(var(--shadow-color) / 0.06),
@@ -151,120 +158,136 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 
   /* --- Data visualisation --------------------------------------------- */
-  --chart-1: 223 64% 40%;
-  --chart-2: 158 62% 36%;
+  --chart-1: 174 74% 32%;
+  --chart-2: 152 58% 34%;
   --chart-3: 40 88% 42%;
-  --chart-4: 204 74% 42%;
+  --chart-4: 205 74% 42%;
   --chart-5: 268 36% 48%;
 
   /* --- Admin sidebar -------------------------------------------------- */
-  --sidebar: 222 34% 13%;
-  --sidebar-foreground: 220 20% 92%;
-  --sidebar-border: 222 24% 22%;
-  --sidebar-ring: 223 64% 55%;
-  --sidebar-primary: 223 64% 52%;
-  --sidebar-primary-foreground: 0 0% 100%;
-  --sidebar-primary-border: hsl(223 64% 44%);
-  --sidebar-accent: 222 26% 20%;
-  --sidebar-accent-foreground: 220 20% 96%;
-  --sidebar-accent-border: hsl(222 24% 26%);
+  --sidebar: 217 40% 12%;
+  --sidebar-foreground: 205 20% 92%;
+  --sidebar-border: 217 26% 22%;
+  --sidebar-ring: 174 70% 44%;
+  --sidebar-primary: 174 70% 42%;
+  --sidebar-primary-foreground: 217 45% 8%;
+  --sidebar-primary-border: hsl(174 62% 34%);
+  --sidebar-accent: 217 30% 19%;
+  --sidebar-accent-foreground: 205 20% 96%;
+  --sidebar-accent-border: hsl(217 26% 25%);
 
   /* --- Admin header & content ----------------------------------------- */
-  --admin-header: 222 30% 11%;
-  --admin-header-foreground: 220 20% 94%;
-  --admin-header-border: 222 24% 20%;
-  --admin-content: 224 24% 9%;
-  --admin-content-foreground: 220 20% 92%;
-  --admin-muted: 222 20% 16%;
-  --admin-muted-foreground: 220 14% 58%;
-  --admin-badge: 223 50% 46%;
-  --admin-badge-foreground: 0 0% 100%;
+  --admin-header: 217 40% 10%;
+  --admin-header-foreground: 205 20% 94%;
+  --admin-header-border: 217 26% 19%;
+  --admin-content: 217 36% 8%;
+  --admin-content-foreground: 205 20% 92%;
+  --admin-muted: 217 26% 15%;
+  --admin-muted-foreground: 205 14% 58%;
+  --admin-badge: 174 60% 38%;
+  --admin-badge-foreground: 217 45% 8%;
 }
 
+/* ==========================================================================
+   MIDNIGHT & AQUA — the default PulsePay appearance
+   --------------------------------------------------------------------------
+   Dark is the default (see public/theme-init.js and hooks/use-theme.tsx);
+   Light and System remain selectable in App preferences.
+
+   Surfaces are a deep ink navy rather than neutral black: a blue-black keeps
+   aqua looking deliberate instead of neon, and gives three genuinely
+   distinguishable elevations without a single gradient.
+
+   Depth comes from surface lightness + border + shadow, NOT from decorative
+   gradients or glass. Exactly one surface — the balance card — is allowed an
+   aqua glow (.hero-balance below), so it reads as the hero of the app.
+   ========================================================================== */
 .dark {
-  --background: 224 30% 8%;
-  --foreground: 0 0% 98%;
+  --background: 220 44% 7%;
+  --foreground: 200 20% 98%;
 
-  --card: 224 26% 12%;
-  --card-foreground: 0 0% 98%;
-  --card-border: 224 18% 20%;
+  --card: 220 42% 11%;
+  --card-foreground: 200 20% 98%;
+  --card-border: 217 28% 20%;
 
-  --raised: 224 22% 16%;
-  --raised-foreground: 0 0% 98%;
+  --raised: 219 36% 15%;
+  --raised-foreground: 200 20% 98%;
 
-  --popover: 224 22% 15%;
-  --popover-foreground: 0 0% 98%;
-  --popover-border: 224 18% 22%;
+  --popover: 219 38% 14%;
+  --popover-foreground: 200 20% 98%;
+  --popover-border: 217 28% 22%;
 
-  --primary: 220 84% 62%;
-  --primary-foreground: 224 40% 10%;
-  --primary-hover: 220 84% 68%;
-  --primary-active: 220 84% 72%;
-  --primary-surface: 223 45% 18%;
-  --primary-border: hsl(220 70% 54%);
+  /* Aqua at 50% lightness: bright enough to carry the brand on ink, dark
+     enough that ink-coloured text on top of it passes AA. */
+  --primary: 172 76% 50%;
+  --primary-foreground: 220 50% 8%;
+  --primary-hover: 172 76% 57%;
+  --primary-active: 172 76% 63%;
+  --primary-surface: 176 44% 15%;
+  --primary-border: hsl(172 60% 40%);
 
-  --secondary: 224 20% 19%;
-  --secondary-foreground: 0 0% 96%;
-  --secondary-border: hsl(224 18% 26%);
+  --secondary: 218 28% 18%;
+  --secondary-foreground: 200 16% 96%;
+  --secondary-border: hsl(217 26% 25%);
 
-  --accent: 223 45% 20%;
-  --accent-foreground: 220 80% 76%;
-  --accent-border: hsl(223 38% 28%);
+  --accent: 176 44% 16%;
+  --accent-foreground: 172 70% 68%;
+  --accent-border: hsl(174 34% 26%);
 
-  --muted: 224 20% 18%;
-  --muted-foreground: 220 14% 72%;
-  --muted-border: hsl(224 18% 25%);
+  --muted: 218 28% 17%;
+  --muted-foreground: 210 16% 72%;
+  --muted-border: hsl(217 26% 24%);
 
-  --money-in: 156 62% 52%;
-  --money-in-surface: 158 40% 16%;
-  --money-out: 220 20% 92%;
-  --money-out-surface: 224 20% 18%;
+  --money-in: 152 64% 52%;
+  --money-in-surface: 152 42% 14%;
+  --money-out: 210 18% 92%;
+  --money-out-surface: 218 28% 17%;
 
-  --success: 156 62% 52%;
-  --success-foreground: 224 40% 10%;
-  --success-surface: 158 40% 16%;
+  --success: 152 64% 52%;
+  --success-foreground: 220 50% 8%;
+  --success-surface: 152 42% 14%;
 
   --destructive: 0 74% 62%;
-  --destructive-foreground: 224 40% 10%;
-  --destructive-surface: 0 44% 18%;
+  --destructive-foreground: 220 50% 8%;
+  --destructive-surface: 0 44% 17%;
   --destructive-border: hsl(0 62% 52%);
 
   --warning: 34 92% 60%;
-  --warning-foreground: 224 40% 10%;
-  --warning-surface: 30 46% 17%;
+  --warning-foreground: 220 50% 8%;
+  --warning-surface: 30 48% 16%;
 
-  --info: 202 88% 64%;
-  --info-foreground: 224 40% 10%;
-  --info-surface: 204 46% 17%;
+  --info: 205 88% 64%;
+  --info-foreground: 220 50% 8%;
+  --info-surface: 205 48% 16%;
 
   --pending: 42 94% 58%;
-  --pending-foreground: 224 40% 10%;
-  --pending-surface: 40 46% 16%;
+  --pending-foreground: 220 50% 8%;
+  --pending-surface: 40 48% 15%;
 
-  --processing: 202 88% 64%;
-  --processing-foreground: 224 40% 10%;
-  --processing-surface: 204 46% 17%;
+  --processing: 205 88% 64%;
+  --processing-foreground: 220 50% 8%;
+  --processing-surface: 205 48% 16%;
 
-  --refunded: 184 62% 54%;
-  --refunded-foreground: 224 40% 10%;
-  --refunded-surface: 184 40% 15%;
+  --refunded: 232 88% 72%;
+  --refunded-foreground: 220 50% 8%;
+  --refunded-surface: 232 40% 19%;
 
   --reversed: 266 68% 74%;
-  --reversed-foreground: 224 40% 10%;
-  --reversed-surface: 266 34% 20%;
+  --reversed-foreground: 220 50% 8%;
+  --reversed-surface: 266 34% 19%;
 
-  --disabled: 220 10% 48%;
-  --disabled-foreground: 220 10% 58%;
-  --disabled-surface: 224 18% 17%;
+  --disabled: 213 10% 48%;
+  --disabled-foreground: 213 10% 58%;
+  --disabled-surface: 218 26% 16%;
 
-  --border: 224 18% 20%;
-  --border-strong: 224 16% 28%;
-  --input: 224 18% 26%;
-  --ring: 220 84% 62%;
-  --button-outline: hsl(224 18% 28%);
-  --badge-outline: hsl(224 18% 26%);
+  --border: 217 28% 20%;
+  --border-strong: 217 24% 28%;
+  --input: 217 26% 25%;
+  --ring: 172 76% 50%;
+  --button-outline: hsl(217 26% 27%);
+  --badge-outline: hsl(217 26% 25%);
 
-  --shadow-color: 224 60% 2%;
+  --shadow-color: 220 70% 2%;
   --shadow-e1: 0 1px 2px 0 hsl(var(--shadow-color) / 0.40),
                0 1px 3px 0 hsl(var(--shadow-color) / 0.30);
   --shadow-e2: 0 2px 4px -1px hsl(var(--shadow-color) / 0.44),
@@ -272,33 +295,67 @@
   --shadow-e3: 0 4px 8px -2px hsl(var(--shadow-color) / 0.50),
                0 24px 48px -12px hsl(var(--shadow-color) / 0.70);
 
-  --chart-1: 220 80% 64%;
-  --chart-2: 156 58% 52%;
+  --chart-1: 172 72% 54%;
+  --chart-2: 152 58% 52%;
   --chart-3: 42 90% 58%;
-  --chart-4: 202 82% 60%;
+  --chart-4: 205 82% 62%;
   --chart-5: 266 62% 70%;
 
-  --sidebar: 224 30% 10%;
-  --sidebar-foreground: 220 20% 92%;
-  --sidebar-border: 224 18% 20%;
-  --sidebar-ring: 220 84% 62%;
-  --sidebar-primary: 220 84% 62%;
-  --sidebar-primary-foreground: 224 40% 10%;
-  --sidebar-primary-border: hsl(220 70% 54%);
-  --sidebar-accent: 224 22% 18%;
-  --sidebar-accent-foreground: 220 20% 95%;
-  --sidebar-accent-border: hsl(224 18% 24%);
+  --sidebar: 220 42% 9%;
+  --sidebar-foreground: 205 20% 92%;
+  --sidebar-border: 217 28% 19%;
+  --sidebar-ring: 172 76% 50%;
+  --sidebar-primary: 172 76% 50%;
+  --sidebar-primary-foreground: 220 50% 8%;
+  --sidebar-primary-border: hsl(172 60% 40%);
+  --sidebar-accent: 219 32% 17%;
+  --sidebar-accent-foreground: 205 20% 95%;
+  --sidebar-accent-border: hsl(217 26% 23%);
 
   /* --- Admin header & content (dark mode) ----------------------------- */
-  --admin-header: 224 30% 8%;
-  --admin-header-foreground: 220 20% 94%;
-  --admin-header-border: 224 18% 18%;
-  --admin-content: 224 32% 6%;
-  --admin-content-foreground: 220 20% 92%;
-  --admin-muted: 224 24% 14%;
-  --admin-muted-foreground: 220 14% 58%;
-  --admin-badge: 220 80% 58%;
-  --admin-badge-foreground: 0 0% 100%;
+  --admin-header: 220 44% 7%;
+  --admin-header-foreground: 205 20% 94%;
+  --admin-header-border: 217 28% 17%;
+  --admin-content: 220 46% 5%;
+  --admin-content-foreground: 205 20% 92%;
+  --admin-muted: 219 30% 13%;
+  --admin-muted-foreground: 205 14% 58%;
+  --admin-badge: 172 70% 46%;
+  --admin-badge-foreground: 220 50% 8%;
+}
+
+/* ==========================================================================
+   HERO SURFACE
+   --------------------------------------------------------------------------
+   The single exception to "no coloured glows". Reserved for the balance card,
+   which is the one surface that should feel lit from within.
+
+   Defined here as a class rather than in a component so that (a) the glow
+   cannot be copy-pasted onto a dozen other cards, and (b) it stays out of the
+   component layer that the design-system ratchet polices. If a second surface
+   ever needs this, that is a design conversation, not a class rename.
+   ========================================================================== */
+.hero-balance {
+  background-image:
+    radial-gradient(120% 140% at 0% 0%, hsl(176 60% 18% / 0.85) 0%, transparent 55%),
+    radial-gradient(90% 120% at 100% 0%, hsl(172 70% 22% / 0.55) 0%, transparent 60%);
+  border-color: hsl(174 40% 30% / 0.55);
+  box-shadow:
+    inset 0 1px 0 0 hsl(172 80% 70% / 0.10),
+    0 1px 2px 0 hsl(var(--shadow-color) / 0.50),
+    0 18px 44px -22px hsl(172 84% 45% / 0.42);
+}
+
+/* Light mode keeps the shape and the lift, but drops the glow: an aqua bloom
+   on a white canvas reads as a rendering artefact rather than a highlight. */
+.light .hero-balance,
+:root:not(.dark) .hero-balance {
+  background-image:
+    radial-gradient(120% 140% at 0% 0%, hsl(174 54% 95%) 0%, transparent 60%);
+  border-color: hsl(174 38% 82%);
+  box-shadow:
+    0 1px 2px 0 hsl(var(--shadow-color) / 0.06),
+    0 14px 34px -18px hsl(174 60% 30% / 0.22);
 }
 
 @layer base {

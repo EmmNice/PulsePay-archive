@@ -223,15 +223,15 @@ export default function Profile() {
         {/* Hero card */}
         <div className="relative rounded-3xl bg-primary text-primary-foreground p-6 mb-5 overflow-hidden shadow-xl ">
           {/* Subtle pattern */}
-          <div className="absolute inset-0 opacity-[0.04]" style={{backgroundImage:"radial-gradient(circle at 30% 20%, white 1px, transparent 1px), radial-gradient(circle at 70% 80%, white 1px, transparent 1px)", backgroundSize:"40px 40px"}} />
+          <div className="absolute inset-0 opacity-[0.04]" style={{backgroundImage:"radial-gradient(circle at 30% 20%, currentColor 1px, transparent 1px), radial-gradient(circle at 70% 80%, currentColor 1px, transparent 1px)", backgroundSize:"40px 40px"}} />
 
           <div className="relative flex items-start gap-4">
             {/* Avatar */}
             <div className="relative shrink-0">
-              <div className="w-20 h-20 rounded-2xl overflow-hidden ring-4 ring-white/20 shadow-lg">
+              <div className="w-20 h-20 rounded-2xl overflow-hidden ring-4 ring-primary-foreground/20 shadow-lg">
                 {avatarSrc
                   ? <img src={avatarSrc} alt="Profile" className="w-full h-full object-cover" />
-                  : <div className="w-full h-full bg-white/20 flex items-center justify-center font-black text-2xl text-white">{initials}</div>
+                  : <div className="w-full h-full bg-primary-foreground/20 flex items-center justify-center font-black text-2xl text-primary-foreground">{initials}</div>
                 }
               </div>
               <AvatarPicker
@@ -245,10 +245,10 @@ export default function Profile() {
 
             {/* Name + tier */}
             <div className="flex-1 min-w-0 pt-1">
-              <p className="font-black text-xl text-white leading-tight truncate">{fullName}</p>
-              <p className="text-white/70 text-sm mt-0.5 truncate">{user?.email || ""}</p>
+              <p className="font-black text-xl text-primary-foreground leading-tight truncate">{fullName}</p>
+              <p className="text-primary-foreground/70 text-sm mt-0.5 truncate">{user?.email || ""}</p>
               <div className="flex items-center gap-2 mt-2.5 flex-wrap">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/20 text-caption font-bold text-white">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-primary-foreground/20 text-caption font-bold text-primary-foreground">
                   <BadgeCheck className="w-3 h-3" />
                   {tierCfg.badge} · {tierCfg.label}
                 </span>
@@ -258,17 +258,17 @@ export default function Profile() {
 
           {/* Account number */}
           {(user as any)?.accountNumber && (
-            <div className="relative mt-4 pt-4 border-t border-white/15">
+            <div className="relative mt-4 pt-4 border-t border-primary-foreground/15">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-micro text-white/60 uppercase tracking-widest font-semibold">Account Number</p>
-                  <p className="font-mono font-bold text-lg text-white tracking-widest mt-0.5">
+                  <p className="text-micro text-primary-foreground/60 uppercase tracking-widest font-semibold">Account Number</p>
+                  <p className="font-mono font-bold text-lg text-primary-foreground tracking-widest mt-0.5">
                     {(user as any).accountNumber}
                   </p>
                 </div>
                 <div className="text-right">
-                  <p className="text-micro text-white/60 uppercase tracking-widest font-semibold">Bank</p>
-                  <p className="text-sm font-bold text-white mt-0.5">PulsePay</p>
+                  <p className="text-micro text-primary-foreground/60 uppercase tracking-widest font-semibold">Bank</p>
+                  <p className="text-sm font-bold text-primary-foreground mt-0.5">PulsePay</p>
                 </div>
               </div>
             </div>
