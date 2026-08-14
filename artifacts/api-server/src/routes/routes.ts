@@ -3406,13 +3406,13 @@ export async function registerRoutes(
         /*
          * Step 3b: Pre-register the Allawee customer (card readiness).
          *
-         * Gated on the card adapter's mock predicate as well as key presence:
-         * when cards are issued locally there is no upstream card for this
-         * registration to enable, so sending the customer's BVN to the provider
-         * would be an unnecessary disclosure of exactly the data KYC is
+         * Gated on the card adapter's fabrication predicate as well as key
+         * presence: when cards are invented locally there is no upstream card
+         * for this registration to enable, so sending the customer's BVN to the
+         * provider would be an unnecessary disclosure of exactly the data KYC is
          * strictest about.
          */
-        if (allawee.allaweeEnabled && !cardAdapter.EFFECTIVE_MOCK) {
+        if (allawee.allaweeEnabled && !cardAdapter.CARDS_ARE_FABRICATED) {
           try {
             const customer = await allawee.createCustomer({
               firstName: user.firstName || "",
@@ -4807,16 +4807,14 @@ export async function registerRoutes(
       /*
        * Ensure the issuer knows this customer before we ask it for a card.
        *
-       * This is gated on the same predicate the card adapter uses, not merely on
-       * "a key exists". The adapter treats anything other than a live_ key as
-       * mock mode and issues cards locally, but this pre-registration called the
-       * provider regardless — so a deployment deliberately configured to mock
-       * cards still made a real provider write, sending the customer's BVN
-       * upstream to enable a card that was never going to be issued there.
-       * That mismatch is also what made NGN card creation fail in sandbox: the
-       * card call was mocked while its precondition was not.
+       * Skipped only when cards are fabricated locally, using the adapter's own
+       * predicate: with no upstream card to enable, sending the customer's BVN
+       * to the provider would disclose exactly the data KYC is strictest about
+       * for no benefit. Any other configuration reaches the provider, so this
+       * precondition must reach it too — the two decisions have to agree or
+       * creation fails at a step that had no reason to run.
        */
-      if (allawee.allaweeEnabled && !cardAdapter.EFFECTIVE_MOCK && !user.allaweeCustomerId) {
+      if (allawee.allaweeEnabled && !cardAdapter.CARDS_ARE_FABRICATED && !user.allaweeCustomerId) {
         try {
           const [fu] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
           const bvnPlain = fu?.bvnEncrypted ? decryptPii(fu.bvnEncrypted) : "";
@@ -5926,7 +5924,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       },
       {
         enabled: allawee.allaweeEnabled,
-        isLive: cardAdapter.ALLAWEE_LIVE,
+        isLive: (process.env.ALLAWEE_API_KEY ?? "").startsWith("live_"),
       },
     ));
   });
