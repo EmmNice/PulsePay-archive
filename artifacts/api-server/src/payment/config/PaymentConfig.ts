@@ -40,6 +40,8 @@
  *   const key = paymentConfig.flutterwave.secretKey;
  */
 
+import { isProduction, testModeAllowed } from "../../env";
+
 export const paymentConfig = Object.freeze({
   // ── 9PSB WAAS (PRIMARY banking provider) ───────────────────────────────────
   psb: {
@@ -89,8 +91,17 @@ export const paymentConfig = Object.freeze({
      *
      * Now it requires ALLOW_MOCK_CARDS=true. Absent that, an unconfigured or
      * failing issuer produces an error, not an invented card.
+     *
+     * AND a non-production environment. The flag alone is not enough: the
+     * production deployment was found running with the sibling ALLOW_TEST_MODE
+     * flag set, which is exactly how a fabrication switch reaches production. A
+     * mocked card in production would hand a real customer a real-looking PAN for
+     * a card that does not exist at the issuer and can never transact — so the
+     * environment has to agree, not just the flag.
      */
-    get mockCardsAllowed() { return (process.env.ALLOW_MOCK_CARDS ?? "false") === "true"; },
+    get mockCardsAllowed() {
+      return (process.env.ALLOW_MOCK_CARDS ?? "false") === "true" && !isProduction;
+    },
     get effectiveMock() { return this.mockCardsAllowed; },
   },
 
@@ -98,8 +109,12 @@ export const paymentConfig = Object.freeze({
   shared: {
     /** Session secret used for HMAC signing (doc tokens, etc.) */
     get sessionSecret() { return process.env.SESSION_SECRET ?? "dev_session_secret"; },
-    /** Allow test-mode card funding (no real payment provider configured) */
-    get allowTestMode() { return (process.env.ALLOW_TEST_MODE ?? "false") === "true"; },
+    /**
+     * Allow test-mode card funding (no real payment provider configured).
+     * Credits a wallet with no payment behind it, so it is environment-gated as
+     * well as flag-gated — see testModeAllowed in ../../env.
+     */
+    get allowTestMode() { return testModeAllowed; },
     /** Abort timeout per provider request, ms */
     get requestTimeoutMs() {
       return parseInt(process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000", 10);

@@ -125,6 +125,36 @@ describe("the readiness report tells the truth about fabricated data", () => {
   });
 });
 
+describe("mock virtual cards are also environment-gated", () => {
+  it("refuses to fabricate cards in production even with ALLOW_MOCK_CARDS set", async () => {
+    // Not an active hole — ALLOW_MOCK_CARDS is off in production — but it had the
+    // same structural weakness as ALLOW_TEST_MODE, and ALLOW_TEST_MODE proved that
+    // a flag-only guard does reach production on this deployment.
+    //
+    // A mocked card in production hands a real customer a real-looking PAN for a
+    // card that does not exist at the issuer and can never transact.
+    const fs = await import("fs");
+    const path = await import("path");
+    const src = fs.readFileSync(
+      path.join(__dirname, "..", "payment", "config", "PaymentConfig.ts"),
+      "utf8",
+    );
+    const getter = src.slice(src.indexOf("get mockCardsAllowed"));
+    expect(getter.slice(0, 200)).toMatch(/!isProduction/);
+  });
+
+  it("gates test-mode card funding through the shared helper", async () => {
+    const fs = await import("fs");
+    const path = await import("path");
+    const src = fs.readFileSync(
+      path.join(__dirname, "..", "payment", "config", "PaymentConfig.ts"),
+      "utf8",
+    );
+    const getter = src.slice(src.indexOf("get allowTestMode"));
+    expect(getter.slice(0, 120)).toMatch(/testModeAllowed/);
+  });
+});
+
 describe("no fabricating switch is guarded by the flag alone", () => {
   /**
    * Source-level check. The bug was not that a check was wrong, it was that the
