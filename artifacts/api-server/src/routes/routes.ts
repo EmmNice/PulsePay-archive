@@ -6557,20 +6557,33 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * true while every model call was failing, so the support screen kept
    * promising an assistant that could not answer. It now reports observed model
    * reachability; `configured` preserves the old environment-level signal for
-   * diagnostics. The failure text is deliberately withheld from customers — it
-   * can carry provider account detail — and exposed only to admins.
+   * diagnostics.
+   *
+   * The provider's failure text is not returned here. This route is
+   * unauthenticated (the pre-login support screen calls it) so there is no
+   * caller identity to branch on, and the message can carry provider account
+   * detail. Admins read it from /api/admin/diag/ai-health instead.
    */
-  app.get("/api/ai/status", (req: any, res) => {
+  app.get("/api/ai/status", (_req, res) => {
     const health = modelHealth();
-    const isAdmin = !!req.localUser?.isAdmin;
     res.json({
       available: health.reachable,
       configured: health.configured,
       model: health.configured ? "gemini-2.5-flash" : null,
       degraded: health.configured && !health.reachable,
       lastFailureAt: health.lastFailureAt,
-      ...(isAdmin ? { lastFailureMessage: health.lastFailureMessage } : {}),
     });
+  });
+
+  /**
+   * GET /api/admin/diag/ai-health — why the assistant is down.
+   *
+   * The customer-facing status route says only whether the model is reachable.
+   * Diagnosing *why* (expired key, exhausted quota, revoked model access)
+   * otherwise requires server logs, which the operator may not have to hand.
+   */
+  app.get("/api/admin/diag/ai-health", isAuthenticated, isAdminMiddleware, (_req, res) => {
+    res.json(modelHealth());
   });
 
   app.post("/api/ai/chat/public", async (req, res) => {
