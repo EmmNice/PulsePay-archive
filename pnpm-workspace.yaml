@@ -43,6 +43,13 @@ onlyBuiltDependencies:
   - unrs-resolver
 
 overrides:
+  # Force a single copy of the React type definitions across the workspace.
+  # Two copies resolve to structurally identical but nominally distinct types,
+  # which makes `Ref<HTMLDivElement>` fail to satisfy itself ("Two different
+  # types with this name exist, but they are unrelated") in any package that
+  # ends up seeing both.
+  '@types/react': ^19.2.0
+  '@types/react-dom': ^19.2.0
   '@esbuild-kit/esm-loader': npm:tsx@^4.21.0
   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-arm64': '-'
   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-x64': '-'
