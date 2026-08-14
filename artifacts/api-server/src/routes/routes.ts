@@ -7114,8 +7114,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   // ── Transaction Details ──────────────────────────────────────────────────
   app.get("/api/transactions/:id", isAuthenticated, async (req: any, res, next: any) => {
-    // Skip if the param matches other sub-routes like "statement"
-    if (req.params.id === "statement") { return next(); }
+    /*
+     * A transaction id is always numeric, so anything else belongs to a sibling
+     * sub-route registered later in this file and must be allowed to fall through.
+     *
+     * This was a hardcoded `req.params.id === "statement"` check, which made the
+     * exemption a list every future sub-route had to remember to join.
+     * /api/transactions/statement.pdf did not, so the PDF statement endpoint was
+     * shadowed by this handler and answered "Invalid transaction ID" — a 400 that
+     * looked like a client error rather than a routing collision.
+     */
+    if (!/^\d+$/.test(String(req.params.id))) { return next(); }
     try {
       const userId = getUserId(req);
       const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
