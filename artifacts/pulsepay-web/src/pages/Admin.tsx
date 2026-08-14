@@ -31,7 +31,6 @@ import { Logo } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, API_BASE } from "@/lib/queryClient";
-import { useChat, type ChatMessage, type ChatRoom } from "@/hooks/use-chat";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
@@ -1621,17 +1620,6 @@ export default function Admin() {
     onError: () => toast({ title: "Error", description: "Could not update status.", variant: "destructive" }),
   });
 
-  const chatRoomStatusMutation = useMutation({
-    mutationFn: ({ roomId, status }: { roomId: number; status: string }) =>
-      apiRequest("PATCH", `/api/admin/chat/rooms/${roomId}/status`, { status }),
-    onSuccess: (_, { roomId, status }) => {
-      refetchRooms();
-      setChatRoomsList(prev => prev.map(r => r.id === roomId ? { ...r, status } : r));
-      if (selectedRoom?.id === roomId) setSelectedRoom(prev => prev ? { ...prev, status } : prev);
-      toast({ title: "Updated", description: "Ticket status updated." });
-    },
-    onError: () => toast({ title: "Error", description: "Could not update ticket status.", variant: "destructive" }),
-  });
 
   const roleMutation = useMutation({
     mutationFn: ({ userId, makeAdmin }: { userId: string; makeAdmin: boolean }) =>
@@ -1977,162 +1965,37 @@ export default function Admin() {
   // ── Admin Live Chat state ────────────────────────────────────
   const adminUserId = user?.id || "";
   const adminName = [user?.firstName, user?.lastName].filter(Boolean).join(" ") || "Admin";
-  const { connected: chatConnected, joinRoom: chatJoinRoom, sendMessage: chatSendMsg, sendTyping: chatSendTyping, addHandler: chatAddHandler, getRooms } = useChat(adminUserId, adminName, true);
 
-  const [chatRoomsList, setChatRoomsList] = useState<ChatRoom[]>([]);
-  const [selectedRoom, setSelectedRoom] = useState<ChatRoom | null>(null);
-  const selectedRoomRef = useRef<ChatRoom | null>(null);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [chatInput, setChatInput] = useState("");
-  const [userTyping, setUserTyping] = useState(false);
-  const [totalUnread, setTotalUnread] = useState(0);
-  const [showMobileChat, setShowMobileChat] = useState(false);
-  const chatBottomRef = useRef<HTMLDivElement>(null);
-  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // ── In-admin navigation (history stack) ──────────────────────────
-  // Seed the browser history so popstate can restore the overview entry
-  useEffect(() => {
-    window.history.replaceState({ adminNav: true, tab: "overview", userId: null, mobileChat: false }, "");
-  }, []);
-
-  // Handle browser / device back button — navigate within admin instead of leaving
-  useEffect(() => {
-    const handlePopState = (e: PopStateEvent) => {
-      if (e.state?.adminNav) {
-        setTab(e.state.tab ?? "overview");
-        setSelectedUserId(e.state.userId ?? null);
-        setShowMobileChat(e.state.mobileChat ?? false);
-        setHistoryDepth(d => Math.max(0, d - 1));
-      }
-    };
-    window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
-  }, []);
-
-  // Navigate to a top-level tab, resetting sub-views
+  /*
+   * Tab and user navigation. These were interleaved with the removed live-chat
+   * client; they belong to the admin shell and are still used by every tab.
+   */
   const navigateToTab = (newTab: AdminTab) => {
-    window.history.pushState({ adminNav: true, tab: newTab, userId: null, mobileChat: false }, "");
+    window.history.pushState({ adminNav: true, tab: newTab, userId: null }, "");
     setHistoryDepth(d => d + 1);
     setTab(newTab);
     setSelectedUserId(null);
-    setShowMobileChat(false);
     setSearch("");
   };
 
-  // Open a user detail page
   const navigateToUser = (userId: string) => {
-    window.history.pushState({ adminNav: true, tab: "users", userId, mobileChat: false }, "");
+    window.history.pushState({ adminNav: true, tab: "users", userId }, "");
     setHistoryDepth(d => d + 1);
     setSelectedUserId(userId);
   };
 
-  // Go back one step in in-admin history
   const navigateBack = () => {
     if (historyDepth > 0) window.history.back();
   };
 
   const canGoBack = historyDepth > 0;
 
-  // Keep ref in sync so WS handler always has the latest value (no stale closure)
-  useEffect(() => { selectedRoomRef.current = selectedRoom; }, [selectedRoom]);
-
-  // Fetch rooms via REST API — always enabled, fast poll on chat or live-chat-support tab, slow otherwise
-  const { data: restRooms, refetch: refetchRooms } = useQuery<any[]>({
-    queryKey: ["/api/admin/chat/rooms"],
-    enabled: true,
-    refetchInterval: 20000,
-  });
-
-  // Update rooms list from REST — source of truth
-  useEffect(() => {
-    if (!restRooms) return;
-    setChatRoomsList(restRooms);
-    setTotalUnread(restRooms.reduce((s: number, r: any) => s + (r.unreadCount ?? 0), 0));
-  }, [restRooms]);
-
-  // REST fallback for active room messages — catches new messages even if WS fails
-  const { data: restRoomMessages } = useQuery<any[]>({
-    queryKey: ["/api/admin/chat/rooms", selectedRoom?.id, "messages"],
-    queryFn: () => fetch(`/api/admin/chat/rooms/${selectedRoom!.id}/messages`).then(r => r.json()),
-    enabled: !!selectedRoom,
-    refetchInterval: 4000,
-  });
-
-  // Merge REST room messages with WS messages — deduplicate by id
-  useEffect(() => {
-    if (!restRoomMessages) return;
-    setChatMessages(prev => {
-      const wsOnly = prev.filter(m => !restRoomMessages.find((rm: any) => rm.id === m.id));
-      const merged = [...restRoomMessages, ...wsOnly].sort((a, b) =>
-        new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-      );
-      return merged;
-    });
-  }, [restRoomMessages]);
-
-  // WebSocket handler — real-time updates on top of REST data
-  useEffect(() => {
-    return chatAddHandler((msg) => {
-      if (msg.type === "rooms_list") {
-        setChatRoomsList(msg.rooms);
-        setTotalUnread(msg.rooms.reduce((s: number, r: ChatRoom) => s + r.unreadCount, 0));
-      }
-      if (msg.type === "history") {
-        if (msg.roomId === selectedRoomRef.current?.id) setChatMessages(msg.messages);
-      }
-      if (msg.type === "message") {
-        if (msg.message.roomId === selectedRoomRef.current?.id) {
-          setChatMessages(prev => prev.find(m => m.id === msg.message.id) ? prev : [...prev, msg.message]);
-        }
-      }
-      if (msg.type === "new_message_notify") {
-        setChatRoomsList(prev => prev.map(r => r.id === msg.roomId ? { ...r, unreadCount: r.unreadCount + 1 } : r));
-        setTotalUnread(n => n + 1);
-        // Also refresh rooms list from REST to get latest lastMessage preview
-        refetchRooms();
-      }
-      if (msg.type === "typing" && !msg.isAdmin) {
-        setUserTyping(true);
-        if (typingTimer.current) clearTimeout(typingTimer.current);
-        typingTimer.current = setTimeout(() => setUserTyping(false), 2000);
-      }
-    });
-  }, [chatAddHandler, refetchRooms]);
-
-  // When WS connects, request fresh rooms list
-  useEffect(() => {
-    if (chatConnected) getRooms();
-  }, [chatConnected, getRooms]);
-
-  // When switching to chat tab, refresh rooms from REST
-  useEffect(() => {
-  }, [tab, refetchRooms]);
-
-  useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [chatMessages, userTyping]);
-
-  const openRoom = (room: ChatRoom) => {
-    setSelectedRoom(room);
-    selectedRoomRef.current = room;
-    setChatMessages([]);
-    chatJoinRoom(room.id);
-    setChatRoomsList(prev => prev.map(r => r.id === room.id ? { ...r, unreadCount: 0 } : r));
-    setTotalUnread(prev => Math.max(0, prev - room.unreadCount));
-    if (!showMobileChat) {
-      // Push history so mobile back button returns to rooms list
-      window.history.pushState({ adminNav: true, tab: "chat", userId: null, mobileChat: true }, "");
-      setHistoryDepth(d => d + 1);
-    }
-    setShowMobileChat(true);
-  };
-
-  const handleAdminSend = () => {
-    if (!chatInput.trim() || !selectedRoom) return;
-    chatSendMsg(selectedRoom.id, chatInput.trim());
-    setChatInput("");
-  };
+  /*
+   * The admin live-chat client lived here: a WebSocket hook, room list, message
+   * state, typing indicators, unread counters and the send handler, all feeding
+   * the Live Chat panel. Support is case-based now — the Support Center reads and
+   * writes through the ticket API — so none of it had a consumer left.
+   */
 
   const filterText = search.toLowerCase();
   const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
