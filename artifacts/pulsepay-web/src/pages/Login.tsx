@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useToast } from "@/hooks/use-toast";
-import { Eye, EyeOff, MessageCircle, ShieldCheck, ArrowLeft, Clock, Lock, Fingerprint } from "lucide-react";
+import { Eye, EyeOff, ShieldCheck, ArrowLeft, Clock, Lock, Fingerprint } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { motion } from "framer-motion";
 
@@ -263,17 +263,7 @@ export default function Login() {
         <div className="flex-1 flex flex-col bg-background">
           {/* Mobile header */}
           <header className="lg:hidden border-b border-border/40 bg-primary px-4 py-4">
-            <div className="flex items-center justify-between">
-              <Logo />
-              <button
-                className="w-9 h-9 rounded-full flex items-center justify-center bg-primary-foreground/10 hover:bg-primary-foreground/20 transition-colors"
-                onClick={() => navigate("/support")}
-                aria-label="PulseAssist AI Chat"
-                data-testid="button-pulseassist-login"
-              >
-                <MessageCircle className="w-4 h-4 text-primary-foreground/70" />
-              </button>
-            </div>
+            <Logo />
           </header>
 
           <main className="flex-1 flex items-center justify-center px-4 py-12">
@@ -371,14 +361,6 @@ export default function Login() {
           <div className="flex items-center justify-between">
             <Logo />
             <div className="flex items-center gap-2">
-              <button
-                className="w-9 h-9 rounded-full flex items-center justify-center bg-primary-foreground/10 hover:bg-primary-foreground/20 transition-colors"
-                onClick={() => navigate("/support")}
-                aria-label="PulseAssist AI Chat"
-                data-testid="button-pulseassist-login"
-              >
-                <MessageCircle className="w-4 h-4 text-primary-foreground/70" />
-              </button>
               <Link href="/signup">
                 <Button size="sm" className="rounded-lg bg-primary-foreground/10 text-primary-foreground hover:bg-primary-foreground/20 border-0 font-semibold text-sm" data-testid="link-signup-nav">
                   Sign up
@@ -391,14 +373,6 @@ export default function Login() {
         {/* Desktop header (right side) */}
         <header className="hidden lg:flex items-center justify-end px-8 pt-8">
           <div className="flex items-center gap-3">
-            <button
-              className="w-9 h-9 rounded-full flex items-center justify-center bg-muted hover:bg-muted/80 transition-colors"
-              onClick={() => navigate("/support")}
-              aria-label="PulseAssist AI Chat"
-              data-testid="button-pulseassist-login-desktop"
-            >
-              <MessageCircle className="w-4 h-4 text-muted-foreground" />
-            </button>
             <Link href="/signup">
               <Button variant="outline" className="rounded-lg font-semibold" data-testid="link-signup-nav">Sign up</Button>
             </Link>
@@ -421,19 +395,17 @@ export default function Login() {
               {loginBlocked && (
                 <div className="mb-5 p-4 rounded-lg bg-destructive-surface border border-destructive/20" role="alert">
                   <p className="text-sm font-semibold text-destructive mb-1">Login blocked</p>
-                  <p className="text-xs text-destructive/80 mb-3">Your account has been blocked due to too many failed attempts. Contact support to restore access.</p>
-                  <div className="flex gap-2 flex-wrap">
-                    <Link href="/support">
-                      <Button size="sm" variant="outline" className="rounded-lg text-xs h-7 px-3" data-testid="button-login-blocked-support">Contact Support</Button>
-                    </Link>
-                    <button
-                      className="text-xs text-primary hover:underline flex items-center gap-1"
-                      onClick={() => navigate("/support")}
-                      data-testid="button-login-blocked-ai"
+                  <p className="text-xs text-destructive/80 mb-3">
+                    Your account has been blocked after too many failed attempts. Email{" "}
+                    <a
+                      href="mailto:support@pulsepay.com.ng"
+                      className="font-medium underline"
+                      data-testid="link-login-blocked-email"
                     >
-                      <MessageCircle className="w-3 h-3" />Ask PulseAssist
-                    </button>
-                  </div>
+                      support@pulsepay.com.ng
+                    </a>{" "}
+                    from your registered address and we will restore access.
+                  </p>
                 </div>
               )}
               <Form {...form}>

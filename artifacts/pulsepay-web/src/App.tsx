@@ -23,6 +23,8 @@ const DataTopup = lazy(() => import("@/pages/DataTopup"));
 const Electricity = lazy(() => import("@/pages/Electricity"));
 const CableTV = lazy(() => import("@/pages/CableTV"));
 const Support = lazy(() => import("@/pages/Support"));
+const TicketDetail = lazy(() => import("@/pages/TicketDetail"));
+const ReportTransactionIssue = lazy(() => import("@/pages/ReportTransactionIssue"));
 const AddFunds = lazy(() => import("@/pages/AddFunds"));
 const Admin = lazy(() => import("@/pages/Admin"));
 const AdminLogin = lazy(() => import("@/pages/AdminLogin"));
@@ -619,7 +621,15 @@ function Router() {
       <Route path="/transactions/:id"><ProtectedRoute component={TransactionDetails} /></Route>
       <Route path="/transactions"><ProtectedRoute component={Transactions} /></Route>
       <Route path="/subscriptions"><ProtectedRoute component={Subscriptions} /></Route>
-      <Route path="/support" component={Support} />
+      {/*
+        Support is authenticated: it is a case management surface tied to an
+        account. It used to be a public route serving a second, different contact
+        form to visitors — /contact is now the single public path, and Support
+        redirects there for anyone not signed in.
+      */}
+      <Route path="/support/report"><ProtectedRoute component={ReportTransactionIssue} /></Route>
+      <Route path="/support/tickets/:reference"><ProtectedRoute component={TicketDetail} /></Route>
+      <Route path="/support"><ProtectedRoute component={Support} /></Route>
       <Route path="/add-funds"><ProtectedRoute component={FundWallet} /></Route>
       <Route path="/transfer"><ProtectedRoute component={Transfer} /></Route>
       <Route path="/cards"><ProtectedRoute component={VirtualCards} /></Route>

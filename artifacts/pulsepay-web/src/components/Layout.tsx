@@ -15,7 +15,6 @@ import {
   UserCircle,
   ShieldCheck,
   Settings,
-  HeadphonesIcon,
   PiggyBank,
   Smartphone,
   Wifi,
@@ -28,6 +27,7 @@ import {
   AlertCircle,
   X,
 } from "lucide-react";
+import { PulseAssistMark } from "@/components/brand/AssistMark";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useTheme } from "@/hooks/use-theme";
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
@@ -233,11 +233,11 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
             <div className="flex items-center gap-1">
               <button
                 className="flex h-tap w-tap items-center justify-center rounded-md transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                data-testid="button-ai-chat"
-                aria-label="PulseAssist AI Chat"
-                onClick={() => navigate("/support?chat=ai")}
+                data-testid="button-support"
+                aria-label="PulsePay Support"
+                onClick={() => navigate("/support")}
               >
-                <HeadphonesIcon className="w-5 h-5 text-muted-foreground" />
+                <PulseAssistMark size={20} className="text-muted-foreground" />
               </button>
               <button
                 className="relative flex h-tap w-tap items-center justify-center rounded-md transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

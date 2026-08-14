@@ -17,6 +17,7 @@ import { registerLocalAuthRoutes } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
 import { AIService } from "../ai";
 import { buildFinancialContext } from "../ai/finContext";
+import { registerSupportRoutes } from "../support/routes";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "../chat";
@@ -1012,6 +1013,20 @@ export async function registerRoutes(
       console.error("verify-lock error:", err);
       return res.status(500).json({ message: "Verification failed. Please try again." });
     }
+  });
+
+  /*
+   * Unified support cases — the ticket/case system that replaced four separate
+   * support surfaces (public form, live chat, landing-page inbox, disputes).
+   * Registered as one unit so the whole support API has a single home, and placed
+   * after the middleware and audit helpers it depends on.
+   */
+  registerSupportRoutes(app, {
+    isAuthenticated,
+    isAdminMiddleware,
+    checkSuspension,
+    getUserId,
+    auditLog,
   });
 
   // ── Admin Invite System ──────────────────────────────────────────────────────

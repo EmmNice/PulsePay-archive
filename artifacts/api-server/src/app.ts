@@ -17,6 +17,7 @@ import { runCardPciMigration } from "./migrate_card_pci";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 import { runFlatPricingMigration } from "./migrate_flat_pricing";
+import { runSupportTicketMigration } from "./migrate_support_tickets";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -241,6 +242,25 @@ app.use("/api/", generalApiLimiter);
     await runFlatPricingMigration();
   } catch (e) {
     logger.error({ err: e }, "Flat pricing migration FAILED — transfer fees may not match the intended ₦50");
+  }
+  /*
+   * Unified support cases. Creates the three ticket tables and carries the four
+   * previous support systems into them. Logged rather than fatal: a deploy that
+   * cannot migrate old cases should still serve the app, because new tickets work
+   * regardless and the old rows are only read, never destroyed.
+   */
+  try {
+    const result = await runSupportTicketMigration();
+    const carried =
+      result.migratedSupportMessages +
+      result.migratedChatRooms +
+      result.migratedGuestThreads +
+      result.migratedDisputes;
+    if (carried > 0) {
+      logger.info({ ...result }, `Support consolidation: carried ${carried} legacy record(s) into support_tickets`);
+    }
+  } catch (e) {
+    logger.error({ err: e }, "Support ticket migration FAILED — the support queue may be missing historical cases");
   }
   try {
     await runMigrations();

@@ -15,7 +15,7 @@ import {
   XCircle,
   AlertCircle,
   Loader2,
-  MessageCircle,
+  ShieldAlert,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -261,16 +261,26 @@ export default function TransactionDetails() {
           )}
         </div>
 
-        {/* Failed transaction: link to support */}
-        {tx.status === "failed" && (
-          <button
-            onClick={() => navigate("/support")}
-            className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 active:scale-[0.97] transition-all"
-          >
-            <MessageCircle className="w-4 h-4" />
-            Contact Support
-          </button>
-        )}
+        {/*
+          Report a problem — on every transaction, not only failed ones.
+          A successful-looking transfer the recipient never received is the single
+          most common complaint a bank gets, and it was previously unreportable
+          from here: the old button only appeared on status === "failed" and, when
+          it did appear, dropped the customer into a generic support page carrying
+          none of the transaction details they were looking at.
+        */}
+        <button
+          onClick={() => navigate(`/support/report?transaction=${tx.id}`)}
+          className={`w-full flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold active:scale-[0.97] transition-all ${
+            tx.status === "failed"
+              ? "bg-primary text-primary-foreground hover:opacity-90"
+              : "border border-border bg-card text-foreground hover:bg-muted"
+          }`}
+          data-testid="btn-report-transaction-problem"
+        >
+          <ShieldAlert className="w-4 h-4" />
+          Report a problem
+        </button>
       </div>
     </Layout>
   );
