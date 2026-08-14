@@ -6,6 +6,7 @@
  */
 
 import { logger } from "./lib/logger";
+import { aiConfig } from "./ai/config/AIConfig";
 
 interface EnvCheck {
   name: string;
@@ -99,9 +100,18 @@ function check(): void {
       prodOnly: true,
     },
     {
-      name: "GEMINI_API_KEY",
-      valid: () => !!process.env.GEMINI_API_KEY,
-      message: "GEMINI_API_KEY not set — AI support chat will be disabled.",
+      /*
+       * Provider-agnostic on purpose. This used to check GEMINI_API_KEY and warn
+       * that "AI support chat will be disabled", which stopped being true the
+       * moment a second provider existed: a deployment running on Bedrock would
+       * be warned about a missing key it does not use, and one with no provider
+       * at all would look fine as long as an unused Gemini key was present.
+       */
+      name: "AI provider (AI_PROVIDER + credentials)",
+      valid: () => aiConfig.bedrock.configured || aiConfig.gemini.configured,
+      message:
+        "No AI provider is configured — PulseAssist and Fin will fall back to non-model responses. " +
+        "Set AI_PROVIDER=bedrock with AWS_REGION and credentials, or AI_PROVIDER=gemini with GEMINI_API_KEY.",
       severity: "warn",
       prodOnly: true,
     },

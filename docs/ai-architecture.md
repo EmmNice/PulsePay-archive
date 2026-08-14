@@ -1,0 +1,131 @@
+# PulsePay AI architecture
+
+```
+PulsePay feature  →  AIService  →  IAIProvider adapter  →  AWS Bedrock   (today)
+                                                        →  PulseAssist   (later)
+                                                        →  Gemini        (rollback)
+```
+
+Features import from `src/ai` and call `AIService`. They do not name a provider,
+never see a model id, and never handle a provider exception. That is what makes
+changing provider a configuration change.
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `ai/AIService.ts` | The only entry point features use. Provider selection, redaction, degradation. |
+| `ai/AIProviderFactory.ts` | Registry of adapters, one singleton each. |
+| `ai/types/IAIProvider.ts` | The contract an adapter implements. |
+| `ai/types/dtos.ts` | Provider-neutral request/response shapes. |
+| `ai/types/errors.ts` | One error hierarchy, plus `classifyAIError`. |
+| `ai/config/AIConfig.ts` | Everything environment-driven. |
+| `ai/adapters/BedrockAdapter.ts` | AWS Bedrock, Converse API. |
+| `ai/adapters/GeminiAdapter.ts` | Google Gemini, kept for rollback. |
+| `ai/prompts/general.ts` | PulseAssist: product knowledge and behaviour. |
+| `ai/prompts/fin.ts` | Fin: financial analysis, separate from the above. |
+| `ai/finContext.ts` | The only code that decides what financial data leaves PulsePay. |
+| `ai/health.ts` | Observed provider liveness. |
+| `ai/redact.ts` | Outbound redaction guard. |
+
+It mirrors `src/payment/` deliberately. An engineer who understands one
+understands the other.
+
+## The two assistants
+
+**PulseAssist** (`task: "general"`) answers questions about PulsePay: features,
+fees, limits, KYC, troubleshooting. It is told it cannot see the customer's money,
+and it genuinely cannot — its context carries a first name and verification flags,
+nothing financial.
+
+**Fin** (`task: "fin"`) analyses the customer's own money: spending, categories,
+budget, savings. It receives a prepared `FinancialContext` built by PulsePay from
+the database. It cannot move money, change a limit or write to any record, and no
+part of PulsePay interprets a model reply as an instruction.
+
+Their prompts live in separate files so either can be tuned without touching the
+other.
+
+## Configuration
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `AI_PROVIDER` | `bedrock` or `gemini` | `bedrock` if configured, else `gemini` |
+| `AI_FALLBACK_PROVIDER` | Second provider, tried only if the first fails | unset (off) |
+| `AI_REQUEST_TIMEOUT_MS` | Hard ceiling per model call | `30000` |
+| `AI_BEDROCK_REGION` / `AWS_REGION` | Bedrock region | `us-east-1` |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Bedrock credentials. Omit where a task role or instance profile is available. | unset |
+| `AWS_SESSION_TOKEN` | Only for temporary credentials | unset |
+| `GENERAL_AI_MODEL` | Model for PulseAssist | provider default |
+| `FIN_AI_MODEL` | Model for Fin | provider default |
+| `BEDROCK_GENERAL_AI_MODEL` / `BEDROCK_FIN_AI_MODEL` | Override for Bedrock specifically | falls back to the generic pair |
+| `GEMINI_GENERAL_AI_MODEL` / `GEMINI_FIN_AI_MODEL` | Override for Gemini specifically | falls back to the generic pair |
+| `GENERAL_AI_MAX_TOKENS` / `FIN_AI_MAX_TOKENS` | Output ceilings | `800` / `2048` |
+| `GEMINI_API_KEY` | Only needed while Gemini is the provider or the fallback | unset |
+
+The provider-prefixed model variables exist because a model id is not portable.
+During a transition both providers may be configured at once, and switching
+`AI_PROVIDER` must not send `gemini-2.5-flash` to Bedrock.
+
+### Defaults, and why they differ per task
+
+| Task | Bedrock default | Reasoning |
+| --- | --- | --- |
+| `general` | `anthropic.claude-3-5-haiku-20241022-v1:0` | Answers from a knowledge base. Cheap and fast is the right trade. |
+| `fin` | `anthropic.claude-3-5-sonnet-20241022-v2:0` | Reasons over the customer's own transactions, where a weak model produces confident nonsense about their money. |
+
+Both are overridable, so cost tuning never requires a deployment.
+
+## Why Converse and not InvokeModel
+
+`InvokeModel` requires a different request and response body for every model
+family — Anthropic messages, Titan `textGenerationConfig`, Llama prompt strings.
+That would put the model family back into our code and make `FIN_AI_MODEL` a lie:
+changing it would mean changing the adapter. `ConverseCommand` takes one shape and
+normalises across families, so the model id can genuinely be configuration.
+
+## Adding PulseAssist later
+
+Nothing outside `src/ai/` changes.
+
+1. Write `ai/adapters/PulseAssistAdapter.ts` implementing `IAIProvider`:
+   `isConfigured`, `generateText`, `generateStructuredResponse`, `healthCheck`.
+   Map its failures with `classifyAIError` so the existing degradation paths work.
+2. Add `"pulseassist"` to `AIProviderName` and register it in `AIProviderFactory`.
+3. Add its endpoint and credential getters to `AIConfig`, and a
+   `DEFAULT_PULSEASSIST_MODELS` pair.
+4. Deploy, then set `AI_PROVIDER=pulseassist`. Keep
+   `AI_FALLBACK_PROVIDER=bedrock` during validation and remove it afterwards.
+
+Fin, PulseAssist, the money analysis endpoints, the prompts, the UI and the
+customer flows are untouched by that work.
+
+## Failure behaviour
+
+`AIService` does not throw. Every failure becomes a safe reply plus a machine
+readable reason, and the real provider message goes to
+`/api/admin/diag/provider-errors` and the server log.
+
+| Failure | Customer sees |
+| --- | --- |
+| Bad credentials, throttling, timeout, unknown model, provider outage | PulseAssist: "temporarily unavailable, use live chat". Fin: **their real figures**, computed by PulsePay, with `degraded: true`. |
+| Empty or malformed model output | Same as above. Classified separately so it is diagnosable. |
+| No provider configured | Same as above. |
+
+Fin degrading is worth stressing: the numbers come from our database, not the
+model, so an outage costs the phrasing and not the answer.
+
+## Data safety
+
+- `ai/finContext.ts` is the single decision point for what leaves PulsePay. It
+  takes structurally typed input rather than database rows, so a schema change
+  cannot silently widen it, and a test asserts each transaction carries exactly
+  `type`, `amount`, `direction`, `note`, `status`, `date`.
+- `AIService` redacts every outbound prompt centrally: card numbers, account
+  numbers, BVNs, NINs, PINs, CVVs and bearer tokens. Amounts, dates, percentages
+  and last-four digits survive, because Fin is useless without them.
+- Redaction firing is logged as a warning — it means something upstream put
+  sensitive data where it should not be.
+- No provider credential is ever sent to the browser. All model calls are
+  server-side; the frontend only calls PulsePay endpoints.
+- The model cannot mutate financial state. Its output is text, rendered as text.
