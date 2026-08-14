@@ -6728,6 +6728,64 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     },
   );
 
+  /*
+   * 9PSB VAS read-only diagnostics (admin only).
+   *
+   * The bills chain — categories, billers, input fields, validate — is exercised
+   * only in the middle of a customer payment, so there was no way to check that
+   * the provider integration works without spending money. That left the whole
+   * bills path unverified against the live provider.
+   *
+   * These four are read-only: they resolve billers and validate a customer
+   * identifier, and none of them can vend or debit anything. The VAS doc's own
+   * sandbox identifiers (electricity 12345678910, betting 34382, cable
+   * 7032691481) make the chain testable end to end short of payment. Validation
+   * is also genuinely useful in production support, where "is this meter number
+   * real" is asked constantly.
+   */
+  app.get("/api/admin/diag/psb/vas/categories", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      res.json({ categories: await psbVas.getCategories() });
+    } catch (e: any) {
+      res.status(502).json({ error: e?.message ?? String(e) });
+    }
+  });
+
+  app.get("/api/admin/diag/psb/vas/billers/:categoryId", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      res.json({ billers: await psbVas.getCategoryBillers(String(req.params.categoryId)) });
+    } catch (e: any) {
+      res.status(502).json({ error: e?.message ?? String(e) });
+    }
+  });
+
+  app.get("/api/admin/diag/psb/vas/fields/:billerId", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      res.json({ fields: await psbVas.getBillerFields(String(req.params.billerId)) });
+    } catch (e: any) {
+      res.status(502).json({ error: e?.message ?? String(e) });
+    }
+  });
+
+  app.post("/api/admin/diag/psb/vas/validate", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    const { billerId, customerId, itemId, amount } = req.body ?? {};
+    if (!billerId || !customerId) {
+      res.status(400).json({ message: "billerId and customerId are required" });
+      return;
+    }
+    try {
+      const result = await psbVas.validateBillerInputs({
+        billerId: String(billerId),
+        customerId: String(customerId),
+        ...(itemId ? { itemId: String(itemId) } : {}),
+        ...(amount !== undefined ? { amount: Number(amount) } : {}),
+      });
+      res.json(result);
+    } catch (e: any) {
+      res.status(502).json({ error: e?.message ?? String(e) });
+    }
+  });
+
   /** Which 9PSB identity configuration is live, without exposing any secret. */
   app.get("/api/admin/diag/psb/config", isAuthenticated, isSuperAdminMiddleware, (_req, res) => {
     const fingerprint = (v: string | undefined) =>
