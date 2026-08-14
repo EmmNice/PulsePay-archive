@@ -59,6 +59,21 @@ export const users = pgTable("users", {
   // Encrypted PII (AES-256-GCM — see server/kyc.ts encryptPii/decryptPii)
   bvnEncrypted: text("bvn_encrypted"),   // encrypted BVN — NEVER log plain text
   ninEncrypted: text("nin_encrypted"),   // encrypted NIN — NEVER log plain text
+  /*
+   * Which ID document the customer submitted for their Tier 2 upgrade, as a 9PSB
+   * WaaS v3.1 §6a numeric code:
+   *
+   *   1 – National ID (NIN)   2 – Driver's Licence
+   *   3 – Voter's Card        4 – International Passport
+   *
+   * Tier 2 previously demanded an 11-digit NIN and nothing else, so a customer
+   * holding only a driver's licence, voter's card or passport could not verify at
+   * all — even though 9PSB accepts all four and their own reference payload sends
+   * `"nin": ""`. These columns record what was actually presented.
+   */
+  kycIdType: text("kyc_id_type"),
+  /** Encrypted ID number for the submitted document. Never log in plain text. */
+  kycIdNumberEncrypted: text("kyc_id_number_encrypted"),
   // KYC pipeline statuses
   // Identity-verification state from the KYC provider (9PSB identity API).
   // Renamed from monnify_status when Monnify was removed (2026-08-12).
