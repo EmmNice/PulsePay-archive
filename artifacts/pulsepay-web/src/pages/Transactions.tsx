@@ -73,21 +73,55 @@ export default function Transactions() {
 
   // ── Statement request modal ───────────────────────────────────────
   const [showStatement, setShowStatement] = useState(false);
-  const [stmtEmail, setStmtEmail] = useState(user?.email || "");
   const [stmtMonth, setStmtMonth] = useState(viewMonth);
   const [stmtYear,  setStmtYear]  = useState(viewYear);
+
+  const [downloading, setDownloading] = useState(false);
+
+  /**
+   * Fetch the PDF and save it.
+   *
+   * Deliberately fetch-then-blob rather than pointing the browser at the URL: the
+   * endpoint requires the session cookie and returns JSON on error, so a plain
+   * navigation would either download an error document or leave the customer on a
+   * blank tab with no explanation.
+   */
+  async function downloadStatement() {
+    setDownloading(true);
+    try {
+      const from = new Date(stmtYear, stmtMonth, 1);
+      const to = new Date(stmtYear, stmtMonth + 1, 0, 23, 59, 59);
+      const res = await apiRequest(
+        "GET",
+        `/api/transactions/statement.pdf?startDate=${from.toISOString()}&endDate=${to.toISOString()}`,
+      );
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `PulsePay-Statement-${stmtYear}-${String(stmtMonth + 1).padStart(2, "0")}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setShowStatement(false);
+    } catch (e: any) {
+      toast({ title: "Could not download", description: toUserMessage(e, "load"), variant: "destructive" });
+    } finally {
+      setDownloading(false);
+    }
+  }
 
   const stmtMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/transactions/statement", {
-        email: stmtEmail,
         month: stmtMonth + 1,
         year: stmtYear,
       });
       return res.json();
     },
-    onSuccess: () => {
-      toast({ title: "Statement requested", description: "Your PDF statement will be sent to " + stmtEmail });
+    onSuccess: (data: any) => {
+      toast({ title: "Statement sent", description: `Your PDF statement is on its way to ${data?.sentTo ?? "your email"}.` });
       setShowStatement(false);
     },
     onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "load"), variant: "destructive" }),
@@ -294,27 +328,40 @@ export default function Transactions() {
                   </select>
                 </div>
               </div>
-              {/* Email */}
+              {/*
+                The destination is the account's registered address, shown but not
+                editable. It used to be a free-text field passed straight through to
+                the mailer, so an authenticated session could have a full statement —
+                balances, counterparties, account number — delivered anywhere.
+              */}
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Email Address</label>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                  <input
-                    type="email"
-                    value={stmtEmail}
-                    onChange={e => setStmtEmail(e.target.value)}
-                    placeholder="your@email.com"
-                    className="w-full h-11 pl-9 pr-4 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
-                  />
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Delivered to</label>
+                <div className="flex h-11 items-center gap-2 rounded-xl border border-border bg-muted/40 px-3">
+                  <Mail className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="truncate text-sm text-foreground" data-testid="stmt-destination">
+                    {user?.email ?? "No email on your account"}
+                  </span>
                 </div>
-                <p className="text-xs text-muted-foreground">Statement for {MONTHS[stmtMonth]} {stmtYear} will be emailed as a PDF.</p>
+                <p className="text-xs text-muted-foreground">
+                  Statement for {MONTHS[stmtMonth]} {stmtYear}, attached as a PDF. To change this
+                  address, update your email in Settings.
+                </p>
               </div>
               <button
-                onClick={() => stmtMutation.mutate()}
-                disabled={!stmtEmail || stmtMutation.isPending}
+                onClick={() => downloadStatement()}
+                disabled={downloading}
+                data-testid="btn-download-statement"
                 className="w-full h-12 rounded-xl bg-primary text-primary-foreground font-semibold text-sm disabled:opacity-50 flex items-center justify-center gap-2">
+                {downloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                Download PDF
+              </button>
+              <button
+                onClick={() => stmtMutation.mutate()}
+                disabled={!user?.email || stmtMutation.isPending}
+                data-testid="btn-email-statement"
+                className="w-full h-11 rounded-xl border border-border bg-background font-semibold text-sm disabled:opacity-50 flex items-center justify-center gap-2">
                 {stmtMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
-                Send Statement to Email
+                Email it to me instead
               </button>
             </div>
           </div>

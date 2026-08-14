@@ -78,6 +78,7 @@ import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
+import { assembleStatement, renderStatementPdf } from "../statements";
 import webpush from "web-push";
 
 // ── VAPID setup ───────────────────────────────────────────────────────────────
@@ -8759,49 +8760,102 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // ── Bank Statement Request ────────────────────────────────────────────────
-  app.post("/api/transactions/statement", isAuthenticated, async (req: any, res) => {
+  /*
+   * POST /api/transactions/statement — email the statement as a PDF.
+   *
+   * Two things were wrong here.
+   *
+   * It promised a PDF and sent an HTML table. The response said `{ ok: true }`,
+   * the UI said "will be emailed as a PDF", and the customer received a web page
+   * in an email body — not something they can hand to a landlord or an accountant.
+   * It now attaches the same document /api/transactions/statement.pdf serves.
+   *
+   * It also selected rows with `from_wallet_id = w OR to_wallet_id = w`. An
+   * internal PulsePay transfer is a double entry whose two rows BOTH carry that
+   * wallet on both sides, so that predicate returns each transfer twice and the
+   * emailed statement double-counted every wallet-to-wallet transfer. There is a
+   * dedicated regression test for exactly this predicate
+   * (payment/__tests__/internal-transfer-double-count.test.ts) because it has
+   * shipped twice before; this endpoint was a third occurrence that bypassed
+   * storage.walletStatementScope(). Going through assembleStatement() means there
+   * is now one query shape behind every statement surface.
+   */
+  app.post("/api/transactions/statement", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { email, month, year } = req.body;
       if (!email || !month || !year) return res.status(400).json({ message: "email, month, year required" });
-      // Fetch user transactions for the given month
-      const start = new Date(year, month - 1, 1);
-      const end   = new Date(year, month, 0, 23, 59, 59);
-      const userWallet = await storage.getWallet(userId!);
-      const txns = userWallet
-        ? await db.select().from(transactions)
-          .where(and(
-            sql`(${transactions.fromWalletId} = ${userWallet.id} OR ${transactions.toWalletId} = ${userWallet.id})`,
-            gte(transactions.createdAt, start),
-            lte(transactions.createdAt, end)
-          ))
-          .orderBy(desc(transactions.createdAt))
-        : [];
-      const user = await storage.getUserById(userId!);
-      const monthName = ["January","February","March","April","May","June","July","August","September","October","November","December"][month-1];
 
-      // Build professional branded statement email
+      const m = Number(month);
+      const y = Number(year);
+      if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(y) || y < 2000 || y > 2200) {
+        return res.status(400).json({ message: "Invalid month or year" });
+      }
+
+      /*
+       * Deliver to the registered address, not to whatever the request asked for.
+       *
+       * The body's `email` was passed straight to sendEmail, so an authenticated
+       * session could have a full statement — balances, counterparties, account
+       * number — delivered to any address at all. That is an account-data
+       * exfiltration path that needs nothing more than a stolen session.
+       */
+      const user = await storage.getUserById(userId!);
+      const destination = user?.email;
+      if (!destination) {
+        return res.status(400).json({ message: "No verified email address on your account." });
+      }
+
+      const start = new Date(y, m - 1, 1, 0, 0, 0, 0);
+      const end = new Date(y, m, 0, 23, 59, 59, 999);
+      const monthName = ["January","February","March","April","May","June","July","August","September","October","November","December"][m-1];
+
+      const data = await assembleStatement({ userId: userId!, from: start, to: end });
+
+      // Buffered rather than streamed: it has to become an email attachment, and
+      // a single month is bounded by the same row cap the PDF route uses.
+      const chunks: Buffer[] = [];
+      const sink = new (await import("node:stream")).Writable({
+        write(chunk: any, _enc: any, cb: any) { chunks.push(Buffer.from(chunk)); cb(); },
+      });
+      const finished = new Promise<void>((resolve, reject) => {
+        sink.on("finish", () => resolve());
+        sink.on("error", reject);
+      });
+      renderStatementPdf(data, sink);
+      await finished;
+      const pdf = Buffer.concat(chunks);
+
       const html = accountStatementEmailHtml({
-        firstName: `${user?.firstName || ""} ${user?.lastName || ""}`.trim(),
+        firstName: data.customer.name,
         monthName,
-        year,
-        transactions: txns.map((t) => ({
-          type: t.type,
-          amount: t.amount,
-          note: t.note,
-          status: t.status,
-          createdAt: t.createdAt,
-          fromWalletId: t.fromWalletId,
-          toWalletId: t.toWalletId,
+        year: y,
+        transactions: data.rows.map((r) => ({
+          type: r.description,
+          amount: String(r.debit ?? r.credit ?? 0),
+          note: r.description,
+          status: r.status,
+          createdAt: r.date,
+          fromWalletId: r.debit != null ? 1 : null,
+          toWalletId: r.credit != null ? 1 : null,
         })),
-        walletId: userWallet?.id || 0,
-        accountEmail: user?.email || email,
+        walletId: 0,
+        accountEmail: destination,
       });
 
-      // Send email
-      await sendEmail({ to: email, subject: `PulsePay Statement — ${monthName} ${year}`, html });
-      return res.json({ ok: true, count: txns.length });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+      await sendEmail({
+        to: destination,
+        subject: `PulsePay Statement — ${monthName} ${y}`,
+        html,
+        attachments: [
+          { filename: `PulsePay-Statement-${y}-${String(m).padStart(2, "0")}.pdf`, content: pdf },
+        ],
+      });
+      return res.json({ ok: true, count: data.totals.count, sentTo: destination });
+    } catch (e: any) {
+      console.error("[POST /api/transactions/statement] Error:", e?.message);
+      return res.status(500).json({ message: "Could not send your statement. Please try again." });
+    }
   });
 
   // ── Statement API (JSON, paginated) — mirrors 9PSB statement structure ──────
@@ -8853,6 +8907,72 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) {
       console.error("[GET /api/transactions/statement] Error:", e.message);
       return res.status(500).json({ message: "Failed to load statement. Please try again." });
+    }
+  });
+
+  /*
+   * GET /api/transactions/statement.pdf — Statement of Account.
+   *
+   * Streamed rather than buffered, and capped, so one customer asking for five
+   * years of history cannot hold the process's memory hostage. The JSON sibling
+   * above remains the interface for bulk export.
+   *
+   * The period defaults to the last full calendar month, which is what a customer
+   * asking for "my statement" almost always means.
+   */
+  app.get("/api/transactions/statement.pdf", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+
+      const parseDate = (v: unknown): Date | undefined => {
+        if (!v) return undefined;
+        const d = new Date(String(v));
+        return isNaN(d.getTime()) ? undefined : d;
+      };
+
+      const now = new Date();
+      const defaultFrom = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+      const defaultTo = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+
+      const from = parseDate(req.query.startDate) ?? defaultFrom;
+      const to = parseDate(req.query.endDate) ?? defaultTo;
+      if (from > to) {
+        res.status(400).json({ message: "startDate must be before endDate" });
+        return;
+      }
+      // A statement covering more than about two years is a data export wearing a
+      // document's clothes; the row cap would truncate it and the result would be
+      // misleading rather than merely large.
+      const spanDays = (to.getTime() - from.getTime()) / 86_400_000;
+      if (spanDays > 800) {
+        res.status(400).json({
+          message: "Statement periods are limited to about two years. Please choose a shorter range.",
+        });
+        return;
+      }
+
+      const data = await assembleStatement({ userId, from, to });
+
+      const stamp = (d: Date) => d.toISOString().slice(0, 10);
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="PulsePay-Statement-${stamp(from)}-to-${stamp(to)}.pdf"`,
+      );
+      // A statement is per-customer and per-period; a shared cache must never
+      // hand one customer's statement to another.
+      res.setHeader("Cache-Control", "private, no-store");
+
+      renderStatementPdf(data, res);
+    } catch (e: any) {
+      console.error("[GET /api/transactions/statement.pdf] Error:", e?.message);
+      // Headers may already be sent once the stream has started; a partial PDF
+      // plus a JSON error body would corrupt the download.
+      if (!res.headersSent) {
+        res.status(500).json({ message: "Could not generate your statement. Please try again." });
+      } else {
+        res.end();
+      }
     }
   });
 

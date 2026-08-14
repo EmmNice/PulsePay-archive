@@ -12,9 +12,11 @@ interface EmailPayload {
   subject: string;
   html: string;
   replyTo?: string;
+  /** File attachments. Content is raw bytes; base64 encoding happens on send. */
+  attachments?: { filename: string; content: Buffer }[];
 }
 
-export async function sendEmail({ to, subject, html, replyTo }: EmailPayload): Promise<void> {
+export async function sendEmail({ to, subject, html, replyTo, attachments }: EmailPayload): Promise<void> {
   if (!RESEND_API_KEY) {
     console.log(`[email] RESEND_API_KEY not set — skipping send to ${to} (subject: "${subject}")`);
     return;
@@ -26,7 +28,24 @@ export async function sendEmail({ to, subject, html, replyTo }: EmailPayload): P
         "Content-Type": "application/json",
         Authorization: `Bearer ${RESEND_API_KEY}`,
       },
-      body: JSON.stringify({ from: FROM, to: [to], subject, html, ...(replyTo ? { reply_to: replyTo } : {}) }),
+      body: JSON.stringify({
+        from: FROM,
+        to: [to],
+        subject,
+        html,
+        ...(replyTo ? { reply_to: replyTo } : {}),
+        // Resend expects base64 content. Added so the statement email can carry
+        // the actual PDF: it previously sent an HTML table while both the API
+        // response and the UI told the customer a PDF was on its way.
+        ...(attachments?.length
+          ? {
+              attachments: attachments.map((a) => ({
+                filename: a.filename,
+                content: a.content.toString("base64"),
+              })),
+            }
+          : {}),
+      }),
     });
     if (!res.ok) {
       const body = await res.text();
