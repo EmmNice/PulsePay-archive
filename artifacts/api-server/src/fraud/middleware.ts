@@ -1,0 +1,152 @@
+/**
+ * Server-side fraud enforcement for money-moving routes.
+ *
+ * Deliberately a separate concern from `enforceKycLimits` (is this within the
+ * customer's allowance?) and `enforceComplianceLimits` (is this customer
+ * blocked?). This asks a third question those two never asked: does this payment
+ * look like it is being made by the account's owner, for a purpose they intended?
+ */
+
+import { eq } from "drizzle-orm";
+import { users } from "@workspace/db";
+import { db } from "./../db";
+import { assess, gatherContext, recordAlert, type Assessment } from "./engine";
+import { logComplianceAudit } from "../compliance";
+import { logSecurityEvent, getClientIp } from "../securityTelemetry";
+
+/** Pull the destination out of whichever shape the route uses. */
+function readCounterparty(body: any): string | null {
+  return (
+    body?.accountNumber ??
+    body?.recipientAccountNumber ??
+    body?.toUserId ??
+    body?.cardId ??
+    null
+  );
+}
+
+function readAmount(body: any): number {
+  const raw = body?.amount ?? body?.amountNgn;
+  const parsed = parseFloat(raw);
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+/**
+ * Assess a payment and refuse it if the score is high enough.
+ *
+ * `action` labels the route so an investigator can tell an airtime purchase from
+ * a bank transfer without reverse-engineering the amount.
+ *
+ * FAILS OPEN, on purpose and unlike the limit check. A fraud score is a heuristic;
+ * a database hiccup in the scoring path must not take payments down for every
+ * customer. The limit and balance checks still fail closed, so an engine outage
+ * cannot let money move that the customer did not have or was not allowed to send.
+ * The failure is logged as a security event so an outage is visible rather than
+ * silently permissive.
+ */
+export function enforceFraudControls(action: string) {
+  return async (req: any, res: any, next: any): Promise<void> => {
+    let assessment: Assessment | null = null;
+    try {
+      const userId: string = req.localUser?.id ?? req.user?.claims?.sub ?? req.user?.id ?? "";
+      if (!userId) return next();
+
+      const amount = readAmount(req.body);
+      if (!Number.isFinite(amount) || amount <= 0) return next();
+
+      const context = await gatherContext({
+        userId,
+        action,
+        amount,
+        counterparty: readCounterparty(req.body),
+        ipAddress: getClientIp(req),
+      });
+
+      assessment = assess(context);
+
+      if (assessment.decision === "ALLOW") return next();
+
+      const alertId = await recordAlert(assessment);
+
+      // Both REVIEW and BLOCK go to the compliance trail. A suspicious payment
+      // that was allowed is exactly what an investigator needs to find later, and
+      // previously nothing recorded it at all.
+      await logComplianceAudit({
+        actorId: userId,
+        actionType: assessment.decision === "BLOCK" ? "FRAUD_BLOCK" : "FRAUD_REVIEW",
+        provider: "SYSTEM",
+        payload: {
+          alertId,
+          action,
+          amount,
+          score: assessment.score,
+          rules: assessment.fired.map((r) => r.code),
+        },
+        severity: assessment.decision === "BLOCK" ? "CRITICAL" : "WARNING",
+      });
+
+      if (assessment.decision === "REVIEW") {
+        // Allowed, but now on the record and visible in the admin queue.
+        console.warn(
+          `[Fraud] REVIEW score=${assessment.score} user=${userId} action=${action} rules=${assessment.fired.map((r) => r.code).join(",")}`,
+        );
+        return next();
+      }
+
+      // ── BLOCK ──────────────────────────────────────────────────────────────
+      // Escalate the persisted risk rating. This is what makes the decision stick
+      // across requests: the middleware is not re-run inside the money
+      // transaction, so two simultaneous payments can both be assessed against the
+      // same history. Persisting HIGH means the next attempt starts from a worse
+      // position, and a human decides when it is cleared.
+      //
+      // Never downgrade an already-BLOCKED user, and never auto-escalate to
+      // BLOCKED: full suspension of a customer's account is an admin decision, not
+      // something a heuristic should do unattended.
+      try {
+        const [current] = await db
+          .select({ riskRating: users.riskRating })
+          .from(users)
+          .where(eq(users.id, userId));
+        if (current?.riskRating !== "BLOCKED") {
+          await db
+            .update(users)
+            .set({ riskRating: "HIGH", updatedAt: new Date() })
+            .where(eq(users.id, userId));
+        }
+      } catch (e: any) {
+        console.error("[Fraud] Could not escalate risk rating:", e?.message);
+      }
+
+      logSecurityEvent("fraud_block", {
+        userId,
+        endpoint: req.originalUrl ?? action,
+        severity: "critical",
+        details: `score=${assessment.score} rules=${assessment.fired.map((r) => r.code).join(",")}`,
+      });
+
+      console.error(
+        `[Fraud] BLOCKED score=${assessment.score} user=${userId} action=${action} rules=${assessment.fired.map((r) => r.code).join(",")}`,
+      );
+
+      // The customer is told the payment was stopped and how to resolve it, but
+      // NOT which rules fired or what the thresholds are. Publishing the rules
+      // tells someone testing the account exactly how to stay under them.
+      res.status(403).json({
+        code: "TRANSACTION_BLOCKED_RISK",
+        message:
+          "We've stopped this transaction for your security and our team is reviewing it. " +
+          "If this was you, please contact support@pulsepay.com.ng and we'll help straight away.",
+        reference: alertId ? `FR-${alertId}` : undefined,
+      });
+    } catch (e: any) {
+      console.error(`[Fraud] Assessment failed for ${action} (fail-open):`, e?.message);
+      logSecurityEvent("fraud_engine_error", {
+        endpoint: action,
+        severity: "high",
+        details: e?.message ?? "unknown",
+      });
+      next();
+    }
+  };
+}

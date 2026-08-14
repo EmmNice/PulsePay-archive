@@ -19,6 +19,7 @@ import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 import { runFlatPricingMigration } from "./migrate_flat_pricing";
 import { runSupportTicketMigration } from "./migrate_support_tickets";
 import { runIdempotencyMigration } from "./migrate_idempotency";
+import { runFraudMigration } from "./migrate_fraud";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -284,6 +285,21 @@ app.use("/api/", generalApiLimiter);
     await runMigrations();
   } catch (e) {
     logger.error({ err: e }, "Required security/KYC migrations failed — refusing to serve an unsafe partial schema");
+    throw e;
+  }
+  try {
+    // Creates the fraud tables, backfills the compliance tables that no migration
+    // ever declared, and installs the append-only triggers that the audit log was
+    // documented as having but never actually had.
+    //
+    // Fail-closed: serving money routes with no fraud monitoring and a mutable
+    // compliance trail is not an acceptable degraded mode for a regulated wallet.
+    const fraud = await runFraudMigration();
+    if (fraud.createdTables.length) {
+      logger.info({ tables: fraud.createdTables }, "Created fraud monitoring tables");
+    }
+  } catch (e) {
+    logger.error({ err: e }, "Fraud/audit migration FAILED — refusing to serve without transaction monitoring or an append-only audit trail");
     throw e;
   }
   try {

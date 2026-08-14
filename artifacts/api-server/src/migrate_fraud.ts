@@ -1,0 +1,155 @@
+/**
+ * Fraud monitoring schema, and the audit immutability that was only ever claimed.
+ *
+ * ## Two separate problems this migration closes
+ *
+ * ### 1. The compliance audit log was never immutable
+ *
+ * `schema.ts` described `compliance_audit_logs` as "immutable — Postgres
+ * DENY_AUDIT_MUTATION rule applied at boot", and `compliance.ts` repeated the
+ * claim. `DENY_AUDIT_MUTATION` appeared nowhere in the codebase except those
+ * comments. No rule, no trigger, no grant restriction — the table was freely
+ * UPDATE-able and DELETE-able by the application's own database role.
+ *
+ * A regulatory audit trail that merely claims to be tamper-evident is worse than
+ * one that makes no claim, because everyone downstream trusts it. Immutability is
+ * enforced here by a BEFORE UPDATE OR DELETE trigger that raises an exception.
+ *
+ * Triggers rather than RULEs: rules rewrite the query tree and behave
+ * surprisingly with RETURNING and with multi-row statements. A trigger that
+ * raises is unambiguous.
+ *
+ * ### 2. Tables the code queries were declared nowhere
+ *
+ * `compliance_audit_logs`, `compliance_documents`, `users.risk_rating` and
+ * `users.failed_verification_count` are all read and written by the running
+ * application, and a comment in routes.ts asserted they "are all created by
+ * runMigrations() in server/index.ts". They are not — no migration in the repo
+ * creates any of them. They exist in the live database only because something
+ * created them out of band, so a fresh environment would boot and then fail on
+ * first compliance write. They are created here, idempotently.
+ *
+ * Every statement is IF NOT EXISTS / conditional so this is safe to re-run, which
+ * is what lets it live on the boot path.
+ */
+
+import { pool } from "./db.js";
+
+/** Tables that must never be modified after insert. */
+export const APPEND_ONLY_TABLES = [
+  "compliance_audit_logs",
+  "fraud_alerts",
+  "fraud_alert_reviews",
+] as const;
+
+/**
+ * The migration, as data.
+ *
+ * Exported so the test suite executes THESE statements rather than a
+ * hand-copied approximation of them. The previous immutability claim was a
+ * comment with no SQL behind it; a test that asserted against its own private copy
+ * of the DDL could have passed while production had no trigger at all. The only
+ * way the test proves anything about production is by running production's SQL.
+ */
+export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
+  // ── Tables the application already assumed existed ────────────────────────
+  `CREATE TABLE IF NOT EXISTS compliance_audit_logs (
+     id          serial PRIMARY KEY,
+     timestamp   timestamp NOT NULL DEFAULT now(),
+     actor_id    text NOT NULL,
+     action_type text NOT NULL,
+     provider    text NOT NULL,
+     payload     text NOT NULL,
+     severity    text NOT NULL DEFAULT 'INFO'
+   )`,
+  `CREATE TABLE IF NOT EXISTS compliance_documents (
+     id          serial PRIMARY KEY,
+     title       text NOT NULL,
+     category    text NOT NULL,
+     version     text NOT NULL DEFAULT '1.0',
+     file_url    text,
+     uploaded_by text,
+     created_at  timestamp DEFAULT now()
+   )`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS risk_rating text NOT NULL DEFAULT 'LOW'`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_verification_count integer NOT NULL DEFAULT 0`,
+
+  // ── Fraud detection records ───────────────────────────────────────────────
+  `CREATE TABLE IF NOT EXISTS fraud_alerts (
+     id           serial PRIMARY KEY,
+     user_id      varchar NOT NULL,
+     wallet_id    integer,
+     action       text NOT NULL,
+     amount       numeric(12,2),
+     counterparty text,
+     rule_codes   text NOT NULL,
+     score        integer NOT NULL,
+     decision     text NOT NULL,
+     signals      text NOT NULL,
+     ip_address   text,
+     created_at   timestamp NOT NULL DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS fraud_alerts_user_idx ON fraud_alerts(user_id)`,
+  `CREATE INDEX IF NOT EXISTS fraud_alerts_created_idx ON fraud_alerts(created_at)`,
+  `CREATE INDEX IF NOT EXISTS fraud_alerts_decision_idx ON fraud_alerts(decision)`,
+  `CREATE TABLE IF NOT EXISTS fraud_alert_reviews (
+     id           serial PRIMARY KEY,
+     alert_id     integer NOT NULL,
+     admin_id     text NOT NULL,
+     outcome      text NOT NULL,
+     action_taken text NOT NULL DEFAULT 'NONE',
+     note         text,
+     created_at   timestamp NOT NULL DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS fraud_alert_reviews_alert_idx ON fraud_alert_reviews(alert_id)`,
+
+  // ── The immutability that was previously fictional ────────────────────────
+  //
+  // One shared trigger function. It names the offending table and operation in the
+  // error, so a developer who trips it knows which write was rejected and why
+  // rather than seeing a generic constraint failure.
+  `CREATE OR REPLACE FUNCTION deny_audit_mutation() RETURNS trigger AS $$
+   BEGIN
+     RAISE EXCEPTION
+       'Table % is append-only: % is not permitted. Record a new row instead of altering history.',
+       TG_TABLE_NAME, TG_OP
+       USING ERRCODE = 'restrict_violation';
+   END;
+   $$ LANGUAGE plpgsql`,
+
+  // DROP then CREATE so a re-run picks up a changed function, and so a
+  // partially-applied earlier attempt cannot leave a stale trigger behind.
+  ...APPEND_ONLY_TABLES.flatMap((table) => [
+    `DROP TRIGGER IF EXISTS ${table}_append_only ON ${table}`,
+    `CREATE TRIGGER ${table}_append_only
+       BEFORE UPDATE OR DELETE ON ${table}
+       FOR EACH ROW EXECUTE FUNCTION deny_audit_mutation()`,
+  ]),
+];
+
+export async function runFraudMigration(): Promise<{ createdTables: string[] }> {
+  const client = await pool.connect();
+  const createdTables: string[] = [];
+  try {
+    await client.query("BEGIN");
+
+    for (const table of ["fraud_alerts", "fraud_alert_reviews"]) {
+      const existed = await client.query(
+        `SELECT to_regclass('public.${table}') IS NOT NULL AS present`,
+      );
+      if (!existed.rows[0]?.present) createdTables.push(table);
+    }
+
+    for (const statement of FRAUD_MIGRATION_STATEMENTS) {
+      await client.query(statement);
+    }
+
+    await client.query("COMMIT");
+    return { createdTables };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}

@@ -56,6 +56,13 @@ export type SecurityEventType =
   | "pin_reset"
   | "compliance_override"
   | "str_export"
+  // A payment refused by the fraud engine. Critical: this is money the customer
+  // tried to move and we stopped, so it must be findable both for investigating
+  // real fraud and for spotting a rule that is misfiring on legitimate customers.
+  | "fraud_block"
+  // The fraud engine itself failed. It fails OPEN, so this event is the only
+  // signal that payments are currently going through unscored.
+  | "fraud_engine_error"
   // Break-glass admin password reset (see /api/admin/force-reset).
   | "admin_force_reset_used"
   | "admin_force_reset_fail"
@@ -100,6 +107,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   pin_reset: "low",
   compliance_override: "high",
   str_export: "medium",
+  fraud_block: "critical",
+  fraud_engine_error: "high",
   // A successful break-glass reset is always critical — it must page a human.
   admin_force_reset_used: "critical",
   // A failed attempt means someone is probing the break-glass secret.

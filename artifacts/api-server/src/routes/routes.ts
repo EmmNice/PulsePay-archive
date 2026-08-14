@@ -43,7 +43,7 @@ import { checkAndProcessMilestone } from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
 import { issueAdminToken, verifyAdminToken } from "../admin-token";
-import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushSubscriptions, passwordResetTokens } from "@workspace/db";
+import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushSubscriptions, passwordResetTokens, fraudAlerts, fraudAlertReviews } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
@@ -154,6 +154,8 @@ import {
 } from "../limits";
 import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
 import * as cardFees from "../cards/fees";
+import { enforceFraudControls } from "../fraud/middleware";
+import * as fraudEngine from "../fraud/engine";
 
 // Helper: fetch user email+name for notifications (non-blocking)
 async function notifyUser(userId: string, subject: string, html: string) {
@@ -604,7 +606,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", paymentFingerprint), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", paymentFingerprint), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.airtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -670,7 +672,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", paymentFingerprint), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", paymentFingerprint), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
@@ -731,7 +733,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", paymentFingerprint), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", paymentFingerprint), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.electricity"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -1264,7 +1266,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", paymentFingerprint), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", paymentFingerprint), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.cable"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -4062,7 +4064,7 @@ export async function registerRoutes(
   });
 
   // Internal transfer (wallet-to-wallet)
-  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.internal"), async (req: any, res) => {
     try {
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
@@ -4289,7 +4291,7 @@ export async function registerRoutes(
   // balance MAX_SAFE_INTEGER vs 5_000_000). Limits now come from ../limits only.
 
   // External transfer
-  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.external"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -5170,7 +5172,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, idempotent("card.fund", (req) => ({ ...paymentFingerprint(req), cardId: req.params.cardId })), enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, idempotent("card.fund", (req) => ({ ...paymentFingerprint(req), cardId: req.params.cardId })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -9148,7 +9150,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // ── Card / ATM Funding via Flutterwave ────────────────────────────────────
   // Step 1: Initialize — returns a testMode ref, or a real hosted-checkout URL.
   // Routed through PaymentService → FlutterwaveAdapter (no raw fetch calls here).
-  app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.fundCard"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const numAmount = parseFloat(req.body.amount);
@@ -9756,6 +9758,259 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // GET /api/admin/compliance/audit-logs — paginated compliance audit log
+  // ── Fraud monitoring ────────────────────────────────────────────────────────
+  //
+  // Before this, PulsePay had no fraud queue at all: nothing detected suspicious
+  // payments and so there was nothing to review. These routes are the operator
+  // side of fraud/engine.ts.
+  //
+  // Both fraud tables are append-only, enforced by a database trigger. That
+  // shapes the API: an alert is never edited, and its current disposition is the
+  // newest row in fraud_alert_reviews. "Who cleared this, when, and why" therefore
+  // survives a later change of mind, which is the whole point of an audit trail.
+
+  /**
+   * The review queue.
+   *
+   * Defaults to alerts with no review yet, because an alert nobody has looked at
+   * is the only kind that is actually outstanding. `status=all` shows history.
+   */
+  app.get("/api/admin/fraud/alerts", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Math.min(200, parseInt(req.query.limit as string) || 50);
+      const page = Math.max(1, parseInt(req.query.page as string) || 1);
+      const offset = (page - 1) * limit;
+      const status = (req.query.status as string) || "open";
+      const decision = req.query.decision as string | undefined;
+
+      const filters: any[] = [];
+      if (status === "open") filters.push(sql`r.id IS NULL`);
+      else if (status === "reviewed") filters.push(sql`r.id IS NOT NULL`);
+      if (decision === "BLOCK" || decision === "REVIEW") {
+        filters.push(sql`a.decision = ${decision}`);
+      }
+      const where = filters.length
+        ? sql`WHERE ${sql.join(filters, sql` AND `)}`
+        : sql``;
+
+      // Latest review per alert via a lateral join, so an alert reviewed twice
+      // shows its most recent disposition rather than appearing twice.
+      const rows = await db.execute(sql`
+        SELECT a.id, a.user_id, a.wallet_id, a.action, a.amount, a.counterparty,
+               a.rule_codes, a.score, a.decision, a.signals, a.ip_address, a.created_at,
+               u.email, u.first_name, u.last_name, u.risk_rating, u.kyc_tier,
+               r.id AS review_id, r.outcome, r.action_taken, r.admin_id AS reviewed_by,
+               r.created_at AS reviewed_at, r.note AS review_note
+        FROM fraud_alerts a
+        LEFT JOIN users u ON u.id = a.user_id
+        LEFT JOIN LATERAL (
+          SELECT * FROM fraud_alert_reviews rr
+          WHERE rr.alert_id = a.id
+          ORDER BY rr.created_at DESC, rr.id DESC
+          LIMIT 1
+        ) r ON true
+        ${where}
+        ORDER BY a.created_at DESC
+        LIMIT ${limit} OFFSET ${offset}
+      `) as unknown as any[];
+
+      const [countRow] = await db.execute(sql`
+        SELECT COUNT(*)::int AS total
+        FROM fraud_alerts a
+        LEFT JOIN LATERAL (
+          SELECT id FROM fraud_alert_reviews rr WHERE rr.alert_id = a.id LIMIT 1
+        ) r ON true
+        ${where}
+      `) as unknown as any[];
+
+      res.json({
+        alerts: rows.map((r: any) => ({
+          id: r.id,
+          userId: r.user_id,
+          customer: {
+            email: r.email,
+            name: [r.first_name, r.last_name].filter(Boolean).join(" ") || null,
+            riskRating: r.risk_rating,
+            kycTier: r.kyc_tier,
+          },
+          action: r.action,
+          amount: r.amount === null ? null : Number(r.amount),
+          counterparty: r.counterparty,
+          ruleCodes: (() => { try { return JSON.parse(r.rule_codes); } catch { return []; } })(),
+          score: r.score,
+          decision: r.decision,
+          // The evidence. An alert without it cannot be judged or tuned.
+          signals: (() => { try { return JSON.parse(r.signals); } catch { return null; } })(),
+          ipAddress: r.ip_address,
+          createdAt: r.created_at,
+          review: r.review_id
+            ? {
+                outcome: r.outcome,
+                actionTaken: r.action_taken,
+                reviewedBy: r.reviewed_by,
+                reviewedAt: r.reviewed_at,
+                note: r.review_note,
+              }
+            : null,
+        })),
+        total: parseInt(countRow?.total ?? "0", 10),
+        page,
+        limit,
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /** Queue counters plus the rules that are firing most, for tuning. */
+  app.get("/api/admin/fraud/summary", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (_req: any, res) => {
+    try {
+      const [counts] = await db.execute(sql`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE decision = 'BLOCK')::int AS blocked,
+          COUNT(*) FILTER (WHERE decision = 'REVIEW')::int AS flagged,
+          COUNT(*) FILTER (WHERE created_at >= now() - interval '24 hours')::int AS last24h,
+          COALESCE(SUM(amount) FILTER (WHERE decision = 'BLOCK'), 0) AS amount_blocked
+        FROM fraud_alerts
+      `) as unknown as any[];
+
+      const [openRow] = await db.execute(sql`
+        SELECT COUNT(*)::int AS open
+        FROM fraud_alerts a
+        WHERE NOT EXISTS (SELECT 1 FROM fraud_alert_reviews r WHERE r.alert_id = a.id)
+      `) as unknown as any[];
+
+      /*
+       * Which rules fire most, and how often each is dismissed as a false
+       * positive. A rule with a high false-positive rate is blocking real
+       * customers, and without this figure nobody would know which one to loosen.
+       */
+      const ruleRows = await db.execute(sql`
+        SELECT rule_code,
+               COUNT(*)::int AS fired,
+               COUNT(*) FILTER (WHERE outcome = 'FALSE_POSITIVE')::int AS false_positives
+        FROM (
+          SELECT a.id,
+                 json_array_elements_text(a.rule_codes::json) AS rule_code,
+                 (SELECT rr.outcome FROM fraud_alert_reviews rr
+                  WHERE rr.alert_id = a.id ORDER BY rr.created_at DESC, rr.id DESC LIMIT 1) AS outcome
+          FROM fraud_alerts a
+        ) x
+        GROUP BY rule_code
+        ORDER BY fired DESC
+      `) as unknown as any[];
+
+      res.json({
+        totals: {
+          all: counts?.total ?? 0,
+          blocked: counts?.blocked ?? 0,
+          flagged: counts?.flagged ?? 0,
+          last24h: counts?.last24h ?? 0,
+          amountBlocked: Number(counts?.amount_blocked ?? 0),
+          awaitingReview: openRow?.open ?? 0,
+        },
+        rules: ruleRows.map((r: any) => ({
+          code: r.rule_code,
+          fired: r.fired,
+          falsePositives: r.false_positives,
+          falsePositiveRate: r.fired > 0 ? Number((r.false_positives / r.fired).toFixed(3)) : 0,
+        })),
+        thresholds: { block: fraudEngine.BLOCK_THRESHOLD, review: fraudEngine.REVIEW_THRESHOLD },
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /**
+   * Record a decision about an alert.
+   *
+   * An INSERT, never an UPDATE — the alert and every prior review are immutable.
+   * The optional account action is applied here so that "we decided X" and "so we
+   * did Y" are one auditable step rather than two things an admin might do
+   * inconsistently.
+   */
+  app.post("/api/admin/fraud/alerts/:id/review", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const alertId = parseInt(req.params.id, 10);
+      if (!Number.isFinite(alertId)) { res.status(400).json({ message: "Invalid alert id" }); return; }
+
+      const { outcome, actionTaken = "NONE", note } = req.body ?? {};
+      const VALID_OUTCOMES = ["CONFIRMED_FRAUD", "FALSE_POSITIVE", "ESCALATED", "MONITORING"];
+      const VALID_ACTIONS = ["NONE", "BLOCK_USER", "UNBLOCK_USER", "RESTRICT", "CONTACT_CUSTOMER"];
+      if (!VALID_OUTCOMES.includes(outcome)) {
+        res.status(400).json({ message: `outcome must be one of: ${VALID_OUTCOMES.join(", ")}` });
+        return;
+      }
+      if (!VALID_ACTIONS.includes(actionTaken)) {
+        res.status(400).json({ message: `actionTaken must be one of: ${VALID_ACTIONS.join(", ")}` });
+        return;
+      }
+
+      const [alert] = await db.select().from(fraudAlerts).where(eq(fraudAlerts.id, alertId));
+      if (!alert) { res.status(404).json({ message: "Alert not found" }); return; }
+
+      const adminId = getUserId(req);
+
+      await db.insert(fraudAlertReviews).values({
+        alertId,
+        adminId,
+        outcome,
+        actionTaken,
+        note: typeof note === "string" && note.trim() ? note.trim() : null,
+      });
+
+      // Blocking or clearing a customer is the consequential part, so it is
+      // recorded in the compliance trail as well as the fraud one.
+      if (actionTaken === "BLOCK_USER") {
+        await db.update(users).set({ riskRating: "BLOCKED", updatedAt: new Date() }).where(eq(users.id, alert.userId));
+      } else if (actionTaken === "UNBLOCK_USER") {
+        // Back to LOW, not to whatever it was before: an admin has looked at this
+        // and judged it clean, and leaving it HIGH would keep the customer's next
+        // payment one borderline rule away from another block.
+        await db.update(users).set({ riskRating: "LOW", failedVerificationCount: 0, updatedAt: new Date() }).where(eq(users.id, alert.userId));
+      } else if (actionTaken === "RESTRICT") {
+        await db.update(users).set({ riskRating: "HIGH", updatedAt: new Date() }).where(eq(users.id, alert.userId));
+      }
+
+      await logComplianceAudit({
+        actorId: adminId,
+        actionType: "FRAUD_ALERT_REVIEWED",
+        provider: "SYSTEM",
+        payload: { alertId, subjectUserId: alert.userId, outcome, actionTaken, note: note ?? null },
+        severity: outcome === "CONFIRMED_FRAUD" ? "CRITICAL" : "INFO",
+      });
+      await auditLog(req, "FRAUD_ALERT_REVIEWED", "user", alert.userId, { alertId, outcome, actionTaken });
+
+      res.json({ ok: true, alertId, outcome, actionTaken });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Could not record review" });
+    }
+  });
+
+  /** Every alert raised against one customer, newest first. */
+  app.get("/api/admin/fraud/users/:userId/alerts", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(fraudAlerts)
+        .where(eq(fraudAlerts.userId, req.params.userId))
+        .orderBy(desc(fraudAlerts.createdAt))
+        .limit(200);
+      res.json({
+        alerts: rows.map((a) => ({
+          ...a,
+          amount: a.amount === null ? null : Number(a.amount),
+          ruleCodes: (() => { try { return JSON.parse(a.ruleCodes); } catch { return []; } })(),
+          signals: (() => { try { return JSON.parse(a.signals); } catch { return null; } })(),
+        })),
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
   app.get("/api/admin/compliance/audit-logs", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(200, parseInt(req.query.limit as string) || 100);
