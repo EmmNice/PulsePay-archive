@@ -3,11 +3,10 @@
   var KEY = 'pulsepay-ui-theme';
   var saved = localStorage.getItem(KEY);
 
-  // Dark ("Midnight & Aqua") is the intended PulsePay appearance, so a customer
-  // with no saved preference gets dark. Light and System stay available in
-  // App preferences, and an explicit choice is never overwritten here.
+  // PulsePay Mist (light) is the DEFAULT appearance. Dark and System stay
+  // available in App preferences, and an explicit choice is never overwritten.
   if (saved !== 'dark' && saved !== 'light' && saved !== 'system') {
-    saved = 'dark';
+    saved = 'light';
     localStorage.setItem(KEY, saved);
   }
 
