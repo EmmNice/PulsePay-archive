@@ -64,6 +64,27 @@ import { idempotencyKeys } from "@workspace/db";
  */
 const DERIVED_KEY_TTL_MS = 120_000;
 
+/*
+ * WHICH CLIENTS SEND KEYS, AND WHY THE SPLIT IS DELIBERATE
+ *
+ * Transfers, card fund/withdraw and vault withdraw send a real Idempotency-Key
+ * from the web app. Transfers mint theirs on entering the Review step, so the key
+ * spans the whole confirm-and-enter-PIN sequence and every retry within it.
+ *
+ * The four bill routes deliberately run on server-derived keys for now. A correct
+ * client key has to be minted once per logical purchase and re-minted whenever the
+ * customer edits the amount or the recipient — otherwise an edited retry collides
+ * with the previous key and is refused 422. Those pages have no review step to
+ * anchor that lifecycle to, and a key minted inside the mutation function would be
+ * regenerated per tap, which provides no protection at all while appearing to.
+ *
+ * The derived path is not a stub: it enforces the same 120-second dedupe the old
+ * code intended, but atomically through the UNIQUE index rather than through an
+ * unlocked SELECT, so it already fixes the double-vend race. Adding a review step
+ * to the bill flows is the prerequisite for upgrading them, and is tracked as
+ * such rather than faked here.
+ */
+
 /** How long any key is retained before the sweeper may delete it. */
 const KEY_RETENTION_MS = 24 * 60 * 60 * 1000;
 

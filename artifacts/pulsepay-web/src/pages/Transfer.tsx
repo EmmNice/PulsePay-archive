@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest, ApiError, API_BASE } from "@/lib/queryClient";
+import { apiRequest, ApiError, API_BASE, newIdempotencyKey } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
 import { UnifiedReceipt, type UnifiedReceiptProps } from "@/components/UnifiedReceipt";
 import { useLocation } from "wouter";
@@ -198,7 +198,9 @@ export default function Transfer() {
 
   const internalTransferMutation = useMutation({
     mutationFn: async (data: any) => {
-      const res = await apiRequest("POST", "/api/transfers/internal", data);
+      const res = await apiRequest("POST", "/api/transfers/internal", data, {
+        idempotencyKey: paymentKeyRef.current ?? undefined,
+      });
       return res.json();
     },
     onSuccess: (data: any) => {
@@ -226,6 +228,28 @@ export default function Transfer() {
         setStep("review");
         return;
       }
+      // The first submission is still in flight. Sending again is exactly what
+      // must not happen, so the customer is held on the processing view rather
+      // than handed back a button to press.
+      if (e instanceof ApiError && e.code === "REQUEST_IN_PROGRESS") {
+        toast({
+          title: "Still processing",
+          description: "This transfer is already going through. Check your transaction history in a moment.",
+        });
+        setStep("review");
+        return;
+      }
+      // The provider outcome is unknown, so the money may have moved. Offering a
+      // retry here is how a customer gets debited twice.
+      if (e instanceof ApiError && e.code === "PAYMENT_OUTCOME_UNCONFIRMED") {
+        toast({
+          title: "Awaiting confirmation",
+          description: toUserMessage(e, "transfer"),
+          variant: "destructive",
+        });
+        setStep("review");
+        return;
+      }
       if (e instanceof ApiError && e.code === "WRONG_PIN") {
         setPinError(e.message);
         setPinAttemptsLeft((e as any).data?.attemptsLeft ?? null);
@@ -243,7 +267,9 @@ export default function Transfer() {
 
   const externalTransferMutation = useMutation({
     mutationFn: async (data: any) => {
-      const res = await apiRequest("POST", "/api/transfers/external", data);
+      const res = await apiRequest("POST", "/api/transfers/external", data, {
+        idempotencyKey: paymentKeyRef.current ?? undefined,
+      });
       return res.json();
     },
     onSuccess: (data: any) => {
@@ -273,6 +299,28 @@ export default function Transfer() {
         setStep("review");
         return;
       }
+      // The first submission is still in flight. Sending again is exactly what
+      // must not happen, so the customer is held on the processing view rather
+      // than handed back a button to press.
+      if (e instanceof ApiError && e.code === "REQUEST_IN_PROGRESS") {
+        toast({
+          title: "Still processing",
+          description: "This transfer is already going through. Check your transaction history in a moment.",
+        });
+        setStep("review");
+        return;
+      }
+      // The provider outcome is unknown, so the money may have moved. Offering a
+      // retry here is how a customer gets debited twice.
+      if (e instanceof ApiError && e.code === "PAYMENT_OUTCOME_UNCONFIRMED") {
+        toast({
+          title: "Awaiting confirmation",
+          description: toUserMessage(e, "transfer"),
+          variant: "destructive",
+        });
+        setStep("review");
+        return;
+      }
       if (e instanceof ApiError && e.code === "WRONG_PIN") {
         setPinError(e.message);
         setPinAttemptsLeft((e as any).data?.attemptsLeft ?? null);
@@ -289,6 +337,8 @@ export default function Transfer() {
   });
 
   function resetForm() {
+    // A new key next time: 'Send again' is a new payment, not a retry.
+    paymentKeyRef.current = null;
     setStep("type");
     setTransferType("internal");
     setInternalAccountNumber("");
@@ -307,6 +357,21 @@ export default function Transfer() {
     setPinAttemptsLeft(null);
     setReceiptData(null);
   }
+
+  /**
+   * Idempotency key for the payment currently being confirmed.
+   *
+   * Minted once when the customer commits to a specific recipient and amount (on
+   * entering Review), NOT per submit. That is the whole point: a double-tap, a
+   * retry after a timeout, or a resubmitted PIN all reuse this key and the server
+   * collapses them onto one payment. Minting per submit would give each attempt a
+   * fresh key and the customer would be debited twice.
+   *
+   * Re-minted on every entry to Review so that editing the amount or recipient
+   * produces a genuinely new payment rather than colliding with the previous key.
+   * Cleared on reset so "Send again" is a new payment, not a replay.
+   */
+  const paymentKeyRef = useRef<string | null>(null);
 
   function goBack() {
     const stepOrder: TransferStep[] = ["type", "recipient", "amount", "review"];
@@ -911,7 +976,10 @@ export default function Transfer() {
             <Button
               className="w-full h-12 rounded-xl font-bold"
               disabled={insufficient || numericAmount <= 0 || (transferType === "external" && numericAmount < 100)}
-              onClick={() => setStep("review")}
+              onClick={() => {
+                paymentKeyRef.current = newIdempotencyKey();
+                setStep("review");
+              }}
             >
               Continue to Review <ArrowRight className="w-4 h-4 ml-2" />
             </Button>

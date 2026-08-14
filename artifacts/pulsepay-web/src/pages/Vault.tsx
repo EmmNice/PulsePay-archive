@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, newIdempotencyKey } from "@/lib/queryClient";
 import { useWallet } from "@/hooks/use-wallet";
 import {
   PiggyBank, Plus, Lock, AlertTriangle, Loader2,
@@ -117,7 +117,9 @@ export default function Vault() {
   });
 
   const withdrawMutation = useMutation({
-    mutationFn: (id: number) => apiRequest("POST", `/api/vault/${id}/withdraw`).then((r) => r.json()),
+    mutationFn: (id: number) => apiRequest("POST", `/api/vault/${id}/withdraw`, undefined, {
+      idempotencyKey: newIdempotencyKey(),
+    }).then((r) => r.json()),
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });

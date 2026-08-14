@@ -22,7 +22,7 @@
  */
 
 import type { Request, Response } from "express";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, lt, sql } from "drizzle-orm";
 import { db } from "../db";
 import { creditNoteTag } from "../idempotency";
 import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue, bankTransfers } from "@workspace/db";
@@ -129,11 +129,23 @@ export async function handleInboundWebhook(
         .returning({ id: webhookLogs.id });
       webhookLogId = row?.id ?? null;
     } catch {
-      // Already processed. 9PSB §9a explicitly says: if a notification was
-      // previously acknowledged, still respond with success.
-      console.log(`${tag} Duplicate event — already processed ref: ${evt.providerRef}`);
-      res.status(200).json(provider.ack(evt));
-      return;
+      // The ref is taken. That is USUALLY a genuine redelivery of an event we
+      // already handled — 9PSB §9a says to answer success in that case — but it
+      // is also what an abandoned attempt looks like.
+      //
+      // The mutex row is written `pending` BEFORE the async credit runs. If the
+      // process died, was redeployed, or the credit threw between those two
+      // points, the row survives as `pending` forever. The provider's retry then
+      // conflicts here, receives 200, and stops retrying: the customer's deposit
+      // is never credited and the only trace is a log line. Reclaiming a stale
+      // `pending` row is what makes provider retries a working recovery path.
+      const reclaimed = await reclaimAbandonedMutex(provider.name, evt.providerRef, tag);
+      if (!reclaimed) {
+        console.log(`${tag} Duplicate event — already processed ref: ${evt.providerRef}`);
+        res.status(200).json(provider.ack(evt));
+        return;
+      }
+      webhookLogId = reclaimed;
     }
 
     // Durable payload queue for replay if inline processing dies.
@@ -143,7 +155,17 @@ export async function handleInboundWebhook(
         .insert(webhookQueue)
         .values({
           provider: provider.name,
-          payload: JSON.stringify(ctx.body),
+          // Only the fields reconciliation actually needs. This stored the entire
+          // raw provider body, which for a bank credit is the sender's full name,
+          // account number and bank — third-party PII, retained indefinitely, for
+          // a row nothing reads. The provider reference is enough to re-query the
+          // provider for anything else.
+          payload: JSON.stringify({
+            ref: evt.providerRef,
+            kind: evt.kind,
+            amount: evt.amount ?? null,
+            accountNumber: evt.accountNumber ?? null,
+          }),
           headers: JSON.stringify({ auth: "[redacted]" }),
           status: "processing",
         })
@@ -153,8 +175,45 @@ export async function handleInboundWebhook(
       /* non-fatal */
     }
 
-    const markLog = async (status: "processed" | "failed" | "skipped") => {
+    /**
+     * Settle the mutex row.
+     *
+     * `processed` and `skipped` are terminal: the event is done with, and the ref
+     * must stay locked so a redelivery cannot re-credit.
+     *
+     * `failed` is NOT terminal, and this is the important asymmetry. Nothing was
+     * credited, so the event still needs to happen — but leaving the ref locked
+     * meant the provider's retry was answered "duplicate, success" and the money
+     * was silently dropped. Every failure path in this handler had that effect:
+     * confirmation error, missing wallet, unattributable account, unparseable
+     * amount, CAP_EXCEEDED, or any thrown exception.
+     *
+     * On failure the ref is therefore renamed out of the way — preserving the
+     * audit row and its reason — which frees the original ref for the provider's
+     * next attempt. Re-crediting is not a risk: the credit is the last step and is
+     * independently guarded by the creditNoteTag() check and by creditWallet's
+     * own conditional update.
+     */
+    const markLog = async (status: "processed" | "failed" | "skipped", reason?: string) => {
       if (!webhookLogId) return;
+      if (status === "failed") {
+        await db
+          .update(webhookLogs)
+          .set({
+            status: "failed",
+            // Suffixed so (provider, event_ref) is free again while the row and
+            // its reason survive for reconciliation.
+            eventRef: `released:${Date.now()}:${evt.providerRef}`,
+            eventType: reason ? `${evt.kind}:${reason}`.slice(0, 120) : evt.kind,
+          })
+          .where(eq(webhookLogs.id, webhookLogId))
+          .catch(() => {});
+        console.warn(
+          `${tag} ⚠ Released mutex for ref=${evt.providerRef} (${reason ?? "unknown"}) — ` +
+            `NOT credited. A provider retry can now reprocess it.`,
+        );
+        return;
+      }
       await db.update(webhookLogs).set({ status }).where(eq(webhookLogs.id, webhookLogId)).catch(() => {});
     };
     const markQueue = async (status: "done" | "failed", error?: string) => {
@@ -215,7 +274,7 @@ export async function handleInboundWebhook(
             `${tag} Confirmation FAILED for ${evt.providerRef} — wallet NOT credited. ` +
               `Manual reconciliation required.\n${err?.stack ?? err?.message}`,
           );
-          await markLog("failed");
+          await markLog("failed", "confirm_failed");
           await markQueue("failed", err?.message);
           return;
         }
@@ -233,7 +292,7 @@ export async function handleInboundWebhook(
         const authoritativeAmount = confirmation.amount ?? evt.amount;
         if (!authoritativeAmount) {
           console.error(`${tag} No amount available for ${evt.providerRef} — NOT credited.`);
-          await markLog("failed");
+          await markLog("failed", "missing_amount");
           await markQueue("failed", "missing amount");
           return;
         }
@@ -249,7 +308,7 @@ export async function handleInboundWebhook(
           amount = toKobo(authoritativeAmount) / 100;
         } catch {
           console.error(`${tag} Unparseable amount "${authoritativeAmount}" — NOT credited.`);
-          await markLog("failed");
+          await markLog("failed", "unparseable_amount");
           await markQueue("failed", "unparseable amount");
           return;
         }
@@ -265,7 +324,7 @@ export async function handleInboundWebhook(
           console.error(
             `${tag} Could not attribute ${evt.providerRef} to a user — manual reconciliation required.`,
           );
-          await markLog("failed");
+          await markLog("failed", "unattributable");
           await markQueue("failed", "unattributable");
           return;
         }
@@ -296,7 +355,7 @@ export async function handleInboundWebhook(
         const wallet = await storage.getWallet(userId);
         if (!wallet) {
           console.warn(`${tag} No wallet for user ${userId}`);
-          await markLog("failed");
+          await markLog("failed", "wallet_not_found");
           await markQueue("failed", "wallet not found");
           return;
         }
@@ -327,7 +386,7 @@ export async function handleInboundWebhook(
               `${tag} ⛔ CAP BREACH ref=${evt.providerRef} user=${userId} ` +
                 `tierCap=₦${capLimit} netCredit=₦${netCredit} — NOT credited, manual reconciliation required.`,
             );
-            await markLog("failed");
+            await markLog("failed", "cap_exceeded");
             await markQueue("failed", "CAP_EXCEEDED");
             return;
           }
@@ -355,7 +414,7 @@ export async function handleInboundWebhook(
         await notifyCredit(userId, netCredit, evt, updated).catch(() => {});
       } catch (err: any) {
         console.error(`${tag} Async processing error:`, err?.stack ?? err?.message);
-        await markLog("failed");
+        await markLog("failed", "exception");
         await markQueue("failed", err?.message);
       }
     });
@@ -364,6 +423,51 @@ export async function handleInboundWebhook(
     // Ack anyway so the provider does not retry-storm a bug on our side.
     if (!res.headersSent) res.status(200).json(provider.ack());
   }
+}
+
+/**
+ * Reclaim a mutex row abandoned by a previous attempt.
+ *
+ * Returns the row id to reuse when the previous attempt clearly died before
+ * settling, or null when the event was genuinely already handled.
+ *
+ * The distinction is the row's status. `processed` and `skipped` are settled
+ * outcomes and must stay locked. A row still `pending` well past any plausible
+ * processing time means the attempt that claimed it never finished — the process
+ * was redeployed, the container was killed, or an await never resolved — and
+ * without reclaiming it the ref stays locked forever and the deposit is lost.
+ *
+ * The grace period must comfortably exceed normal processing (a server-to-server
+ * confirmation plus a credit, ~seconds) while staying inside the provider's retry
+ * schedule, so a retry arrives after the window rather than during live work.
+ */
+const ABANDONED_MUTEX_GRACE_MS = 5 * 60 * 1000;
+
+async function reclaimAbandonedMutex(
+  providerName: string,
+  providerRef: string,
+  tag: string,
+): Promise<number | null> {
+  const cutoff = new Date(Date.now() - ABANDONED_MUTEX_GRACE_MS);
+  const [claimed] = await db
+    .update(webhookLogs)
+    .set({ status: "pending", processedAt: new Date() })
+    .where(
+      and(
+        eq(webhookLogs.provider, providerName),
+        eq(webhookLogs.eventRef, providerRef),
+        eq(webhookLogs.status, "pending"),
+        lt(webhookLogs.processedAt, cutoff),
+      ),
+    )
+    .returning({ id: webhookLogs.id });
+
+  if (!claimed) return null;
+  console.warn(
+    `${tag} Reclaimed abandoned in-flight event ref=${providerRef} — a previous ` +
+      `attempt never settled. Reprocessing.`,
+  );
+  return claimed.id;
 }
 
 /**
