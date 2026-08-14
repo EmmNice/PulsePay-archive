@@ -175,14 +175,26 @@ function CloseAccountSection() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
+  /*
+   * These describe what closure actually does.
+   *
+   * The previous list was inaccurate in ways that mattered. It said "your wallet
+   * balance and any funds on hold will be permanently lost" — closure is now
+   * refused outright while a balance remains, and telling a customer their money
+   * will be destroyed was both untrue and frightening. It also promised that
+   * transaction history and KYC data would be deleted, which a licensed payment
+   * provider cannot do: those records are retained for a regulatory period and are
+   * shared with the counterparty of every transfer.
+   */
   const consequences = [
-    "Your wallet balance and any funds on hold will be permanently lost",
-    "All transaction history and receipts will be deleted",
-    "Your virtual cards will be cancelled immediately",
-    "Your KYC verification data will be wiped",
-    "Your account number and virtual bank account will be closed",
-    "You will not be able to recover this account or its data",
+    "You will be signed out everywhere and will not be able to sign in again",
+    "Your virtual cards will be cancelled and your account number closed",
+    "Your contact details, profile and saved beneficiaries will be erased",
+    "Your transaction history and identity checks are kept for a period set by financial regulation, then erased",
+    "You can cancel any time before the closure date by signing in again",
   ];
+
+  const [effectiveAt, setEffectiveAt] = useState<string | null>(null);
 
   async function handleDelete() {
     if (!password) { setError("Please enter your password"); return; }
@@ -191,11 +203,19 @@ function CloseAccountSection() {
     try {
       const res = await apiRequest("DELETE", "/api/auth/account", { password });
       const data = await res.json();
-      if (!res.ok) { setError(data.message || "Incorrect password"); setLoading(false); return; }
+      if (!res.ok) {
+        // A blocked closure is not an error the customer caused — it is money or a
+        // payment still in flight, and the message says which.
+        setError(data.message || "Incorrect password");
+        setLoading(false);
+        return;
+      }
+      setEffectiveAt(data.effectiveAt ?? null);
       setStep("done");
-      setTimeout(() => logout(), 3000);
-    } catch {
-      setError("Something went wrong. Please try again.");
+      setTimeout(() => logout(), 5000);
+    } catch (e: any) {
+      // apiRequest throws on non-2xx, so the blocker message arrives here.
+      setError(e?.message || "Something went wrong. Please try again.");
       setLoading(false);
     }
   }
@@ -210,8 +230,14 @@ function CloseAccountSection() {
         <div className="w-14 h-14 rounded-full bg-destructive/10 flex items-center justify-center mx-auto mb-3">
           <Trash2 className="w-7 h-7 text-destructive" />
         </div>
-        <p className="font-bold text-base text-foreground mb-1">Account Closed</p>
-        <p className="text-sm text-muted-foreground">Your PulsePay account has been permanently deleted. Redirecting…</p>
+        <p className="font-bold text-base text-foreground mb-1">Closure scheduled</p>
+        <p className="text-sm text-muted-foreground">
+          {effectiveAt
+            ? `Your account will close on ${new Date(effectiveAt).toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" })}.`
+            : "Your account closure has been scheduled."}{" "}
+          Sign in again before then and choose <span className="font-semibold text-foreground">Keep my account</span> to cancel.
+          Signing you out…
+        </p>
       </motion.div>
     );
   }
@@ -292,7 +318,7 @@ function CloseAccountSection() {
             </div>
             <div>
               <p className="font-bold text-sm text-destructive">Before you close your account</p>
-              <p className="text-xs text-muted-foreground">This action is permanent and irreversible</p>
+              <p className="text-xs text-muted-foreground">You can cancel before the closure date</p>
             </div>
           </div>
 
@@ -307,7 +333,8 @@ function CloseAccountSection() {
 
           <div className="rounded-xl bg-warning-surface border border-warning/20 p-3 mb-4">
             <p className="text-xs text-warning font-medium leading-relaxed">
-              If you have a remaining balance, please withdraw your funds before closing your account. Lost funds cannot be recovered.
+              Withdraw any remaining balance first. We will not close an account that
+              still holds money, so your funds are never at risk here.
             </p>
           </div>
 
@@ -334,7 +361,7 @@ function CloseAccountSection() {
       <SettingsRow
         icon={Trash2}
         label="Close Account"
-        subtitle="Permanently delete your PulsePay account and all data"
+        subtitle="Close your PulsePay account"
         onClick={() => setStep("warning")}
         destructive
         data-testid="button-close-account"

@@ -79,6 +79,13 @@ import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
 import { assembleStatement, renderStatementPdf } from "../statements";
+import {
+  cancellationWindowDays,
+  computeRetentionUntil,
+  listLifecycleAccounts,
+  processDeletionLifecycle,
+  retentionPolicy,
+} from "../accountLifecycle";
 import webpush from "web-push";
 
 // ── VAPID setup ───────────────────────────────────────────────────────────────
@@ -8973,6 +8980,77 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       } else {
         res.end();
       }
+    }
+  });
+
+  /*
+   * Account deletion lifecycle cron.
+   *
+   * Restricts accounts whose cancellation window has closed, then marks restricted
+   * accounts whose retention has expired as eligible for erasure. It deliberately
+   * does NOT erase: destroying financial records is irreversible and legally
+   * consequential, so it stays a deliberate administrative act rather than
+   * something a scheduler does unattended.
+   */
+  {
+    const runDeletionLifecycle = async () => {
+      try {
+        const r = await processDeletionLifecycle();
+        if (r.restricted > 0 || r.markedEligible > 0) {
+          console.log(
+            `[AccountLifecycle] Restricted ${r.restricted} account(s); ` +
+            `${r.markedEligible} now eligible for erasure (awaiting an administrator).`,
+          );
+        }
+      } catch (e: any) {
+        console.error("[AccountLifecycle] Lifecycle run failed:", e?.message);
+      }
+    };
+    setTimeout(runDeletionLifecycle, 60_000);
+    setInterval(runDeletionLifecycle, 6 * 60 * 60 * 1000);
+  }
+
+  /*
+   * GET /api/admin/retention-policy — what is kept, for how long, and why.
+   *
+   * Exposed rather than buried in a comment because the periods are configuration,
+   * so the only trustworthy answer to "what is our retention policy" is the one
+   * read from the running system. An unconfigured category reports as indefinite,
+   * which is the honest description of what the code will then do.
+   */
+  app.get("/api/admin/retention-policy", isAuthenticated, isAdminMiddleware, (_req, res) => {
+    const policy = retentionPolicy();
+    const unconfigured = policy.filter((c) => !c.erasedAtRestriction && c.months === null);
+    res.json({
+      cancellationWindowDays: cancellationWindowDays(),
+      categories: policy.map((c) => ({
+        ...c,
+        retention: c.erasedAtRestriction
+          ? "Erased when the account is restricted"
+          : c.months === null
+            ? "Indefinite — not configured"
+            : `${c.months} month(s)`,
+      })),
+      erasureEligibilityDate: computeRetentionUntil(new Date()),
+      warnings: unconfigured.length
+        ? [
+            `${unconfigured.length} retained category(ies) have no configured period, ` +
+            `so no account will ever become eligible for erasure. Set ` +
+            unconfigured.map((c) => c.envVar).join(", ") +
+            ` once your compliance obligations are confirmed.`,
+          ]
+        : [],
+    });
+  });
+
+  /** Accounts in the closure lifecycle — the Deleted/Retention area. */
+  app.get("/api/admin/accounts/lifecycle", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const state = typeof req.query.state === "string" ? req.query.state : undefined;
+      const accounts = await listLifecycleAccounts(state as any);
+      res.json({ count: accounts.length, accounts });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to load lifecycle accounts" });
     }
   });
 

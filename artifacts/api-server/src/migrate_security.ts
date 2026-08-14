@@ -15,6 +15,14 @@ export async function runMigrations() {
       // Cooling-off expiry for a login block. NULL on a blocked account means an
       // administrator imposed it and only an administrator can lift it.
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS login_blocked_until timestamp",
+      // Account deletion lifecycle. See src/accountLifecycle.ts for why closure is
+      // restriction-then-retention rather than an immediate erase.
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS deletion_state varchar NOT NULL DEFAULT 'ACTIVE'",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS deletion_requested_at timestamp",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS deletion_effective_at timestamp",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS retention_until timestamp",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS deletion_reason text",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS erased_at timestamp",
       // 9PSB open_wallet (§3) requires gender (0=Male, 1=Female). Without this
       // column every wallet provisioning attempt threw
       // `gender "undefined" could not be mapped to a 9PSB gender code`, so no

@@ -1,0 +1,107 @@
+# Account closure and data retention
+
+Implemented in `artifacts/api-server/src/accountLifecycle.ts`. This document records
+what is kept, why, and what still needs a compliance decision.
+
+## What closure used to do
+
+`DELETE /api/auth/account` hard-deleted the customer across a dozen tables,
+including `transactions`. Three problems, in order of severity:
+
+1. It destroyed records a licensed payment provider must retain — and because a
+   transfer is one row pair shared by two customers, erasing one customer's ledger
+   also erased the counterparty's evidence of a payment they might still dispute.
+2. It did not work. The statement was
+   `DELETE FROM transactions WHERE wallet_id IN (...)`, and `transactions` has no
+   `wallet_id` column (it has `from_wallet_id` / `to_wallet_id`). Every call raised
+   Postgres error 42703.
+3. The deletes were not wrapped in a transaction, so the statements before the
+   failing one committed. A customer pressing "close my account" lost their virtual
+   cards and card transaction history, saw "Could not delete account", and still had
+   an account.
+
+## The lifecycle
+
+```
+ACTIVE
+  └─ customer requests closure (password required, blockers checked)
+DELETION_REQUESTED          cancellation window, default 14 days
+  └─ window closes (cron)
+RESTRICTED                  access withdrawn, contact data erased, records retained
+  └─ retention expires (cron)
+ELIGIBLE_FOR_ERASURE        erasure now permitted — still requires a human
+```
+
+Closure is **refused** while the account holds a balance or has a bank transfer
+still being confirmed. Closing over a balance would strand the customer's own money
+behind an account they can no longer sign into.
+
+`DELETION_REQUESTED` is a cancellation window, not a delay for our convenience.
+Account closure is a common objective for someone who has taken over a session, so
+an irreversible action triggered by whoever holds the cookie is a poor design. The
+customer is emailed at the address on file, and the email leads with how to cancel.
+
+`ELIGIBLE_FOR_ERASURE` is where automation stops. Erasing financial records is
+irreversible and legally consequential, so it is a deliberate administrative act
+rather than something a scheduler does unattended.
+
+## What is retained, and why
+
+| Category | Covers | Basis | Period |
+| --- | --- | --- | --- |
+| Financial records | `transactions`, `bank_transfers`, `platform_revenue`, `wallets` | Regulatory record-keeping for a payment service provider; evidence for a counterparty who may dispute a payment after this account closes | `RETENTION_FINANCIAL_RECORDS_MONTHS` |
+| Identity and KYC evidence | `users.bvn_encrypted`, `users.nin_encrypted`, `date_of_birth`, `identity_status`, `kyc_doc_path` | Anti-money-laundering and know-your-customer obligations | `RETENTION_KYC_MONTHS` |
+| Support cases | `support_tickets`, `support_ticket_messages`, `support_ticket_events` | Evidence of how a complaint was handled, including after closure | `RETENTION_SUPPORT_MONTHS` |
+| Security and admin audit | `security_events`, `admin_audit_trails` | Detecting and investigating unauthorised access, including retrospectively | `RETENTION_SECURITY_AUDIT_MONTHS` |
+| Contact details and profile | email, phone, address, profile photo, saved beneficiaries, device bindings | **none** — needed only to operate a live account | Erased at `RESTRICTED` |
+
+The live policy is served by `GET /api/admin/retention-policy`, read from the running
+process. That endpoint is the authoritative answer to "what is our retention
+policy", because the periods are configuration and a document can drift.
+
+## No period is hardcoded — and that is deliberate
+
+How long PulsePay must keep financial and KYC records is a legal determination about
+Nigerian financial-records and AML obligations. It is not an engineering preference,
+and picking "5 years" because it sounds about right would be inventing a compliance
+position in code.
+
+So each retained category takes its period from an environment variable, and **an
+unconfigured category is treated as indefinite retention**: the account never
+becomes eligible for erasure and a human has to decide.
+
+That default is deliberately the inconvenient one. A default of "24 months" would
+quietly begin destroying regulated records on a schedule nobody chose, and the
+failure would only surface when a record was needed and gone. Indefinite retention
+is recoverable; premature erasure is not.
+
+`GET /api/admin/retention-policy` reports a warning listing every unconfigured
+category, so the gap is visible rather than silent.
+
+### Requires a compliance decision before launch
+
+Set these once the retention obligations are confirmed:
+
+```
+RETENTION_FINANCIAL_RECORDS_MONTHS=
+RETENTION_KYC_MONTHS=
+RETENTION_SUPPORT_MONTHS=
+RETENTION_SECURITY_AUDIT_MONTHS=
+ACCOUNT_DELETION_GRACE_DAYS=14
+```
+
+Until they are set, closure works correctly and access is withdrawn correctly — only
+final erasure is deferred.
+
+## Why the email address is tombstoned rather than nulled
+
+`applyRestriction` overwrites the email with `deleted-<userId>@account.invalid`
+rather than setting it to `NULL`. A null would collide with uniqueness expectations
+and makes the row useless for reconciliation. The tombstone keeps the row
+identifiable to an administrator investigating a historical transaction, while
+carrying no personal data, being impossible to sign in with, and pointing at a
+reserved TLD that cannot receive mail.
+
+Credentials — `password_hash`, `transfer_pin_hash`, `bound_device_id` — are
+destroyed at restriction, not retained. There is no reason to keep a password for an
+account that can never be signed into again.
