@@ -6556,14 +6556,20 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  // ── PulsePay Money AI Chat ───────────────────────────────────────────────
+  // ── Fin — financial intelligence chat ────────────────────────────────────
   const aiChatLimiter = rateLimit({ windowMs: 60 * 1000, max: 15, message: { reply: "Too many requests. Please wait a moment." } });
 
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
+    // Declared out here so the degradation path below can answer from the
+    // customer's own figures even when the model call throws.
+    let financialContext = "";
     try {
       const { message, history } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
-      if (!geminiEnabled || !ai) { res.status(503).json({ reply: "Money AI is currently unavailable. Please try again later." }); return; }
+      if (!geminiEnabled || !ai) {
+        res.status(503).json({ reply: "Fin is currently unavailable. Please try again later.", reason: "AI_NOT_CONFIGURED" });
+        return;
+      }
 
       const userId = getUserId(req);
       const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
@@ -6602,7 +6608,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .map(([cat, amt]) => `${cat}: ₦${amt.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`)
         .join("\n  ");
 
-      const financialContext = [
+      financialContext = [
         `Current Balance: ₦${Number(wallet.balance).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`,
         `Period: Last 30 days (${recentTxs.length} transactions)`,
         `Total Income: ₦${totalIncome.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`,
@@ -6612,7 +6618,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         `Largest Transaction: ₦${largestTx.amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })} (${largestTx.type}) - ${largestTx.description || "N/A"}`,
       ].join("\n");
 
-      const systemPrompt = `You are PulsePay Money AI, a personal financial intelligence assistant. You have access to the user's real transaction data and balance. Analyze their spending patterns, provide insights, suggest budgeting tips, and answer questions about their finances. Always use real numbers from the data provided. Never make up figures.
+      const systemPrompt = `You are Fin, PulsePay's personal financial intelligence assistant. You have access to the user's real transaction data and balance. Analyze their spending patterns, provide insights, suggest budgeting tips, and answer questions about their finances. Always use real numbers from the data provided. Never make up figures.
 
 ## USER FINANCIAL DATA
 ${financialContext}
@@ -6632,7 +6638,9 @@ ${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLoca
         model: "gemini-2.5-flash",
         config: {
           systemInstruction: systemPrompt,
-          maxOutputTokens: 800,
+          // Raised from 800: gemini-2.5-flash consumes part of the output budget
+          // on internal reasoning, so a tight cap can return no text at all.
+          maxOutputTokens: 2048,
         },
         contents: [
           {
@@ -6642,11 +6650,46 @@ ${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLoca
         ],
       });
 
-      const reply = response.text?.trim() ?? "I couldn't process that. Please try again.";
+      const reply = response.text?.trim();
+      if (!reply) {
+        // gemini-2.5 models spend part of the output budget on internal
+        // reasoning, so a tight maxOutputTokens can finish as MAX_TOKENS with no
+        // text at all. Fall back to the figures we already computed rather than
+        // telling the customer nothing.
+        res.json({ reply: deterministicSummary(), degraded: true, reason: "EMPTY_MODEL_RESPONSE" });
+        return;
+      }
       res.json({ reply });
     } catch (e: any) {
-      console.error("[MoneyAI] Error:", e.message);
-      res.status(500).json({ reply: "Money AI is temporarily unavailable. Please try again later." });
+      /*
+       * Fin must not become useless when the model is unavailable.
+       *
+       * This previously returned a bare 500 with "Money AI is temporarily
+       * unavailable", which (a) still used the pre-rename product name, (b) gave
+       * the customer nothing, and (c) collapsed every distinct failure — quota,
+       * model name, network, malformed response — into one opaque string with the
+       * real cause visible only in server logs.
+       *
+       * The financial summary is computed locally from the customer's own
+       * transactions and needs no model at all, so it is returned as a graceful
+       * degradation with a machine-readable reason for support.
+       */
+      console.error("[Fin] money-chat failed:", e?.message ?? e);
+      res.status(200).json({
+        reply: deterministicSummary(),
+        degraded: true,
+        reason: "MODEL_UNAVAILABLE",
+      });
+    }
+
+    /** Useful answer built only from the customer's own data — no model needed. */
+    function deterministicSummary(): string {
+      const lines = [
+        "Fin could not reach its language model just now, so here is your data directly:",
+        "",
+        financialContext,
+      ];
+      return lines.join("\n");
     }
   });
 
