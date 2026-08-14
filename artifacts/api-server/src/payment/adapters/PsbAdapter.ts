@@ -300,14 +300,53 @@ export class PsbAdapter implements IPaymentProvider {
   }): Promise<WalletTierUpgradeDTO> {
     const d = params.documents ?? {};
 
+    /*
+     * idType is a numeric code, not a label. WaaS v3.1 §6a settles this:
+     *
+     *   1 – National ID (NIN)   ← recommended by 9PSB
+     *   2 – Driver's Licence
+     *   3 – Voter's Card
+     *   4 – International Passport
+     *
+     * Nothing here previously constrained it: `d.idType` was passed straight
+     * through, so the value depended entirely on whatever the caller happened to
+     * send. That is why Tier 2 upgrades were rejected with no useful reason —
+     * plausible-looking labels ("NIN", "NATIONAL_ID", "National ID") are all
+     * invalid, and the provider answers with a generic parameter error rather than
+     * naming the field. Validating locally turns a provider rejection into a
+     * message that says what the value must be.
+     */
+    const ID_TYPES: Record<string, string> = {
+      "1": "National ID (NIN)",
+      "2": "Driver's Licence",
+      "3": "Voter's Card",
+      "4": "International Passport",
+    };
+    // Default to NIN, which is the type 9PSB recommends and the one our KYC flow
+    // already collects.
+    const idType = String(d.idType ?? "1").trim();
+    if (!ID_TYPES[idType]) {
+      return {
+        status: "FAILED",
+        message:
+          `idType must be one of ${Object.entries(ID_TYPES)
+            .map(([k, v]) => `${k} (${v})`)
+            .join(", ")} — received "${d.idType}".`,
+        meta: { field: "idType", received: d.idType, allowed: Object.keys(ID_TYPES) },
+      };
+    }
+
     // Mandatory per doc §6a. Listed explicitly so the failure message tells the
     // caller exactly what to collect instead of a generic provider rejection.
     const required: Array<[string, unknown]> = [
       ["userPhoto", d.userPhoto],
-      ["idType", d.idType],
       ["idNumber", d.idNumber],
       ["idIssueDate", d.idIssueDate],
       ["idCardFront", d.idCardFront],
+      // §6a lists idCardBack as Mandatory for the JSON endpoint (it is Optional
+      // only on the multipart variant §6b). It was missing from this list, so a
+      // request could pass our own validation and then be rejected by 9PSB.
+      ["idCardBack", d.idCardBack],
       ["houseNumber", d.houseNumber],
       ["streetName", d.streetName],
       ["state", d.state],
@@ -318,6 +357,14 @@ export class PsbAdapter implements IPaymentProvider {
       ["utilityBill", d.utilityBill],
       ["nearestLandmark", d.nearestLandmark],
     ];
+    /*
+     * idExpiryDate is "Mandatory, Optional for NIN" (§6a). A NIN does not expire,
+     * so requiring it for type 1 would make Tier 2 impossible; not requiring it
+     * for the other three guarantees a provider rejection.
+     */
+    if (idType !== "1") {
+      required.push(["idExpiryDate", d.idExpiryDate]);
+    }
     if (params.tier === "3") {
       required.push(["proofOfAddressVerification", d.proofOfAddressVerification]);
     }
@@ -337,14 +384,20 @@ export class PsbAdapter implements IPaymentProvider {
         bvn: params.bvn,
         nin: params.nin,
         accountName: params.accountName,
-        // `channelType` is required by our client's param type; WAAS treats it
-        // as the originating channel.
+        /*
+         * `channelType` does not appear in the WaaS v3.1 §6a field list. It is our
+         * own invention, retained because removing it is a live-behaviour change
+         * that needs a sandbox run to confirm — 9PSB answers unexpected
+         * parameters with code 96 ("Invalid Operation – mostly when invalid
+         * parameters are supplied"), so it is a candidate cause of upgrade
+         * rejections and should be tested with and without.
+         */
         channelType: "WAAS",
         phoneNumber: params.phoneNumber,
         tier: params.tier,
         email: params.email,
         userPhoto: d.userPhoto,
-        idType: d.idType,
+        idType,
         idNumber: d.idNumber,
         idIssueDate: d.idIssueDate,
         idExpiryDate: d.idExpiryDate,

@@ -59,7 +59,8 @@ export interface NormalizedInboundEvent {
 
   /**
    * The provider's own unique identifier for this notification. This is the
-   * idempotency key — it MUST be stable across retries (9PSB retries up to 5x).
+   * idempotency key — it MUST be stable across retries (9PSB retries up to 10x,
+   * WaaS v3.1 §9).
    */
   providerRef: string;
 

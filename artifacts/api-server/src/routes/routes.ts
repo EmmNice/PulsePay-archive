@@ -8371,12 +8371,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // reconciled. Surfaced by GET /api/admin/diag/webhook-failures.
         const unrecovered = await db.select({ id: webhookQueue.id })
           .from(webhookQueue)
-          .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} >= 5`))
+          // 10, matching 9PSB's documented retry budget (WaaS v3.1 §9). At 5 we
+          // reported events as unrecoverable while the provider was still retrying.
+          .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} >= 10`))
           .limit(50);
         if (unrecovered.length > 0) {
           console.warn(
             `[WebhookQueue] ${unrecovered.length} inbound event(s) exhausted provider ` +
-            `retries and were never credited — manual reconciliation required. ` +
+            `retries (10 per WaaS v3.1 §9) and were never credited — manual reconciliation required. ` +
             `See /api/admin/diag/webhook-failures.`,
           );
         }

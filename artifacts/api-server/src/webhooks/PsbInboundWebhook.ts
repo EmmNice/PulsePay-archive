@@ -9,7 +9,7 @@
  *
  * §9  Ack contract: we MUST respond with
  *       { "success": true, "code": "00", "status": "SUCCESS", "message": "Acknowledged" }
- *     Anything else is treated as unsuccessful and retried up to 5 times.
+ *     Anything else is treated as unsuccessful and retried up to 10 times (v3.1 §9).
  *
  * §9a Auth: "This webhook should be protected only using BASIC AUTH i.e.
  *     username and password" → `Authorization: Basic base64(username:password)`.
@@ -276,7 +276,7 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
 
   /**
    * §9 — exact ack body. Deviating from this makes 9PSB treat the delivery as
-   * failed and retry up to 5 times.
+   * failed and retry up to 10 times (WaaS v3.1 §9 raised this from 5).
    */
   ack(): Record<string, unknown> {
     // Copied verbatim from 9PSB's integration guide, which states

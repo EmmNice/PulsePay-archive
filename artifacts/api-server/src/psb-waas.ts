@@ -967,10 +967,19 @@ export async function identityVerifyOtp(
     const raw = error?.raw ?? {};
     const responseCode = String(raw.responseCode ?? raw.data?.responseCode ?? "");
 
-    // 9PSB uses code 41 for expected OTP-domain rejections. Treat this as a
-    // normal failed verification so the API can return a safe 4xx response;
-    // otherwise the generic provider classifier rewrites "session not found"
-    // into the misleading internal message "completeIdentityOtp not found".
+    /*
+     * Code 41 is an OTP-domain rejection. Treat it as a normal failed
+     * verification so the API can return a safe 4xx; otherwise the generic
+     * provider classifier rewrites "session not found" into the misleading
+     * internal message "completeIdentityOtp not found".
+     *
+     * NOTE, WaaS v3.1: 41 appears in NEITHER documented response-code table —
+     * not the debit/credit set (00, 42, 51, 93, 94, 95, 96, 97, 99) nor the
+     * wallet-to-other-banks set. So this branch is derived from observed sandbox
+     * behaviour, not from the specification, and 9PSB should be asked to document
+     * it. Keeping the observation recorded here is what stops someone "tidying up"
+     * a branch that has no reference to point at.
+     */
     if (responseCode === "41") {
       return {
         status: "FAILED",
