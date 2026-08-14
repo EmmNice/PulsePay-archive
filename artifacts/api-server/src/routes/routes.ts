@@ -2267,9 +2267,52 @@ export async function registerRoutes(
    * Map technical 9PSB/network errors to user-friendly KYC error messages.
    * Keeps raw details in server logs but returns actionable guidance to the client.
    */
+  /**
+   * Sandbox-only hint naming the fixed test OTP.
+   *
+   * In the 9PSB sandbox the OTP is dispatched to the phone on the provider's own
+   * BVN fixture record — the response masks it as e.g. "0704*****80" — so a
+   * tester cannot receive it and has no way to discover the code from the
+   * product. Verification is unchanged: the code still goes to 9PSB and only its
+   * SUCCESS grants a tier. This only stops the sandbox being an unwinnable
+   * guessing game, and it is impossible in production, where ALLOW_TEST_MODE is
+   * off.
+   */
+  function sandboxOtpHintSuffix(): string {
+    return process.env.ALLOW_TEST_MODE === "true"
+      ? " Sandbox test code: 123456."
+      : "";
+  }
+
+  /**
+   * The sandbox OTP as a machine-readable field, so the UI can offer it rather
+   * than hiding it in prose. `undefined` in production — the key is absent from
+   * the JSON entirely, so no client can render a hint that does not apply.
+   */
+  function sandboxOtpForClient(): string | undefined {
+    return process.env.ALLOW_TEST_MODE === "true" ? "123456" : undefined;
+  }
+
   function mapKycErrorToUserMessage(e: any): { status: number; message: string } {
     const msg = String(e?.message ?? "").toLowerCase();
     const code = String(e?.code ?? "").toLowerCase();
+    const providerCode = String(e?.raw?.responseCode ?? e?.raw?.data?.responseCode ?? "");
+
+    /*
+     * 9PSB charges an identity-lookup fee at initiate and can fail to debit it,
+     * answering HTTP 417 with responseCode 02 and "Fee debit failed, please try
+     * again". Observed intermittently in sandbox against the same BVN that
+     * succeeds seconds later, so it is a provider-side transient, not anything
+     * the customer got wrong. Classified as retryable so the route keeps the
+     * durable session and lets them continue, instead of failing the attempt and
+     * making them re-enter their BVN.
+     */
+    if (providerCode === "02" || msg.includes("fee debit failed")) {
+      return {
+        status: 503,
+        message: "Our verification partner is briefly unavailable. Please try again in a moment.",
+      };
+    }
 
     // Timeout errors (AbortController abort, fetch timeout, DNS timeout)
     if (
@@ -2385,7 +2428,9 @@ export async function registerRoutes(
         transactionRef: session.providerTransactionRef ?? session.transactionRef,
         maskedPhone: session.maskedPhone ?? undefined,
         expiresAt: session.expiresAt.toISOString(),
-        message: "An OTP was already sent to the phone number registered on your BVN. Enter it to finish verification.",
+        message: "An OTP was already sent to the phone number registered on your BVN. Enter it to finish verification."
+          + sandboxOtpHintSuffix(),
+        sandboxOtp: sandboxOtpForClient(),
       };
     }
 
@@ -2622,20 +2667,76 @@ export async function registerRoutes(
       throw err;
     }
 
-    const created = await PaymentService.createVirtualAccount({
-      accountReference: provisionRef,
-      accountName: acctName,
-      customerEmail: opts.user?.email || `${opts.userId}@pulsepay.app`,
-      customerName: acctName,
-      bvn: opts.bvn,
-      dateOfBirth: opts.dateOfBirth,
-      phoneNo: opts.phone,
-      genderLabel,
-      lastName: surname,
-      otherNames: [first, middle].filter(Boolean).join(" "),
-      placeOfBirth: opts.user?.placeOfBirth ?? "",
-      address: opts.user?.address ?? "",
-    } as any);
+    let created: { accountNumber: string; bankName: string; bankCode: string; accountName?: string } | null;
+    try {
+      const opened = await PaymentService.createVirtualAccount({
+        accountReference: provisionRef,
+        accountName: acctName,
+        customerEmail: opts.user?.email || `${opts.userId}@pulsepay.app`,
+        customerName: acctName,
+        bvn: opts.bvn,
+        dateOfBirth: opts.dateOfBirth,
+        phoneNo: opts.phone,
+        genderLabel,
+        lastName: surname,
+        otherNames: [first, middle].filter(Boolean).join(" "),
+        placeOfBirth: opts.user?.placeOfBirth ?? "",
+        address: opts.user?.address ?? "",
+      } as any);
+      created = opened?.accountNumber
+        ? {
+            accountNumber: opened.accountNumber,
+            bankName: opened.bankName ?? "9PSB",
+            bankCode: opened.bankCode ?? "120001",
+            accountName: (opened as any).accountName ?? acctName,
+          }
+        : null;
+    } catch (openErr: any) {
+      /*
+       * 9PSB keys wallets on the BVN, not on our accountReference, and answers
+       * "A Wallet Already Exists For This User" when one is already open for it.
+       * Our own idempotency key cannot prevent that: the wallet may have been
+       * created under a previous account, an earlier failed attempt whose
+       * response we never saw, or another environment sharing the BVN.
+       *
+       * Treating it as a hard failure left the customer permanently without an
+       * account number — verified, unable to receive money, and unable to retry,
+       * because every retry hit the same duplicate. The wallet exists; the fix is
+       * to go and fetch it. get_wallet (§16) resolves a wallet by BVN, which is
+       * exactly the identifier the provider deduplicated on.
+       */
+      const isDuplicate = /already exists/i.test(String(openErr?.message ?? ""));
+      if (!isDuplicate) throw openErr;
+
+      console.warn(
+        `[Provisioning] 9PSB reports an existing wallet for ${opts.userId} — adopting it via get_wallet`,
+      );
+      const existingWallet = await psbWaas.getWalletByBvn(opts.bvn).catch((lookupErr: any) => {
+        console.error(`[Provisioning] get_wallet lookup failed for ${opts.userId}:`, lookupErr?.message);
+        return null;
+      });
+      const w: any = existingWallet?.data ?? {};
+      const adoptedNumber = w.accountNumber ?? w.accountNo ?? w.nuban ?? w.orderRef ?? null;
+      if (!adoptedNumber) {
+        /*
+         * The provider says a wallet exists but did not give us a usable number.
+         * Record the envelope shape (never the values) so the mismatch is
+         * diagnosable, and rethrow the original duplicate error rather than
+         * inventing an account.
+         */
+        recordProviderFailure("9psb", "POST /api/v1/get_wallet", {
+          message: "duplicate wallet reported but get_wallet returned no account number",
+          detail: `keys: ${Object.keys(w).join(",") || "none"}`,
+        });
+        throw openErr;
+      }
+      created = {
+        accountNumber: String(adoptedNumber),
+        bankName: w.bankName ?? "9PSB",
+        bankCode: w.bankCode ?? "120001",
+        accountName: w.fullName ?? w.accountName ?? acctName,
+      };
+    }
 
     if (!created?.accountNumber) return null;
 
@@ -2817,7 +2918,29 @@ export async function registerRoutes(
         throw providerError;
       }
       if (!result.verified) {
-        const otpSessionExpired = result.responseCode === "41";
+        /*
+         * 9PSB returns responseCode 41 for two different things, and only its
+         * message distinguishes them:
+         *
+         *   "Invalid or expired OTP. Please try again."            → wrong code,
+         *      the session is still alive and the customer can retry
+         *   "OTP session not found or expired. Please restart
+         *    verification."                                        → session gone
+         *
+         * Treating every 41 as a dead session — which is what this did — meant a
+         * single mistyped digit marked the session EXPIRED and destroyed the
+         * recoverable BVN/DOB/phone it held. The customer was then told to start
+         * again, and every retry hit a session that no longer existed and came
+         * back as 41 once more, so one typo turned into a permanent loop with no
+         * way out. That is the failure that made the sandbox look broken.
+         *
+         * Both messages contain the word "expired", so the discriminator is the
+         * mention of the session itself (or of restarting), never "expired" alone.
+         */
+        const providerMessage = String(result.message ?? "").toLowerCase();
+        const otpSessionExpired =
+          result.responseCode === "41" &&
+          (providerMessage.includes("session") || providerMessage.includes("restart"));
         await db.update(identityVerificationSessions).set({
           status: otpSessionExpired ? "EXPIRED" : "PENDING_OTP",
           retryAfter: null,
@@ -2833,16 +2956,21 @@ export async function registerRoutes(
           otpReferenceMatches,
           eq(identityVerificationSessions.status, "VERIFYING_OTP"),
         ));
-        // 9PSB uses response code 41 when its OTP session is invalid or has
-        // expired. The reference cannot be reused, even with sandbox code
-        // 123456, so clear it and make the customer start a fresh attempt.
+        // The provider's session is gone, so this reference cannot be reused.
         if (otpSessionExpired) {
           { res.status(410).json({
-            message: "This verification session has expired. Start BVN verification again, then use sandbox code 123456.",
+            message: "This verification session has expired. Please start BVN verification again."
+              + sandboxOtpHintSuffix(),
             code: "OTP_SESSION_EXPIRED",
           }); return; }
         }
-        { res.status(400).json({ message: result.message || "Invalid verification code." }); return; }
+        // Wrong code, session intact: say so, and say that a retry is possible.
+        { res.status(400).json({
+          message: "That code isn't right. Check the code and try again."
+            + sandboxOtpHintSuffix(),
+          code: "OTP_INVALID",
+          canRetry: true,
+        }); return; }
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -2928,227 +3056,29 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/kyc/verify-bvn", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) { res.status(404).json({ message: "User not found" }); return; }
-      if (user.bvnVerified) { res.status(400).json({ message: "BVN already verified" }); return; }
-
-      // Trusted internal email: bypass BVN check entirely
-      if (user.email === "info@pulsepay.com.ng") {
-        await db.update(users).set({ bvnVerified: true, kycTier: 1, updatedAt: new Date() }).where(eq(users.id, userId));
-        { res.json({ success: true, kycTier: 1, message: "BVN verified." }); return; }
-      }
-
-      let { bvn, dateOfBirth, phone } = req.body ?? {};
-      let requestedGender = req.body?.gender as string | undefined;
-      let recoveryTransactionRef: string | null = null;
-      const recoverableSession = await getLiveIdentitySession(userId);
-      if (recoverableSession) {
-        if (["PENDING_OTP", "VERIFYING_OTP"].includes(recoverableSession.status)) {
-          { res.status(202).json(identitySessionResponse(recoverableSession)); return; }
-        }
-        const retryAt = recoverableSession.retryAfter?.getTime() ?? 0;
-        if (retryAt > Date.now()) {
-          { res.status(202).json(identitySessionResponse(recoverableSession)); return; }
-        }
-        const recovered = decryptIdentitySession(recoverableSession);
-        recoveryTransactionRef = recoverableSession.transactionRef;
-        bvn = recovered.bvn;
-        dateOfBirth = recovered.dateOfBirth;
-        phone = recovered.phone;
-        requestedGender = recovered.gender;
-      }
-
-      if (!bvn || bvn.length !== 11) { res.status(400).json({ message: "BVN must be 11 digits" }); return; }
-      if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required" }); return; }
-      if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
-
-      let verificationPassed = false;
-      let verificationMessage = "";
-      let completedIdentityRef: string | null = null;
-      let completedAttemptVersion: number | null = null;
-
-      if (psbWaas.psbWaasEnabled) {
-        // ── BVN verification via 9PSB identity/initiate ──────────────────────
-        // Verified against the official Postman collection's saved responses:
-        //   OTP    → { status:"PENDING", data:{ transactionRef, maskedPhone } }
-        //   FACIAL → { status:"SUCCESS", data:{ ...identity... } }  (needs a selfie)
-        //
-        // PENDING means an OTP was sent and identity is NOT proven yet, so we
-        // must NOT grant the tier. The client completes it at
-        // POST /api/kyc/verify-otp, which provisions the wallet on success.
-        const idRef = recoveryTransactionRef ?? newIdentityRef();
-        let attemptVersion = 0;
-        try {
-          const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const acquisition = await acquireInitiatingIdentitySession({
-            userId, transactionRef: idRef, bvn, dateOfBirth, phone,
-            gender: requestedGender,
-          });
-          if (!acquisition.acquired) {
-            { res.status(202).json(identitySessionResponse(acquisition.session)); return; }
-          }
-          attemptVersion = acquisition.session.attemptVersion;
-          completedIdentityRef = idRef;
-          completedAttemptVersion = attemptVersion;
-          const result = await PaymentService.verifyBvn({
-            bvn, name, dateOfBirth, mobileNo: phone,
-            transactionRef: idRef,
-            image: req.body?.image, // optional selfie → synchronous FACIAL path
-          });
-
-          if (result.status === "PENDING") {
-            const session = await markIdentityPending(
-              userId,
-              idRef,
-              attemptVersion,
-              (result.meta as any)?.transactionRef ?? idRef,
-              (result.meta as any)?.maskedPhone,
-            );
-            { res.status(202).json({
-              ...identitySessionResponse(session),
-              message:
-                result.message ||
-                "An OTP has been sent to the phone number registered on your BVN. " +
-                "Enter it to finish verification.",
-            }); return; }
-          }
-
-          if (result.verified !== true) {
-            await db.update(identityVerificationSessions)
-              .set({
-                status: "FAILED",
-                bvnEncrypted: null,
-                dateOfBirthEncrypted: null,
-                phoneEncrypted: null,
-                lastErrorCode: "NOT_VERIFIED",
-                updatedAt: new Date(),
-              })
-              .where(and(
-                eq(identityVerificationSessions.userId, userId),
-                eq(identityVerificationSessions.transactionRef, idRef),
-                eq(identityVerificationSessions.attemptVersion, attemptVersion),
-                inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
-              ));
-            { res.status(400).json({
-              message: result.message || "BVN verification failed. Please check your details.",
-            }); return; }
-          }
-
-          // FACIAL succeeded — identity proven synchronously.
-          verificationPassed = true;
-          verificationMessage = result.message || "BVN verified successfully.";
-        } catch (e: any) {
-          console.error("[KYC] 9PSB identity/initiate error:", e.message, e.code ? `(code: ${e.code})` : "");
-          const mapped = mapKycErrorToUserMessage(e);
-          if (String(e?.message ?? "").toLowerCase().includes("duplicate") || mapped.status >= 500) {
-            const session = await markIdentityRecovering(
-              userId,
-              idRef,
-              attemptVersion,
-              mapped.status === 409 ? "PROVIDER_DUPLICATE" : "PROVIDER_UNAVAILABLE",
-            );
-            { res.status(202).json(identitySessionResponse(session)); return; }
-          }
-          await db.update(identityVerificationSessions)
-            .set({
-              status: "FAILED",
-              bvnEncrypted: null,
-              dateOfBirthEncrypted: null,
-              phoneEncrypted: null,
-              lastErrorCode: "VALIDATION_FAILED",
-              updatedAt: new Date(),
-            })
-            .where(and(
-              eq(identityVerificationSessions.userId, userId),
-              eq(identityVerificationSessions.transactionRef, idRef),
-              eq(identityVerificationSessions.attemptVersion, attemptVersion),
-              inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
-            ));
-          { res.status(mapped.status).json({ message: mapped.message, code: "IDENTITY_VALIDATION_FAILED" }); return; }
-        }
-      } else {
-        // Dev mode: 9PSB not configured. Auto-approve so local development works.
-        // This branch can never run in production because psbWaasEnabled is true
-        // whenever the four PSB_WAAS_* credentials are present.
-        console.warn("[KYC] Dev mode — auto-approving BVN verification (9PSB not configured)");
-        verificationPassed = true;
-        verificationMessage = "BVN verified (dev mode — 9PSB not configured).";
-      }
-
-      // Module 2: KYC lookup cost — 0 when the platform absorbs it (the default).
-      // Charge (if enabled) and upgrade the tier ATOMICALLY in one transaction, so
-      // the user is never debited without being upgraded (or upgraded for free).
-      const bvnKycFee = await computeKycLookupFee();
-      const bvnFeeWallet = bvnKycFee > 0 ? await getOrCreateWallet(userId) : null;
-      try {
-        await db.transaction(async (tx) => {
-          if (bvnKycFee > 0 && bvnFeeWallet) {
-            await tx.execute(sql`SELECT id FROM wallets WHERE id = ${bvnFeeWallet.id} FOR UPDATE`);
-            const [debited] = await tx.update(wallets)
-              .set({ balance: sql`${wallets.balance} - ${bvnKycFee.toFixed(2)}::numeric` })
-              .where(sql`${wallets.id} = ${bvnFeeWallet.id} AND ${wallets.balance} >= ${bvnKycFee.toFixed(2)}::numeric`)
-              .returning();
-            if (!debited) throw new Error("INSUFFICIENT_KYC_FEE");
-            const afterBal = Number(debited.balance);
-            await tx.insert(transactions).values({
-              fromWalletId: bvnFeeWallet.id, toWalletId: null, amount: bvnKycFee.toFixed(2),
-              type: "kyc_lookup_fee", direction: "DEBIT", status: "completed", note: "BVN verification lookup fee",
-              availableBalanceBefore: (afterBal + bvnKycFee).toFixed(2), availableBalanceAfter: afterBal.toFixed(2),
-            });
-            await tx.insert(platformRevenue).values({
-              type: "kyc_lookup_fee", amount: bvnKycFee.toFixed(2), referenceId: userId,
-              description: `BVN lookup fee for user ${userId}`,
-            });
-          }
-          // Update user KYC tier (encrypt BVN before storing)
-          await tx.update(users).set({
-            bvnVerified: true, bvnEncrypted: encryptPii(bvn), kycTier: 1,
-            identityStatus: "VERIFIED", dateOfBirth, updatedAt: new Date(),
-          }).where(eq(users.id, userId));
-          if (completedIdentityRef && completedAttemptVersion !== null) {
-            await tx.update(identityVerificationSessions)
-              .set({
-                status: "VERIFIED",
-                bvnEncrypted: null,
-                dateOfBirthEncrypted: null,
-                phoneEncrypted: null,
-                retryAfter: null,
-                lastErrorCode: null,
-                updatedAt: new Date(),
-              })
-              .where(and(
-                eq(identityVerificationSessions.userId, userId),
-                eq(identityVerificationSessions.transactionRef, completedIdentityRef),
-                eq(identityVerificationSessions.attemptVersion, completedAttemptVersion),
-                eq(identityVerificationSessions.status, "INITIATING"),
-              ));
-          }
-        });
-      } catch (feeErr: any) {
-        if (feeErr?.message === "INSUFFICIENT_KYC_FEE") {
-          { res.status(402).json({ message: `Insufficient balance for the ₦${bvnKycFee} verification fee.` }); return; }
-        }
-        throw feeErr;
-      }
-
-      console.log(`[KYC] BVN verified for user ${userId}`);
-      // Send BVN verified email (non-blocking)
-      if (user.email) {
-        sendEmail({ to: user.email, subject: "BVN Verified — Tier 1 Unlocked 🎉", html: bvnVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
-      }
-      // Trigger referral milestone check (non-blocking — BVN verify = condition 1)
-      checkAndProcessMilestone(userId).catch(() => {});
-
-      res.json({ success: true, message: verificationMessage, kycTier: 1 });
-    } catch (e: any) {
-      console.error("[KYC] Error:", e);
-      res.status(500).json({ message: e.message || "Verification failed" });
-    }
-  });
-
+  /*
+   * The old POST /api/kyc/verify-bvn route lived here and has been removed.
+   *
+   * It was a second, older copy of the Tier 1 flow with no caller anywhere in
+   * the web app, the mobile app or the scripts — the product uses
+   * POST /api/kyc/tier1 — and it opened with this:
+   *
+   *     if (user.email === "info@pulsepay.com.ng") {
+   *       await db.update(users).set({ bvnVerified: true, kycTier: 1, ... });
+   *       return res.json({ success: true, kycTier: 1, message: "BVN verified." });
+   *     }
+   *
+   * One hardcoded address could reach Tier 1 with no BVN submitted, no 9PSB
+   * call, and no BVN stored — bvnVerified true with bvnEncrypted null. That is a
+   * KYC control failure rather than a shortcut: it grants transaction limits on
+   * an unverified identity, which is exactly what the CBN tiering rules exist to
+   * prevent, and it leaves an account that later fails anything needing a real
+   * BVN while every diagnostic reports it as verified.
+   *
+   * Deleted rather than repaired, because /api/kyc/tier1 already does this
+   * properly: durable session, provider-proven identity, tier granted only on a
+   * verified result.
+   */
   app.get("/api/kyc/status", isAuthenticated, async (req: any, res) => {
     const userId = getUserId(req);
     const [user] = await db.select({
@@ -3281,8 +3211,10 @@ export async function registerRoutes(
             { res.status(202).json({
               ...identitySessionResponse(session),
               message:
-                result.message ||
-                "An OTP has been sent to the phone number registered on your BVN. Enter it to finish verification.",
+                (result.message ||
+                  "An OTP has been sent to the phone number registered on your BVN. Enter it to finish verification.")
+                + sandboxOtpHintSuffix(),
+              sandboxOtp: sandboxOtpForClient(),
             }); return; }
           }
 

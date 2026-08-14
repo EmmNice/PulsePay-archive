@@ -13,6 +13,8 @@
  * the root of the base URL.
  */
 
+import { recordProviderFailure } from "./providerDiag";
+
 const PSB_BASE_URL = process.env.PSB_BASE_URL || "http://102.216.128.75:9090";
 const PSB_WAAS_USERNAME      = process.env.PSB_WAAS_USERNAME;
 const PSB_WAAS_PASSWORD      = process.env.PSB_WAAS_PASSWORD;
@@ -182,6 +184,20 @@ async function waasRequest<T = any>(
     const err: any = new Error(data?.message || `9PSB ${method} ${path} failed: ${res.status}`);
     err.raw = data;
     err.httpStatus = res.status;
+    /*
+     * Record before throwing, because everything above this point is lost by the
+     * time a route sees the error: classifyProviderError rewrites it into a
+     * provider-agnostic type, and the KYC routes then map that to a customer
+     * sentence. Diagnosing "why did verification fail" from the outside meant
+     * having nothing but a response code. providerDiag scrubs long digit runs, so
+     * a BVN echoed back in a provider message cannot come to rest here.
+     */
+    recordProviderFailure("9psb", `${method} ${path}`, {
+      message: data?.message ?? err.message,
+      status: res.status,
+      code: String(responseCode || ""),
+      detail: typeof data?.data === "object" ? JSON.stringify(data.data) : undefined,
+    });
     throw err;
   }
 

@@ -49,6 +49,8 @@ export default function KYC() {
   const [otpStep, setOtpStep] = useState(false);
   const [transactionRef, setTransactionRef] = useState("");
   const [maskedPhone, setMaskedPhone] = useState("");
+  /** Present only when the API reports test mode; never set in production. */
+  const [sandboxOtp, setSandboxOtp] = useState<string | null>(null);
   const [otpValue, setOtpValue] = useState("");
   const [otpError, setOtpError] = useState("");
   const [identityRecovery, setIdentityRecovery] = useState<any | null>(null);
@@ -81,6 +83,7 @@ export default function KYC() {
     if (identitySession?.status === "PENDING_OTP") {
       setTransactionRef(identitySession.transactionRef || "");
       setMaskedPhone(identitySession.maskedPhone || "");
+      setSandboxOtp((identitySession as any).sandboxOtp ?? null);
       setIdentityRecovery(null);
       setOtpStep(true);
       setView("bvn");
@@ -115,6 +118,7 @@ export default function KYC() {
       if (data.status === "PENDING_OTP") {
         setTransactionRef(data.transactionRef || "");
         setMaskedPhone(data.maskedPhone || "");
+        setSandboxOtp(data.sandboxOtp ?? null);
         setIdentityRecovery(null);
         setOtpStep(true);
         setOtpValue("");
@@ -349,10 +353,37 @@ export default function KYC() {
               </p>
 
               <div className="space-y-4">
-                <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-primary/5 border border-primary/10 text-xs text-muted-foreground">
-                  <ShieldCheck className="w-4 h-4 shrink-0 text-primary/70" />
-                  <span>9PSB sandbox does not send an SMS. Use the fixed test code <strong className="text-foreground">123456</strong>. The session expires after 15 minutes.</span>
-                </div>
+                {/*
+                  The sandbox test code is shown only when the server says this
+                  deployment is in test mode (`sandboxOtp` is absent from the
+                  response entirely in production).
+
+                  This banner used to be hardcoded and unconditional, so a live
+                  customer would have been told that a fixed code completes BVN
+                  verification — wrong, and an invitation to distrust the whole
+                  step. Real deployments now get the masked destination instead,
+                  which is the only thing the provider actually tells us.
+                */}
+                {sandboxOtp ? (
+                  <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-warning-surface border border-warning/30 text-xs text-muted-foreground">
+                    <ShieldCheck className="w-4 h-4 shrink-0 text-warning" />
+                    <span>
+                      Sandbox: 9PSB sends the code to the test record's own phone
+                      {maskedPhone ? <> ({maskedPhone})</> : null}, so use the fixed test code{" "}
+                      <strong className="text-foreground">{sandboxOtp}</strong>. The session expires after 15 minutes.
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-primary/5 border border-primary/10 text-xs text-muted-foreground">
+                    <ShieldCheck className="w-4 h-4 shrink-0 text-primary/70" />
+                    <span>
+                      {maskedPhone
+                        ? <>We sent a 6-digit code to <strong className="text-foreground">{maskedPhone}</strong>, the number on your BVN record.</>
+                        : <>We sent a 6-digit code to the phone number registered on your BVN.</>}
+                      {" "}The session expires after 15 minutes.
+                    </span>
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   <Label className="text-xs font-medium">Verification Code</Label>
