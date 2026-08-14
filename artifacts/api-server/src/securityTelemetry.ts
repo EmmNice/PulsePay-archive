@@ -35,6 +35,10 @@ export type SecurityEventType =
   | "card_pin_set"
   | "card_controls_updated"
   | "card_token_revoked"
+  // Card termination is irreversible at the issuer, so both the successful action
+  // and a failed PIN step-up against it are worth recording.
+  | "card_terminated"
+  | "card_terminate_bad_pin"
   | "admin_card_view"
   | "pin_set"
   | "pin_reset_otp_sent"
@@ -72,6 +76,9 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   card_pin_set: "low",
   card_controls_updated: "low",
   card_token_revoked: "medium",
+  card_terminated: "low",
+  // A wrong PIN against an irreversible action may be someone else holding the phone.
+  card_terminate_bad_pin: "medium",
   admin_card_view: "low",
   pin_set: "low",
   pin_reset_otp_sent: "low",

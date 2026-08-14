@@ -51,6 +51,35 @@ export async function runMigrations() {
       "ALTER TABLE identity_verification_sessions ALTER COLUMN bvn_encrypted DROP NOT NULL",
       "ALTER TABLE identity_verification_sessions ALTER COLUMN date_of_birth_encrypted DROP NOT NULL",
       "ALTER TABLE identity_verification_sessions ALTER COLUMN phone_encrypted DROP NOT NULL",
+      // ── Card lifecycle ──────────────────────────────────────────────────────
+      // Allawee has no "delete my record" concept — termination is DELETE /cards/{id}
+      // at the issuer and is irreversible. The row must survive for reconciliation,
+      // chargebacks and audit, so "remove this card from my list" is an archive
+      // flag. archived_at is only ever set on an already-terminated card.
+      "ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS archived_at timestamp",
+      // The last status string the provider reported, stored verbatim, plus when we
+      // last confirmed it. Previously nothing recorded what the ISSUER thought, so
+      // provider/DB divergence was undetectable.
+      "ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS provider_status text",
+      "ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS status_synced_at timestamp",
+      "ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS updated_at timestamp DEFAULT now()",
+      "CREATE INDEX IF NOT EXISTS idx_virtual_cards_user_archived ON virtual_cards(user_id, archived_at)",
+      // Card creation was previously unlimited: every POST minted another real
+      // payment instrument. Operator-tunable, defaults to one live card per currency.
+      `INSERT INTO card_settings (key, value, description)
+         VALUES ('max_live_cards_per_currency', '1',
+                 'Maximum non-terminated cards a customer may hold per currency')
+         ON CONFLICT (key) DO NOTHING`,
+      // Idempotency for provider card webhooks. Allawee's handler had none, so a
+      // replayed card.debit debited the balance twice and inserted a duplicate row.
+      `CREATE TABLE IF NOT EXISTS card_webhook_events (
+        id serial PRIMARY KEY,
+        event_key text NOT NULL UNIQUE,
+        event_type text NOT NULL,
+        card_id text,
+        received_at timestamp NOT NULL DEFAULT now()
+      )`,
+      "CREATE INDEX IF NOT EXISTS idx_card_webhook_events_card ON card_webhook_events(card_id)",
     ];
     for (const cmd of cmds) {
       await client.query(cmd);
