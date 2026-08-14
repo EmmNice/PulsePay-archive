@@ -1028,3 +1028,44 @@ export function sendEmailAsync(to: string, subject: string, html: string): void 
     });
   });
 }
+
+
+/**
+ * Sent when a customer requests account closure.
+ *
+ * Deliberately framed around cancelling rather than confirming. Account closure is
+ * a common objective for someone who has taken over a session, so the person most
+ * in need of this email is the one who did NOT ask for it — which is why the
+ * cancellation instruction is the most prominent thing in it.
+ */
+export function accountClosureRequestedEmailHtml(firstName: string, effectiveDate: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px;">
+    <div style="display:inline-flex;align-items:center;gap:8px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
+      <span style="font-size:12px;font-weight:700;color:#92400e;text-transform:uppercase;letter-spacing:0.05em;">Closure Scheduled</span>
+    </div>
+    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Your account is scheduled to close</h2>
+    <p style="margin:0 0 20px;color:#6b7280;font-size:15px;">
+      Hi ${firstName}, we received a request to close your PulsePay account.
+      It will remain open until <strong style="color:#111827;">${effectiveDate}</strong>.
+    </p>
+    <div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#991b1b;">Didn't ask for this?</p>
+      <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">
+        Sign in and choose <strong>Keep my account</strong> to cancel immediately, then
+        change your password. If you cannot sign in, contact support straight away.
+      </p>
+    </div>
+    <p style="margin:0 0 8px;color:#6b7280;font-size:14px;line-height:1.6;">
+      After that date you will no longer be able to sign in, and we will erase your
+      contact details and profile.
+    </p>
+    <p style="margin:0;color:#6b7280;font-size:14px;line-height:1.6;">
+      We are required to keep records of your past transactions and identity checks
+      for a period set by financial regulation, even after your account closes.
+      Those records are kept secure, are not used to contact you, and are erased
+      once that period expires.
+    </p>
+  </td></tr>
+  `);
+}

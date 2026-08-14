@@ -1,12 +1,19 @@
 import type { Express } from "express";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
+import {
+  cancelDeletion,
+  cancellationWindowDays,
+  deletionBlockers,
+  deletionStatus,
+  requestDeletion,
+} from "./accountLifecycle";
 import { db } from "./db";
 import { users } from "@workspace/db";
 import { passwordResetTokens, activeSessions, otpVerifications } from "@workspace/db";
 import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { storage } from "./storage";
-import { sendEmail, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml } from "./email";
+import { sendEmail, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
 import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
 import { authLimiter, registrationLimiter } from "./security";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
@@ -714,46 +721,124 @@ export function registerLocalAuthRoutes(app: Express) {
 
   // ── Account deletion ──────────────────────────────────────────────────────────
   // Requires password confirmation. Deletes ALL user data and logs out.
+  /*
+   * DELETE /api/auth/account — request account closure.
+   *
+   * This used to hard-delete the customer across a dozen tables. It did not work:
+   * the statement `DELETE FROM transactions WHERE wallet_id IN (...)` referenced a
+   * column that does not exist (transactions has from_wallet_id / to_wallet_id),
+   * so every attempt raised Postgres 42703. Because the deletes were not wrapped
+   * in a transaction, the statements before the failing one had already committed
+   * — so pressing "close my account" destroyed the customer's virtual cards and
+   * card history, returned "Could not delete account", and left the account
+   * standing.
+   *
+   * Even working it would have been wrong: it deleted `transactions`, which are
+   * records a payment provider must retain, and which are shared with the
+   * counterparty of every transfer.
+   *
+   * It now starts the lifecycle in accountLifecycle.ts. See that file for why
+   * restriction-then-retention is used instead of erasure, and why no retention
+   * period is hardcoded.
+   */
   app.delete("/api/auth/account", authLimiter, async (req: any, res) => {
     try {
       const userId = req.session?.userId || req.localUser?.id;
       if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
 
-      const { password } = req.body;
+      const { password, reason } = req.body ?? {};
       if (!password) { res.status(400).json({ message: "Password is required to close your account" }); return; }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user || !user.passwordHash) {
-        { res.status(400).json({ message: "Account deletion is only available for email/password accounts" }); return; }
+        { res.status(400).json({ message: "Account closure is only available for email/password accounts" }); return; }
       }
 
       const valid = await bcrypt.compare(password, user.passwordHash);
       if (!valid) { res.status(401).json({ message: "Incorrect password. Please try again." }); return; }
 
-      // Hard-delete all user data in dependency order
-      await db.execute(sql`DELETE FROM card_transactions WHERE card_id IN (SELECT card_id FROM virtual_cards WHERE user_id = ${userId})`);
-      await db.execute(sql`DELETE FROM virtual_cards WHERE user_id = ${userId}`);
-      await db.execute(sql`DELETE FROM transactions WHERE wallet_id IN (SELECT id FROM wallets WHERE user_id = ${userId})`);
-      await db.execute(sql`DELETE FROM wallets WHERE user_id = ${userId}`);
-      await db.execute(sql`DELETE FROM virtual_accounts WHERE user_id = ${userId}`);
-      await db.execute(sql`DELETE FROM subscriptions WHERE user_id = ${userId}`);
-      await db.execute(sql`DELETE FROM saved_beneficiaries WHERE user_id = ${userId}`);
-      await db.execute(sql`DELETE FROM chat_messages WHERE room_id IN (SELECT id FROM chat_rooms WHERE user_id = ${userId})`);
-      await db.execute(sql`DELETE FROM chat_rooms WHERE user_id = ${userId}`);
-      await db.execute(sql`DELETE FROM support_messages WHERE email = ${user.email}`);
-      await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId}`);
-      await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
-      await db.execute(sql`DELETE FROM password_reset_tokens WHERE user_id = ${userId}`);
-      await db.delete(users).where(eq(users.id, userId));
+      // Refuse while the account still holds money or has a payment in flight.
+      // Closing over a balance strands the customer's own funds behind an account
+      // they can no longer sign into.
+      const blockers = await deletionBlockers(userId);
+      if (blockers.length > 0) {
+        res.status(409).json({
+          code: "DELETION_BLOCKED",
+          message: blockers[0]!.message,
+          blockers,
+        });
+        return;
+      }
 
-      // Destroy current session
-      req.session.destroy(() => {
-        res.clearCookie("connect.sid");
-        res.json({ success: true, message: "Your account has been permanently closed." });
+      const { effectiveAt, alreadyRequested } = await requestDeletion({ userId, reason });
+
+      logSecurityEvent("account_deletion_requested", {
+        userId,
+        ipAddress: getClientIp(req),
+        details: `Closure requested; restriction effective ${effectiveAt.toISOString()}`,
+        endpoint: "/api/auth/account",
+      }).catch(() => {});
+
+      /*
+       * Tell the customer, at the address on file, before anything irreversible
+       * happens. Account closure is a common goal of someone who has taken over a
+       * session, so the owner needs a chance to notice and cancel.
+       */
+      if (user.email && !alreadyRequested) {
+        const when = effectiveAt.toLocaleString("en-NG", { timeZone: "Africa/Lagos", dateStyle: "long" });
+        sendEmail({
+          to: user.email,
+          subject: "Your PulsePay account is scheduled to close",
+          html: accountClosureRequestedEmailHtml(user.firstName || "there", when),
+        }).catch(() => {});
+      }
+
+      res.json({
+        success: true,
+        state: "DELETION_REQUESTED",
+        effectiveAt,
+        cancellationWindowDays: cancellationWindowDays(),
+        message:
+          `Your account will be closed on ${effectiveAt.toDateString()}. You can ` +
+          `cancel any time before then by signing in and choosing "Keep my account".`,
       });
     } catch (err: any) {
-      console.error("Account deletion error:", err);
-      res.status(500).json({ message: "Could not delete account. Please contact support." });
+      console.error("Account closure error:", err);
+      res.status(500).json({ message: "Could not process your request. Please contact support." });
+    }
+  });
+
+  /** Cancel a pending closure. */
+  app.post("/api/auth/account/cancel-deletion", authLimiter, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId || req.localUser?.id;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      const cancelled = await cancelDeletion(userId);
+      if (!cancelled) {
+        res.status(409).json({ message: "There is no pending closure on this account." });
+        return;
+      }
+      logSecurityEvent("account_deletion_cancelled", {
+        userId,
+        ipAddress: getClientIp(req),
+        details: "Customer cancelled a pending account closure",
+        endpoint: "/api/auth/account/cancel-deletion",
+      }).catch(() => {});
+      res.json({ success: true, state: "ACTIVE", message: "Your account will stay open." });
+    } catch (err: any) {
+      console.error("Cancel closure error:", err);
+      res.status(500).json({ message: "Could not cancel. Please contact support." });
+    }
+  });
+
+  /** Current lifecycle state, so the UI can show a pending closure and offer cancel. */
+  app.get("/api/auth/account/deletion-status", async (req: any, res) => {
+    try {
+      const userId = req.session?.userId || req.localUser?.id;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      res.json(await deletionStatus(userId));
+    } catch (err: any) {
+      res.status(500).json({ message: "Could not load account status" });
     }
   });
 

@@ -105,6 +105,37 @@ export const users = pgTable("users", {
    * indefinitely, which is reserved for a deliberate administrative block.
    */
   loginBlockedUntil: timestamp("login_blocked_until"),
+
+  // ── Account deletion lifecycle (see src/accountLifecycle.ts) ───────────────
+  //
+  // Deletion used to be an immediate hard DELETE across a dozen tables,
+  // including `transactions`. For a licensed financial institution that is not a
+  // feature, it is the destruction of records it is obliged to keep — and it
+  // destroyed the counterparty's evidence too, since a transfer is one row pair
+  // shared by two customers.
+  //
+  // The state machine replaces erasure-on-request with restriction-then-retention:
+  //   ACTIVE              — normal
+  //   DELETION_REQUESTED  — requested, inside the cancellation window
+  //   RESTRICTED          — access withdrawn, contact details erased, financial
+  //                         and KYC records retained
+  //   ELIGIBLE_FOR_ERASURE— retention period has expired; erasure is now
+  //                         permitted but still requires a deliberate act
+  deletionState: varchar("deletion_state").default("ACTIVE").notNull(),
+  deletionRequestedAt: timestamp("deletion_requested_at"),
+  /** When the cancellation window closes and restriction is applied. */
+  deletionEffectiveAt: timestamp("deletion_effective_at"),
+  /**
+   * Earliest date erasure is permitted.
+   *
+   * NULL means "not yet determined", and is treated as indefinite retention.
+   * Failing closed matters here: a null read as "erase now" would delete
+   * regulated records because nobody had configured a policy.
+   */
+  retentionUntil: timestamp("retention_until"),
+  deletionReason: text("deletion_reason"),
+  /** Set only when personal data has actually been erased. */
+  erasedAt: timestamp("erased_at"),
   isLoginBlocked: boolean("is_login_blocked").default(false).notNull(),
   // Referral & token system
   referralCode: varchar("referral_code"),          // unique 8-char code e.g. "PP7X9K2M"

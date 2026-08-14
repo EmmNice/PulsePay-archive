@@ -40,6 +40,13 @@ export type SecurityEventType =
   | "card_terminated"
   | "card_terminate_bad_pin"
   | "admin_card_view"
+  // Account closure is irreversible after the cancellation window and is a common
+  // objective of a session takeover, so both the request and its cancellation are
+  // recorded. "requested" is high: if the owner did not ask for it, this is the
+  // event that shows when it started.
+  | "account_deletion_requested"
+  | "account_deletion_cancelled"
+  | "account_restricted"
   | "pin_set"
   | "pin_reset_otp_sent"
   | "pin_reset"
@@ -80,6 +87,9 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   // A wrong PIN against an irreversible action may be someone else holding the phone.
   card_terminate_bad_pin: "medium",
   admin_card_view: "low",
+  account_deletion_requested: "high",
+  account_deletion_cancelled: "medium",
+  account_restricted: "medium",
   pin_set: "low",
   pin_reset_otp_sent: "low",
   pin_reset: "low",
