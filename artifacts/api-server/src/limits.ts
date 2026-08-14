@@ -1,0 +1,299 @@
+/**
+ * Transaction Limits — SINGLE SOURCE OF TRUTH
+ * ============================================
+ *
+ * Every tier limit in PulsePay is defined here and nowhere else. Before this
+ * module the same numbers were duplicated in four places that had already
+ * drifted apart:
+ *
+ *   - kyc.ts KYC_TIERS                     (daily + balance, Tier 2 daily wrong)
+ *   - handleInboundWebhook.ts KYC_BALANCE_CAPS
+ *   - routes.ts ADMIN_BALANCE_CAPS         (plus a stray `?? 50_000` default)
+ *   - routes.ts TIER_DAILY_LIMITS / TIER_BALANCE_LIMITS  (dead, never read)
+ *
+ * A limit that is written down in four places is not a limit, it is four
+ * different limits. All four now derive from `TIER_LIMITS` below.
+ *
+ * Three distinct caps per tier:
+ *   perTransaction — largest single debit allowed
+ *   daily          — total debits allowed in a rolling 24-hour window
+ *   balanceCap     — largest balance the wallet may ever hold
+ *
+ * `perTransaction` did not exist anywhere in the codebase before this module.
+ */
+
+import { sql, and, eq, gte, ne } from "drizzle-orm";
+import { transactions, users, wallets } from "@workspace/db";
+import { db } from "./db";
+
+/** Marker for "no ceiling". Comparisons work naturally; never rendered raw to users. */
+export const UNLIMITED = Number.POSITIVE_INFINITY;
+
+export type KycTier = 0 | 1 | 2 | 3;
+
+export interface TierLimits {
+  readonly label: string;
+  readonly perTransaction: number;
+  readonly daily: number;
+  readonly balanceCap: number;
+}
+
+/**
+ * Authoritative tier limits.
+ *
+ * "Maximum single/allowed spend limit" in the product spec is enforced as BOTH
+ * a per-transaction and a rolling-24h ceiling at the same value. That is the
+ * strictest reading consistent with the wording: a Tier 1 customer can neither
+ * push a single debit above ₦50,000 nor exceed ₦50,000 across a day. Enforcing
+ * only the daily total (the previous behaviour) satisfies "allowed spend" but
+ * silently ignores "single".
+ */
+export const TIER_LIMITS: Readonly<Record<KycTier, TierLimits>> = {
+  0: { label: "Basic Profile",   perTransaction: 3_000,     daily: 3_000,     balanceCap: 20_000 },
+  1: { label: "Verified Wallet", perTransaction: 50_000,    daily: 50_000,    balanceCap: 300_000 },
+  2: { label: "Premium Wallet",  perTransaction: 100_000,   daily: 100_000,   balanceCap: 500_000 },
+  3: { label: "Ultimate Wallet", perTransaction: 2_000_000, daily: 2_000_000, balanceCap: 5_000_000 },
+} as const;
+
+/**
+ * CBN device-change rule: for 24 hours after switching devices a flat
+ * ₦20,000 ceiling applies, overriding the tier limits when it is stricter.
+ */
+export const CBN_REACTIVATION_DAILY_LIMIT = 20_000;
+
+/** Clamp any stored tier value into the valid range. Defends against bad/legacy data. */
+export function normalizeTier(raw: number | null | undefined): KycTier {
+  const n = Math.floor(Number(raw ?? 0));
+  if (!Number.isFinite(n) || n < 0) return 0;
+  if (n > 3) return 3;
+  return n as KycTier;
+}
+
+export function getTierLimits(raw: number | null | undefined): TierLimits {
+  return TIER_LIMITS[normalizeTier(raw)];
+}
+
+/** Naira formatting that renders UNLIMITED as words rather than "∞". */
+export function formatLimit(value: number): string {
+  if (!Number.isFinite(value)) return "No limit";
+  return `₦${value.toLocaleString("en-NG")}`;
+}
+
+/**
+ * Balance cap for a tier, used by every credit path.
+ * Returns `undefined` when uncapped so it can be passed straight to
+ * `creditWallet`'s optional `capLimit`.
+ */
+export function balanceCapFor(raw: number | null | undefined): number | undefined {
+  const cap = getTierLimits(raw).balanceCap;
+  return Number.isFinite(cap) ? cap : undefined;
+}
+
+// ── Daily spend measurement ──────────────────────────────────────────────────
+
+/**
+ * Rows that count against a wallet's daily SPEND.
+ *
+ * An internal PulsePay→PulsePay transfer is written as a double entry where
+ * BOTH legs carry `fromWalletId = sender`. Summing on `fromWalletId` alone
+ * therefore counted every P2P transfer twice against the sender and never once
+ * against the recipient. Excluding the `transfer_in` leg fixes both halves.
+ *
+ * Expressed via `type` rather than `direction` so it is also correct for rows
+ * written before `direction` was populated — no backfill required. This mirrors
+ * `DatabaseStorage.walletStatementScope`, which established the convention.
+ */
+export function dailySpendScope(walletId: number, since: Date) {
+  return and(
+    eq(transactions.fromWalletId, walletId),
+    ne(transactions.type, "transfer_in"),
+    eq(transactions.status, "completed"),
+    gte(transactions.createdAt, since),
+  );
+}
+
+export function rolling24hStart(now: Date = new Date()): Date {
+  return new Date(now.getTime() - 24 * 60 * 60 * 1000);
+}
+
+type Executor = Pick<typeof db, "select">;
+
+/** Total spent by a wallet in the rolling 24-hour window. */
+export async function sumDailySpend(
+  exec: Executor,
+  walletId: number,
+  now: Date = new Date(),
+): Promise<number> {
+  const [row] = await exec
+    .select({ total: sql<string>`coalesce(sum(${transactions.amount}), '0')` })
+    .from(transactions)
+    .where(dailySpendScope(walletId, rolling24hStart(now)));
+  const parsed = parseFloat(row?.total ?? "0");
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+// ── Decision ────────────────────────────────────────────────────────────────
+
+export interface SpendRejection {
+  code:
+    | "KYC_PER_TRANSACTION_LIMIT_EXCEEDED"
+    | "KYC_DAILY_LIMIT_EXCEEDED"
+    | "CBN_REACTIVATION_LIMIT";
+  message: string;
+  limit: number;
+  remaining?: number;
+}
+
+export interface SpendContext {
+  tier: KycTier;
+  amount: number;
+  /** Total already spent in the rolling 24h window. */
+  spent: number;
+  /** users.reactivationLimitUntil, if set. */
+  reactivationLimitUntil?: Date | null;
+  now?: Date;
+}
+
+/**
+ * Pure limit decision. No I/O, so the same logic can run in the pre-flight
+ * middleware AND again inside the debit transaction without any risk of the
+ * two disagreeing.
+ *
+ * Returns `null` when the spend is allowed.
+ */
+export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
+  const now = ctx.now ?? new Date();
+  const limits = TIER_LIMITS[ctx.tier];
+
+  const inReactivationWindow =
+    !!ctx.reactivationLimitUntil && ctx.reactivationLimitUntil > now;
+
+  // The CBN device-change ceiling overrides the tier only where it is stricter.
+  const perTransaction = inReactivationWindow
+    ? Math.min(limits.perTransaction, CBN_REACTIVATION_DAILY_LIMIT)
+    : limits.perTransaction;
+  const daily = inReactivationWindow
+    ? Math.min(limits.daily, CBN_REACTIVATION_DAILY_LIMIT)
+    : limits.daily;
+
+  if (ctx.amount > perTransaction) {
+    if (inReactivationWindow && perTransaction === CBN_REACTIVATION_DAILY_LIMIT) {
+      return {
+        code: "CBN_REACTIVATION_LIMIT",
+        limit: perTransaction,
+        message:
+          `A ${formatLimit(CBN_REACTIVATION_DAILY_LIMIT)} per-transaction limit applies to your ` +
+          `account for 24 hours after switching devices, as required by CBN regulations.`,
+      };
+    }
+    return {
+      code: "KYC_PER_TRANSACTION_LIMIT_EXCEEDED",
+      limit: perTransaction,
+      message:
+        `The most you can send in a single transaction is ${formatLimit(perTransaction)}. ` +
+        (ctx.tier < 3
+          ? `Complete Tier ${ctx.tier + 1} verification to raise this limit.`
+          : `Please split this into smaller transactions.`),
+    };
+  }
+
+  if (ctx.spent + ctx.amount > daily) {
+    const remaining = Math.max(0, daily - ctx.spent);
+    return {
+      code: inReactivationWindow && daily === CBN_REACTIVATION_DAILY_LIMIT
+        ? "CBN_REACTIVATION_LIMIT"
+        : "KYC_DAILY_LIMIT_EXCEEDED",
+      limit: daily,
+      remaining,
+      message:
+        `Daily transaction limit of ${formatLimit(daily)} reached. ` +
+        `You have ${formatLimit(remaining)} remaining today.` +
+        (!inReactivationWindow && ctx.tier < 3
+          ? ` Complete Tier ${ctx.tier + 1} verification to increase your limits.`
+          : ""),
+    };
+  }
+
+  return null;
+}
+
+// ── Race-safe enforcement ───────────────────────────────────────────────────
+
+/**
+ * Thrown by `assertSpendWithinLimits` when a debit would breach a limit.
+ * Carries the HTTP-shaped rejection so route handlers can surface it verbatim.
+ */
+export class LimitExceededError extends Error {
+  readonly rejection: SpendRejection;
+  constructor(rejection: SpendRejection) {
+    super(rejection.message);
+    this.name = "LimitExceededError";
+    this.rejection = rejection;
+  }
+}
+
+/**
+ * Serialize all spend decisions for one user for the remainder of the
+ * transaction.
+ *
+ * Every limit check in this codebase used to be a pre-flight read in
+ * middleware, committed long before the debit ran. N concurrent requests each
+ * read the same "spent so far" value, each concluded there was room, and all N
+ * went through — a Tier 1 user could move arbitrarily more than ₦50,000 by
+ * firing parallel requests. Holding a per-user advisory lock for the duration
+ * of the debit transaction makes the check-then-debit sequence atomic.
+ *
+ * Namespaced with a `spend:` prefix so it cannot collide with the identity
+ * session lock, which keys on the bare userId.
+ */
+export async function lockUserSpend(tx: any, userId: string): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`spend:${userId}`}))`);
+}
+
+/**
+ * Authoritative limit check. MUST be called inside the same transaction that
+ * performs the debit, after `lockUserSpend`.
+ *
+ * Throws `LimitExceededError` if the debit is not permitted. Any other failure
+ * propagates and rolls the transaction back — the check fails CLOSED, because a
+ * limit that cannot be verified must never let money move.
+ */
+export async function assertSpendWithinLimits(
+  tx: any,
+  opts: { userId: string; walletId: number; amount: number; now?: Date },
+): Promise<void> {
+  await lockUserSpend(tx, opts.userId);
+
+  const [userRow] = await tx
+    .select({ kycTier: users.kycTier, reactivationLimitUntil: users.reactivationLimitUntil })
+    .from(users)
+    .where(eq(users.id, opts.userId));
+
+  const spent = await sumDailySpend(tx, opts.walletId, opts.now);
+
+  const rejection = evaluateSpend({
+    tier: normalizeTier(userRow?.kycTier),
+    amount: opts.amount,
+    spent,
+    reactivationLimitUntil: userRow?.reactivationLimitUntil ?? null,
+    now: opts.now,
+  });
+
+  if (rejection) throw new LimitExceededError(rejection);
+}
+
+/**
+ * Resolve the balance cap that applies to a wallet's owner, for passing to
+ * `creditWallet({ capLimit })`. Returns `undefined` when uncapped.
+ */
+export async function balanceCapForWallet(
+  exec: Executor,
+  walletId: number,
+): Promise<number | undefined> {
+  const [row] = await exec
+    .select({ kycTier: users.kycTier })
+    .from(wallets)
+    .innerJoin(users, eq(users.id, wallets.userId))
+    .where(eq(wallets.id, walletId));
+  return balanceCapFor(row?.kycTier);
+}

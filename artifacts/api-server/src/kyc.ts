@@ -2,7 +2,7 @@
  * KYC Infrastructure Module
  *
  * Provides:
- *  - KYC_TIERS   — authoritative tier config (daily limits + balance caps)
+ *  - enforceKycLimits — pre-flight tier/limit middleware (limits live in ./limits)
  *  - encryptPii / decryptPii — AES-256-GCM encryption for BVN and NIN at rest
  *  - enforceKycLimits — Express middleware applied to all outbound payment routes
  *  - generateDocToken / verifyDocToken — 60-second HMAC-signed doc access tokens
@@ -14,22 +14,28 @@ import path from "path";
 import fs from "fs";
 import multer from "multer";
 import { db } from "./db";
-import { wallets, transactions } from "@workspace/db";
+import { wallets } from "@workspace/db";
 import { users } from "@workspace/db";
-import { eq, sql, and, gte } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { isProduction } from "./env";
+import {
+  CBN_REACTIVATION_DAILY_LIMIT,
+  evaluateSpend,
+  normalizeTier,
+  sumDailySpend,
+  type KycTier,
+} from "./limits";
 
 // ── KYC Tier Configuration ────────────────────────────────────────────────────
-// Single source of truth. All routes and middleware derive limits from here.
-// Tier 3 balance cap is unlimited (represented as Number.MAX_SAFE_INTEGER).
-export const KYC_TIERS = {
-  0: { label: "Basic Profile",    dailyLimit: 3_000,         balanceCap: 20_000 },
-  1: { label: "Verified Wallet",  dailyLimit: 50_000,        balanceCap: 300_000 },
-  2: { label: "Premium Wallet",   dailyLimit: 200_000,       balanceCap: 500_000 },
-  3: { label: "Ultimate Wallet",  dailyLimit: 2_000_000,     balanceCap: Number.MAX_SAFE_INTEGER },
-} as const;
-
-export type KycTier = 0 | 1 | 2 | 3;
+// The tier table lives in ./limits, which is the single source of truth for
+// every limit in the system. This file used to declare its own `KYC_TIERS` copy
+// that had drifted from the spec (Tier 2 daily 200_000 instead of 100_000, Tier
+// 3 balance cap Number.MAX_SAFE_INTEGER instead of 5_000_000) and it was one of
+// five independent declarations of the same numbers.
+//
+// Deliberately not re-exported as a compatibility alias: nothing imports it any
+// more, and leaving a second name for the tier table is how the drift started.
+export type { KycTier };
 
 // ── PII Encryption (AES-256-GCM) ─────────────────────────────────────────────
 // BVN and NIN must NEVER be logged in plain text or stored unencrypted.
@@ -111,11 +117,25 @@ export function decryptPii(ciphertext: string): string {
 
 // ── enforceKycLimits Middleware ───────────────────────────────────────────────
 // Applied to every outbound payment and transfer route.
-// Sums all successful debits in the rolling 24-hour window and blocks
-// the request if adding the request amount would breach the user's tier daily limit.
+//
+// Enforces, in order:
+//   1. the mandatory Tier 1 identity gate (no money leaves an unverified wallet)
+//   2. the per-transaction ceiling for the user's tier
+//   3. the rolling-24h daily ceiling for the user's tier
+//
+// The limit numbers and the decision itself come from ./limits, so this
+// middleware and the authoritative in-transaction re-check
+// (`assertSpendWithinLimits`) can never disagree.
+//
+// IMPORTANT — this is a fast-fail pre-flight check, NOT the enforcement point.
+// It reads committed state and returns a helpful error before any provider work
+// begins, but it commits nothing, so N concurrent requests can all pass it. The
+// binding check runs inside the debit transaction under a per-user advisory
+// lock. Do not treat this middleware as sufficient on its own.
+//
 // Fails CLOSED on internal error — a limit-check failure must never allow an
 // unbounded transfer to pass through.
-export const CBN_REACTIVATION_DAILY_LIMIT = 20_000;
+export { CBN_REACTIVATION_DAILY_LIMIT };
 
 export const enforceKycLimits = async (req: any, res: any, next: any): Promise<void> => {
   try {
@@ -146,26 +166,6 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
     const amount = parseFloat(req.body?.amount ?? req.body?.amountNgn);
     if (!isFinite(amount) || amount <= 0) return next();
 
-    // ── CBN: 24-hour reactivation limit (takes precedence over KYC tier limits) ──
-    if (userRow?.reactivationLimitUntil && userRow.reactivationLimitUntil > new Date()) {
-      if (amount > CBN_REACTIVATION_DAILY_LIMIT) {
-        res.status(400).json({
-          code: "CBN_REACTIVATION_LIMIT",
-          message: `A ₦${CBN_REACTIVATION_DAILY_LIMIT.toLocaleString("en-NG")} per-transaction limit applies to your account for 24 hours after switching devices, as required by CBN regulations.`,
-        });
-        return;
-      }
-    }
-    // ─────────────────────────────────────────────────────────────────────────────
-
-    const tier = Math.min(Math.max(userRow?.kycTier ?? 0, 0), 3) as KycTier;
-
-    // Use the CBN reactivation daily cap if within the window, otherwise KYC tier limit
-    const effectiveDailyLimit = (userRow?.reactivationLimitUntil && userRow.reactivationLimitUntil > new Date())
-      ? CBN_REACTIVATION_DAILY_LIMIT
-      : KYC_TIERS[tier].dailyLimit;
-    const { dailyLimit } = { dailyLimit: effectiveDailyLimit };
-
     const [walletRow] = await db
       .select({ id: wallets.id })
       .from(wallets)
@@ -173,27 +173,25 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
 
     if (!walletRow) return next();
 
-    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const [{ total }] = await db
-      .select({ total: sql<string>`coalesce(sum(${transactions.amount}), '0')` })
-      .from(transactions)
-      .where(
-        and(
-          eq(transactions.fromWalletId, walletRow.id),
-          eq(transactions.status, "completed"),
-          gte(transactions.createdAt, since),
-        ),
-      );
+    // Rolling-24h spend. `sumDailySpend` excludes the `transfer_in` leg of an
+    // internal transfer: both legs are written with fromWalletId = sender, so
+    // the old `fromWalletId`-only sum charged every P2P transfer twice to the
+    // sender and never once to the recipient.
+    const spent = await sumDailySpend(db, walletRow.id);
 
-    const spent = parseFloat(total ?? "0");
-    if (spent + amount > dailyLimit) {
-      const remaining = Math.max(0, dailyLimit - spent);
+    const rejection = evaluateSpend({
+      tier: normalizeTier(userRow?.kycTier),
+      amount,
+      spent,
+      reactivationLimitUntil: userRow?.reactivationLimitUntil ?? null,
+    });
+
+    if (rejection) {
       res.status(400).json({
-        code: "KYC_DAILY_LIMIT_EXCEEDED",
-        message:
-          `Daily transaction limit of ₦${dailyLimit.toLocaleString("en-NG")} reached. ` +
-          `You have ₦${remaining.toLocaleString("en-NG")} remaining today.` +
-          (tier < 3 ? ` Complete Tier ${tier + 1} verification to increase your limits.` : ""),
+        code: rejection.code,
+        limit: rejection.limit,
+        ...(rejection.remaining !== undefined ? { remaining: rejection.remaining } : {}),
+        message: rejection.message,
       });
       return;
     }
