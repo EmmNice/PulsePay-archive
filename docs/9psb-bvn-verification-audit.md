@@ -170,8 +170,11 @@ design-lint 803/803 baseline; web build clean; all customer routes 200.
      Tier 2.
    - **9PSB: confirm the identity endpoints are supported.**
      `identity/initiate` and `identity/verify-otp` are absent from the WAAS
-     Postman collection yet carry the entire KYC gate. An undocumented endpoint
-     can change without notice.
+     Postman collection **and** from the VAS API document — both of the specs
+     9PSB has supplied — yet they carry the entire KYC gate and work in
+     production. An undocumented endpoint can change without notice, and this one
+     is the only thing standing between a new customer and a verified identity.
+     This is now the most important provider question open.
    - **9PSB: the identity fee.** Initiate intermittently fails with
      `02 Fee debit failed`. We now treat it as retryable, but a KYC step that
      depends on a debit succeeding needs the funding arrangement confirmed before
