@@ -31,6 +31,15 @@ import { toKobo } from "../flutterwave";
 import { computeInboundFee } from "../fees";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { balanceCapFor } from "../limits";
+
+/**
+ * The KYC tier that a successful 9PSB §6a `wallet_upgrade` grants.
+ *
+ * 9PSB's wallet upgrade is the NIN-backed upgrade, which is Tier 2 in PulsePay's
+ * scheme. Named rather than inlined so the mapping is stated once and is visible
+ * to anyone reading either side of it.
+ */
+const PSB_UPGRADE_GRANTS_TIER = 2;
 import type { InboundWebhookProvider, NormalizedInboundEvent } from "./InboundWebhookProvider";
 
 // KYC receiving caps used to be a local KYC_BALANCE_CAPS table here. It now
@@ -580,19 +589,54 @@ async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Pr
     return;
   }
 
-  await db
+  /*
+   * Grant the tier the upgrade was for.
+   *
+   * This function previously wrote only `identityStatus` and
+   * `kycRejectionReason`. It never touched `kycTier`. 9PSB's §6a wallet_upgrade
+   * is the Tier 2 (NIN) upgrade, and when it returns PENDING the tier is
+   * deliberately not raised at submission time — it is meant to be raised by this
+   * webhook once 9PSB approves. Because that never happened, a customer whose
+   * upgrade came back PENDING and was subsequently APPROVED by the provider stayed
+   * on Tier 1 permanently: Tier 1 limits, and no virtual card, which requires
+   * Tier 2. From their side they had passed verification and nothing changed.
+   *
+   * `GREATEST` rather than a plain assignment, so this can never demote a
+   * customer who has since reached Tier 3. Webhooks arrive late and out of order;
+   * a delayed Tier 2 approval must not undo a completed Tier 3 review.
+   */
+  const [updated] = await db
     .update(users)
     .set({
       identityStatus: approved ? "VERIFIED" : "FAILED",
       kycRejectionReason: approved ? null : (evt.upgradeMessage ?? "Upgrade declined by 9PSB"),
+      ...(approved
+        ? {
+            kycTier: sql`GREATEST(${users.kycTier}, ${PSB_UPGRADE_GRANTS_TIER})`,
+            ninVerified: true,
+          }
+        : {}),
       updatedAt: new Date(),
     })
-    .where(eq(users.id, va.userId));
+    .where(eq(users.id, va.userId))
+    .returning({ kycTier: users.kycTier });
 
   console.log(
     `${tag} Account upgrade ${approved ? "APPROVED" : "DECLINED"} for user ${va.userId}` +
-      (approved ? "" : ` — ${evt.upgradeMessage ?? ""}`),
+      (approved ? ` — kycTier now ${updated?.kycTier ?? "?"}` : ` — ${evt.upgradeMessage ?? ""}`),
   );
+
+  if (approved) {
+    // Re-derive the compliance risk rating from the new tier. Without this a
+    // freshly upgraded customer keeps the MEDIUM rating that "no NIN and below
+    // Tier 2" gave them, which feeds the fraud engine's RISK_RATING_HIGH signal.
+    try {
+      const { applyComplianceRisk } = await import("../compliance");
+      await applyComplianceRisk(va.userId);
+    } catch (e: any) {
+      console.error(`${tag} applyComplianceRisk failed for ${va.userId}:`, e?.message);
+    }
+  }
 }
 
 /** Best-effort user notification. Never blocks or fails the credit. */

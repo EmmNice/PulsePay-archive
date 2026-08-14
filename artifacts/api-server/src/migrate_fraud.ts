@@ -74,6 +74,37 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS risk_rating text NOT NULL DEFAULT 'LOW'`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_verification_count integer NOT NULL DEFAULT 0`,
 
+  // ── Business (KYB) verification ───────────────────────────────────────────
+  // Defaults to INDIVIDUAL, so every existing account keeps its tier limits.
+  // Only the admin approval path ever writes anything else.
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type text NOT NULL DEFAULT 'INDIVIDUAL'`,
+  `CREATE TABLE IF NOT EXISTS business_verifications (
+     id                  serial PRIMARY KEY,
+     user_id             varchar NOT NULL,
+     business_name       text NOT NULL,
+     registration_number text NOT NULL,
+     tin                 text,
+     business_type       text,
+     incorporation_date  text,
+     business_address    text,
+     directors           text,
+     documents           text,
+     status              text NOT NULL DEFAULT 'PENDING',
+     review_note         text,
+     reviewed_by         text,
+     reviewed_at         timestamp,
+     provider_ref        text,
+     provider_status     text,
+     created_at          timestamp NOT NULL DEFAULT now(),
+     updated_at          timestamp NOT NULL DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS business_verifications_user_idx ON business_verifications(user_id)`,
+  `CREATE INDEX IF NOT EXISTS business_verifications_status_idx ON business_verifications(status)`,
+  // At most one open application per customer. Without this, a customer could
+  // submit repeatedly and an admin could approve a stale duplicate.
+  `CREATE UNIQUE INDEX IF NOT EXISTS business_verifications_one_open_idx
+     ON business_verifications(user_id) WHERE status IN ('PENDING','UNDER_REVIEW')`,
+
   // ── Fraud detection records ───────────────────────────────────────────────
   `CREATE TABLE IF NOT EXISTS fraud_alerts (
      id           serial PRIMARY KEY,

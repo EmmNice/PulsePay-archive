@@ -929,6 +929,57 @@ export const fraudAlertReviews = pgTable("fraud_alert_reviews", {
 }));
 export type FraudAlertReview = typeof fraudAlertReviews.$inferSelect;
 
+// ── Business (KYB) verification ──────────────────────────────────────────────
+//
+// A business account has no PulsePay balance or spend ceiling, which makes the
+// approval decision the most consequential one in the product. The shape here
+// follows from that:
+//
+//   - The customer's submission creates a PENDING row and grants NOTHING. It does
+//     not touch users.account_type. Claiming to be a business must not lift a
+//     single limit, or the whole tier system is opt-out.
+//   - Approval is a separate admin action, recorded with the reviewer's id.
+//   - `status` is the only mutable column, so an approval decision is traceable
+//     to a row that still shows what was submitted.
+//
+// 9PSB WaaS v3.1 exposes corporate endpoints (/corporates/submit,
+// /corporates/status?tin=, /corporates/update) which are NOT yet wired up:
+// provider corporate onboarding needs credentials and a sandbox corporate record.
+// `providerRef` and `providerStatus` exist to hold that state once available, so
+// adopting it later is not a schema change.
+export const businessVerifications = pgTable("business_verifications", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  /** Registered business name, as it appears on the CAC certificate. */
+  businessName: text("business_name").notNull(),
+  /** CAC registration number (RC/BN). */
+  registrationNumber: text("registration_number").notNull(),
+  /** Tax Identification Number — 9PSB keys corporate status lookups on this. */
+  tin: text("tin"),
+  businessType: text("business_type"),          // LTD | BN | NGO | PLC | OTHER
+  incorporationDate: text("incorporation_date"),
+  businessAddress: text("business_address"),
+  /** JSON array of directors: name, BVN reference, role. Never raw BVNs. */
+  directors: text("directors"),
+  /** JSON array of uploaded document references. */
+  documents: text("documents"),
+  /** PENDING | UNDER_REVIEW | APPROVED | REJECTED */
+  status: text("status").default("PENDING").notNull(),
+  /** Why a rejection happened, so the customer can fix and resubmit. */
+  reviewNote: text("review_note"),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at"),
+  /** 9PSB corporate reference, once corporate onboarding is live. */
+  providerRef: text("provider_ref"),
+  providerStatus: text("provider_status"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  userIdx: index("business_verifications_user_idx").on(t.userId),
+  statusIdx: index("business_verifications_status_idx").on(t.status),
+}));
+export type BusinessVerification = typeof businessVerifications.$inferSelect;
+
 // ── Compliance Document Vault (metadata only — files referenced by URL) ──────
 export const complianceDocuments = pgTable("compliance_documents", {
   id: serial("id").primaryKey(),

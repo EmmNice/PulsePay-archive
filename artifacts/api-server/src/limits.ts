@@ -55,6 +55,56 @@ export const TIER_LIMITS: Readonly<Record<KycTier, TierLimits>> = {
   3: { label: "Ultimate Wallet", perTransaction: 2_000_000, daily: 2_000_000, balanceCap: 5_000_000 },
 } as const;
 
+// ── Account type ────────────────────────────────────────────────────────────
+
+export type AccountType = "INDIVIDUAL" | "BUSINESS";
+
+/**
+ * A VERIFIED business account has no PulsePay-imposed ceiling on what it may
+ * hold or move.
+ *
+ * "Unlimited" here means exactly one thing: these three numbers do not constrain
+ * the account. It does NOT mean unchecked. A business payment still passes
+ * through, in order:
+ *
+ *   - the fraud engine (`fraud/engine.ts`), which never consults tier or account
+ *     type, so a business moving ₦50m is scored the same way as anyone else —
+ *     within its limits and still capable of structuring
+ *   - `enforceComplianceLimits`, which refuses a BLOCKED account
+ *   - the balance check in the debit itself, which is arithmetic, not policy
+ *   - the provider's own ceilings, which are not ours to raise
+ *   - every admin control: suspension, restriction, service toggles
+ *
+ * Only the tier ceiling is lifted. Nothing else is.
+ */
+export const BUSINESS_LIMITS: TierLimits = {
+  label: "Business Account",
+  perTransaction: UNLIMITED,
+  daily: UNLIMITED,
+  balanceCap: UNLIMITED,
+} as const;
+
+export function normalizeAccountType(raw: string | null | undefined): AccountType {
+  return String(raw ?? "").toUpperCase() === "BUSINESS" ? "BUSINESS" : "INDIVIDUAL";
+}
+
+/**
+ * The limits that actually apply to an account.
+ *
+ * A business account is unlimited only once it is VERIFIED. An unverified
+ * applicant is still an individual on individual limits — otherwise merely
+ * *claiming* to be a business would lift every ceiling, which is precisely the
+ * self-service escalation the brief rules out.
+ */
+export function limitsFor(input: {
+  tier: number | null | undefined;
+  accountType?: string | null;
+}): TierLimits {
+  return normalizeAccountType(input.accountType) === "BUSINESS"
+    ? BUSINESS_LIMITS
+    : TIER_LIMITS[normalizeTier(input.tier)];
+}
+
 /**
  * CBN device-change rule: for 24 hours after switching devices a flat
  * ₦20,000 ceiling applies, overriding the tier limits when it is stricter.
@@ -84,8 +134,11 @@ export function formatLimit(value: number): string {
  * Returns `undefined` when uncapped so it can be passed straight to
  * `creditWallet`'s optional `capLimit`.
  */
-export function balanceCapFor(raw: number | null | undefined): number | undefined {
-  const cap = getTierLimits(raw).balanceCap;
+export function balanceCapFor(
+  raw: number | null | undefined,
+  accountType?: string | null,
+): number | undefined {
+  const cap = limitsFor({ tier: raw, accountType }).balanceCap;
   return Number.isFinite(cap) ? cap : undefined;
 }
 
@@ -166,6 +219,8 @@ export interface SpendRejection {
 
 export interface SpendContext {
   tier: KycTier;
+  /** Absent or INDIVIDUAL means tier limits apply. */
+  accountType?: string | null;
   amount: number;
   /** Total already spent in the rolling 24h window. */
   spent: number;
@@ -183,7 +238,8 @@ export interface SpendContext {
  */
 export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
   const now = ctx.now ?? new Date();
-  const limits = TIER_LIMITS[ctx.tier];
+  const limits = limitsFor({ tier: ctx.tier, accountType: ctx.accountType });
+  const isBusiness = normalizeAccountType(ctx.accountType) === "BUSINESS";
 
   const inReactivationWindow =
     !!ctx.reactivationLimitUntil && ctx.reactivationLimitUntil > now;
@@ -211,9 +267,13 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
       limit: perTransaction,
       message:
         `The most you can send in a single transaction is ${formatLimit(perTransaction)}. ` +
-        (ctx.tier < 3
-          ? `Complete Tier ${ctx.tier + 1} verification to raise this limit.`
-          : `Please split this into smaller transactions.`),
+        // A business account has no tier to upgrade to, so pointing one at KYC
+        // would send it somewhere that cannot help.
+        (isBusiness
+          ? `Please split this into smaller transactions.`
+          : ctx.tier < 3
+            ? `Complete Tier ${ctx.tier + 1} verification to raise this limit.`
+            : `Please split this into smaller transactions.`),
     };
   }
 
@@ -228,7 +288,7 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
       message:
         `Daily transaction limit of ${formatLimit(daily)} reached. ` +
         `You have ${formatLimit(remaining)} remaining today.` +
-        (!inReactivationWindow && ctx.tier < 3
+        (!inReactivationWindow && !isBusiness && ctx.tier < 3
           ? ` Complete Tier ${ctx.tier + 1} verification to increase your limits.`
           : ""),
     };
@@ -285,7 +345,11 @@ export async function assertSpendWithinLimits(
   await lockUserSpend(tx, opts.userId);
 
   const [userRow] = await tx
-    .select({ kycTier: users.kycTier, reactivationLimitUntil: users.reactivationLimitUntil })
+    .select({
+      kycTier: users.kycTier,
+      accountType: users.accountType,
+      reactivationLimitUntil: users.reactivationLimitUntil,
+    })
     .from(users)
     .where(eq(users.id, opts.userId));
 
@@ -293,6 +357,9 @@ export async function assertSpendWithinLimits(
 
   const rejection = evaluateSpend({
     tier: normalizeTier(userRow?.kycTier),
+    // Read inside the transaction, like the tier: a business downgrade must take
+    // effect on the very next payment, not whenever a cache happens to expire.
+    accountType: userRow?.accountType ?? null,
     amount: opts.amount,
     spent,
     reactivationLimitUntil: userRow?.reactivationLimitUntil ?? null,
@@ -311,9 +378,9 @@ export async function balanceCapForWallet(
   walletId: number,
 ): Promise<number | undefined> {
   const [row] = await exec
-    .select({ kycTier: users.kycTier })
+    .select({ kycTier: users.kycTier, accountType: users.accountType })
     .from(wallets)
     .innerJoin(users, eq(users.id, wallets.userId))
     .where(eq(wallets.id, walletId));
-  return balanceCapFor(row?.kycTier);
+  return balanceCapFor(row?.kycTier, row?.accountType);
 }
