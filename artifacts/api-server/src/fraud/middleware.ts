@@ -25,6 +25,20 @@ function readCounterparty(body: any): string | null {
   );
 }
 
+/**
+ * The card this request is about, if any.
+ *
+ * Only card routes carry one. A blocked bank transfer has no card to protect, and
+ * freezing an unrelated card because a transfer looked odd would punish the
+ * customer for something the card had no part in.
+ */
+function readCardId(req: any): string | null {
+  const fromParams = req.params?.cardId;
+  const fromBody = req.body?.cardId;
+  const candidate = typeof fromParams === "string" ? fromParams : typeof fromBody === "string" ? fromBody : null;
+  return candidate && candidate.trim() ? candidate.trim() : null;
+}
+
 function readAmount(body: any): number {
   const raw = body?.amount ?? body?.amountNgn;
   const parsed = parseFloat(raw);
@@ -124,6 +138,50 @@ export function enforceFraudControls(action: string) {
         severity: "critical",
         details: `score=${assessment.score} rules=${assessment.fired.map((r) => r.code).join(",")}`,
       });
+
+      /*
+       * ── Card protection ────────────────────────────────────────────────────
+       *
+       * A blocked card transaction means we believe this card may be compromised.
+       * Refusing this one request while leaving the card spendable elsewhere is not
+       * protection, so the card is FROZEN at Allawee as well.
+       *
+       * Freeze, never terminate. Termination at Allawee is an irreversible DELETE,
+       * and a heuristic must not destroy a customer's payment instrument — a false
+       * positive would be unrecoverable. Freezing is reversible by a human who has
+       * looked at the evidence.
+       *
+       * Deliberately not awaited in a way that can delay the refusal: the customer
+       * gets their answer immediately, and the freeze is recorded and reconciled
+       * independently. It carries FRAUD_ENGINE as the reason, so the customer
+       * cannot simply unfreeze it from the session that triggered the alert.
+       */
+      const frozenCardId = readCardId(req);
+      if (frozenCardId) {
+        void (async () => {
+          try {
+            const cardLifecycle = await import("../cards/lifecycle");
+            const result = await cardLifecycle.transition({
+              cardId: frozenCardId,
+              action: "FREEZE",
+              actorType: "FRAUD_ENGINE",
+              actorId: "FRAUD_ENGINE",
+              reason: "FRAUD_ENGINE",
+              note: `Automatic protective freeze. Score ${assessment!.score}: ${assessment!.fired.map((r) => r.code).join(", ")}`,
+              fraudAlertId: alertId ?? null,
+              ipAddress: getClientIp(req),
+            });
+            logSecurityEvent("card_auto_frozen", {
+              userId,
+              endpoint: action,
+              severity: "high",
+              details: `Card ${frozenCardId} frozen by the fraud engine (score ${assessment!.score}). Provider confirmed: ${result.ok}`,
+            });
+          } catch (e: any) {
+            console.error(`[Fraud] Protective card freeze failed for ${frozenCardId}:`, e?.message);
+          }
+        })();
+      }
 
       console.error(
         `[Fraud] BLOCKED score=${assessment.score} user=${userId} action=${action} rules=${assessment.fired.map((r) => r.code).join(",")}`,
