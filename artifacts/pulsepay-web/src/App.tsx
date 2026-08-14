@@ -60,7 +60,7 @@ import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
 import { useInactivityLogout } from "@/hooks/use-inactivity-logout";
-import { ShieldCheck, Loader2, Fingerprint, Eye, EyeOff, LogOut } from "lucide-react";
+import { ShieldCheck, Loader2, Eye, EyeOff, LogOut } from "lucide-react";
 
 import { useToast } from "@/hooks/use-toast";
 
@@ -162,12 +162,41 @@ function getLockAfterMs(): number | null {
   return 0;
 }
 
+/*
+ * The lock has to outlive a page load.
+ *
+ * `isLocked` was React state initialised to false with nothing persisted, so the
+ * gate was defeated by reloading the page: background the app until it locks,
+ * then press refresh and the dashboard renders unlocked. The session cookie is
+ * untouched by locking, so nothing else stood in the way.
+ *
+ * sessionStorage rather than localStorage: the lock should not outlive the tab,
+ * or a customer who closes a locked tab returns to a lock screen for a session
+ * that no longer exists.
+ */
+const LOCKED_STORAGE_KEY = "pulsepay_app_locked";
+
+function readPersistedLock(): boolean {
+  try { return sessionStorage.getItem(LOCKED_STORAGE_KEY) === "true"; } catch { return false; }
+}
+
+function writePersistedLock(locked: boolean): void {
+  try {
+    if (locked) sessionStorage.setItem(LOCKED_STORAGE_KEY, "true");
+    else sessionStorage.removeItem(LOCKED_STORAGE_KEY);
+  } catch { /* storage unavailable — fall back to in-memory only */ }
+}
+
 function useAppLock() {
-  const [isLocked, setIsLocked] = useState(false);
+  const [isLocked, setIsLocked] = useState(readPersistedLock);
   const bgTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hiddenAt = useRef<number | null>(null);
-  const lock = useCallback(() => setIsLocked(true), []);
-  const unlock = useCallback(() => { setIsLocked(false); hiddenAt.current = null; }, []);
+  const lock = useCallback(() => { writePersistedLock(true); setIsLocked(true); }, []);
+  const unlock = useCallback(() => {
+    writePersistedLock(false);
+    setIsLocked(false);
+    hiddenAt.current = null;
+  }, []);
 
   useEffect(() => {
     const ms = getLockAfterMs();
@@ -209,64 +238,29 @@ function AppLockScreen({ onUnlocked, user }: Props) {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [biometricAvailable, setBiometricAvailable] = useState(false);
-  const [biometricLoading, setBiometricLoading] = useState(false);
+
   const { logout } = useAuth();
 
-  useEffect(() => {
-    // Check if biometric is available
-    (async () => {
-      try {
-        if (window.PublicKeyCredential) {
-          const ok = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-          setBiometricAvailable(ok);
-        }
-      } catch {}
-    })();
-  }, []);
-
-  // ── WebAuthn / Biometric unlock ────────────────────────────────────────
-  async function tryBiometric(): Promise<boolean> {
-    try {
-      if (!window.PublicKeyCredential) return false;
-      const ok = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-      if (!ok) return false;
-
-      // Use a simple get() credential assertion to verify the platform authenticator.
-      // We use a random challenge - the goal is just to confirm the user's identity
-      // locally (FaceID / Fingerprint); no server-side verification needed for app unlock.
-      const challenge = new Uint8Array(32);
-      window.crypto.getRandomValues(challenge);
-
-      const credential = await navigator.credentials.get({
-        publicKey: {
-          challenge,
-          timeout: 60000,
-          userVerification: "required",
-          rpId: window.location.hostname,
-          allowCredentials: [], // any registered credential on this device
-        },
-      });
-
-      return !!credential;
-    } catch (err: any) {
-      // User cancelled or no credential registered
-      console.warn("Biometric error:", err?.message || err);
-      return false;
-    }
-  }
-
-  async function handleBiometric() {
-    setBiometricLoading(true);
-    setError("");
-    const success = await tryBiometric();
-    setBiometricLoading(false);
-    if (success) {
-      onUnlocked();
-    } else {
-      setError("Biometric verification failed or not set up. Please enter your password.");
-    }
-  }
+  /*
+   * Biometric unlock is deliberately not offered here.
+   *
+   * What used to run was a WebAuthn assertion with `allowCredentials: []`, a
+   * challenge generated in the browser, and `return !!credential` — the result
+   * was never sent anywhere. Three things follow. The challenge proves nothing,
+   * because whoever generated it also judged the answer. The assertion is not
+   * bound to the signed-in account, so any platform passkey for this origin
+   * unlocks whoever's session the tab holds. And PulsePay never registers a
+   * credential — `navigator.credentials.create` appears nowhere in the codebase
+   * — so the only passkeys this could ever match are ones some other flow left
+   * on the device.
+   *
+   * The Security centre's own stated principle is that showing a protection the
+   * customer does not have is worse than omitting it. Real Face ID / fingerprint
+   * belongs in the native apps, where the platform keystore does the binding, or
+   * behind server-side WebAuthn registration and assertion verification. Until
+   * one of those exists, the lock screen asks for the password, which is checked
+   * by the server.
+   */
 
   async function handlePasswordSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -311,26 +305,8 @@ function AppLockScreen({ onUnlocked, user }: Props) {
 
         <h1 className="text-2xl font-bold text-foreground mb-1">Welcome back, {firstName}</h1>
         <p className="text-sm text-muted-foreground mb-8">
-          {biometricAvailable
-            ? "Use your fingerprint or Face ID, or enter your password to continue"
-            : "Enter your password to continue"}
+          Enter your password to continue
         </p>
-
-        {/* Biometric button */}
-        {biometricAvailable && (
-          <button
-            onClick={handleBiometric}
-            disabled={biometricLoading || loading}
-            className="w-full mb-6 flex items-center justify-center gap-3 py-4 rounded-2xl border-2 border-primary/30 bg-primary/5 hover:bg-primary/10 active:scale-[0.98] transition-all"
-          >
-            {biometricLoading
-              ? <Loader2 className="w-6 h-6 animate-spin text-primary" />
-              : <Fingerprint className="w-6 h-6 text-primary" />}
-            <span className="font-semibold text-primary">
-              {biometricLoading ? "Verifying..." : "Use Fingerprint / Face ID"}
-            </span>
-          </button>
-        )}
 
         {/* Password form */}
         <form onSubmit={handlePasswordSubmit} className="w-full">

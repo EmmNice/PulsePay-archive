@@ -5,9 +5,17 @@ import { ArrowLeft, Fingerprint, Smartphone } from "lucide-react";
 import { Layout } from "@/components/Layout";
 
 /**
- * Biometric login preference. Client-only: the actual WebAuthn unlock lives in
- * the app-lock gate in App.tsx. Moved out of pages/Settings.tsx so Security
- * centre owns it.
+ * Biometric login preference — a stored intent, not an active protection.
+ *
+ * This toggle writes one localStorage key and nothing else. PulsePay never
+ * registers a WebAuthn credential (`navigator.credentials.create` appears
+ * nowhere), and the app-lock gate no longer performs an unverified assertion, so
+ * nothing in the web app authenticates anyone biometrically today. The screen
+ * says so plainly: the preference is carried forward for the native apps, where
+ * the platform keystore can actually bind a fingerprint to this account.
+ *
+ * The previous copy claimed "Your device supports biometric authentication"
+ * whenever the WebAuthn API existed, which read as "this is protecting you".
  */
 
 export const BIOMETRIC_STORAGE_KEY = "pulsepay_biometric_enabled";
@@ -25,11 +33,6 @@ export function BiometricScreen({ onBack }: { onBack: () => void }) {
     try { localStorage.setItem(BIOMETRIC_STORAGE_KEY, String(next)); } catch { /* storage unavailable */ }
   }
 
-  const isWebAuthnAvailable = !!(
-    typeof window !== "undefined" &&
-    window.PublicKeyCredential &&
-    navigator.credentials
-  );
 
   return (
     <Layout>
@@ -52,7 +55,8 @@ export function BiometricScreen({ onBack }: { onBack: () => void }) {
           </div>
           <p className="text-xl font-bold text-foreground mb-2">Face ID &amp; Fingerprint</p>
           <p className="text-sm text-muted-foreground text-center max-w-xs leading-relaxed">
-            Use your device's biometric sensor to log in quickly and securely without typing your password.
+            Save your preference now. Face ID and fingerprint unlock arrive with the
+            PulsePay mobile app — on the web, your password protects your account.
           </p>
         </div>
 
@@ -64,7 +68,7 @@ export function BiometricScreen({ onBack }: { onBack: () => void }) {
             <div className="flex-1">
               <p className="font-semibold text-sm text-foreground">Enable Biometric Login</p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {isWebAuthnAvailable ? "Your device supports biometric authentication" : "Available in the PulsePay mobile app"}
+                Applies in the PulsePay mobile app
               </p>
             </div>
             <button
@@ -79,19 +83,20 @@ export function BiometricScreen({ onBack }: { onBack: () => void }) {
           </div>
         </div>
 
-        {!isWebAuthnAvailable && (
-          <div className="rounded-2xl border border-border/50 bg-card px-5 py-4 mb-4">
-            <div className="flex items-start gap-3">
-              <Smartphone className="w-5 h-5 text-muted-foreground shrink-0 mt-0.5" />
-              <div>
-                <p className="text-sm font-semibold text-foreground">Mobile App Required</p>
-                <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
-                  Full biometric login (Face ID / Fingerprint) is available in the PulsePay mobile app. Your preference is saved and will be applied when you use the app.
-                </p>
-              </div>
+        {/* Shown unconditionally: the limitation is the same in every browser. */}
+        <div className="rounded-2xl border border-border/50 bg-card px-5 py-4 mb-4">
+          <div className="flex items-start gap-3">
+            <Smartphone className="w-5 h-5 text-muted-foreground shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-semibold text-foreground">Mobile app required</p>
+              <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                Face ID and fingerprint unlock need your device's secure keystore, which
+                only the PulsePay mobile app can use. On the web, your password is what
+                unlocks the app — this preference is saved and applied on mobile.
+              </p>
             </div>
           </div>
-        )}
+        </div>
 
         {enabled && (
           <motion.div
@@ -99,9 +104,10 @@ export function BiometricScreen({ onBack }: { onBack: () => void }) {
             animate={{ opacity: 1, y: 0 }}
             className="rounded-2xl bg-primary/5 border border-primary/20 px-5 py-4"
           >
-            <p className="text-sm font-semibold text-primary mb-1">Biometric login enabled</p>
+            <p className="text-sm font-semibold text-primary mb-1">Preference saved</p>
             <p className="text-xs text-muted-foreground">
-              Your preference is saved. You'll be prompted for biometric authentication on your next login via the mobile app.
+              You'll be prompted for biometric authentication in the PulsePay mobile app.
+              This does not change how the web app unlocks.
             </p>
           </motion.div>
         )}
