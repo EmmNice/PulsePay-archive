@@ -226,6 +226,16 @@ export interface SecurityConfigReport {
   sessionSecretSet: boolean;
   kycEncryptionKeySet: boolean;
   flutterwaveMode: "live" | "test" | "unconfigured";
+  /**
+   * Which Allawee environment card issuing actually points at.
+   *
+   * "live" means real card issuance is attempted; "mock" means the adapter
+   * fabricates cards locally regardless of the key being present. Reported
+   * because the two are indistinguishable from the outside — readiness shows
+   * `allawee: configured: true` in both cases — and the difference decides
+   * whether a card request touches live financial infrastructure.
+   */
+  allaweeMode: "live" | "mock" | "unconfigured";
   corsOrigins: string;
   warnings: string[];
   productionSafe: boolean;
@@ -240,6 +250,7 @@ export interface SecurityConfigReport {
 export function computeSecurityConfig(
   env: NodeJS.ProcessEnv,
   flutterwave: { enabled: boolean; isLive: boolean },
+  allawee: { enabled: boolean; isLive: boolean } = { enabled: false, isLive: false },
 ): SecurityConfigReport {
   const sessionSecret = env.SESSION_SECRET ?? "";
   const kycKey = env.KYC_ENCRYPTION_KEY ?? "";
@@ -291,6 +302,31 @@ export function computeSecurityConfig(
       "customers belong to no real card and cannot transact. Remove before production.",
     );
   }
+  /*
+   * Which Allawee environment cards point at, and whether that agrees with the
+   * rest of the platform.
+   *
+   * A live issuing key alongside a test-mode funding bypass is the dangerous
+   * combination: the operator believes the deployment is a sandbox because
+   * payments are test-mode, while every card request goes to real issuing
+   * infrastructure. Neither readiness nor this report said which environment
+   * cards used, so there was no way to notice.
+   */
+  if (allawee.enabled && allawee.isLive) {
+    if (testMode || (flutterwave.enabled && !flutterwave.isLive)) {
+      warnings.push(
+        "MIXED ENVIRONMENTS — ALLAWEE_API_KEY is a LIVE issuing key while the rest of the " +
+        "platform is in test mode. Card requests go to real issuing infrastructure. Use an " +
+        "Allawee test key for sandbox work, or take the platform out of test mode.",
+      );
+    }
+  } else if (allawee.enabled) {
+    warnings.push(
+      "ALLAWEE_API_KEY is not a live_ key — virtual cards are issued LOCALLY as MOCK cards " +
+      "and no provider call is made. Card lifecycle behaviour observed here does not " +
+      "exercise the issuer.",
+    );
+  }
 
   return {
     nodeEnv: env.NODE_ENV ?? "(unset)",
@@ -300,6 +336,7 @@ export function computeSecurityConfig(
     sessionSecretSet: !!sessionSecret,
     kycEncryptionKeySet: !!kycKey,
     flutterwaveMode: flutterwave.enabled ? (flutterwave.isLive ? "live" : "test") : "unconfigured",
+    allaweeMode: allawee.enabled ? (allawee.isLive ? "live" : "mock") : "unconfigured",
     corsOrigins: env.CORS_ORIGINS ?? "(unset)",
     warnings,
     productionSafe: warnings.length === 0,

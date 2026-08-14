@@ -5918,10 +5918,17 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * whether lengths meet the minimums the code enforces.
    */
   app.get("/api/admin/diag/security-config", isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    res.json(computeSecurityConfig(process.env, {
-      enabled: flutterwave.flutterwaveEnabled,
-      isLive: flutterwave.flutterwaveIsLive,
-    }));
+    res.json(computeSecurityConfig(
+      process.env,
+      {
+        enabled: flutterwave.flutterwaveEnabled,
+        isLive: flutterwave.flutterwaveIsLive,
+      },
+      {
+        enabled: allawee.allaweeEnabled,
+        isLive: cardAdapter.ALLAWEE_LIVE,
+      },
+    ));
   });
 
   app.get("/api/admin/controls", isAuthenticated, isAdminMiddleware, async (_req, res) => {
