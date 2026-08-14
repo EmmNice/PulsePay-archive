@@ -42,7 +42,7 @@ type ThemeProviderState = {
 };
 
 const initialState: ThemeProviderState = {
-  theme: "light",
+  theme: "dark",
   setTheme: () => null,
 };
 
@@ -50,20 +50,37 @@ const ThemeProviderContext = createContext<ThemeProviderState>(initialState);
 
 export function ThemeProvider({
   children,
-  defaultTheme = "light",
+  defaultTheme = "dark",
   storageKey = "pulsepay-ui-theme",
   ...props
 }: ThemeProviderProps) {
   const [theme, setTheme] = useState<Theme>(() => {
     const stored = localStorage.getItem(storageKey) as Theme | null;
-    // If user has never explicitly chosen a theme, or chose system/dark before
-    // we introduced the light default, fall back to light.
-    if (!stored || stored === "system") {
+    // Dark is the intended PulsePay appearance, so a customer who has never
+    // chosen gets dark. "system" is a legitimate saved choice and must be
+    // preserved — an earlier version coerced it to the default, which silently
+    // removed the System option for anyone who had picked it.
+    if (stored !== "dark" && stored !== "light" && stored !== "system") {
       localStorage.setItem(storageKey, defaultTheme);
       return defaultTheme;
     }
     return stored;
   });
+
+  // Follow the OS while "system" is selected, rather than only reading it once
+  // on mount: otherwise the app stops matching the phone at sunset.
+  useEffect(() => {
+    if (theme !== "system") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      if (isLightOnlyPath(window.location.pathname)) return;
+      const root = window.document.documentElement;
+      root.classList.remove("light", "dark");
+      root.classList.add(media.matches ? "dark" : "light");
+    };
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, [theme]);
 
   useEffect(() => {
     // Cede control on light-only routes. Two other mechanisms already handle

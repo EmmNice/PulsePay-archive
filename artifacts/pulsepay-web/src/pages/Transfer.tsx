@@ -843,7 +843,7 @@ export default function Transfer() {
                       else setExternalAmount(String(amt));
                     }}
                     className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
-                      numericAmount === amt ? "bg-primary text-white border-primary" : "border-border/60 hover:bg-accent hover:border-primary/40"
+                      numericAmount === amt ? "bg-primary text-primary-foreground border-primary" : "border-border/60 hover:bg-accent hover:border-primary/40"
                     }`}
                   >
                     ₦{amt.toLocaleString()}

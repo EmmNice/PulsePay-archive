@@ -525,7 +525,7 @@ function ChatView({
 
           {/* Chat header */}
           <div className="flex items-center gap-3 px-4 py-3 border-b border-border/50 bg-muted/30 shrink-0">
-            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0 ${roomMode === "ai" ? "bg-primary" : "bg-primary"}`}>
+            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-primary-foreground shrink-0 ${roomMode === "ai" ? "bg-primary" : "bg-primary"}`}>
               {roomMode === "ai" ? <Sparkles className="w-4 h-4" /> : <HeadphonesIcon className="w-4 h-4" />}
             </div>
             <div className="flex-1 min-w-0">
@@ -568,7 +568,7 @@ function ChatView({
                   if (isAi) {
                     return (
                       <div key={msg.id} className="flex gap-2" data-testid={`msg-${msg.id}`}>
-                        <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-white shrink-0 mt-auto">
+                        <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-primary-foreground shrink-0 mt-auto">
                           <Sparkles className="w-3.5 h-3.5" />
                         </div>
                         <div className="px-3.5 py-2.5 rounded-2xl rounded-tl-sm max-w-[78%] break-words bg-muted">
@@ -581,7 +581,7 @@ function ChatView({
                   return (
                     <div key={msg.id} className={`flex gap-2 ${msg.isAdmin ? "" : "flex-row-reverse"}`} data-testid={`msg-${msg.id}`}>
                       {msg.isAdmin && (
-                        <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-white text-xs font-bold shrink-0 mt-auto">S</div>
+                        <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-primary-foreground text-xs font-bold shrink-0 mt-auto">S</div>
                       )}
                       <div className={`px-3.5 py-2.5 rounded-2xl max-w-[75%] break-words ${msg.isAdmin ? "bg-muted rounded-tl-sm" : "bg-primary text-primary-foreground rounded-tr-sm"}`}>
                         <p className="text-sm leading-relaxed">{msg.message}</p>
@@ -596,7 +596,7 @@ function ChatView({
                 {/* Typing indicators */}
                 {aiLoading && (
                   <div className="flex items-center gap-2">
-                    <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-white shrink-0">
+                    <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-primary-foreground shrink-0">
                       <Sparkles className="w-3.5 h-3.5" />
                     </div>
                     <div className="bg-muted px-3 py-2.5 rounded-2xl rounded-tl-sm flex gap-1 items-center">
@@ -608,7 +608,7 @@ function ChatView({
                 )}
                 {adminTyping && roomMode === "human" && (
                   <div className="flex items-center gap-2">
-                    <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-white text-xs font-bold shrink-0">S</div>
+                    <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-primary-foreground text-xs font-bold shrink-0">S</div>
                     <div className="bg-muted px-3 py-2.5 rounded-2xl rounded-tl-sm flex gap-1 items-center">
                       <span className="w-1.5 h-1.5 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:0ms]" />
                       <span className="w-1.5 h-1.5 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:150ms]" />

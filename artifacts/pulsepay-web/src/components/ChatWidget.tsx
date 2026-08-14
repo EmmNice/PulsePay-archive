@@ -87,7 +87,7 @@ export function ChatWidget() {
           {/* Header */}
           <div className="flex items-center justify-between px-4 py-3 bg-primary text-primary-foreground">
             <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center">
+              <div className="w-8 h-8 rounded-full bg-primary-foreground/20 flex items-center justify-center">
                 <MessageCircle className="w-4 h-4" />
               </div>
               <div>
@@ -103,10 +103,10 @@ export function ChatWidget() {
               </div>
             </div>
             <div className="flex items-center gap-1">
-              <button onClick={() => setMinimized(true)} className="p-1.5 rounded-lg hover:bg-white/20 transition-colors">
+              <button onClick={() => setMinimized(true)} className="p-1.5 rounded-lg hover:bg-primary-foreground/20 transition-colors">
                 <Minimize2 className="w-4 h-4" />
               </button>
-              <button onClick={() => setOpen(false)} className="p-1.5 rounded-lg hover:bg-white/20 transition-colors">
+              <button onClick={() => setOpen(false)} className="p-1.5 rounded-lg hover:bg-primary-foreground/20 transition-colors">
                 <X className="w-4 h-4" />
               </button>
             </div>

@@ -273,7 +273,7 @@ export default function Airtime() {
                     type="button"
                     onClick={() => handleAmountInput(String(a))}
                     className={`py-2 rounded-xl text-sm font-semibold border transition-all active:scale-95 ${
-                      numericAmount === a ? "bg-primary text-white border-primary" : "border-border/50 bg-card text-foreground hover:border-primary/40"
+                      numericAmount === a ? "bg-primary text-primary-foreground border-primary" : "border-border/50 bg-card text-foreground hover:border-primary/40"
                     }`}
                   >
                     ₦{a.toLocaleString()}
