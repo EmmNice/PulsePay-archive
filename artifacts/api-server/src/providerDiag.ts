@@ -23,6 +23,15 @@ export interface ProviderFailure {
   /** Provider error code, when one was returned. */
   code?: string;
   message: string;
+  /**
+   * Field-level detail from the provider body.
+   *
+   * Kept separate from `message` because the top-level message is often a
+   * summary with no diagnostic value at all — Allawee answers "Validation
+   * failed" and names the offending field only here — and because this is the
+   * part most likely to echo request data, so it gets the same scrubbing.
+   */
+  detail?: string;
 }
 
 const MAX_ENTRIES = 25;
@@ -69,6 +78,11 @@ export function recordProviderFailure(
         ? anyErr.message
         : String(err ?? "unknown"),
     ),
+    detail: anyErr?.detail
+      ? scrubProviderMessage(
+          typeof anyErr.detail === "string" ? anyErr.detail : JSON.stringify(anyErr.detail),
+        )
+      : undefined,
   });
   if (failures.length > MAX_ENTRIES) failures.length = MAX_ENTRIES;
 }

@@ -87,6 +87,27 @@ describe("recordProviderFailure", () => {
     expect(failures[0].operation).toBe("op-39");
   });
 
+  it("keeps field-level detail, which is often the only diagnostic part", () => {
+    // Allawee answers a rejected registration with the summary "Validation
+    // failed" and names the offending field only in the body.
+    recordProviderFailure("allawee", "POST /customers", {
+      message: "Validation failed",
+      status: 400,
+      detail: [{ field: "dateOfBirth", issue: "required" }],
+    });
+    const [failure] = recentProviderFailures();
+    expect(failure.detail).toContain("dateOfBirth");
+    expect(failure.detail).toContain("required");
+  });
+
+  it("scrubs detail as well as message", () => {
+    recordProviderFailure("allawee", "POST /customers", {
+      message: "Validation failed",
+      detail: '{"bvn":"22345678901"}',
+    });
+    expect(recentProviderFailures()[0].detail).not.toContain("22345678901");
+  });
+
   it("scrubs on the way in, not on the way out", () => {
     // Storing raw and filtering at read time would leave sensitive text sitting
     // in process memory, and one forgotten reader would expose it.
