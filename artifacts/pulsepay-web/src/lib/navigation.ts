@@ -258,6 +258,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/vault": "Pulse Vault",
   "/subscriptions": "Scheduled payments",
   "/rewards": "Rewards",
+  "/fin": "Fin",
   "/add-funds": "Add money",
   "/support": "Help and support",
   "/faq": "FAQs",

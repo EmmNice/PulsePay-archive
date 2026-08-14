@@ -2246,7 +2246,13 @@ export default function Admin() {
   }
 
   return (
-    <div className="min-h-screen bg-sidebar">
+    /*
+     * `admin-theme` re-declares the brand tokens as indigo/slate (see index.css).
+     * The customer app is Pulse Coral; the admin console deliberately is not, so
+     * staff can never mistake an internal screen for a customer one. Scoping it
+     * at the root means every admin screen inherits it with no per-screen work.
+     */
+    <div className="admin-theme min-h-screen bg-sidebar">
     <div className="flex min-h-screen">
       {/* Mobile sidebar overlay */}
       {mobileSidebarOpen && (

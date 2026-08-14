@@ -610,8 +610,8 @@ export default function MoneyPage() {
               </Card>
             )}
 
-            {/* Money AI CTA */}
-            <Link href="/money-ai">
+            {/* Fin CTA — the financial intelligence assistant, formerly "Money AI" */}
+            <Link href="/fin">
               <Card interactive className="overflow-hidden p-0">
                 <div className="relative bg-primary-surface px-card py-4">
                   <div className="flex items-center gap-3">
@@ -619,7 +619,7 @@ export default function MoneyPage() {
                       <Brain className="h-5 w-5 text-primary" />
                     </div>
                     <div className="flex-1">
-                      <p className="text-body-strong text-foreground">Money AI</p>
+                      <p className="text-body-strong text-foreground">Fin</p>
                       <p className="text-caption text-muted-foreground">
                         Ask questions about your spending, get insights, and plan better
                       </p>

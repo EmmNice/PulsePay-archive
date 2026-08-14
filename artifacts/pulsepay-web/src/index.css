@@ -45,19 +45,32 @@
      Elevation reads as a firmer tint rather than a brighter one, which is what
      keeps screenshots from washing out to white.
      ------------------------------------------------------------------------- */
-  --background: 165 18% 96%;        /* #F2F6F5 mist */
-  --foreground: 210 33% 9%;         /* #101820 deep ink */
+  /* ── PULSE CORAL (light) ────────────────────────────────────────────────────
+     The customer identity. Warm coral surfaces + deep ink + controlled
+     neutrals — recognisable from across a room, before the logo is legible.
 
-  --card: 171 18% 92%;              /* #E8EFEE blue-grey surface — NOT white */
-  --card-foreground: 210 33% 9%;
-  --card-border: 171 16% 82%;       /* #CBD9D7 */
+     There is no pure white in the surface stack, and the tint is deliberately
+     strong enough to survive a phone screen at low brightness:
+       #FFF7F5 canvas -> #FCE9E5 card -> #F7DCD6 raised
+     Elevation deepens the warmth rather than bleaching toward white.
 
-  --raised: 169 19% 89%;            /* #DDE8E6 elevated */
-  --raised-foreground: 210 33% 9%;
+     NOTE: this scope is CUSTOMER ONLY. The admin console re-declares these same
+     tokens as indigo/slate in `.admin-theme` further down, so staff can never
+     mistake an internal screen for a customer one.
+     ------------------------------------------------------------------------- */
+  --background: 12 100% 98%;        /* #FFF7F5 warm coral canvas */
+  --foreground: 215 22% 11%;        /* #151A21 deep ink */
 
-  --popover: 169 19% 89%;           /* sheets/menus lift by tint, not by white */
-  --popover-foreground: 210 33% 9%;
-  --popover-border: 171 16% 82%;
+  --card: 10 79% 94%;               /* #FCE9E5 soft coral surface — NOT white */
+  --card-foreground: 215 22% 11%;
+  --card-border: 8 44% 84%;         /* #E8C9C4 */
+
+  --raised: 11 67% 90%;             /* #F7DCD6 deeper warm tint */
+  --raised-foreground: 215 22% 11%;
+
+  --popover: 11 67% 90%;            /* sheets/menus lift by warmth, not by white */
+  --popover-foreground: 215 22% 11%;
+  --popover-border: 8 44% 84%;
 
   /* --- Brand ---------------------------------------------------------- */
   /* PulsePay aqua. Dark mode is the primary experience (see .dark), so the
@@ -70,30 +83,34 @@
      Its foreground is deep ink, not white: white on #00C2A8 is ~2.3:1 and fails
      AA, while ink is ~8:1. Ink-on-aqua also looks materially more premium than
      the white-on-teal button every other fintech ships. */
-  --primary: 172 100% 38%;          /* #00C2A8 */
-  --primary-foreground: 210 33% 9%; /* #101820 */
-  --primary-hover: 172 100% 33%;
-  --primary-active: 172 100% 28%;
-  --primary-surface: 167 49% 92%;   /* #E2F5F1 aqua-tinted surface */
-  --primary-border: hsl(172 80% 32%);
+  /* Pulse Coral — the one brand family. Deep coral carries hover/active and any
+     fill that must hold small white text (white on #E85D4A is ~3:1, white on
+     #B83E32 is ~5.9:1), so the brand hue stays exact while text stays legible. */
+  --primary: 7 78% 60%;             /* #E85D4A Pulse Coral */
+  --primary-foreground: 0 0% 100%;
+  --primary-hover: 6 65% 52%;
+  --primary-active: 5 57% 46%;      /* #B83E32 deep coral */
+  --primary-surface: 10 79% 94%;    /* #FCE9E5 soft coral surface */
+  --primary-border: hsl(5 57% 46%);
 
-  /* Secondary = quiet blue-grey surface action, still tinted, never white */
-  --secondary: 169 19% 89%;
-  --secondary-foreground: 210 33% 12%;
-  --secondary-border: hsl(171 16% 80%);
+  /* Secondary = quiet warm surface action, still tinted, never white */
+  --secondary: 11 67% 90%;
+  --secondary-foreground: 215 22% 14%;
+  --secondary-border: hsl(8 44% 82%);
 
   /* Accent = tinted brand surface (selected rows, active nav).
      Intentionally NOT a second hue: a competing accent hue is what makes an
      interface look like a template. */
   /* Accent = the aqua tint. Used for selected rows, active nav and highlights —
      the recognisable PulsePay wash. */
-  --accent: 167 49% 92%;            /* #E2F5F1 */
-  --accent-foreground: 172 100% 22%;
-  --accent-border: hsl(167 40% 84%);
+  /* Accent = the coral wash. Selected rows, active nav, highlights. */
+  --accent: 10 79% 94%;             /* #FCE9E5 */
+  --accent-foreground: 5 57% 40%;
+  --accent-border: hsl(8 44% 86%);
 
-  --muted: 171 18% 92%;
-  --muted-foreground: 204 10% 41%;  /* #5F6B73 */
-  --muted-border: hsl(171 16% 84%);
+  --muted: 10 60% 95%;
+  --muted-foreground: 212 9% 41%;   /* #5F6872 */
+  --muted-border: hsl(8 40% 88%);
 
   /* --- Financial semantics -------------------------------------------- */
   /* Money-in is a leaf green, deliberately a different hue from the aqua
@@ -144,12 +161,12 @@
   --disabled-surface: 220 14% 94%;
 
   /* --- Lines & focus -------------------------------------------------- */
-  --border: 171 16% 82%;            /* #CBD9D7 */
-  --border-strong: 171 16% 74%;
-  --input: 171 16% 80%;
-  --ring: 172 100% 38%;
-  --button-outline: hsl(171 16% 78%);
-  --badge-outline: hsl(171 16% 82%);
+  --border: 8 44% 84%;              /* #E8C9C4 */
+  --border-strong: 8 40% 76%;
+  --input: 8 44% 82%;
+  --ring: 7 78% 60%;
+  --button-outline: hsl(8 40% 80%);
+  --badge-outline: hsl(8 44% 84%);
 
   /* --- Elevation ------------------------------------------------------ */
   --shadow-color: 213 40% 18%;
@@ -176,33 +193,35 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 
   /* --- Data visualisation --------------------------------------------- */
-  --chart-1: 174 74% 32%;
+  /* Charts lead with the brand, then use semantic hues only for meaning. */
+  --chart-1: 7 78% 55%;             /* Pulse Coral */
   --chart-2: 152 58% 34%;
   --chart-3: 40 88% 42%;
   --chart-4: 205 74% 42%;
   --chart-5: 268 36% 48%;
 
   /* --- Admin sidebar -------------------------------------------------- */
-  --sidebar: 217 40% 12%;
-  --sidebar-foreground: 205 20% 92%;
-  --sidebar-border: 217 26% 22%;
-  --sidebar-ring: 174 70% 44%;
-  --sidebar-primary: 174 70% 42%;
-  --sidebar-primary-foreground: 217 45% 8%;
-  --sidebar-primary-border: hsl(174 62% 34%);
-  --sidebar-accent: 217 30% 19%;
-  --sidebar-accent-foreground: 205 20% 96%;
-  --sidebar-accent-border: hsl(217 26% 25%);
+  /* Admin chrome is INDIGO/SLATE, never Pulse Coral — see the .admin-theme block. */
+  --sidebar: 226 34% 13%;
+  --sidebar-foreground: 220 20% 92%;
+  --sidebar-border: 226 22% 24%;
+  --sidebar-ring: 243 70% 62%;
+  --sidebar-primary: 243 75% 66%;
+  --sidebar-primary-foreground: 226 40% 10%;
+  --sidebar-primary-border: hsl(243 60% 52%);
+  --sidebar-accent: 226 26% 20%;
+  --sidebar-accent-foreground: 220 20% 96%;
+  --sidebar-accent-border: hsl(226 22% 27%);
 
   /* --- Admin header & content ----------------------------------------- */
-  --admin-header: 217 40% 10%;
+  --admin-header: 226 34% 11%;
   --admin-header-foreground: 205 20% 94%;
   --admin-header-border: 217 26% 19%;
   --admin-content: 217 36% 8%;
   --admin-content-foreground: 205 20% 92%;
   --admin-muted: 217 26% 15%;
   --admin-muted-foreground: 205 14% 58%;
-  --admin-badge: 174 60% 38%;
+  --admin-badge: 243 60% 52%;
   --admin-badge-foreground: 217 45% 8%;
 }
 
@@ -221,42 +240,42 @@
    aqua glow (.hero-balance below), so it reads as the hero of the app.
    ========================================================================== */
 .dark {
-  --background: 220 49% 8%;         /* #0B1220 */
-  --foreground: 200 20% 98%;        /* soft near-white, never pure #FFF */
+  --background: 220 17% 7%;         /* #0F1115 */
+  --foreground: 210 6% 96%;         /* #F4F5F6 — never pure white */
 
-  --card: 221 46% 12%;              /* #111A2E */
-  --card-foreground: 200 20% 98%;
-  --card-border: 217 28% 20%;
+  --card: 220 16% 11%;              /* #171A20 */
+  --card-foreground: 210 6% 96%;
+  --card-border: 220 14% 20%;
 
-  --raised: 219 41% 16%;            /* #18243A */
-  --raised-foreground: 200 20% 98%;
+  --raised: 220 16% 15%;            /* #20242C */
+  --raised-foreground: 210 6% 96%;
 
-  --popover: 219 41% 16%;
-  --popover-foreground: 200 20% 98%;
-  --popover-border: 217 28% 22%;
+  --popover: 220 16% 15%;
+  --popover-foreground: 210 6% 96%;
+  --popover-border: 220 14% 22%;
 
   /* Aqua at 50% lightness: bright enough to carry the brand on ink, dark
      enough that ink-coloured text on top of it passes AA. */
-  /* Same #00C2A8 as light mode — the accent is a brand constant, so a PulsePay
-     screen is recognisable in either appearance. Slightly lifted on hover only. */
-  --primary: 172 100% 38%;          /* #00C2A8 */
-  --primary-foreground: 220 49% 8%; /* ink on aqua, both modes */
-  --primary-hover: 172 90% 44%;
-  --primary-active: 172 85% 50%;
-  --primary-surface: 176 44% 15%;
-  --primary-border: hsl(172 70% 32%);
+  /* The SAME #E85D4A as light mode — Pulse Coral is a brand constant, so dark
+     mode is recognisably the same product rather than an unrelated theme. */
+  --primary: 7 78% 60%;             /* #E85D4A */
+  --primary-foreground: 0 0% 100%;
+  --primary-hover: 7 82% 66%;
+  --primary-active: 7 85% 71%;
+  --primary-surface: 6 32% 18%;     /* coral-tinted dark surface */
+  --primary-border: hsl(6 50% 40%);
 
-  --secondary: 218 28% 18%;
-  --secondary-foreground: 200 16% 96%;
-  --secondary-border: hsl(217 26% 25%);
+  --secondary: 220 16% 18%;
+  --secondary-foreground: 210 6% 96%;
+  --secondary-border: hsl(220 14% 25%);
 
-  --accent: 176 44% 16%;
-  --accent-foreground: 172 70% 68%;
-  --accent-border: hsl(174 34% 26%);
+  --accent: 6 32% 18%;
+  --accent-foreground: 7 85% 74%;
+  --accent-border: hsl(6 38% 28%);
 
-  --muted: 218 28% 17%;
-  --muted-foreground: 210 16% 72%;
-  --muted-border: hsl(217 26% 24%);
+  --muted: 220 14% 17%;
+  --muted-foreground: 214 10% 68%;  /* #A5ACB5 */
+  --muted-border: hsl(220 14% 24%);
 
   --money-in: 152 64% 52%;
   --money-in-surface: 152 42% 14%;
@@ -300,12 +319,12 @@
   --disabled-foreground: 213 10% 58%;
   --disabled-surface: 218 26% 16%;
 
-  --border: 217 28% 20%;
-  --border-strong: 217 24% 28%;
-  --input: 217 26% 25%;
-  --ring: 172 100% 38%;
-  --button-outline: hsl(217 26% 27%);
-  --badge-outline: hsl(217 26% 25%);
+  --border: 220 14% 20%;
+  --border-strong: 220 12% 28%;
+  --input: 220 14% 25%;
+  --ring: 7 78% 60%;
+  --button-outline: hsl(220 12% 27%);
+  --badge-outline: hsl(220 14% 25%);
 
   --shadow-color: 220 70% 2%;
   --shadow-e1: 0 1px 2px 0 hsl(var(--shadow-color) / 0.40),
@@ -315,33 +334,124 @@
   --shadow-e3: 0 4px 8px -2px hsl(var(--shadow-color) / 0.50),
                0 24px 48px -12px hsl(var(--shadow-color) / 0.70);
 
-  --chart-1: 172 72% 54%;
+  --chart-1: 7 82% 64%;             /* Pulse Coral */
   --chart-2: 152 58% 52%;
   --chart-3: 42 90% 58%;
   --chart-4: 205 82% 62%;
   --chart-5: 266 62% 70%;
 
-  --sidebar: 220 42% 9%;
-  --sidebar-foreground: 205 20% 92%;
-  --sidebar-border: 217 28% 19%;
-  --sidebar-ring: 172 76% 50%;
-  --sidebar-primary: 172 76% 50%;
-  --sidebar-primary-foreground: 220 50% 8%;
-  --sidebar-primary-border: hsl(172 60% 40%);
-  --sidebar-accent: 219 32% 17%;
-  --sidebar-accent-foreground: 205 20% 95%;
-  --sidebar-accent-border: hsl(217 26% 23%);
+  --sidebar: 226 38% 9%;
+  --sidebar-foreground: 220 20% 92%;
+  --sidebar-border: 226 24% 19%;
+  --sidebar-ring: 243 80% 68%;
+  --sidebar-primary: 243 80% 68%;
+  --sidebar-primary-foreground: 226 40% 9%;
+  --sidebar-primary-border: hsl(243 60% 54%);
+  --sidebar-accent: 226 28% 17%;
+  --sidebar-accent-foreground: 220 20% 95%;
+  --sidebar-accent-border: hsl(226 24% 23%);
 
   /* --- Admin header & content (dark mode) ----------------------------- */
-  --admin-header: 220 44% 7%;
+  --admin-header: 226 38% 8%;
   --admin-header-foreground: 205 20% 94%;
   --admin-header-border: 217 28% 17%;
   --admin-content: 220 46% 5%;
   --admin-content-foreground: 205 20% 92%;
   --admin-muted: 219 30% 13%;
   --admin-muted-foreground: 205 14% 58%;
-  --admin-badge: 172 70% 46%;
+  --admin-badge: 243 75% 62%;
   --admin-badge-foreground: 220 50% 8%;
+}
+
+/* ==========================================================================
+   ADMIN CONSOLE — INDIGO / SLATE, deliberately NOT the customer brand
+   --------------------------------------------------------------------------
+   Staff must never mistake an internal screen for a customer one, so the admin
+   console re-declares the same brand tokens in a different family. Because it
+   overrides the tokens rather than restyling components, every admin screen
+   inherits indigo automatically and no admin markup needs to know about it.
+
+   Applied by wrapping the admin page root in `.admin-theme`. Works in both
+   appearances — the paired `.dark .admin-theme` block follows.
+   ========================================================================== */
+.admin-theme {
+  --background: 220 26% 96%;
+  --foreground: 222 30% 12%;
+
+  --card: 220 30% 99%;
+  --card-foreground: 222 30% 12%;
+  --card-border: 220 18% 88%;
+
+  --raised: 0 0% 100%;
+  --raised-foreground: 222 30% 12%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 222 30% 12%;
+  --popover-border: 220 18% 88%;
+
+  --primary: 243 60% 47%;           /* indigo */
+  --primary-foreground: 0 0% 100%;
+  --primary-hover: 243 60% 41%;
+  --primary-active: 243 60% 35%;
+  --primary-surface: 243 60% 96%;
+  --primary-border: hsl(243 60% 40%);
+
+  --secondary: 220 22% 93%;
+  --secondary-foreground: 222 30% 16%;
+  --secondary-border: hsl(220 18% 86%);
+
+  --accent: 243 60% 96%;
+  --accent-foreground: 243 60% 38%;
+  --accent-border: hsl(243 40% 88%);
+
+  --muted: 220 22% 94%;
+  --muted-foreground: 220 12% 42%;
+  --muted-border: hsl(220 18% 88%);
+
+  --border: 220 18% 88%;
+  --border-strong: 220 16% 80%;
+  --input: 220 18% 84%;
+  --ring: 243 60% 52%;
+  --button-outline: hsl(220 18% 84%);
+  --badge-outline: hsl(220 18% 86%);
+}
+
+.dark .admin-theme {
+  --background: 224 32% 8%;
+  --foreground: 220 14% 96%;
+
+  --card: 224 28% 12%;
+  --card-foreground: 220 14% 96%;
+  --card-border: 224 18% 22%;
+
+  --raised: 224 24% 16%;
+  --raised-foreground: 220 14% 96%;
+  --popover: 224 24% 16%;
+  --popover-foreground: 220 14% 96%;
+  --popover-border: 224 18% 24%;
+
+  --primary: 243 80% 68%;
+  --primary-foreground: 224 40% 10%;
+  --primary-hover: 243 80% 74%;
+  --primary-active: 243 80% 79%;
+  --primary-surface: 243 40% 20%;
+  --primary-border: hsl(243 60% 54%);
+
+  --secondary: 224 20% 18%;
+  --secondary-foreground: 220 14% 96%;
+  --secondary-border: hsl(224 18% 26%);
+
+  --accent: 243 40% 20%;
+  --accent-foreground: 243 80% 80%;
+  --accent-border: hsl(243 34% 30%);
+
+  --muted: 224 20% 17%;
+  --muted-foreground: 220 12% 70%;
+  --muted-border: hsl(224 18% 24%);
+
+  --border: 224 18% 22%;
+  --border-strong: 224 16% 30%;
+  --input: 224 18% 26%;
+  --ring: 243 80% 68%;
 }
 
 /* ==========================================================================
@@ -392,13 +502,13 @@
    ========================================================================== */
 .hero-balance {
   background-image:
-    radial-gradient(120% 140% at 0% 0%, hsl(176 60% 18% / 0.85) 0%, transparent 55%),
-    radial-gradient(90% 120% at 100% 0%, hsl(172 70% 22% / 0.55) 0%, transparent 60%);
-  border-color: hsl(174 40% 30% / 0.55);
+    radial-gradient(120% 140% at 0% 0%, hsl(6 55% 20% / 0.85) 0%, transparent 55%),
+    radial-gradient(90% 120% at 100% 0%, hsl(7 62% 24% / 0.55) 0%, transparent 60%);
+  border-color: hsl(7 45% 34% / 0.55);
   box-shadow:
-    inset 0 1px 0 0 hsl(172 80% 70% / 0.10),
+    inset 0 1px 0 0 hsl(7 85% 75% / 0.12),
     0 1px 2px 0 hsl(var(--shadow-color) / 0.50),
-    0 18px 44px -22px hsl(172 84% 45% / 0.42);
+    0 18px 44px -22px hsl(7 78% 55% / 0.42);
 }
 
 /* Light mode keeps the shape and the lift, but drops the glow: an aqua bloom
@@ -406,11 +516,11 @@
 .light .hero-balance,
 :root:not(.dark) .hero-balance {
   background-image:
-    radial-gradient(120% 140% at 0% 0%, hsl(174 54% 95%) 0%, transparent 60%);
-  border-color: hsl(174 38% 82%);
+    radial-gradient(120% 140% at 0% 0%, hsl(10 79% 94%) 0%, transparent 60%);
+  border-color: hsl(8 44% 82%);
   box-shadow:
     0 1px 2px 0 hsl(var(--shadow-color) / 0.06),
-    0 14px 34px -18px hsl(174 60% 30% / 0.22);
+    0 14px 34px -18px hsl(7 60% 45% / 0.22);
 }
 
 @layer base {
