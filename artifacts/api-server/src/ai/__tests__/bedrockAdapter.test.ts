@@ -38,6 +38,7 @@ const ENV = [
   "AWS_SESSION_TOKEN",
   "BEDROCK_FIN_AI_MODEL",
   "BEDROCK_GENERAL_AI_MODEL",
+  "AWS_BEDROCK_MODEL_ID",
   "FIN_AI_MAX_TOKENS",
 ];
 let saved: Record<string, string | undefined> = {};
