@@ -35,10 +35,12 @@ export function TicketProgress({
   // "Action required" is displayed on the under-review dot, so it maps onto that
   // step for the purpose of working out how far the case has come.
   const effective: CustomerTicketStep = current === "action_required" ? "under_review" : current;
-  const isClosedWithoutResolution = current === "closed";
-  const currentIndex = isClosedWithoutResolution
-    ? journey.length - 1
-    : journey.indexOf(effective);
+  /*
+   * A closed case is finished, so every step reads as complete. Showing the last
+   * dot as "active" implied work still in progress on a case nobody is working.
+   */
+  const isFinished = current === "closed";
+  const currentIndex = isFinished ? journey.length : journey.indexOf(effective);
 
   return (
     <ol className="flex items-start" data-testid="ticket-progress">
