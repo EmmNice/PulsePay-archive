@@ -17,6 +17,7 @@ import { db } from "./db";
 import { wallets, transactions } from "@workspace/db";
 import { users } from "@workspace/db";
 import { eq, sql, and, gte } from "drizzle-orm";
+import { isProduction } from "./env";
 
 // ── KYC Tier Configuration ────────────────────────────────────────────────────
 // Single source of truth. All routes and middleware derive limits from here.
@@ -54,8 +55,34 @@ export function assertKycEncryptionConfigured(): void {
 function getEncKey(): Buffer {
   const hex = process.env.KYC_ENCRYPTION_KEY;
   if (hex && hex.length === 64) return Buffer.from(hex, "hex");
+
+  /*
+   * In production there is no fallback.
+   *
+   * This used to derive a key from the literal string
+   * "pulsepay_dev_kyc_key_not_for_prod" and carry on with a console.error. The
+   * consequence was worse than storing plaintext: every BVN and NIN was
+   * AES-256-GCM encrypted with a key printed in the source, so the ciphertext
+   * looked protected in the database, passed any "is PII encrypted?" review, and
+   * was decryptable by anyone who could read this repository.
+   *
+   * A missing key is now a hard failure on the encrypt/decrypt path. That means a
+   * misconfigured production deploy cannot verify KYC at all — which is the
+   * correct outcome, because the alternative is silently accumulating identity
+   * numbers nobody can protect.
+   */
+  if (isProduction) {
+    throw new Error(
+      "KYC_ENCRYPTION_KEY is not set or is not 64 hex characters. Refusing to " +
+        "encrypt or decrypt identity data with a fallback key in production.",
+    );
+  }
   if (!_encKeyWarned) {
-    console.error("[KYC] WARNING: KYC_ENCRYPTION_KEY not set or invalid. PII will use a deterministic fallback key. Set KYC_ENCRYPTION_KEY (64-char hex) in production secrets to enable proper encryption.");
+    console.error(
+      "[KYC] WARNING: KYC_ENCRYPTION_KEY not set or invalid. Using a deterministic " +
+        "DEVELOPMENT key — identity data written now is NOT protected and cannot be " +
+        "migrated to a real key later. This throws in production.",
+    );
     _encKeyWarned = true;
   }
   const fallback = Buffer.alloc(32);
@@ -221,11 +248,30 @@ export const requireKycVerified = async (req: any, res: any, next: any): Promise
 // The token is HMAC-SHA256 signed with SESSION_SECRET and expires in 60 seconds.
 const DOC_TOKEN_TTL = 60;
 
+/**
+ * Signing key for document tokens.
+ *
+ * This used to fall back to the literal "dev_session_secret" when SESSION_SECRET
+ * was unset. Since the token IS the authorisation for the document stream, a
+ * predictable key means anyone can mint a valid token for any file in the KYC
+ * upload directory — an unauthenticated read of customers' identity documents.
+ */
+function docTokenSecret(): string {
+  const secret = process.env.SESSION_SECRET;
+  if (secret && secret.length >= 16) return secret;
+  if (isProduction) {
+    throw new Error(
+      "SESSION_SECRET is not set (or is too short) — refusing to sign or verify " +
+        "KYC document tokens with a predictable key.",
+    );
+  }
+  return "dev_session_secret";
+}
+
 export function generateDocToken(userId: string, docPath: string): string {
   const expiry = Math.floor(Date.now() / 1000) + DOC_TOKEN_TTL;
   const payload = `${userId}:${docPath}:${expiry}`;
-  const secret = process.env.SESSION_SECRET ?? "dev_session_secret";
-  const sig = crypto.createHmac("sha256", secret).update(payload).digest("hex");
+  const sig = crypto.createHmac("sha256", docTokenSecret()).update(payload).digest("hex");
   return Buffer.from(JSON.stringify({ u: userId, d: docPath, e: expiry, s: sig })).toString("base64url");
 }
 
@@ -237,8 +283,7 @@ export function verifyDocToken(token: string): { userId: string; docPath: string
     if (!userId || !docPath || !expiry || !sig) return null;
     if (Math.floor(Date.now() / 1000) > expiry) return null;
     const payload = `${userId}:${docPath}:${expiry}`;
-    const secret = process.env.SESSION_SECRET ?? "dev_session_secret";
-    const expected = crypto.createHmac("sha256", secret).update(payload).digest("hex");
+    const expected = crypto.createHmac("sha256", docTokenSecret()).update(payload).digest("hex");
     const a = Buffer.from(sig, "hex");
     const b = Buffer.from(expected, "hex");
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;

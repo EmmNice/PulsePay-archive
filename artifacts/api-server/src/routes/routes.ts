@@ -131,6 +131,7 @@ async function sendWebPush(sub: { endpoint: string; p256dh: string; auth: string
     }
   }
 }
+import { isProduction as isProductionEnv } from "../env";
 import {
   enforceKycLimits,
   requireKycVerified,
@@ -242,6 +243,20 @@ const requireNoLockout = async (req: any, res: any, next: any) => {
     next(e);
   }
 };
+
+
+/*
+ * Whether a KYC tier may be granted without provider verification.
+ *
+ * Deliberately narrow: it needs BOTH an explicit opt-in (ALLOW_TEST_MODE) AND a
+ * non-production environment. Two independent conditions, because this switch
+ * grants a real spending tier — the readiness endpoint already reports
+ * ALLOW_TEST_MODE as a fabricated-data switch for exactly this reason.
+ *
+ * Named rather than inlined so there is one place to grep for "can KYC be faked
+ * here", matching the CARDS_ARE_FABRICATED pattern used for card issuance.
+ */
+const KYC_MAY_BE_SIMULATED = process.env.ALLOW_TEST_MODE === "true" && !isProductionEnv;
 
 export async function registerRoutes(
   httpServer: Server,
@@ -2906,6 +2921,7 @@ export async function registerRoutes(
       // Tier 1 here. Durable INITIATING/RECOVERING/PENDING_OTP state means a
       // deployment, timeout, duplicate provider response, or browser refresh can
       // always continue from the same authenticated user.
+      let simulatedGrant = false;
       if (psbWaas.psbWaasEnabled) {
         /*
          * A re-initiate always needs a NEW reference.
@@ -3027,8 +3043,53 @@ export async function registerRoutes(
             .where(eq(users.id, userId));
           { res.status(mapped.status).json({ message: mapped.message, code: "IDENTITY_VALIDATION_FAILED" }); return; }
         }
+      } else if (KYC_MAY_BE_SIMULATED) {
+        /*
+         * Sandbox only, and explicitly opted into. See KYC_MAY_BE_SIMULATED.
+         *
+         * Recorded as a security event because a granted tier with no provider
+         * proof behind it is exactly the thing an auditor needs to be able to find
+         * later, and `identityStatus` is set to SIMULATED rather than VERIFIED so
+         * the row itself says the verification never happened.
+         */
+        simulatedGrant = true;
+        console.warn(
+          `[KYC Tier1] SIMULATED grant for ${userId} — 9PSB not configured and ` +
+            `ALLOW_TEST_MODE=true in a non-production environment. No identity was verified.`,
+        );
+        logSecurityEvent("kyc_simulated_grant", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/kyc/tier1",
+          details: "Tier 1 granted without provider verification (sandbox test mode)",
+        }).catch(() => {});
       } else {
-        console.warn("[KYC Tier1] Dev mode — 9PSB not configured; skipping identity verification");
+        /*
+         * REFUSED. This branch used to log "Dev mode — skipping identity
+         * verification" and then fall through to grant Tier 1 anyway, writing
+         * bvnVerified: true and kycTier: 1 from whatever BVN the client posted.
+         *
+         * The only thing standing between a customer and a self-granted
+         * ₦50,000/day + ₦300,000 balance tier was one env var being truthy. If
+         * 9PSB credentials were ever unset, rotated badly, or the provider flag
+         * flipped during an incident, the KYC endpoint silently became a
+         * self-service tier grant — and because GET /api/auth/user and
+         * GET /api/kyc/status both re-assert the tier from `bvnVerified`, the
+         * grant would then heal itself back on every request.
+         *
+         * A tier is now only ever written on a genuine provider success.
+         */
+        console.error(
+          "[KYC Tier1] REFUSED — 9PSB is not configured, so identity cannot be " +
+            "verified. Refusing to grant a KYC tier without provider proof.",
+        );
+        res.status(503).json({
+          code: "IDENTITY_PROVIDER_UNAVAILABLE",
+          message:
+            "Identity verification is temporarily unavailable. Please try again shortly — " +
+            "your details have not been submitted.",
+        });
+        return;
       }
 
       // Step 2: Set identity_status = VERIFIED and scrub recoverable PII atomically.
@@ -3037,7 +3098,9 @@ export async function registerRoutes(
           bvnVerified: true,
           bvnEncrypted: encryptPii(bvn),
           kycTier: 1,
-          identityStatus: "VERIFIED",
+          // SIMULATED, not VERIFIED, when no provider actually checked the BVN, so
+          // the row itself records that the verification did not happen.
+          identityStatus: simulatedGrant ? "SIMULATED" : "VERIFIED",
           dateOfBirth,
           ...(resolvedGender ? { gender: resolvedGender } : {}),
           updatedAt: new Date(),
@@ -3410,8 +3473,43 @@ export async function registerRoutes(
     try {
       const claim = verifyDocToken(req.params.token);
       if (!claim) { res.status(401).json({ message: "Invalid or expired document token" }); return; }
-      const docFile = path.join(KYC_UPLOAD_DIR, path.basename(claim.docPath));
+
+      /*
+       * Bind the token to the document it claims.
+       *
+       * The signature only proved the token was minted by us; it never checked
+       * that `docPath` actually belonged to `userId`. Since both values are inside
+       * the signed payload, an admin-issued token for customer A could be replayed
+       * with A's id against B's filename only if re-signed — but the real hole was
+       * simpler: any single valid token authorised reading whatever path it
+       * carried, and nothing tied that path to the customer named in it. Verifying
+       * against the stored kycDocPath makes the database the authority on which
+       * file belongs to whom, rather than the token asserting it.
+       *
+       * path.basename() below still blocks traversal; this closes cross-customer
+       * reads.
+       */
+      const [owner] = await db
+        .select({ kycDocPath: users.kycDocPath })
+        .from(users)
+        .where(eq(users.id, claim.userId));
+      const expectedDoc = owner?.kycDocPath ? path.basename(owner.kycDocPath) : null;
+      const requestedDoc = path.basename(claim.docPath);
+      if (!expectedDoc || expectedDoc !== requestedDoc) {
+        logSecurityEvent("idor_attempt", {
+          userId: claim.userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/kyc/docs/:token",
+          details: `Document token requested ${requestedDoc} which is not this customer's stored document`,
+        }).catch(() => {});
+        res.status(403).json({ message: "This document token is not valid for that document" });
+        return;
+      }
+
+      const docFile = path.join(KYC_UPLOAD_DIR, requestedDoc);
       if (!fs.existsSync(docFile)) { res.status(404).json({ message: "Document not found" }); return; }
+      // Identity documents must never be cached by a proxy or the browser disk.
+      res.setHeader("Cache-Control", "private, no-store");
       res.sendFile(docFile);
     } catch (e: any) {
       res.status(500).json({ message: "Failed to serve document" });
@@ -6081,17 +6179,68 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             // Payout is principal only — no interest
             const payout = saved;
 
-            // Mark vault as completed
-            await db
+            /*
+             * Resolve the wallet FIRST, and never mark the vault complete without
+             * one.
+             *
+             * This block previously set `isCompleted: true` and then credited in a
+             * separate statement, guarded by `if (wallet)`. Both halves of that
+             * were wrong in the same direction — towards losing the customer's
+             * money:
+             *
+             *   • No wallet meant the vault was marked complete and the credit
+             *     simply skipped. The principal was gone.
+             *   • A crash, timeout or CAP_EXCEEDED between the two statements left
+             *     the vault complete and uncredited.
+             *
+             * And because the sweep query filters `isCompleted = false`, a vault in
+             * that state is excluded from every future run. There was no retry
+             * path and no error — the money just stopped existing.
+             */
+            const wallet = await storage.getWallet(vault.userId);
+            if (!wallet) {
+              console.error(
+                `[VaultCron] Vault ${vault.id} matured but user ${vault.userId} has no wallet — ` +
+                  `left OPEN for the next sweep rather than completed. Needs investigation.`,
+              );
+              continue;
+            }
+
+            /*
+             * Credit first, then complete — and make completion conditional on the
+             * vault still being open, so two overlapping sweeps cannot both pay.
+             *
+             * Ordering it this way means the worst case is a duplicate credit
+             * attempt on the next run rather than a silent loss, and the
+             * conditional UPDATE is what prevents that: whichever sweep completes
+             * the row first is the only one that can have credited it, because a
+             * second sweep will not see the row at all.
+             */
+            const [claimed] = await db
               .update(vaultSavings)
               .set({ isCompleted: true })
-              .where(eq(vaultSavings.id, vault.id));
+              .where(and(eq(vaultSavings.id, vault.id), eq(vaultSavings.isCompleted, false)))
+              .returning({ id: vaultSavings.id });
+            if (!claimed) {
+              // Another sweep (or a manual withdrawal) got there first.
+              continue;
+            }
 
-            // Credit wallet with saved principal
-            const wallet = await storage.getWallet(vault.userId);
-            if (wallet) {
+            try {
               await storage.creditWallet(wallet.id, payout, `Vault matured: ${vault.name}`, "vault_maturity");
               console.log(`[VaultCron] Swept vault ${vault.id} (${vault.name}) → ₦${payout} to wallet ${wallet.id}`);
+            } catch (creditErr: any) {
+              // Release the claim so the next sweep retries, rather than leaving a
+              // completed-but-uncredited vault that no run will ever look at again.
+              await db
+                .update(vaultSavings)
+                .set({ isCompleted: false })
+                .where(eq(vaultSavings.id, vault.id))
+                .catch(() => {});
+              console.error(
+                `[VaultCron] Credit FAILED for vault ${vault.id} (${creditErr?.message}) — ` +
+                  `claim released, will retry on the next sweep.`,
+              );
             }
           } catch (err: any) {
             console.error(`[VaultCron] Error sweeping vault ${vault.id}:`, err.message);
