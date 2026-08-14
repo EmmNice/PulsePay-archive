@@ -100,7 +100,7 @@ export default function Settings() {
               <div className="flex-1">
                 <p className="font-semibold text-sm text-foreground">Appearance</p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  {theme === "dark" ? "Dark (default)" : theme === "light" ? "Light" : "Match my device"}
+                  {theme === "light" ? "Light (default)" : theme === "dark" ? "Dark" : "Match my device"}
                 </p>
               </div>
             </div>

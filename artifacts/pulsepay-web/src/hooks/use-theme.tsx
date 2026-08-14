@@ -42,7 +42,7 @@ type ThemeProviderState = {
 };
 
 const initialState: ThemeProviderState = {
-  theme: "dark",
+  theme: "light",
   setTheme: () => null,
 };
 
@@ -50,14 +50,14 @@ const ThemeProviderContext = createContext<ThemeProviderState>(initialState);
 
 export function ThemeProvider({
   children,
-  defaultTheme = "dark",
+  defaultTheme = "light",
   storageKey = "pulsepay-ui-theme",
   ...props
 }: ThemeProviderProps) {
   const [theme, setTheme] = useState<Theme>(() => {
     const stored = localStorage.getItem(storageKey) as Theme | null;
-    // Dark is the intended PulsePay appearance, so a customer who has never
-    // chosen gets dark. "system" is a legitimate saved choice and must be
+    // PulsePay Mist (light) is the default appearance, so a customer who has
+    // never chosen gets light. "system" is a legitimate saved choice and must be
     // preserved — an earlier version coerced it to the default, which silently
     // removed the System option for anyone who had picked it.
     if (stored !== "dark" && stored !== "light" && stored !== "system") {

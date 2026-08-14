@@ -35,47 +35,65 @@
 
   /* --- Surface hierarchy ---------------------------------------------- */
   /* canvas -> card -> raised. Three levels only. */
-  --background: 205 24% 97%;
-  --foreground: 213 34% 11%;
+  /* ── PulsePay MIST (light) ──────────────────────────────────────────────────
+     The light environment is a BRAND ASSET, not a neutral default. There is no
+     pure white anywhere in the surface stack: the canvas is mist, and cards sit
+     on a blue-grey tint, so a PulsePay screen is recognisable without the logo.
 
-  --card: 0 0% 100%;
-  --card-foreground: 213 34% 11%;
-  --card-border: 210 18% 89%;
+     Hierarchy deliberately goes canvas → deeper, not canvas → whiter:
+       #F2F6F5 canvas   ->  #E8EFEE card   ->  #DDE8E6 raised
+     Elevation reads as a firmer tint rather than a brighter one, which is what
+     keeps screenshots from washing out to white.
+     ------------------------------------------------------------------------- */
+  --background: 165 18% 96%;        /* #F2F6F5 mist */
+  --foreground: 210 33% 9%;         /* #101820 deep ink */
 
-  --raised: 0 0% 100%;
-  --raised-foreground: 213 34% 11%;
+  --card: 171 18% 92%;              /* #E8EFEE blue-grey surface — NOT white */
+  --card-foreground: 210 33% 9%;
+  --card-border: 171 16% 82%;       /* #CBD9D7 */
 
-  --popover: 0 0% 100%;
-  --popover-foreground: 213 34% 11%;
-  --popover-border: 210 18% 89%;
+  --raised: 169 19% 89%;            /* #DDE8E6 elevated */
+  --raised-foreground: 210 33% 9%;
+
+  --popover: 169 19% 89%;           /* sheets/menus lift by tint, not by white */
+  --popover-foreground: 210 33% 9%;
+  --popover-border: 171 16% 82%;
 
   /* --- Brand ---------------------------------------------------------- */
   /* PulsePay aqua. Dark mode is the primary experience (see .dark), so the
      light palette exists to stay legible on white rather than to be the
      showcase. Aqua is darkened here purely for contrast: white body text on
      the mid-tone aqua used in dark mode fails AA on a light card. */
-  --primary: 174 84% 26%;
-  --primary-foreground: 0 0% 100%;
-  --primary-hover: 174 84% 22%;
-  --primary-active: 174 84% 18%;
-  --primary-surface: 174 54% 95%;
-  --primary-border: hsl(174 84% 21%);
+  /* PulsePay Aqua, the SAME #00C2A8 in both modes so the accent is a constant
+     of the brand rather than a per-theme decision.
 
-  /* Secondary = quiet neutral surface action */
-  --secondary: 210 18% 94%;
-  --secondary-foreground: 213 34% 16%;
-  --secondary-border: hsl(210 18% 87%);
+     Its foreground is deep ink, not white: white on #00C2A8 is ~2.3:1 and fails
+     AA, while ink is ~8:1. Ink-on-aqua also looks materially more premium than
+     the white-on-teal button every other fintech ships. */
+  --primary: 172 100% 38%;          /* #00C2A8 */
+  --primary-foreground: 210 33% 9%; /* #101820 */
+  --primary-hover: 172 100% 33%;
+  --primary-active: 172 100% 28%;
+  --primary-surface: 167 49% 92%;   /* #E2F5F1 aqua-tinted surface */
+  --primary-border: hsl(172 80% 32%);
+
+  /* Secondary = quiet blue-grey surface action, still tinted, never white */
+  --secondary: 169 19% 89%;
+  --secondary-foreground: 210 33% 12%;
+  --secondary-border: hsl(171 16% 80%);
 
   /* Accent = tinted brand surface (selected rows, active nav).
      Intentionally NOT a second hue: a competing accent hue is what makes an
      interface look like a template. */
-  --accent: 174 54% 95%;
-  --accent-foreground: 174 84% 22%;
-  --accent-border: hsl(174 38% 85%);
+  /* Accent = the aqua tint. Used for selected rows, active nav and highlights —
+     the recognisable PulsePay wash. */
+  --accent: 167 49% 92%;            /* #E2F5F1 */
+  --accent-foreground: 172 100% 22%;
+  --accent-border: hsl(167 40% 84%);
 
-  --muted: 210 18% 95%;
-  --muted-foreground: 210 12% 40%;
-  --muted-border: hsl(210 18% 88%);
+  --muted: 171 18% 92%;
+  --muted-foreground: 204 10% 41%;  /* #5F6B73 */
+  --muted-border: hsl(171 16% 84%);
 
   /* --- Financial semantics -------------------------------------------- */
   /* Money-in is a leaf green, deliberately a different hue from the aqua
@@ -126,12 +144,12 @@
   --disabled-surface: 220 14% 94%;
 
   /* --- Lines & focus -------------------------------------------------- */
-  --border: 210 18% 89%;
-  --border-strong: 210 16% 81%;
-  --input: 210 18% 85%;
-  --ring: 174 76% 34%;
-  --button-outline: hsl(210 18% 85%);
-  --badge-outline: hsl(210 18% 87%);
+  --border: 171 16% 82%;            /* #CBD9D7 */
+  --border-strong: 171 16% 74%;
+  --input: 171 16% 80%;
+  --ring: 172 100% 38%;
+  --button-outline: hsl(171 16% 78%);
+  --badge-outline: hsl(171 16% 82%);
 
   /* --- Elevation ------------------------------------------------------ */
   --shadow-color: 213 40% 18%;
@@ -203,28 +221,30 @@
    aqua glow (.hero-balance below), so it reads as the hero of the app.
    ========================================================================== */
 .dark {
-  --background: 220 44% 7%;
-  --foreground: 200 20% 98%;
+  --background: 220 49% 8%;         /* #0B1220 */
+  --foreground: 200 20% 98%;        /* soft near-white, never pure #FFF */
 
-  --card: 220 42% 11%;
+  --card: 221 46% 12%;              /* #111A2E */
   --card-foreground: 200 20% 98%;
   --card-border: 217 28% 20%;
 
-  --raised: 219 36% 15%;
+  --raised: 219 41% 16%;            /* #18243A */
   --raised-foreground: 200 20% 98%;
 
-  --popover: 219 38% 14%;
+  --popover: 219 41% 16%;
   --popover-foreground: 200 20% 98%;
   --popover-border: 217 28% 22%;
 
   /* Aqua at 50% lightness: bright enough to carry the brand on ink, dark
      enough that ink-coloured text on top of it passes AA. */
-  --primary: 172 76% 50%;
-  --primary-foreground: 220 50% 8%;
-  --primary-hover: 172 76% 57%;
-  --primary-active: 172 76% 63%;
+  /* Same #00C2A8 as light mode — the accent is a brand constant, so a PulsePay
+     screen is recognisable in either appearance. Slightly lifted on hover only. */
+  --primary: 172 100% 38%;          /* #00C2A8 */
+  --primary-foreground: 220 49% 8%; /* ink on aqua, both modes */
+  --primary-hover: 172 90% 44%;
+  --primary-active: 172 85% 50%;
   --primary-surface: 176 44% 15%;
-  --primary-border: hsl(172 60% 40%);
+  --primary-border: hsl(172 70% 32%);
 
   --secondary: 218 28% 18%;
   --secondary-foreground: 200 16% 96%;
@@ -283,7 +303,7 @@
   --border: 217 28% 20%;
   --border-strong: 217 24% 28%;
   --input: 217 26% 25%;
-  --ring: 172 76% 50%;
+  --ring: 172 100% 38%;
   --button-outline: hsl(217 26% 27%);
   --badge-outline: hsl(217 26% 25%);
 
