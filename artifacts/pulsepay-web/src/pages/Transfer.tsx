@@ -187,13 +187,67 @@ export default function Transfer() {
     },
   });
 
-  // Auto-verify external when 10 digits + bank selected
-  useEffect(() => {
-    if (accountNumber.length === 10 && selectedBank) {
-      verifyMutation.mutate();
-    } else {
+  /**
+   * Resolve the account as soon as there are 10 digits.
+   *
+   * Previously nothing happened until the customer had also opened a list of every
+   * Nigerian bank and picked one — even when sending to another PulsePay account,
+   * where we already know the bank. /resolve-account checks PulsePay's own
+   * accounts first and fills in both the bank and the name with no provider call.
+   *
+   * For accounts at other banks the bank still has to be chosen: 9PSB's name
+   * enquiry requires the bank code, and there is no operation that maps an account
+   * number to its institution. The endpoint returns needsBank so this screen can
+   * say that plainly instead of appearing broken.
+   */
+  const [resolveNotice, setResolveNotice] = useState<string | null>(null);
+
+  const resolveMutation = useMutation({
+    mutationFn: async (payload: { accountNumber: string; bankCode?: string }) => {
+      const res = await apiRequest("POST", "/api/transfers/resolve-account", payload);
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      if (data?.resolved && data.isInternal) {
+        // A PulsePay account: fill the bank in for them.
+        setSelectedBank("pulsepay");
+        setSelectedBankName("PulsePay");
+        setVerifiedAccount({ accountName: data.accountName });
+        setResolveNotice(
+          data.isSelf
+            ? "This is your own account."
+            : "PulsePay account — instant and free.",
+        );
+        return;
+      }
+      if (data?.resolved) {
+        setVerifiedAccount({ accountName: data.accountName });
+        if (data.bankName) setSelectedBankName(data.bankName);
+        setResolveNotice(null);
+        return;
+      }
       setVerifiedAccount(null);
+      setResolveNotice(data?.message ?? null);
+    },
+    onError: (e: Error) => {
+      setVerifiedAccount(null);
+      setResolveNotice(null);
+      toast({ title: "Verification failed", description: toUserMessage(e, "transfer"), variant: "destructive" });
+    },
+  });
+
+  useEffect(() => {
+    if (accountNumber.length !== 10) {
+      setVerifiedAccount(null);
+      setResolveNotice(null);
+      return;
     }
+    // Debounced so a customer typing or correcting the last digit does not fire a
+    // name enquiry per keystroke — each one is a billable provider call.
+    const t = setTimeout(() => {
+      resolveMutation.mutate({ accountNumber, ...(selectedBank ? { bankCode: selectedBank } : {}) });
+    }, 350);
+    return () => clearTimeout(t);
   }, [accountNumber, selectedBank]);
 
   const internalTransferMutation = useMutation({
@@ -754,7 +808,7 @@ export default function Transfer() {
                   onBlur={() => setTimeout(() => setShowAccountSuggestions(false), 150)}
                   data-testid="input-external-account-number"
                 />
-                {verifyMutation.isPending && (
+                {(resolveMutation.isPending || verifyMutation.isPending) && (
                   <div className="absolute right-3 top-1/2 -translate-y-1/2">
                     <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
                   </div>
@@ -796,7 +850,13 @@ export default function Transfer() {
               {verifiedAccount && (
                 <p className="text-xs text-success font-medium flex items-center gap-1 mt-1">
                   <CheckCircle2 className="w-3 h-3" />{verifiedAccount.accountName}
+                  {resolveNotice && <span className="text-muted-foreground font-normal">· {resolveNotice}</span>}
                 </p>
+              )}
+              {/* Not a PulsePay account and no bank chosen yet: say why nothing
+                  has resolved, rather than leaving the field looking broken. */}
+              {!verifiedAccount && resolveNotice && !resolveMutation.isPending && (
+                <p className="text-xs text-muted-foreground mt-1">{resolveNotice}</p>
               )}
             </div>
 
