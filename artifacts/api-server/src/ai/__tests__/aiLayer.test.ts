@@ -65,6 +65,7 @@ const ENV_KEYS = [
   "FIN_AI_MODEL",
   "BEDROCK_GENERAL_AI_MODEL",
   "BEDROCK_FIN_AI_MODEL",
+  "AWS_BEDROCK_MODEL_ID",
   "GEMINI_GENERAL_AI_MODEL",
   "AI_BEDROCK_REGION",
   "AWS_REGION",
@@ -140,6 +141,40 @@ describe("aiConfig", () => {
     process.env.AI_PROVIDER = "bedrock";
     expect(aiConfig.modelFor("general")).toMatch(/\S/);
     expect(aiConfig.modelFor("fin")).toMatch(/\S/);
+  });
+
+  it("defaults to geo-prefixed Bedrock ids, because bare foundation ids are rejected on-demand", () => {
+    // Claude 4+ ids raise ValidationException without a us./eu./apac. prefix,
+    // which surfaces as MODEL_UNAVAILABLE rather than anything that names the
+    // real cause. A bare default would break every deployment that sets only
+    // credentials.
+    process.env.AI_PROVIDER = "bedrock";
+    expect(aiConfig.modelFor("general")).toMatch(/^(us|eu|au|jp|global)\./);
+    expect(aiConfig.modelFor("fin")).toMatch(/^(us|eu|au|jp|global)\./);
+  });
+
+  it("accepts AWS_BEDROCK_MODEL_ID as one id for both tasks", () => {
+    // The obvious first assumption when wiring up Bedrock. Honoured rather than
+    // silently ignored.
+    process.env.AI_PROVIDER = "bedrock";
+    process.env.AWS_BEDROCK_MODEL_ID = "us.anthropic.claude-sonnet-4-6";
+    expect(aiConfig.modelFor("general")).toBe("us.anthropic.claude-sonnet-4-6");
+    expect(aiConfig.modelFor("fin")).toBe("us.anthropic.claude-sonnet-4-6");
+  });
+
+  it("lets per-task variables win over the single-id variable", () => {
+    process.env.AI_PROVIDER = "bedrock";
+    process.env.AWS_BEDROCK_MODEL_ID = "us.anthropic.claude-sonnet-4-6";
+    process.env.BEDROCK_GENERAL_AI_MODEL = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
+    expect(aiConfig.modelFor("general")).toBe("us.anthropic.claude-haiku-4-5-20251001-v1:0");
+    expect(aiConfig.modelFor("fin")).toBe("us.anthropic.claude-sonnet-4-6");
+  });
+
+  it("does not apply the Bedrock single-id variable to Gemini", () => {
+    // AWS_BEDROCK_MODEL_ID is vendor-named; leaking it into the Gemini adapter
+    // would send an Anthropic id to Google.
+    process.env.AWS_BEDROCK_MODEL_ID = "us.anthropic.claude-sonnet-4-6";
+    expect(aiConfig.modelFor("fin", "gemini")).toBe("gemini-2.5-flash");
   });
 
   it("trims pasted values", () => {

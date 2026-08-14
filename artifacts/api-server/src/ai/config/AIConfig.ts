@@ -13,14 +13,30 @@ import type { AITask } from "../types/dtos.js";
  * variable change and a restart.
  */
 
-/** Fallbacks used when no model id is configured for a task. */
+/**
+ * Fallbacks used when no model id is configured for a task.
+ *
+ * These carry the `us.` geo-inference prefix deliberately. Anthropic models from
+ * Claude 4 onwards are not callable on-demand by their bare foundation id: the
+ * bare id raises a ValidationException, which classifyAIError reports as
+ * MODEL_UNAVAILABLE. Deployments outside the US geo must override the region and
+ * these ids together (`eu.`, `au.`, `jp.`, or `global.`).
+ *
+ * Model lifecycle is a real expiry, not a recommendation. The previous defaults
+ * here were Claude 3.5 Haiku and 3.5 Sonnet, which reached end-of-life on
+ * Bedrock on 19 Jun 2026 and 1 Mar 2026 respectively - a deployment that
+ * configured AWS credentials and nothing else would have failed every call.
+ * Re-check lifecycle status before an EOL date rather than after an outage.
+ */
 const DEFAULT_BEDROCK_MODELS: Record<AITask, string> = {
   // Cheap and fast: the support assistant answers from a knowledge base and does
-  // not need a reasoning model.
-  general: "anthropic.claude-3-5-haiku-20241022-v1:0",
+  // not need a reasoning model. Haiku 4.5 is Active; its stated EOL floor is
+  // 1 Oct 2026, so this default needs revisiting near that date.
+  general: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
   // Fin reasons over the customer's own transactions, where a weak model
-  // produces confident nonsense about their money.
-  fin: "anthropic.claude-3-5-sonnet-20241022-v2:0",
+  // produces confident nonsense about their money. Sonnet 4.6 is Active with no
+  // announced EOL.
+  fin: "us.anthropic.claude-sonnet-4-6",
 };
 
 const DEFAULT_GEMINI_MODELS: Record<AITask, string> = {
@@ -154,6 +170,18 @@ export const aiConfig: AIConfigShape = {
    * AI_PROVIDER without also rewriting both model variables would otherwise send
    * a Gemini model id to Bedrock. The provider-prefixed variables exist for the
    * transition window, when both providers need their own ids configured at once.
+   *
+   * Precedence, highest first:
+   *   1. BEDROCK_/GEMINI_ prefixed, per task
+   *   2. GENERAL_AI_MODEL / FIN_AI_MODEL, per task, any provider
+   *   3. AWS_BEDROCK_MODEL_ID - one id for both tasks, Bedrock only
+   *   4. the compiled-in defaults above
+   *
+   * Step 3 exists because "one model id for the whole app" is the obvious first
+   * assumption when wiring up Bedrock, and a variable that is silently ignored is
+   * worse than one that is merely coarse. It applies the same model to the
+   * support assistant and to Fin, which is a cost/quality compromise in both
+   * directions - set the per-task variables to route them separately.
    */
   modelFor(task: AITask, provider: AIProviderName = aiConfig.provider): string {
     const prefix = provider === "bedrock" ? "BEDROCK" : "GEMINI";
@@ -164,7 +192,13 @@ export const aiConfig: AIConfigShape = {
     const generic = env(taskVar);
     if (generic) return generic;
 
-    return provider === "bedrock" ? DEFAULT_BEDROCK_MODELS[task] : DEFAULT_GEMINI_MODELS[task];
+    if (provider === "bedrock") {
+      const singleId = env("AWS_BEDROCK_MODEL_ID");
+      if (singleId) return singleId;
+      return DEFAULT_BEDROCK_MODELS[task];
+    }
+
+    return DEFAULT_GEMINI_MODELS[task];
   },
 
   /** Per-task output ceiling. Fin needs room; the support assistant does not. */

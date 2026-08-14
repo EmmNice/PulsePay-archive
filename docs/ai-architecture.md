@@ -60,6 +60,7 @@ other.
 | `FIN_AI_MODEL` | Model for Fin | provider default |
 | `BEDROCK_GENERAL_AI_MODEL` / `BEDROCK_FIN_AI_MODEL` | Override for Bedrock specifically | falls back to the generic pair |
 | `GEMINI_GENERAL_AI_MODEL` / `GEMINI_FIN_AI_MODEL` | Override for Gemini specifically | falls back to the generic pair |
+| `AWS_BEDROCK_MODEL_ID` | One id for both tasks, Bedrock only. Lowest precedence above the compiled defaults. | unset |
 | `GENERAL_AI_MAX_TOKENS` / `FIN_AI_MAX_TOKENS` | Output ceilings | `800` / `2048` |
 | `GEMINI_API_KEY` | Only needed while Gemini is the provider or the fallback | unset |
 
@@ -71,10 +72,38 @@ During a transition both providers may be configured at once, and switching
 
 | Task | Bedrock default | Reasoning |
 | --- | --- | --- |
-| `general` | `anthropic.claude-3-5-haiku-20241022-v1:0` | Answers from a knowledge base. Cheap and fast is the right trade. |
-| `fin` | `anthropic.claude-3-5-sonnet-20241022-v2:0` | Reasons over the customer's own transactions, where a weak model produces confident nonsense about their money. |
+| `general` | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | Answers from a knowledge base. Cheap and fast is the right trade. |
+| `fin` | `us.anthropic.claude-sonnet-4-6` | Reasons over the customer's own transactions, where a weak model produces confident nonsense about their money. |
 
 Both are overridable, so cost tuning never requires a deployment.
+
+### The `us.` prefix is not optional
+
+Anthropic models from Claude 4 onwards cannot be called on-demand by their bare
+foundation id. `anthropic.claude-sonnet-4-6` raises a `ValidationException`;
+`us.anthropic.claude-sonnet-4-6` works. The prefix selects a geo cross-region
+inference profile, and it must match the deployment's region — `us.`, `eu.`,
+`au.`, `jp.`, or `global.` for unrestricted routing. `classifyAIError` maps that
+`ValidationException` to `MODEL_UNAVAILABLE`, so the symptom of getting this
+wrong is a non-retryable model error rather than an auth failure.
+
+### Model lifecycle is an expiry date
+
+Bedrock retires models. A model moves Active → Legacy → EOL, and past EOL the
+call fails outright. The defaults above replaced Claude 3.5 Haiku and 3.5 Sonnet,
+which hit EOL on 19 Jun 2026 and 1 Mar 2026 — meaning the shipped defaults had
+silently become dead ids. Haiku 4.5 states an EOL floor of 1 Oct 2026, so the
+`general` default is the next one due for review. Check the model cards under
+`docs.aws.amazon.com/bedrock/latest/userguide/model-cards-anthropic.html` rather
+than assuming a working id stays working.
+
+### One id for both tasks
+
+`AWS_BEDROCK_MODEL_ID` sets both tasks at once, below the per-task variables in
+precedence. It exists because that is the natural first assumption when wiring up
+Bedrock, and a silently-ignored variable is worse than a coarse one. Prefer the
+per-task pair: it is the difference between paying Sonnet rates for FAQ answers
+and giving Fin a model strong enough for the customer's money.
 
 ## Why Converse and not InvokeModel
 
