@@ -65,6 +65,25 @@ function generateOtp(): string {
   return String(crypto.randomInt(100000, 1000000));
 }
 
+/**
+ * Consecutive wrong passwords before sign-in is paused. Five, per the security
+ * brief; it was four.
+ */
+const LOGIN_ATTEMPT_LIMIT = 5;
+
+/**
+ * How long sign-in stays paused. Long enough to make online guessing useless,
+ * short enough that a customer who simply mistyped is not filing a support ticket.
+ */
+const LOGIN_BLOCK_DURATION_MS = 30 * 60 * 1000;
+
+/**
+ * A real bcrypt hash of a value nothing can supply, used to equalise response
+ * time between "no such account" and "wrong password". Generated once at module
+ * load rather than hardcoded so it never becomes a recognisable constant.
+ */
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync(crypto.randomBytes(32).toString("hex"), 12);
+
 export function registerLocalAuthRoutes(app: Express) {
   // Sign up — Step 1: create unverified account + send OTP
   app.post("/api/auth/signup", authLimiter, registrationLimiter, async (req: any, res) => {
@@ -295,19 +314,65 @@ export function registerLocalAuthRoutes(app: Express) {
 
       let [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
       if (!user || !user.passwordHash) {
+        /*
+         * Compare against a dummy hash before answering.
+         *
+         * This branch used to return immediately, while a real account fell
+         * through to bcrypt.compare below. bcrypt at cost 12 takes ~250ms, so the
+         * two paths were trivially distinguishable by response time and the
+         * endpoint became an account-existence oracle regardless of the identical
+         * message. Burning the same work here removes the signal.
+         */
+        await bcrypt.compare(password, DUMMY_PASSWORD_HASH).catch(() => false);
         { res.status(401).json({ message: "Invalid email or password" }); return; }
       }
 
       // Admin accounts: clear any lockout before checking — admins must never
       // be permanently locked out (ensureAdminAccount also does this on startup).
       if ((user.isAdmin || user.isSuperAdmin) && (user.isLoginBlocked || (user.passwordAttempts ?? 0) > 0)) {
-        await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0 }).where(eq(users.id, user.id));
-        user = { ...user, isLoginBlocked: false, passwordAttempts: 0 };
+        await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null }).where(eq(users.id, user.id));
+        user = { ...user, isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null };
       }
 
-      // Brute-force login protection (regular users only)
+      /*
+       * Brute-force login protection (regular users only).
+       *
+       * A block now lapses on its own. It was a permanent boolean cleared only by
+       * an admin endpoint, so five typos cost a customer their account until
+       * support intervened — and because /api/auth/reset-password never touched
+       * the flag, the obvious self-service remedy left them still locked out with
+       * no explanation. A cooling-off window is what actually stops online brute
+       * force (it collapses attempt throughput) without making a forgotten
+       * password an support ticket.
+       *
+       * A NULL loginBlockedUntil on a blocked account means an administrator
+       * imposed it deliberately; that still requires an admin to lift.
+       */
       if (user.isLoginBlocked) {
-        { res.status(403).json({ code: "LOGIN_BLOCKED", message: "Your login has been blocked due to too many failed attempts. Please contact support to restore access." }); return; }
+        const until = user.loginBlockedUntil ? new Date(user.loginBlockedUntil) : null;
+        if (until && until.getTime() <= Date.now()) {
+          await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null }).where(eq(users.id, user.id));
+          user = { ...user, isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null };
+        } else if (until) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((until.getTime() - Date.now()) / 1000));
+          res.status(403).json({
+            code: "LOGIN_BLOCKED",
+            message:
+              `Too many failed sign-in attempts. For your security, sign-in is paused for ` +
+              `${Math.ceil(retryAfterSeconds / 60)} minute(s). You can also reset your ` +
+              `password to regain access immediately.`,
+            retryAfterSeconds,
+            recovery: "password_reset",
+          });
+          return;
+        } else {
+          res.status(403).json({
+            code: "LOGIN_BLOCKED",
+            message: "Your login has been blocked. Please contact support to restore access.",
+            recovery: "support",
+          });
+          return;
+        }
       }
 
       const valid = user.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
@@ -318,19 +383,38 @@ export function registerLocalAuthRoutes(app: Express) {
           { res.status(401).json({ message: "Invalid email or password" }); return; }
         }
         const newAttempts = (user.passwordAttempts ?? 0) + 1;
-        if (newAttempts >= 4) {
-          await db.update(users).set({ isLoginBlocked: true, passwordAttempts: 0 }).where(eq(users.id, user.id));
-          logSecurityEvent("login_blocked", { userId: user.id, ipAddress: getClientIp(req), details: `Account blocked after ${newAttempts} failed attempts`, endpoint: "/api/auth/login" });
-          { res.status(403).json({ code: "LOGIN_BLOCKED", message: "Too many failed login attempts. Your login has been blocked. Please contact support." }); return; }
+        if (newAttempts >= LOGIN_ATTEMPT_LIMIT) {
+          const blockedUntil = new Date(Date.now() + LOGIN_BLOCK_DURATION_MS);
+          await db.update(users).set({ isLoginBlocked: true, passwordAttempts: 0, loginBlockedUntil: blockedUntil }).where(eq(users.id, user.id));
+          logSecurityEvent("login_blocked", { userId: user.id, ipAddress: getClientIp(req), details: `Account blocked after ${newAttempts} failed attempts until ${blockedUntil.toISOString()}`, endpoint: "/api/auth/login" });
+          res.status(403).json({
+            code: "LOGIN_BLOCKED",
+            message:
+              `Too many failed sign-in attempts. For your security, sign-in is paused for ` +
+              `${Math.round(LOGIN_BLOCK_DURATION_MS / 60000)} minutes. You can also reset your ` +
+              `password to regain access immediately.`,
+            retryAfterSeconds: Math.round(LOGIN_BLOCK_DURATION_MS / 1000),
+            recovery: "password_reset",
+          });
+          return;
         }
         await db.update(users).set({ passwordAttempts: newAttempts }).where(eq(users.id, user.id));
-        logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: `Failed login attempt ${newAttempts}/4`, endpoint: "/api/auth/login" });
-        { res.status(401).json({ message: "Invalid email or password", attemptsLeft: 4 - newAttempts }); return; }
+        logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: `Failed login attempt ${newAttempts}/${LOGIN_ATTEMPT_LIMIT}`, endpoint: "/api/auth/login" });
+        /*
+         * `attemptsLeft` is deliberately NOT returned.
+         *
+         * It was only ever present when the account existed, which made its mere
+         * presence a clean account-existence oracle — and its value disclosed how
+         * many attempts an attacker had already spent on that address. The
+         * remaining-attempts count is of marginal use to a legitimate customer and
+         * of direct use to someone enumerating accounts.
+         */
+        { res.status(401).json({ message: "Invalid email or password" }); return; }
       }
 
       // Successful — reset failed attempt counter
-      if ((user.passwordAttempts ?? 0) > 0) {
-        await db.update(users).set({ passwordAttempts: 0 }).where(eq(users.id, user.id));
+      if ((user.passwordAttempts ?? 0) > 0 || user.loginBlockedUntil) {
+        await db.update(users).set({ passwordAttempts: 0, loginBlockedUntil: null }).where(eq(users.id, user.id));
       }
 
       // Block unverified accounts from logging in
@@ -449,7 +533,7 @@ export function registerLocalAuthRoutes(app: Express) {
   });
 
   // Forgot password — generates token and sends email (or returns dev link)
-  app.post("/api/auth/forgot-password", async (req: any, res) => {
+  app.post("/api/auth/forgot-password", authLimiter, async (req: any, res) => {
     try {
       const { email } = req.body;
       if (!email) { res.status(400).json({ message: "Email is required" }); return; }
@@ -503,7 +587,7 @@ export function registerLocalAuthRoutes(app: Express) {
   });
 
   // Reset password — validates token and sets new password
-  app.post("/api/auth/reset-password", async (req: any, res) => {
+  app.post("/api/auth/reset-password", authLimiter, async (req: any, res) => {
     try {
       const { token, newPassword } = req.body;
       if (!token || !newPassword) { res.status(400).json({ message: "Token and new password are required" }); return; }
@@ -523,7 +607,23 @@ export function registerLocalAuthRoutes(app: Express) {
       }
 
       const hashed = await bcrypt.hash(newPassword, 12);
-      await db.update(users).set({ passwordHash: hashed, updatedAt: new Date() }).where(eq(users.id, record.userId));
+      /*
+       * Clearing the login block here is the point of the whole recovery path.
+       *
+       * This previously set only passwordHash, so a customer locked out by failed
+       * attempts could complete the entire reset-by-email flow, be told "Password
+       * reset successfully. Please log in with your new password", and then be
+       * refused with 403 LOGIN_BLOCKED. Proving control of the registered inbox is
+       * strictly stronger evidence than knowing the password, so it must also
+       * satisfy the brute-force block.
+       */
+      await db.update(users).set({
+        passwordHash: hashed,
+        passwordAttempts: 0,
+        isLoginBlocked: false,
+        loginBlockedUntil: null,
+        updatedAt: new Date(),
+      }).where(eq(users.id, record.userId));
       await db.update(passwordResetTokens).set({ used: true }).where(eq(passwordResetTokens.id, record.id));
 
       // Force-logout ALL sessions for this user — password was reset, so every active device must re-authenticate
@@ -689,9 +789,68 @@ export function registerLocalAuthRoutes(app: Express) {
         { res.status(401).json({ valid: false, message: "Session expired. Please sign in again." }); return; }
       }
 
+      /*
+       * This endpoint unlocks the app lock, so it is a password oracle against an
+       * already-stolen session and must be counted like a login.
+       *
+       * It previously did none of that: unlimited wrong passwords were accepted
+       * (subject only to authLimiter's per-IP budget, which an attacker with the
+       * session cookie can simply wait out), nothing was written to
+       * password_attempts, and no security event was recorded — so an attacker
+       * grinding the password behind the lock screen produced no trace anywhere.
+       * Sharing the login counter means the lock screen cannot be used to sidestep
+       * the brute-force protection on /api/auth/login.
+       */
+      if (user.isLoginBlocked) {
+        const until = user.loginBlockedUntil ? new Date(user.loginBlockedUntil) : null;
+        if (!until || until.getTime() > Date.now()) {
+          res.status(403).json({
+            valid: false,
+            code: "LOGIN_BLOCKED",
+            message: "Too many failed attempts. Please sign in again to continue.",
+          });
+          return;
+        }
+      }
+
       const valid = await bcrypt.compare(password, user.passwordHash);
       if (!valid) {
+        const isAdminUser = user.isAdmin || user.isSuperAdmin;
+        if (!isAdminUser) {
+          const newAttempts = (user.passwordAttempts ?? 0) + 1;
+          if (newAttempts >= LOGIN_ATTEMPT_LIMIT) {
+            await db.update(users).set({
+              isLoginBlocked: true,
+              passwordAttempts: 0,
+              loginBlockedUntil: new Date(Date.now() + LOGIN_BLOCK_DURATION_MS),
+            }).where(eq(users.id, user.id));
+            logSecurityEvent("login_blocked", {
+              userId: user.id,
+              ipAddress: getClientIp(req),
+              details: `Blocked after ${newAttempts} failed app-lock unlock attempts`,
+              endpoint: "/api/auth/verify-password",
+            }).catch(() => {});
+            res.status(403).json({
+              valid: false,
+              code: "LOGIN_BLOCKED",
+              message: "Too many failed attempts. Please sign in again to continue.",
+            });
+            return;
+          }
+          await db.update(users).set({ passwordAttempts: newAttempts }).where(eq(users.id, user.id));
+        }
+        logSecurityEvent("failed_login", {
+          userId: user.id,
+          ipAddress: getClientIp(req),
+          details: "Failed app-lock unlock attempt",
+          endpoint: "/api/auth/verify-password",
+        }).catch(() => {});
         { res.status(401).json({ valid: false, message: "Incorrect password. Please try again." }); return; }
+      }
+
+      // A correct password here is the same proof as a successful sign-in.
+      if ((user.passwordAttempts ?? 0) > 0) {
+        await db.update(users).set({ passwordAttempts: 0 }).where(eq(users.id, user.id)).catch(() => {});
       }
 
       res.json({ valid: true });

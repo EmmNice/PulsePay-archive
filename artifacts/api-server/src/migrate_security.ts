@@ -12,6 +12,9 @@ export async function runMigrations() {
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS forces_pin_reset boolean NOT NULL DEFAULT false",
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_attempts integer NOT NULL DEFAULT 0",
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_login_blocked boolean NOT NULL DEFAULT false",
+      // Cooling-off expiry for a login block. NULL on a blocked account means an
+      // administrator imposed it and only an administrator can lift it.
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS login_blocked_until timestamp",
       // 9PSB open_wallet (§3) requires gender (0=Male, 1=Female). Without this
       // column every wallet provisioning attempt threw
       // `gender "undefined" could not be mapped to a 9PSB gender code`, so no

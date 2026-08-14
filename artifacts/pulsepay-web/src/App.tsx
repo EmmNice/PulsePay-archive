@@ -61,10 +61,21 @@ import { useEffect, useState, useRef, useCallback, Component, lazy, Suspense } f
 import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
-import { useInactivityLogout } from "@/hooks/use-inactivity-logout";
 import { ShieldCheck, Loader2, Eye, EyeOff, LogOut } from "lucide-react";
 
 import { useToast } from "@/hooks/use-toast";
+import {
+  LOCK_MODE_CHANGED_EVENT,
+  LOCK_MODE_STORAGE_KEY,
+  clearBackgrounded,
+  lockAfterMs,
+  markBackgrounded,
+  readBackgroundedAt,
+  readLockMode,
+  readPersistedLock,
+  shouldLockAfterBackground,
+  writePersistedLock,
+} from "@/features/security/lockPolicy";
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   constructor(props: { children: ReactNode }) {
@@ -147,88 +158,124 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
   }
 }
 
-// ── App Lock (inlined — no separate file) ────────────────────────────────────
-// Lock timeout driven by user preference stored in localStorage
-// Modes: "immediately" | "1min" | "5min" | "10min" | "never"
+// ── App Lock ─────────────────────────────────────────────────────────────────
+// The policy — options, storage keys, and the elapsed-time rule — lives in
+// features/security/lockPolicy.ts, imported by both this gate and the settings
+// screen. It used to be duplicated: the screen owned the option list, this file
+// re-read the storage key as a bare literal and kept its own mode-to-ms mapping,
+// and nothing made the two agree.
 
 type Props = { onUnlocked: () => void; user?: Record<string, any> | null };
-
-function getLockAfterMs(): number | null {
-  // Default to the most secure option (lock immediately on leaving the app).
-  const mode = localStorage.getItem("pulsepay_lock_mode") ?? "immediately";
-  if (mode === "immediately") return 0;
-  if (mode === "1min")  return 1 * 60 * 1000;
-  if (mode === "5min")  return 5 * 60 * 1000;
-  if (mode === "10min") return 10 * 60 * 1000;
-  if (mode === "never") return null;
-  return 0;
-}
-
-/*
- * The lock has to outlive a page load.
- *
- * `isLocked` was React state initialised to false with nothing persisted, so the
- * gate was defeated by reloading the page: background the app until it locks,
- * then press refresh and the dashboard renders unlocked. The session cookie is
- * untouched by locking, so nothing else stood in the way.
- *
- * sessionStorage rather than localStorage: the lock should not outlive the tab,
- * or a customer who closes a locked tab returns to a lock screen for a session
- * that no longer exists.
- */
-const LOCKED_STORAGE_KEY = "pulsepay_app_locked";
-
-function readPersistedLock(): boolean {
-  try { return sessionStorage.getItem(LOCKED_STORAGE_KEY) === "true"; } catch { return false; }
-}
-
-function writePersistedLock(locked: boolean): void {
-  try {
-    if (locked) sessionStorage.setItem(LOCKED_STORAGE_KEY, "true");
-    else sessionStorage.removeItem(LOCKED_STORAGE_KEY);
-  } catch { /* storage unavailable — fall back to in-memory only */ }
-}
 
 function useAppLock() {
   const [isLocked, setIsLocked] = useState(readPersistedLock);
   const bgTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hiddenAt = useRef<number | null>(null);
-  const lock = useCallback(() => { writePersistedLock(true); setIsLocked(true); }, []);
+
+  const lock = useCallback(() => {
+    writePersistedLock(true);
+    setIsLocked(true);
+  }, []);
+
   const unlock = useCallback(() => {
     writePersistedLock(false);
+    clearBackgrounded();
     setIsLocked(false);
-    hiddenAt.current = null;
   }, []);
 
   useEffect(() => {
-    const ms = getLockAfterMs();
-    // "never" mode — no lock at all
-    if (ms === null) return;
-    // Capture the non-null value so TypeScript knows it's a number in the closure
-    const msValue: number = ms;
+    let mode = readLockMode();
 
-    function onVisibility() {
-      if (document.visibilityState === "hidden") {
-        hiddenAt.current = Date.now();
-        if (msValue === 0) {
-          // "immediately" — lock the instant the app is hidden
-          lock();
-        } else {
-          bgTimer.current = setTimeout(lock, msValue);
-        }
-      } else {
-        if (bgTimer.current) clearTimeout(bgTimer.current);
-        // If hidden long enough, lock on return
-        if (hiddenAt.current !== null && msValue > 0) {
-          if (Date.now() - hiddenAt.current >= msValue) lock();
-        }
+    function clearTimer() {
+      if (bgTimer.current) {
+        clearTimeout(bgTimer.current);
+        bgTimer.current = null;
       }
     }
 
+    /**
+     * Decide from the PERSISTED timestamp, never from an in-memory one.
+     *
+     * This is what makes the timed modes real. The previous implementation held
+     * the background time in a `useRef`, so it died with the page: background the
+     * app, close the tab, come back an hour later, and there was nothing left to
+     * compare against — the app opened unlocked. "After 30 minutes" protected the
+     * customer only while the page stayed loaded, i.e. only when they had not
+     * actually gone anywhere.
+     */
+    function evaluate() {
+      if (
+        shouldLockAfterBackground({
+          mode,
+          backgroundedAt: readBackgroundedAt(),
+          now: Date.now(),
+        })
+      ) {
+        lock();
+      }
+    }
+
+    function onHidden() {
+      if (mode === "never") return;
+      markBackgrounded();
+      if (lockAfterMs(mode) === 0) {
+        lock();
+        return;
+      }
+      // A timer covers the case where the tab stays alive in the background. It
+      // is a convenience, not the mechanism: browsers throttle or suspend
+      // background timers freely, which is exactly why `evaluate()` re-derives
+      // the decision from wall-clock time on return.
+      clearTimer();
+      bgTimer.current = setTimeout(lock, lockAfterMs(mode) ?? 0);
+    }
+
+    function onVisible() {
+      clearTimer();
+      evaluate();
+    }
+
+    function onVisibility() {
+      if (document.visibilityState === "hidden") onHidden();
+      else onVisible();
+    }
+
+    // `pagehide` fires on navigations and tab close where `visibilitychange`
+    // may not, notably on iOS Safari. Without it the timestamp is never written
+    // for a customer who closes the tab directly, and the elapsed-time check has
+    // nothing to read on their return.
+    function onPageHide() {
+      onHidden();
+    }
+
+    function onModeChanged() {
+      mode = readLockMode();
+      // Switching to a stricter mode should apply to time already spent away,
+      // rather than starting the clock again.
+      clearTimer();
+      evaluate();
+    }
+
+    // Evaluate once on mount: this is the path that catches "closed the tab and
+    // came back later", where no visibility transition ever happens in this
+    // page's lifetime.
+    evaluate();
+
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener(LOCK_MODE_CHANGED_EVENT, onModeChanged);
+    // Another tab changing the preference should not leave this one on the old
+    // policy.
+    function onStorage(e: StorageEvent) {
+      if (e.key === LOCK_MODE_STORAGE_KEY) onModeChanged();
+    }
+    window.addEventListener("storage", onStorage);
+
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
-      if (bgTimer.current) clearTimeout(bgTimer.current);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener(LOCK_MODE_CHANGED_EVENT, onModeChanged);
+      window.removeEventListener("storage", onStorage);
+      clearTimer();
     };
   }, [lock]);
 
@@ -420,24 +467,13 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
   const { isAuthenticated, isLoading, user, logout } = useAuth();
   const [, navigate] = useLocation();
-  const { toast } = useToast();
-  const [warnShown, setWarnShown] = useState(false);
   const { isLocked, unlock } = useAppLock();
 
-  useInactivityLogout({
-    disabled: !isAuthenticated,
-    onWarning: () => {
-      if (!warnShown) {
-        setWarnShown(true);
-        toast({
-          title: "Still there?",
-          description: "You'll be signed out in 1 minute due to inactivity.",
-          duration: 10000,
-        });
-      }
-    },
-    onLogout: () => setWarnShown(false),
-  });
+  // useInactivityLogout() was called here with onWarning/onLogout handlers that
+  // showed a "You'll be signed out in 1 minute" toast. The hook body was empty —
+  // an intentional no-op — so neither callback could ever fire and the warning
+  // was unreachable code that read as a working idle-logout feature. Removed
+  // along with the hook; backgrounding is handled by useAppLock above.
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
