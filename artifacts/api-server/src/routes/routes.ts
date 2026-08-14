@@ -4380,6 +4380,119 @@ export async function registerRoutes(
   });
 
   // Account name lookup
+  /**
+   * Resolve an account number to a bank and account name in one call.
+   *
+   * The bank-transfer screen previously required the customer to pick the bank
+   * from a searchable list of every Nigerian institution BEFORE any name could be
+   * shown. For the most common case — sending to another PulsePay/9PSB account —
+   * that is a list they should never have had to open.
+   *
+   * Order of resolution:
+   *
+   *   1. PulsePay's own virtual accounts. A hit gives the bank AND the name with
+   *      no provider call at all, so it is instant and free.
+   *   2. If the caller supplies a bankCode, 9PSB name enquiry
+   *      (POST /api/v1/other_banks_enquiry).
+   *
+   * PROVIDER LIMITATION, stated plainly: 9PSB's name enquiry requires BOTH
+   * `customer.account.bank` and `customer.account.number` — their reference
+   * payload is `{"customer":{"account":{"bank":"120001","number":"1100072516"}}}`.
+   * There is no documented operation that takes an account number alone and
+   * returns which institution holds it. So for accounts at OTHER banks the bank
+   * genuinely cannot be auto-detected, and this endpoint says so rather than
+   * guessing. Guessing would mean fanning out a name enquiry across hundreds of
+   * banks per keystroke, and a wrong guess shown as a confirmed name is how money
+   * reaches the wrong person.
+   */
+  app.post("/api/transfers/resolve-account", isAuthenticated, async (req: any, res) => {
+    try {
+      const accountNumber = String(req.body?.accountNumber ?? "").trim();
+      const bankCode = req.body?.bankCode ? String(req.body.bankCode).trim() : "";
+
+      if (!/^\d{10}$/.test(accountNumber)) {
+        res.status(400).json({ code: "INVALID_ACCOUNT_NUMBER", message: "Enter a 10-digit account number." });
+        return;
+      }
+
+      // ── 1. Is it a PulsePay account? ─────────────────────────────────────
+      const [internal] = await db
+        .select({
+          userId: virtualAccounts.userId,
+          accountName: virtualAccounts.accountName,
+          firstName: users.firstName,
+          lastName: users.lastName,
+        })
+        .from(virtualAccounts)
+        .leftJoin(users, eq(users.id, virtualAccounts.userId))
+        .where(eq(virtualAccounts.accountNumber, accountNumber));
+
+      if (internal?.userId) {
+        const self = internal.userId === getUserId(req);
+        res.json({
+          resolved: true,
+          isInternal: true,
+          // Auto-selected for the client: no bank list to open.
+          bankCode: "pulsepay",
+          bankName: "PulsePay",
+          accountNumber,
+          accountName:
+            [internal.firstName, internal.lastName].filter(Boolean).join(" ") ||
+            internal.accountName ||
+            "PulsePay user",
+          userId: internal.userId,
+          isSelf: self,
+          // Instant transfer, no fee — worth telling the customer before they commit.
+          transferType: "internal",
+        });
+        return;
+      }
+
+      // ── 2. Another bank: the bank code is required by the provider ────────
+      if (!bankCode) {
+        res.json({
+          resolved: false,
+          isInternal: false,
+          needsBank: true,
+          message:
+            "This isn't a PulsePay account. Choose the recipient's bank and we'll confirm the account name.",
+        });
+        return;
+      }
+
+      if (!transfers.transferProviderEnabled) {
+        // NO FABRICATED NAME — see the note on /verify-account below.
+        console.error("[ResolveAccount] Transfer provider not configured — refusing to return a placeholder name.");
+        res.status(503).json({
+          code: "PROVIDER_UNAVAILABLE",
+          message:
+            "We could not verify this account right now. Our banking partner is unreachable — " +
+            "please try again shortly. Do not proceed until the account name is confirmed.",
+        });
+        return;
+      }
+
+      const verified = await transfers.verifyBankAccount(accountNumber, bankCode);
+      const banksList = await transfers.getBanks().catch(() => [] as any[]);
+      const bank = (banksList as any[]).find((b: any) => String(b.code) === bankCode);
+
+      res.json({
+        resolved: true,
+        isInternal: false,
+        bankCode,
+        bankName: bank?.name ?? null,
+        accountNumber: verified.accountNumber || accountNumber,
+        accountName: verified.accountName,
+        transferType: "external",
+      });
+    } catch (e: any) {
+      res.status(400).json({
+        code: "RESOLVE_FAILED",
+        message: e.message || "We couldn't confirm this account. Check the number and the bank and try again.",
+      });
+    }
+  });
+
   app.post("/api/transfers/verify-account", isAuthenticated, async (req, res) => {
     try {
       const { accountNumber, bankCode } = req.body;
