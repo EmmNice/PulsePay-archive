@@ -1028,3 +1028,230 @@ export function mapDisbursementStatus(
   if (["96", "97", "98", "99", "68"].includes(responseCode)) return "PENDING"; // ambiguous — needs TSQ
   return "FAILED";
 }
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CORPORATE ACCOUNTS  (WaaS §CORPORATE)
+//
+// Three operations, taken verbatim from 9PSB's own Postman collection
+// (attached_assets/WALLET_AS_A_SERVICE_-_July2027.postman_collection):
+//
+//   POST /api/v1/corporates/submit    multipart/form-data
+//   POST /api/v1/corporates/update    multipart/form-data
+//   GET  /api/v1/corporates/status?tin=<tin>
+//
+// plus an inbound webhook delivered to our own URL with `?event=corporate-account`.
+//
+// Nothing here is invented. The field names below are exactly the formdata keys in
+// their collection, INCLUDING the bracketed array notation
+// (`directors[0].firstName`, `accountSignatories[0].idCardFront`) — those are wire
+// field names, not a JSON structure, and flattening them differently is the kind of
+// mismatch that produces 9PSB's generic "Validation failed" with no field named.
+//
+// ⚠️  DOCUMENTATION INCONSISTENCY TO RAISE WITH 9PSB: their ID-type table lists
+// `CEPARC` while the sample payload uses `CERPAC`. CERPAC (Combined Expatriate
+// Residence Permit and Aliens Card) is the real document, so `CERPAC` is almost
+// certainly correct and `CEPARC` a transposition — but we do not guess on a
+// provider contract, so both are accepted locally and the value is passed through
+// unchanged for them to validate.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A director or account signatory, as 9PSB names the fields. */
+export interface CorporateMember {
+  firstName: string;
+  lastName: string;
+  otherNames?: string;
+  address: string;
+  gender: string;
+  dateOfBirth: string;
+  email: string;
+  phoneNo: string;
+  bankVerificationNumber: string;
+  nationalIdentityNo?: string;
+  identificationType?: string;
+  nationality?: string;
+  otherNationalityType?: string;
+  nextOfKinName?: string;
+  nextOfKinPhoneNumber?: string;
+  pep?: string;
+  /** File fields, as base64 or Buffer. Signatories additionally take a signature. */
+  passportPhoto?: Buffer | string;
+  idCardFront?: Buffer | string;
+  idCardBack?: Buffer | string;
+  proofOfAddressVerification?: Buffer | string;
+  signature?: Buffer | string;
+}
+
+export interface CorporateSubmitParams {
+  taxIDNo: string;
+  businessName: string;
+  email: string;
+  phoneNo: string;
+  address: string;
+  industrialSector: string;
+  businessType: string;
+  companyRegDate?: string;
+  contactPersonFirstName: string;
+  contactPersonLastName: string;
+  webAddress?: string;
+  dateIncorporated?: string;
+  businessCommencementDate?: string;
+  registrationNumber: string;
+  postalAddress?: string;
+  authorityToDebitSearch?: string;
+  directors: CorporateMember[];
+  accountSignatories: CorporateMember[];
+  /** Company-level documents. Keys are 9PSB's own formdata names. */
+  documents?: {
+    cacCertificate?: Buffer | string;
+    scumlCertificate?: Buffer | string;
+    regulatoryLicenseFintech?: Buffer | string;
+    utilityBill?: Buffer | string;
+    proofOfAddressVerification?: Buffer | string;
+    memart?: Buffer | string;
+    tinCertificate?: Buffer | string;
+    cacOrStatusReport?: Buffer | string;
+    partnershipDeed?: Buffer | string;
+    certificateOfRegistration?: Buffer | string;
+    letterOfBoardResolution?: Buffer | string;
+    letterOfReference?: Buffer | string;
+    letterOfIndemnity?: Buffer | string;
+  };
+}
+
+/**
+ * ID types 9PSB's corporate documentation lists.
+ *
+ * Both spellings of the residence-permit card are accepted because their own
+ * documentation disagrees with itself — see the note above. We validate that the
+ * value is one of the documented options and otherwise pass it through untouched
+ * rather than silently rewriting what an operator entered.
+ */
+export const CORPORATE_ID_TYPES = [
+  "NIN", "DRIVERS_LICENSE", "VOTERS_CARD", "INTERNATIONAL_PASSPORT",
+  "CERPAC", "CEPARC",
+] as const;
+
+function appendFile(fd: FormData, key: string, value: Buffer | string | undefined): void {
+  if (value === undefined || value === null) return;
+  if (typeof value === "string") {
+    // Already base64/text — 9PSB's JSON variants take base64, and their multipart
+    // form accepts a text part for the same field.
+    fd.append(key, value);
+    return;
+  }
+  fd.append(key, new Blob([new Uint8Array(value)]), key);
+}
+
+function appendMember(fd: FormData, prefix: string, m: CorporateMember): void {
+  const text: Array<[string, unknown]> = [
+    ["firstName", m.firstName], ["lastName", m.lastName], ["otherNames", m.otherNames],
+    ["address", m.address], ["gender", m.gender], ["dateOfBirth", m.dateOfBirth],
+    ["email", m.email], ["phoneNo", m.phoneNo],
+    ["bankVerificationNumber", m.bankVerificationNumber],
+    ["nationalIdentityNo", m.nationalIdentityNo],
+    ["identificationType", m.identificationType], ["nationality", m.nationality],
+    ["otherNationalityType", m.otherNationalityType],
+    ["nextOfKinName", m.nextOfKinName], ["nextOfKinPhoneNumber", m.nextOfKinPhoneNumber],
+    ["pep", m.pep],
+  ];
+  for (const [k, v] of text) {
+    if (v !== undefined && v !== null && v !== "") fd.append(`${prefix}.${k}`, String(v));
+  }
+  appendFile(fd, `${prefix}.passportPhoto`, m.passportPhoto);
+  appendFile(fd, `${prefix}.idCardFront`, m.idCardFront);
+  appendFile(fd, `${prefix}.idCardBack`, m.idCardBack);
+  appendFile(fd, `${prefix}.proofOfAddressVerification`, m.proofOfAddressVerification);
+  appendFile(fd, `${prefix}.signature`, m.signature);
+}
+
+/** Build the multipart body for submit/update. Exported so it can be tested. */
+export function buildCorporateFormData(p: CorporateSubmitParams): FormData {
+  const fd = new FormData();
+  const scalars: Array<[string, unknown]> = [
+    ["taxIDNo", p.taxIDNo], ["businessName", p.businessName], ["email", p.email],
+    ["phoneNo", p.phoneNo], ["address", p.address],
+    ["industrialSector", p.industrialSector], ["businessType", p.businessType],
+    ["companyRegDate", p.companyRegDate],
+    ["contactPersonFirstName", p.contactPersonFirstName],
+    ["contactPersonLastName", p.contactPersonLastName],
+    ["webAddress", p.webAddress], ["dateIncorporated", p.dateIncorporated],
+    ["businessCommencementDate", p.businessCommencementDate],
+    ["registrationNumber", p.registrationNumber], ["postalAddress", p.postalAddress],
+    ["authorityToDebitSearch", p.authorityToDebitSearch],
+  ];
+  for (const [k, v] of scalars) {
+    if (v !== undefined && v !== null && v !== "") fd.append(k, String(v));
+  }
+
+  // Bracketed indices are the wire field names in 9PSB's collection, not a JSON
+  // shape. Emitting `directors[0].firstName` is what their parser expects.
+  p.directors.forEach((d, i) => appendMember(fd, `directors[${i}]`, d));
+  p.accountSignatories.forEach((s, i) => appendMember(fd, `accountSignatories[${i}]`, s));
+
+  for (const [k, v] of Object.entries(p.documents ?? {})) {
+    appendFile(fd, k, v as Buffer | string | undefined);
+  }
+  return fd;
+}
+
+/** POST /api/v1/corporates/submit — returns the raw response for the caller to read. */
+export async function corporateSubmitRaw(p: CorporateSubmitParams): Promise<Response> {
+  const token = await getToken();
+  return fetch(`${PSB_BASE_URL}/api/v1/corporates/submit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    // No Content-Type — the runtime sets it with the multipart boundary.
+    body: buildCorporateFormData(p) as any,
+  });
+}
+
+/** POST /api/v1/corporates/update — same body shape, for correcting a submission. */
+export async function corporateUpdateRaw(p: CorporateSubmitParams): Promise<Response> {
+  const token = await getToken();
+  return fetch(`${PSB_BASE_URL}/api/v1/corporates/update`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: buildCorporateFormData(p) as any,
+  });
+}
+
+export interface CorporateStatusResult {
+  /** APPROVED | DECLINED | PENDING | "" when unknown. */
+  finalStatus: string;
+  tin: string;
+  accountNumber?: string;
+  accountName?: string;
+  /** Per-item rejection reasons, keyed by field. */
+  declinedItems?: Record<string, unknown>;
+  members?: Array<{ bvn?: string; name?: string; type?: string; status?: string; declinedItems?: Record<string, unknown> }>;
+  raw: any;
+}
+
+/**
+ * GET /api/v1/corporates/status?tin=<tin>
+ *
+ * Keyed on the TIN, which is why the TIN is mandatory on our own application
+ * record — without it there is no way to ask 9PSB what happened.
+ */
+export async function corporateStatus(tin: string): Promise<CorporateStatusResult> {
+  const token = await getToken();
+  const res = await fetch(
+    `${PSB_BASE_URL}/api/v1/corporates/status?tin=${encodeURIComponent(tin)}`,
+    { method: "GET", headers: { Authorization: `Bearer ${token}` } },
+  );
+  const text = await res.text();
+  let data: any;
+  try { data = JSON.parse(text); } catch { data = { raw: text }; }
+
+  const org = data?.organization ?? data?.data?.organization ?? {};
+  return {
+    finalStatus: String(data?.finalStatus ?? org?.status ?? "").toUpperCase(),
+    tin: org?.tin ?? tin,
+    accountNumber: org?.accountNumber,
+    accountName: org?.accountName,
+    declinedItems: org?.declinedItems,
+    members: data?.members ?? data?.data?.members,
+    raw: data,
+  };
+}
