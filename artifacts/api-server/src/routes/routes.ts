@@ -3622,7 +3622,30 @@ export async function registerRoutes(
       res.json({ success: true, message: result.message, kycTier: 2 });
     } catch (e: any) {
       console.error("[KYC NIN] Error:", e);
-      res.status(500).json({ message: e.message || "NIN verification failed" });
+      /*
+       * A provider refusal is not our 500, and its wording is not for the
+       * customer. This answered `500 {"message":"upgradeWalletTier failed:
+       * Request Failed"}` — an internal function name plus 9PSB's least
+       * informative sentence, which tells the customer nothing and makes the
+       * platform look broken when the upgrade was simply declined.
+       *
+       * The real reason is in the provider's nested body ("Kindly input valid ID
+       * type" for one of these), which providerDiag now records for support at
+       * /api/admin/diag/provider-errors. The customer gets a safe sentence and a
+       * code the client can branch on.
+       */
+      const providerRefused =
+        typeof e?.message === "string" && /upgradeWalletTier|9psb|wallet_upgrade/i.test(e.message);
+      if (providerRefused) {
+        res.status(502).json({
+          code: "TIER2_PROVIDER_REJECTED",
+          message:
+            "Our banking partner could not complete your Tier 2 upgrade with the details provided. " +
+            "Please check your document details and try again, or contact support.",
+        });
+        return;
+      }
+      res.status(500).json({ message: "NIN verification failed. Please try again." });
     }
   });
 
