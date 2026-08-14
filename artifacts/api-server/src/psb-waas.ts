@@ -188,6 +188,53 @@ async function waasRequest<T = any>(
   return data;
 }
 
+/**
+ * Raw diagnostic call — returns 9PSB's answer without interpreting it.
+ *
+ * `waasRequest` throws on any non-success envelope, and the thrown error keeps
+ * only `message` plus `raw`, which is then re-classified further up the stack.
+ * By the time an identity failure reaches a route it has been through two
+ * translation layers, so "responseCode 41" is all that survives — not the
+ * message, not the data, not which reference the provider actually recognised.
+ * Diagnosing an identity problem without provider logs needs the unedited
+ * envelope.
+ *
+ * Exported for the admin sandbox diagnostics only. It performs no state change
+ * of its own; callers must gate it on super-admin and sandbox mode, because the
+ * response can contain a real person's identity record.
+ */
+export async function rawWaasCall(
+  method: string,
+  path: string,
+  body?: object,
+): Promise<{ url: string; httpStatus: number; ok: boolean; body: unknown }> {
+  const token = await getToken();
+  const url = `${PSB_BASE_URL}/waas${path}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), WAAS_REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { parsed = text.slice(0, 1000); }
+    return { url, httpStatus: res.status, ok: res.ok, body: parsed };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/** The identity base URL in use, for diagnostics. Never includes credentials. */
+export const psbBaseUrlInUse = PSB_BASE_URL;
+
 // ── Standard response envelope ────────────────────────────────────────────────
 export interface PsbEnvelope<T = any> {
   status:       string;

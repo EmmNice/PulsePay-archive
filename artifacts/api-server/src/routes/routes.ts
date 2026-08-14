@@ -6661,6 +6661,103 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     res.json({ count: failures.length, failures });
   });
 
+  /*
+   * 9PSB identity diagnostics — sandbox only, super-admin only.
+   *
+   * An identity failure passes through two translation layers before a route
+   * sees it (psb-waas throws, then classifyProviderError rewrites), so all that
+   * survives is a response code. Diagnosing "why does verify-otp answer 41"
+   * needs the unedited envelope: which reference the provider echoed, whether it
+   * dispatched an OTP, what its own message said.
+   *
+   * Constrained deliberately:
+   *   - super-admin session only, and only while ALLOW_TEST_MODE=true, so this
+   *     cannot exist as a BVN lookup oracle on a live deployment
+   *   - touches no user row and grants no tier — it cannot verify anybody
+   *   - the submitted BVN/NIN is never logged or stored
+   */
+  const psbIdentityDiagGuard = (_req: any, res: any, next: any) => {
+    if (process.env.ALLOW_TEST_MODE !== "true") {
+      res.status(403).json({
+        code: "DIAG_DISABLED",
+        message: "9PSB identity diagnostics are available only while ALLOW_TEST_MODE=true.",
+      });
+      return;
+    }
+    next();
+  };
+
+  app.post(
+    "/api/admin/diag/psb/identity-initiate",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    psbIdentityDiagGuard,
+    async (req: any, res) => {
+      const { bvn, nin, phoneNo, type, transactionRef } = req.body ?? {};
+      if (!bvn && !nin) { res.status(400).json({ message: "Supply bvn or nin" }); return; }
+      if (!phoneNo) { res.status(400).json({ message: "phoneNo is required" }); return; }
+      const ref = String(transactionRef || `DIAG${Date.now().toString(36)}`);
+      const body: Record<string, unknown> = {
+        transactionRef: ref,
+        phoneNo: String(phoneNo),
+        type: type === "FACIAL" ? "FACIAL" : "OTP",
+      };
+      if (bvn) body.bvn = String(bvn);
+      if (nin) body.nin = String(nin);
+      try {
+        const raw = await psbWaas.rawWaasCall("POST", "/api/v1/identity/initiate", body);
+        res.json({
+          sentRef: ref,
+          // Field names only — never the values, which are identity data.
+          sentFields: Object.keys(body),
+          baseUrl: psbWaas.psbBaseUrlInUse,
+          ...raw,
+        });
+      } catch (e: any) {
+        res.status(502).json({ error: e?.message ?? String(e), sentRef: ref });
+      }
+    },
+  );
+
+  app.post(
+    "/api/admin/diag/psb/identity-verify-otp",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    psbIdentityDiagGuard,
+    async (req: any, res) => {
+      const { transactionRef, otp } = req.body ?? {};
+      if (!transactionRef || !otp) {
+        res.status(400).json({ message: "transactionRef and otp are required" });
+        return;
+      }
+      try {
+        const raw = await psbWaas.rawWaasCall("POST", "/api/v1/identity/verify-otp", {
+          transactionRef: String(transactionRef),
+          otp: String(otp),
+        });
+        res.json({ sentRef: String(transactionRef), ...raw });
+      } catch (e: any) {
+        res.status(502).json({ error: e?.message ?? String(e) });
+      }
+    },
+  );
+
+  /** Which 9PSB identity configuration is live, without exposing any secret. */
+  app.get("/api/admin/diag/psb/config", isAuthenticated, isSuperAdminMiddleware, (_req, res) => {
+    const fingerprint = (v: string | undefined) =>
+      v ? { set: true, length: v.length, last4: v.slice(-4) } : { set: false };
+    res.json({
+      baseUrl: psbWaas.psbBaseUrlInUse,
+      waasEnabled: psbWaas.psbWaasEnabled,
+      username: fingerprint(process.env.PSB_WAAS_USERNAME),
+      clientId: fingerprint(process.env.PSB_WAAS_CLIENT_ID),
+      passwordSet: !!process.env.PSB_WAAS_PASSWORD,
+      clientSecretSet: !!process.env.PSB_WAAS_CLIENT_SECRET,
+      vasBaseUrl: process.env.PSB_VAS_BASE_URL ?? "(falls back to PSB_BASE_URL)",
+      allowTestMode: process.env.ALLOW_TEST_MODE === "true",
+    });
+  });
+
   app.post("/api/ai/chat/public", async (req, res) => {
     try {
       const { message } = req.body;
