@@ -3173,7 +3173,27 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
-      if (user.kycTier >= 1) { res.status(400).json({ message: "Already at Tier 1 or higher" }); return; }
+      /*
+       * Guard on the FACT, not on the derived tier.
+       *
+       * This previously refused whenever kycTier >= 1. But kycTier can be raised
+       * out of band — an admin correction, a data migration, a support fix — and
+       * gating on it locked such an account out of the very step that produces a
+       * verified BVN. The account then had a tier but no BVN, so card issuance
+       * failed forever at provider pre-registration with an opaque 503, and there
+       * was no route back: card creation needed a BVN, and BVN verification
+       * refused to run because the tier was already high.
+       *
+       * Refuse only when the BVN is genuinely verified AND on file, which keeps
+       * the call idempotent for real Tier 1+ customers.
+       */
+      if (user.bvnVerified && user.bvnEncrypted) {
+        res.status(400).json({
+          message: "Your BVN is already verified.",
+          code: "BVN_ALREADY_VERIFIED",
+        });
+        return;
+      }
 
       let { bvn, dateOfBirth, phone } = req.body ?? {};
       let requestedGender = req.body?.gender as string | undefined;
