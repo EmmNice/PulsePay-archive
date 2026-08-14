@@ -32,6 +32,10 @@ export type SecurityEventType =
   | "terminal_state_violation"
   | "session_revoked"
   | "kyc_bypass_attempt"
+  // A KYC tier granted without provider verification. Only reachable in a
+  // non-production sandbox with ALLOW_TEST_MODE=true, and recorded so an auditor
+  // can find every tier that has no identity check behind it.
+  | "kyc_simulated_grant"
   | "card_pin_set"
   | "card_controls_updated"
   | "card_token_revoked"
@@ -80,6 +84,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   terminal_state_violation: "high",
   session_revoked: "low",
   kyc_bypass_attempt: "high",
+  kyc_simulated_grant: "high",
   card_pin_set: "low",
   card_controls_updated: "low",
   card_token_revoked: "medium",
