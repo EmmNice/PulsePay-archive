@@ -54,6 +54,27 @@ export const subscriptions = pgTable("subscriptions", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+// ── Durable identity verification sessions ──────────────────────────────────
+// One recoverable BVN verification state per user. Sensitive identity inputs are
+// encrypted before storage; OTP values are never stored.
+export const identityVerificationSessions = pgTable("identity_verification_sessions", {
+  userId: varchar("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  transactionRef: text("transaction_ref").notNull().unique(),
+  providerTransactionRef: text("provider_transaction_ref"),
+  attemptVersion: integer("attempt_version").default(1).notNull(),
+  status: varchar("status").default("INITIATING").notNull(), // INITIATING | RECOVERING | PENDING_OTP | VERIFIED | FAILED | EXPIRED
+  bvnEncrypted: text("bvn_encrypted"),
+  dateOfBirthEncrypted: text("date_of_birth_encrypted"),
+  phoneEncrypted: text("phone_encrypted"),
+  gender: varchar("gender"),
+  maskedPhone: varchar("masked_phone"),
+  expiresAt: timestamp("expires_at").notNull(),
+  retryAfter: timestamp("retry_after"),
+  lastErrorCode: varchar("last_error_code"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
 // ── Virtual Accounts (dedicated NUBAN per user — provisioned via 9PSB) ──────
 export const virtualAccounts = pgTable("virtual_accounts", {
   id: serial("id").primaryKey(),

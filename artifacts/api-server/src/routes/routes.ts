@@ -4,8 +4,8 @@ import { randomBytes, timingSafeEqual, randomInt } from "crypto";
 import path from "path";
 import fs from "fs";
 import { storage } from "../storage";
-import { db } from "../db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
+import { db, pool } from "../db";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, and, or, sql, gte, lte, isNull, gt, inArray } from "drizzle-orm";
 import { api } from "../shared-routes";
 import { z } from "zod/v4";
@@ -102,6 +102,7 @@ import {
   requireKycVerified,
   encryptPii,
   decryptPii,
+  assertKycEncryptionConfigured,
   generateDocToken,
   verifyDocToken,
   kycUpload,
@@ -2328,76 +2329,194 @@ export async function registerRoutes(
     };
   }
 
-  /**
-   * Return this user's still-live pending identity check, if any.
-   *
-   * The pending map is keyed by 9PSB transactionRef, but a customer who taps
-   * "Verify" twice (e.g. because the OTP screen was slow to appear) has no ref
-   * to hand — they just resend the same BVN. Re-initiating with 9PSB then fails
-   * with "Duplicate transaction reference", stranding them. Resuming the entry
-   * we already hold lets the second submit return the SAME pending OTP state
-   * instead of hitting 9PSB again. Expired entries are ignored (and pruned by
-   * the caller's normal sweep).
-   */
-  function findLivePendingIdentityForUser(userId: string): { ref: string; maskedPhone?: string } | null {
-    const now = Date.now();
-    for (const [ref, v] of pendingIdentityChecks) {
-      if (v.userId === userId && now - v.createdAt < IDENTITY_OTP_TTL_MS) {
-        return { ref, maskedPhone: v.maskedPhone };
-      }
-    }
-    return null;
-  }
+  const IDENTITY_OTP_TTL_MS = 15 * 60 * 1000;
+  const IDENTITY_RECOVERY_RETRY_MS = 15 * 1000;
 
   /**
-   * In-flight identity checks awaiting their OTP, keyed by 9PSB transactionRef.
-   *
-   * Holds only what the OTP step needs to finish (BVN/DOB/phone) so the client
-   * doesn't have to resend them — and so a caller can't swap in a *different*
-   * BVN between initiate and verify, which would let someone verify one BVN and
-   * open a wallet with another.
-   *
-   * Deliberately in-memory and short-lived: this is transient auth state, not a
-   * record. A process restart just means the user restarts verification. Entries
-   * are pruned on every access, so the map can't grow unbounded.
-   */
-  /**
-   * Unique reference for a 9PSB identity check.
-   *
-   * 9PSB rejects a reused reference outright ("Duplicate transaction reference.
-   * Check status for previous call."), which surfaces to the customer as a failed
-   * BVN verification they cannot retry. The previous scheme was
-   * `PB` + first 4 chars of the user id + 6 base36 chars of the ms clock: the id
-   * prefix comes from Math.random() (~1.7M combinations) and the clock slice is
-   * shared by everything happening in the same millisecond, so two concurrent
-   * verifications could collide and one would fail for a reason the user could do
-   * nothing about.
-   *
-   * 5 crypto-random bytes give 2^40 combinations per call and keep the total at
-   * 12 characters, inside 9PSB's accepted 8–15 range.
+   * Unique 12-character reference for a 9PSB identity check.
+   * Five crypto-random bytes provide 2^40 combinations while staying inside
+   * 9PSB's accepted 8–15 character range.
    */
   function newIdentityRef(): string {
     return `PB${randomBytes(5).toString("hex")}`;
   }
 
-  const IDENTITY_OTP_TTL_MS = 15 * 60 * 1000;
-  const pendingIdentityChecks = new Map<string, {
-    userId: string; bvn: string; dateOfBirth: string; phone: string; createdAt: number;
-    /**
-     * Optional customer-supplied gender, carried across the OTP round-trip as a
-     * fallback for the (rare) verified BVN record that comes back without one.
-     * 9PSB's value always wins — see the resolution in /api/kyc/verify-otp.
-     */
-    gender?: string;
-    /** Masked phone 9PSB sent the OTP to, so a resumed submit can show it again. */
-    maskedPhone?: string;
-  }>();
-
-  function prunePendingIdentityChecks(): void {
-    const cutoff = Date.now() - IDENTITY_OTP_TTL_MS;
-    for (const [ref, v] of pendingIdentityChecks) {
-      if (v.createdAt < cutoff) pendingIdentityChecks.delete(ref);
+  /** Return a live durable identity session and expire stale rows in place. */
+  async function getLiveIdentitySession(userId: string): Promise<any | null> {
+    const [session] = await db.select()
+      .from(identityVerificationSessions)
+      .where(eq(identityVerificationSessions.userId, userId))
+      .limit(1);
+    if (!session || ["VERIFIED", "FAILED", "EXPIRED"].includes(session.status)) return null;
+    if (session.expiresAt.getTime() <= Date.now()) {
+      await db.update(identityVerificationSessions)
+        .set({
+          status: "EXPIRED",
+          bvnEncrypted: null,
+          dateOfBirthEncrypted: null,
+          phoneEncrypted: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(identityVerificationSessions.userId, userId));
+      return null;
     }
+    return session;
+  }
+
+  function identitySessionResponse(session: any) {
+    if (session.status === "PENDING_OTP") {
+      return {
+        status: "PENDING_OTP",
+        code: "OTP_REQUIRED",
+        transactionRef: session.providerTransactionRef ?? session.transactionRef,
+        maskedPhone: session.maskedPhone ?? undefined,
+        expiresAt: session.expiresAt.toISOString(),
+        message: "An OTP was already sent to the phone number registered on your BVN. Enter it to finish verification.",
+      };
+    }
+
+    if (session.status === "VERIFYING_OTP") {
+      return {
+        status: "VERIFYING_OTP",
+        code: "OTP_VERIFICATION_IN_PROGRESS",
+        transactionRef: session.providerTransactionRef ?? session.transactionRef,
+        maskedPhone: session.maskedPhone ?? undefined,
+        retryAt: session.retryAfter?.toISOString(),
+        retryAfterSeconds: session.retryAfter
+          ? Math.max(0, Math.ceil((session.retryAfter.getTime() - Date.now()) / 1000))
+          : 0,
+        expiresAt: session.expiresAt.toISOString(),
+        message: "Your verification code is being checked. Please wait for the result.",
+      };
+    }
+
+    const retryAt = session.retryAfter ?? new Date(session.updatedAt.getTime() + IDENTITY_RECOVERY_RETRY_MS);
+    return {
+      status: "RECOVERING",
+      code: "IDENTITY_CHECK_IN_PROGRESS",
+      transactionRef: session.transactionRef,
+      maskedPhone: session.maskedPhone ?? undefined,
+      retryAt: retryAt.toISOString(),
+      retryAfterSeconds: Math.max(0, Math.ceil((retryAt.getTime() - Date.now()) / 1000)),
+      expiresAt: session.expiresAt.toISOString(),
+      message: "Your BVN check is still in progress. We will safely resume it without asking you to start over.",
+    };
+  }
+
+  async function acquireInitiatingIdentitySession(opts: {
+    userId: string; transactionRef: string; bvn: string; dateOfBirth: string;
+    phone: string; gender?: string;
+  }): Promise<{ acquired: boolean; session: any }> {
+    assertKycEncryptionConfigured();
+    return db.transaction(async (tx) => {
+      // Serialize only the short state transition, not the provider request. A
+      // concurrent replica will observe INITIATING and return its safe recovery
+      // payload instead of dispatching a second 9PSB request.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${opts.userId}))`);
+      const [existing] = await tx.select()
+        .from(identityVerificationSessions)
+        .where(eq(identityVerificationSessions.userId, opts.userId))
+        .limit(1);
+      const now = new Date();
+      const existingIsLive = existing && existing.expiresAt.getTime() > now.getTime();
+      const retryStillBlocked = existing?.retryAfter && existing.retryAfter.getTime() > now.getTime();
+      if (
+        existingIsLive &&
+        (existing.status === "PENDING_OTP" ||
+          (["INITIATING", "RECOVERING"].includes(existing.status) && retryStillBlocked))
+      ) {
+        return { acquired: false, session: existing };
+      }
+
+      const attemptVersion = (existing?.attemptVersion ?? 0) + 1;
+      const values = {
+        transactionRef: opts.transactionRef,
+        providerTransactionRef: null,
+        attemptVersion,
+        status: "INITIATING",
+        bvnEncrypted: encryptPii(opts.bvn),
+        dateOfBirthEncrypted: encryptPii(opts.dateOfBirth),
+        phoneEncrypted: encryptPii(opts.phone),
+        gender: opts.gender,
+        maskedPhone: null,
+        expiresAt: new Date(now.getTime() + IDENTITY_OTP_TTL_MS),
+        retryAfter: new Date(now.getTime() + IDENTITY_RECOVERY_RETRY_MS),
+        lastErrorCode: null,
+        updatedAt: now,
+      };
+      const [session] = await tx.insert(identityVerificationSessions).values({
+        userId: opts.userId,
+        ...values,
+      }).onConflictDoUpdate({
+        target: identityVerificationSessions.userId,
+        set: values,
+      }).returning();
+      await tx.update(users)
+        .set({ identityStatus: "PENDING", updatedAt: now })
+        .where(eq(users.id, opts.userId));
+      return { acquired: true, session };
+    });
+  }
+
+  async function markIdentityPending(
+    userId: string,
+    expectedRef: string,
+    expectedAttemptVersion: number,
+    providerRef: string,
+    maskedPhone?: string,
+  ): Promise<any> {
+    const now = new Date();
+    const [session] = await db.update(identityVerificationSessions).set({
+      providerTransactionRef: providerRef,
+      status: "PENDING_OTP",
+      maskedPhone: maskedPhone ?? null,
+      retryAfter: null,
+      lastErrorCode: null,
+      updatedAt: now,
+    }).where(and(
+      eq(identityVerificationSessions.userId, userId),
+      eq(identityVerificationSessions.transactionRef, expectedRef),
+      eq(identityVerificationSessions.attemptVersion, expectedAttemptVersion),
+      inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+    )).returning();
+    if (session) return session;
+    return await getLiveIdentitySession(userId);
+  }
+
+  async function markIdentityRecovering(
+    userId: string,
+    expectedRef: string,
+    expectedAttemptVersion: number,
+    errorCode: string,
+  ): Promise<any> {
+    const now = new Date();
+    const [session] = await db.update(identityVerificationSessions).set({
+      status: "RECOVERING",
+      retryAfter: new Date(now.getTime() + IDENTITY_RECOVERY_RETRY_MS),
+      lastErrorCode: errorCode,
+      updatedAt: now,
+    }).where(and(
+      eq(identityVerificationSessions.userId, userId),
+      eq(identityVerificationSessions.transactionRef, expectedRef),
+      eq(identityVerificationSessions.attemptVersion, expectedAttemptVersion),
+      inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+    )).returning();
+    if (session) return session;
+    return await getLiveIdentitySession(userId);
+  }
+
+  function decryptIdentitySession(session: any): {
+    bvn: string; dateOfBirth: string; phone: string; gender?: string;
+  } {
+    if (!session.bvnEncrypted || !session.dateOfBirthEncrypted || !session.phoneEncrypted) {
+      throw new Error("Identity session is missing encrypted recovery data");
+    }
+    return {
+      bvn: decryptPii(session.bvnEncrypted),
+      dateOfBirth: decryptPii(session.dateOfBirthEncrypted),
+      phone: decryptPii(session.phoneEncrypted),
+      gender: session.gender ?? undefined,
+    };
   }
 
   /**
@@ -2448,6 +2567,12 @@ export async function registerRoutes(
      */
     gender?: string | null;
   }): Promise<{ accountNumber: string; bankName: string; bankCode: string } | null> {
+    const lockClient = await pool.connect();
+    const lockKey = `psb-wallet:${opts.userId}`;
+    let walletLockAcquired = false;
+    try {
+      await lockClient.query("SELECT pg_advisory_lock(hashtext($1))", [lockKey]);
+      walletLockAcquired = true;
     const existing = await storage.getVirtualAccount(opts.userId);
     if (existing?.accountNumber) {
       return {
@@ -2457,7 +2582,9 @@ export async function registerRoutes(
       };
     }
 
-    const provisionRef = `PP-${opts.userId.slice(0, 8)}-${Date.now()}`;
+    // Stable provider idempotency key: every retry for this user uses the same
+    // open_wallet reference, so a lost response cannot create another account.
+    const provisionRef = `PP${opts.userId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 20).toUpperCase()}`;
     const surname = opts.user?.lastName || "";
     const first = opts.user?.firstName || "";
     const middle = opts.user?.middleName || "";
@@ -2527,7 +2654,31 @@ export async function registerRoutes(
       bankName: created.bankName,
       bankCode: created.bankCode,
     };
+    } finally {
+      try {
+        if (walletLockAcquired) {
+          await lockClient.query("SELECT pg_advisory_unlock(hashtext($1))", [lockKey]);
+        }
+      } finally {
+        lockClient.release();
+      }
+    }
   }
+
+  // GET /api/kyc/identity-session — hydrate the browser after navigation,
+  // refresh, deployment, or a request whose provider response was ambiguous.
+  app.get("/api/kyc/identity-session", isAuthenticated, async (req: any, res) => {
+    try {
+      const session = await getLiveIdentitySession(getUserId(req));
+      if (!session) {
+        { res.json({ status: "NONE" }); return; }
+      }
+      { res.json(identitySessionResponse(session)); return; }
+    } catch (e: any) {
+      console.error("[KYC Session] lookup failed:", e?.message);
+      { res.status(500).json({ message: "Could not restore verification progress." }); return; }
+    }
+  });
 
   // POST /api/kyc/verify-otp — completes a PENDING identity check.
   //
@@ -2542,9 +2693,27 @@ export async function registerRoutes(
         { res.status(400).json({ message: "transactionRef and otp are required" }); return; }
       }
 
-      prunePendingIdentityChecks();
-      const pending = pendingIdentityChecks.get(String(transactionRef));
-      if (!pending) {
+      const otpRef = String(transactionRef);
+      const otpReferenceMatches = or(
+        eq(identityVerificationSessions.providerTransactionRef, otpRef),
+        eq(identityVerificationSessions.transactionRef, otpRef),
+      );
+      const [pending] = await db.select()
+        .from(identityVerificationSessions)
+        .where(otpReferenceMatches)
+        .limit(1);
+      if (!pending || pending.expiresAt.getTime() <= Date.now() || pending.status === "EXPIRED") {
+        if (pending) {
+          await db.update(identityVerificationSessions)
+            .set({
+              status: "EXPIRED",
+              bvnEncrypted: null,
+              dateOfBirthEncrypted: null,
+              phoneEncrypted: null,
+              updatedAt: new Date(),
+            })
+            .where(eq(identityVerificationSessions.userId, pending.userId));
+        }
         { res.status(410).json({
           message: "This verification session has expired. Please start again.",
           code: "OTP_SESSION_EXPIRED",
@@ -2560,9 +2729,90 @@ export async function registerRoutes(
         });
         { res.status(403).json({ message: "Forbidden" }); return; }
       }
+      if (pending.status === "VERIFIED") {
+        const account = await storage.getVirtualAccount(userId);
+        { res.json({
+          success: true,
+          message: account?.accountNumber
+            ? "Identity already verified and your account number is ready."
+            : "Identity already verified. Your account number is being created.",
+          account: account?.accountNumber ? {
+            accountNumber: account.accountNumber,
+            bankName: account.bankName ?? "9PSB",
+            bankCode: account.bankCode ?? "120001",
+          } : null,
+        }); return; }
+      }
+      const otpClaimLeaseExpired = pending.status === "VERIFYING_OTP"
+        && !!pending.retryAfter
+        && pending.retryAfter.getTime() <= Date.now();
+      if (!["PENDING_OTP", "RECOVERING"].includes(pending.status) && !otpClaimLeaseExpired) {
+        { res.status(409).json({
+          message: pending.status === "VERIFYING_OTP"
+            ? "This OTP is already being verified. Please wait for the result."
+            : "Your identity check is still being recovered. Please wait a moment and continue verification.",
+          code: pending.status === "VERIFYING_OTP"
+            ? "OTP_VERIFICATION_IN_PROGRESS"
+            : "IDENTITY_CHECK_IN_PROGRESS",
+        }); return; }
+      }
 
-      const result = await PaymentService.completeIdentityOtp(String(transactionRef), String(otp));
+      // Exactly one request may submit this OTP to 9PSB. Competing tabs or API
+      // replicas fail the compare-and-set and receive the in-progress response.
+      const otpClaimLeaseUntil = new Date(Date.now() + 30_000);
+      const [claimed] = await db.update(identityVerificationSessions).set({
+        status: "VERIFYING_OTP",
+        retryAfter: otpClaimLeaseUntil,
+        updatedAt: new Date(),
+      }).where(and(
+        eq(identityVerificationSessions.userId, userId),
+        otpReferenceMatches,
+        or(
+          inArray(identityVerificationSessions.status, ["PENDING_OTP", "RECOVERING"]),
+          and(
+            eq(identityVerificationSessions.status, "VERIFYING_OTP"),
+            lte(identityVerificationSessions.retryAfter, new Date()),
+          ),
+        ),
+      )).returning();
+      if (!claimed) {
+        { res.status(409).json({
+          message: "This OTP is already being verified. Please wait for the result.",
+          code: "OTP_VERIFICATION_IN_PROGRESS",
+        }); return; }
+      }
+
+      const pendingIdentity = decryptIdentitySession(claimed);
+      let result: Awaited<ReturnType<typeof PaymentService.completeIdentityOtp>>;
+      try {
+        result = await PaymentService.completeIdentityOtp(String(transactionRef), String(otp));
+      } catch (providerError) {
+        // The provider exposes no identity-status endpoint. Keep the same
+        // immutable reference and allow an idempotent retry rather than creating
+        // a second identity attempt or losing the OTP session.
+        await db.update(identityVerificationSessions).set({
+          status: "PENDING_OTP",
+          retryAfter: null,
+          lastErrorCode: "OTP_PROVIDER_UNAVAILABLE",
+          updatedAt: new Date(),
+        }).where(and(
+          eq(identityVerificationSessions.userId, userId),
+          otpReferenceMatches,
+          eq(identityVerificationSessions.status, "VERIFYING_OTP"),
+        ));
+        throw providerError;
+      }
       if (!result.verified) {
+        await db.update(identityVerificationSessions).set({
+          status: "PENDING_OTP",
+          retryAfter: null,
+          lastErrorCode: "OTP_REJECTED",
+          updatedAt: new Date(),
+        }).where(and(
+          eq(identityVerificationSessions.userId, userId),
+          otpReferenceMatches,
+          eq(identityVerificationSessions.status, "VERIFYING_OTP"),
+        ));
         // 9PSB returns responseCode 41 for an invalid/expired OTP.
         { res.status(400).json({ message: result.message || "Invalid or expired OTP." }); return; }
       }
@@ -2577,21 +2827,39 @@ export async function registerRoutes(
       // in the product where gender is known, and asking the customer instead
       // risks a mismatch that open_wallet would reject.
       const verifiedGender = normalizeGenderLabel(result.identity?.gender)
-        ?? normalizeGenderLabel(pending.gender);
+        ?? normalizeGenderLabel(pendingIdentity.gender);
 
-      // Identity proven → mark Tier 1 and store the encrypted BVN.
-      await db.update(users).set({
-        bvnVerified: true,
-        bvnEncrypted: encryptPii(pending.bvn),
-        kycTier: Math.max(user.kycTier ?? 0, 1),
-        identityStatus: "VERIFIED",
-        dateOfBirth: pending.dateOfBirth,
-        // Only ever widen what we know — never overwrite a stored value with null.
-        ...(verifiedGender ? { gender: verifiedGender } : {}),
-        updatedAt: new Date(),
-      }).where(eq(users.id, userId));
+      // Identity proven → mark Tier 1 and scrub recoverable session PII in one
+      // transaction. A crash cannot leave the user verified while the session
+      // still appears pending (or vice versa).
+      await db.transaction(async (tx) => {
+        await tx.update(users).set({
+          bvnVerified: true,
+          bvnEncrypted: encryptPii(pendingIdentity.bvn),
+          kycTier: Math.max(user.kycTier ?? 0, 1),
+          identityStatus: "VERIFIED",
+          dateOfBirth: pendingIdentity.dateOfBirth,
+          // Only ever widen what we know — never overwrite a stored value with null.
+          ...(verifiedGender ? { gender: verifiedGender } : {}),
+          updatedAt: new Date(),
+        }).where(eq(users.id, userId));
 
-      pendingIdentityChecks.delete(String(transactionRef));
+        await tx.update(identityVerificationSessions)
+          .set({
+            status: "VERIFIED",
+            bvnEncrypted: null,
+            dateOfBirthEncrypted: null,
+            phoneEncrypted: null,
+            retryAfter: null,
+            lastErrorCode: null,
+            updatedAt: new Date(),
+          })
+          .where(and(
+            eq(identityVerificationSessions.userId, userId),
+            otpReferenceMatches,
+            eq(identityVerificationSessions.status, "VERIFYING_OTP"),
+          ));
+      });
 
       // Provision the wallet. A failure here must not undo the verification —
       // the user is verified either way and can retry provisioning.
@@ -2599,8 +2867,8 @@ export async function registerRoutes(
       let provisioningError: string | null = null;
       try {
         account = await provisionPsbWallet({
-          userId, user, bvn: pending.bvn,
-          dateOfBirth: pending.dateOfBirth, phone: pending.phone,
+          userId, user, bvn: pendingIdentity.bvn,
+          dateOfBirth: pendingIdentity.dateOfBirth, phone: pendingIdentity.phone,
           // `user` was read before the gender write above, so pass the resolved
           // value directly rather than relying on the stale row.
           gender: verifiedGender,
@@ -2645,13 +2913,34 @@ export async function registerRoutes(
         { res.json({ success: true, kycTier: 1, message: "BVN verified." }); return; }
       }
 
-      const { bvn, dateOfBirth, phone } = req.body;
+      let { bvn, dateOfBirth, phone } = req.body ?? {};
+      let requestedGender = req.body?.gender as string | undefined;
+      let recoveryTransactionRef: string | null = null;
+      const recoverableSession = await getLiveIdentitySession(userId);
+      if (recoverableSession) {
+        if (["PENDING_OTP", "VERIFYING_OTP"].includes(recoverableSession.status)) {
+          { res.status(202).json(identitySessionResponse(recoverableSession)); return; }
+        }
+        const retryAt = recoverableSession.retryAfter?.getTime() ?? 0;
+        if (retryAt > Date.now()) {
+          { res.status(202).json(identitySessionResponse(recoverableSession)); return; }
+        }
+        const recovered = decryptIdentitySession(recoverableSession);
+        recoveryTransactionRef = recoverableSession.transactionRef;
+        bvn = recovered.bvn;
+        dateOfBirth = recovered.dateOfBirth;
+        phone = recovered.phone;
+        requestedGender = recovered.gender;
+      }
+
       if (!bvn || bvn.length !== 11) { res.status(400).json({ message: "BVN must be 11 digits" }); return; }
       if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required" }); return; }
       if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
 
       let verificationPassed = false;
       let verificationMessage = "";
+      let completedIdentityRef: string | null = null;
+      let completedAttemptVersion: number | null = null;
 
       if (psbWaas.psbWaasEnabled) {
         // ── BVN verification via 9PSB identity/initiate ──────────────────────
@@ -2662,23 +2951,20 @@ export async function registerRoutes(
         // PENDING means an OTP was sent and identity is NOT proven yet, so we
         // must NOT grant the tier. The client completes it at
         // POST /api/kyc/verify-otp, which provisions the wallet on success.
-        // Resume an in-flight check rather than initiating a duplicate (see the
-        // matching guard in /api/kyc/tier1 for the full rationale).
-        const resume = findLivePendingIdentityForUser(userId);
-        if (resume) {
-          { res.status(202).json({
-            message:
-              "An OTP was already sent to the phone number registered on your BVN. " +
-              "Enter it to finish verification.",
-            status: "PENDING_OTP",
-            transactionRef: resume.ref,
-            maskedPhone: resume.maskedPhone,
-          }); return; }
-        }
-
+        const idRef = recoveryTransactionRef ?? newIdentityRef();
+        let attemptVersion = 0;
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const idRef = newIdentityRef();
+          const acquisition = await acquireInitiatingIdentitySession({
+            userId, transactionRef: idRef, bvn, dateOfBirth, phone,
+            gender: requestedGender,
+          });
+          if (!acquisition.acquired) {
+            { res.status(202).json(identitySessionResponse(acquisition.session)); return; }
+          }
+          attemptVersion = acquisition.session.attemptVersion;
+          completedIdentityRef = idRef;
+          completedAttemptVersion = attemptVersion;
           const result = await PaymentService.verifyBvn({
             bvn, name, dateOfBirth, mobileNo: phone,
             transactionRef: idRef,
@@ -2686,25 +2972,38 @@ export async function registerRoutes(
           });
 
           if (result.status === "PENDING") {
-            // Stash the BVN + DOB against the identity ref so the OTP step can
-            // finish the job without asking for them again.
-            pendingIdentityChecks.set((result.meta as any)?.transactionRef ?? idRef, {
-              userId, bvn, dateOfBirth, phone, createdAt: Date.now(),
-              gender: req.body?.gender,
-              maskedPhone: (result.meta as any)?.maskedPhone,
-            });
+            const session = await markIdentityPending(
+              userId,
+              idRef,
+              attemptVersion,
+              (result.meta as any)?.transactionRef ?? idRef,
+              (result.meta as any)?.maskedPhone,
+            );
             { res.status(202).json({
+              ...identitySessionResponse(session),
               message:
                 result.message ||
                 "An OTP has been sent to the phone number registered on your BVN. " +
                 "Enter it to finish verification.",
-              status: "PENDING_OTP",
-              transactionRef: (result.meta as any)?.transactionRef ?? idRef,
-              maskedPhone: (result.meta as any)?.maskedPhone,
             }); return; }
           }
 
           if (result.verified !== true) {
+            await db.update(identityVerificationSessions)
+              .set({
+                status: "FAILED",
+                bvnEncrypted: null,
+                dateOfBirthEncrypted: null,
+                phoneEncrypted: null,
+                lastErrorCode: "NOT_VERIFIED",
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(identityVerificationSessions.userId, userId),
+                eq(identityVerificationSessions.transactionRef, idRef),
+                eq(identityVerificationSessions.attemptVersion, attemptVersion),
+                inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+              ));
             { res.status(400).json({
               message: result.message || "BVN verification failed. Please check your details.",
             }); return; }
@@ -2716,7 +3015,31 @@ export async function registerRoutes(
         } catch (e: any) {
           console.error("[KYC] 9PSB identity/initiate error:", e.message, e.code ? `(code: ${e.code})` : "");
           const mapped = mapKycErrorToUserMessage(e);
-          { res.status(mapped.status).json({ message: mapped.message }); return; }
+          if (String(e?.message ?? "").toLowerCase().includes("duplicate") || mapped.status >= 500) {
+            const session = await markIdentityRecovering(
+              userId,
+              idRef,
+              attemptVersion,
+              mapped.status === 409 ? "PROVIDER_DUPLICATE" : "PROVIDER_UNAVAILABLE",
+            );
+            { res.status(202).json(identitySessionResponse(session)); return; }
+          }
+          await db.update(identityVerificationSessions)
+            .set({
+              status: "FAILED",
+              bvnEncrypted: null,
+              dateOfBirthEncrypted: null,
+              phoneEncrypted: null,
+              lastErrorCode: "VALIDATION_FAILED",
+              updatedAt: new Date(),
+            })
+            .where(and(
+              eq(identityVerificationSessions.userId, userId),
+              eq(identityVerificationSessions.transactionRef, idRef),
+              eq(identityVerificationSessions.attemptVersion, attemptVersion),
+              inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+            ));
+          { res.status(mapped.status).json({ message: mapped.message, code: "IDENTITY_VALIDATION_FAILED" }); return; }
         }
       } else {
         // Dev mode: 9PSB not configured. Auto-approve so local development works.
@@ -2754,8 +3077,27 @@ export async function registerRoutes(
           }
           // Update user KYC tier (encrypt BVN before storing)
           await tx.update(users).set({
-            bvnVerified: true, bvnEncrypted: encryptPii(bvn), kycTier: 1, dateOfBirth, updatedAt: new Date(),
+            bvnVerified: true, bvnEncrypted: encryptPii(bvn), kycTier: 1,
+            identityStatus: "VERIFIED", dateOfBirth, updatedAt: new Date(),
           }).where(eq(users.id, userId));
+          if (completedIdentityRef && completedAttemptVersion !== null) {
+            await tx.update(identityVerificationSessions)
+              .set({
+                status: "VERIFIED",
+                bvnEncrypted: null,
+                dateOfBirthEncrypted: null,
+                phoneEncrypted: null,
+                retryAfter: null,
+                lastErrorCode: null,
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(identityVerificationSessions.userId, userId),
+                eq(identityVerificationSessions.transactionRef, completedIdentityRef),
+                eq(identityVerificationSessions.attemptVersion, completedAttemptVersion),
+                eq(identityVerificationSessions.status, "INITIATING"),
+              ));
+          }
         });
       } catch (feeErr: any) {
         if (feeErr?.message === "INSUFFICIENT_KYC_FEE") {
@@ -2818,7 +3160,30 @@ export async function registerRoutes(
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
       if (user.kycTier >= 1) { res.status(400).json({ message: "Already at Tier 1 or higher" }); return; }
 
-      const { bvn, dateOfBirth, phone } = req.body;
+      let { bvn, dateOfBirth, phone } = req.body ?? {};
+      let requestedGender = req.body?.gender as string | undefined;
+      let recoveryTransactionRef: string | null = null;
+
+      // Recover server-side state before validating fresh form fields. This lets
+      // a browser refresh resume with only `{ resume: true }`; the sensitive
+      // identity values never need to be cached in web storage.
+      const liveSession = await getLiveIdentitySession(userId);
+      if (liveSession) {
+        if (liveSession.status === "PENDING_OTP" || liveSession.status === "VERIFYING_OTP") {
+          { res.status(202).json(identitySessionResponse(liveSession)); return; }
+        }
+        const retryAt = liveSession.retryAfter?.getTime() ?? 0;
+        if (retryAt > Date.now()) {
+          { res.status(202).json(identitySessionResponse(liveSession)); return; }
+        }
+        const recovered = decryptIdentitySession(liveSession);
+        recoveryTransactionRef = liveSession.transactionRef;
+        bvn = recovered.bvn;
+        dateOfBirth = recovered.dateOfBirth;
+        phone = recovered.phone;
+        requestedGender = recovered.gender;
+      }
+
       if (!bvn || bvn.length !== 11) { res.status(400).json({ message: "BVN must be 11 digits" }); return; }
       if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" }); return; }
       if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
@@ -2826,34 +3191,31 @@ export async function registerRoutes(
       // Gender is mandatory for 9PSB open_wallet (§3). Prefer the value on the
       // verified identity record over anything the customer typed, since that is
       // what open_wallet itself validates against.
-      let resolvedGender = normalizeGenderLabel(req.body?.gender);
+      let resolvedGender = normalizeGenderLabel(requestedGender);
+      let completedIdentityRef: string | null = null;
+      let completedAttemptVersion: number | null = null;
 
       // Step 1: verify identity via 9PSB identity/initiate.
       //
       // An OTP result is PENDING — identity is NOT proven, so we must not grant
-      // Tier 1 here. Return 202 and let the client finish at
-      // POST /api/kyc/verify-otp, which also provisions the wallet.
+      // Tier 1 here. Durable INITIATING/RECOVERING/PENDING_OTP state means a
+      // deployment, timeout, duplicate provider response, or browser refresh can
+      // always continue from the same authenticated user.
       if (psbWaas.psbWaasEnabled) {
-        // Resume a still-live check instead of initiating a second one. A user
-        // who taps "Verify" again (slow OTP screen, accidental double tap) would
-        // otherwise trigger a fresh 9PSB initiate for the same BVN and get back
-        // "Duplicate transaction reference", stranding them — 9PSB already sent
-        // the OTP on the first call. Hand back that same pending state.
-        const resume = findLivePendingIdentityForUser(userId);
-        if (resume) {
-          { res.status(202).json({
-            message:
-              "An OTP was already sent to the phone number registered on your BVN. " +
-              "Enter it to finish verification.",
-            status: "PENDING_OTP",
-            transactionRef: resume.ref,
-            maskedPhone: resume.maskedPhone,
-          }); return; }
+        const idRef = recoveryTransactionRef ?? newIdentityRef();
+        const acquisition = await acquireInitiatingIdentitySession({
+          userId, transactionRef: idRef, bvn, dateOfBirth, phone,
+          gender: requestedGender,
+        });
+        if (!acquisition.acquired) {
+          { res.status(202).json(identitySessionResponse(acquisition.session)); return; }
         }
+        const attemptVersion = acquisition.session.attemptVersion;
+        completedIdentityRef = idRef;
+        completedAttemptVersion = attemptVersion;
 
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const idRef = newIdentityRef();
           const result = await PaymentService.verifyBvn({
             bvn, name, dateOfBirth, mobileNo: phone,
             transactionRef: idRef,
@@ -2861,23 +3223,40 @@ export async function registerRoutes(
           });
 
           if (result.status === "PENDING") {
-            pendingIdentityChecks.set((result.meta as any)?.transactionRef ?? idRef, {
-              userId, bvn, dateOfBirth, phone, createdAt: Date.now(),
-              gender: req.body?.gender,
-              maskedPhone: (result.meta as any)?.maskedPhone,
-            });
+            const session = await markIdentityPending(
+              userId,
+              idRef,
+              attemptVersion,
+              (result.meta as any)?.transactionRef ?? idRef,
+              (result.meta as any)?.maskedPhone,
+            );
             { res.status(202).json({
+              ...identitySessionResponse(session),
               message:
                 result.message ||
-                "An OTP has been sent to the phone number registered on your BVN. " +
-                "Enter it to finish verification.",
-              status: "PENDING_OTP",
-              transactionRef: (result.meta as any)?.transactionRef ?? idRef,
-              maskedPhone: (result.meta as any)?.maskedPhone,
+                "An OTP has been sent to the phone number registered on your BVN. Enter it to finish verification.",
             }); return; }
           }
 
           if (result.verified !== true) {
+            await db.update(identityVerificationSessions)
+              .set({
+                status: "FAILED",
+                bvnEncrypted: null,
+                dateOfBirthEncrypted: null,
+                phoneEncrypted: null,
+                lastErrorCode: "NOT_VERIFIED",
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(identityVerificationSessions.userId, userId),
+                eq(identityVerificationSessions.transactionRef, idRef),
+                eq(identityVerificationSessions.attemptVersion, attemptVersion),
+                inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+              ));
+            await db.update(users)
+              .set({ identityStatus: "FAILED", updatedAt: new Date() })
+              .where(eq(users.id, userId));
             { res.status(400).json({
               message: result.message || "BVN verification failed. Please check your details.",
             }); return; }
@@ -2889,22 +3268,69 @@ export async function registerRoutes(
         } catch (e: any) {
           console.error("[KYC Tier1] 9PSB identity/initiate error:", e.message, e.code ? `(code: ${e.code})` : "");
           const mapped = mapKycErrorToUserMessage(e);
-          { res.status(mapped.status).json({ message: mapped.message }); return; }
+          if (String(e?.message ?? "").toLowerCase().includes("duplicate") || mapped.status >= 500) {
+            const session = await markIdentityRecovering(
+              userId,
+              idRef,
+              attemptVersion,
+              mapped.status === 409 ? "PROVIDER_DUPLICATE" : "PROVIDER_UNAVAILABLE",
+            );
+            { res.status(202).json(identitySessionResponse(session)); return; }
+          }
+          await db.update(identityVerificationSessions)
+            .set({
+              status: "FAILED",
+              bvnEncrypted: null,
+              dateOfBirthEncrypted: null,
+              phoneEncrypted: null,
+              lastErrorCode: "VALIDATION_FAILED",
+              updatedAt: new Date(),
+            })
+            .where(and(
+              eq(identityVerificationSessions.userId, userId),
+              eq(identityVerificationSessions.transactionRef, idRef),
+              eq(identityVerificationSessions.attemptVersion, attemptVersion),
+              inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+            ));
+          await db.update(users)
+            .set({ identityStatus: "FAILED", updatedAt: new Date() })
+            .where(eq(users.id, userId));
+          { res.status(mapped.status).json({ message: mapped.message, code: "IDENTITY_VALIDATION_FAILED" }); return; }
         }
       } else {
         console.warn("[KYC Tier1] Dev mode — 9PSB not configured; skipping identity verification");
       }
 
-      // Step 2: Set identity_status = VERIFIED and kycTier = 1 (encrypt BVN)
-      await db.update(users).set({
-        bvnVerified: true,
-        bvnEncrypted: encryptPii(bvn),
-        kycTier: 1,
-        identityStatus: "VERIFIED",
-        dateOfBirth,
-        ...(resolvedGender ? { gender: resolvedGender } : {}),
-        updatedAt: new Date(),
-      }).where(eq(users.id, userId));
+      // Step 2: Set identity_status = VERIFIED and scrub recoverable PII atomically.
+      await db.transaction(async (tx) => {
+        await tx.update(users).set({
+          bvnVerified: true,
+          bvnEncrypted: encryptPii(bvn),
+          kycTier: 1,
+          identityStatus: "VERIFIED",
+          dateOfBirth,
+          ...(resolvedGender ? { gender: resolvedGender } : {}),
+          updatedAt: new Date(),
+        }).where(eq(users.id, userId));
+        if (completedIdentityRef && completedAttemptVersion !== null) {
+          await tx.update(identityVerificationSessions)
+            .set({
+              status: "VERIFIED",
+              bvnEncrypted: null,
+              dateOfBirthEncrypted: null,
+              phoneEncrypted: null,
+              retryAfter: null,
+              lastErrorCode: null,
+              updatedAt: new Date(),
+            })
+            .where(and(
+              eq(identityVerificationSessions.userId, userId),
+              eq(identityVerificationSessions.transactionRef, completedIdentityRef),
+              eq(identityVerificationSessions.attemptVersion, completedAttemptVersion),
+              eq(identityVerificationSessions.status, "INITIATING"),
+            ));
+        }
+      });
 
       // Step 3a: Provision the 9PSB wallet/NUBAN (fire-and-forget, background)
       // Account name format: PP / SURNAME FIRSTNAME MIDDLENAME (CBN standard with PulsePay prefix)
