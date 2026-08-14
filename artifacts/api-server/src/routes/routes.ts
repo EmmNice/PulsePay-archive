@@ -5155,6 +5155,39 @@ export async function registerRoutes(
   });
 
   // ── Card Settings API (admin) ──────────────────────────────────────────────
+  /**
+   * GET /api/admin/cards/pci-status — verify card credential storage.
+   *
+   * Reports COUNTS ONLY, never a PAN, CVV or ciphertext. Exists so the PCI
+   * posture can be confirmed against the live database rather than inferred from
+   * the fact that a migration ran: `plaintextPan` and `storedCvv` must both be 0.
+   */
+  app.get("/api/admin/cards/pci-status", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const result: any = await db.execute(sql`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE full_card_number IS NOT NULL AND full_card_number <> '')::int AS plaintext_pan,
+          COUNT(*) FILTER (WHERE card_cvv IS NOT NULL AND card_cvv <> '')::int AS stored_cvv,
+          COUNT(*) FILTER (WHERE full_card_number_encrypted IS NOT NULL)::int AS encrypted_pan
+        FROM virtual_cards
+      `);
+      const row = (result?.rows ?? result ?? [])[0] ?? {};
+      const plaintextPan = Number(row.plaintext_pan ?? 0);
+      const storedCvv = Number(row.stored_cvv ?? 0);
+      res.json({
+        totalCards: Number(row.total ?? 0),
+        encryptedPan: Number(row.encrypted_pan ?? 0),
+        plaintextPan,
+        storedCvv,
+        compliant: plaintextPan === 0 && storedCvv === 0,
+        notes: "plaintextPan and storedCvv must both be 0. CVV is never stored (PCI DSS); PAN is AES-256-GCM at rest.",
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Failed to read card PCI status" });
+    }
+  });
+
   app.get("/api/admin/card-settings", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const settings = await db.select().from(cardSettings);
     res.json(settings);
