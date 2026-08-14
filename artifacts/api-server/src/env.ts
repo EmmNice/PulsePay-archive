@@ -171,17 +171,50 @@ export function resolveProviderBaseUrl(
     return devDefault;
   }
 
-  if (isProduction && looksLikeSandboxUrl(value)) {
+  /*
+   * WHAT IS REFUSED vs WHAT IS SHOUTED ABOUT
+   *
+   * A deliberately narrow line, drawn after this guard was deployed and the live
+   * readiness report showed PSB_BASE_URL already set to a host matching a sandbox
+   * marker.
+   *
+   * REFUSED: only values that can never be a real provider in production —
+   * localhost and 127.0.0.1. There is no reading of those that is correct.
+   *
+   * NOT refused: an IP literal, a plaintext http:// URL, or a hostname containing
+   * "sandbox"/"staging"/"uat". Each is very probably wrong, but I cannot verify
+   * from here which host a given provider serves production from — 9PSB's WaaS is
+   * reachable on a bare IP and their own documentation uses one as the example. A
+   * refusal based on a guess would stop every customer transacting, which is a
+   * worse outcome than the misconfiguration it was trying to prevent.
+   *
+   * Those cases raise a CRITICAL warning at boot and in /api/diag/readiness
+   * instead, so the operator is told loudly and can confirm the host with the
+   * provider. Refusing to guess is the point.
+   */
+  const unusable = ["localhost", "127.0.0.1"];
+  if (isProduction && unusable.some((h) => value.toLowerCase().includes(h))) {
     throw new Error(
-      `${name} is set to "${value}", which looks like a sandbox or local host, but this is a ` +
-      `PRODUCTION deployment. Refusing to start rather than transacting against a test system.`,
+      `${name} is set to "${value}", which points at this machine. That cannot be a payment ` +
+      `provider on a production deployment. Refusing to start.`,
+    );
+  }
+
+  if (isProduction && looksLikeSandboxUrl(value)) {
+    console.error(
+      `[env] CRITICAL: ${name} is "${value}", which looks like a sandbox or test host, and this ` +
+      `is a PRODUCTION deployment. If that is 9PSB's sandbox then real customer money and ` +
+      `identity data are going to a test system that answers exactly like the live one. ` +
+      `Confirm the production host with the provider. Not refused automatically because a wrong ` +
+      `refusal would stop every customer transacting.`,
     );
   }
 
   if (isProduction && value.startsWith("http://")) {
-    throw new Error(
-      `${name} is set to a plaintext http:// URL ("${value}") on a production deployment. ` +
-      `Provider credentials and customer identity data travel over this connection. Use https://.`,
+    console.error(
+      `[env] CRITICAL: ${name} is a plaintext http:// URL ("${value}") on a production deployment. ` +
+      `Provider credentials and customer identity data travel over this connection unencrypted. ` +
+      `Ask the provider for an https endpoint.`,
     );
   }
 

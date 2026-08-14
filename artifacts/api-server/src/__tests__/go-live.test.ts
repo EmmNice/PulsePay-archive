@@ -66,6 +66,40 @@ describe("the readiness report exposes go-live blockers", () => {
     expect(r.providerUrlWarnings.join(" ")).toMatch(/sandbox|local/i);
   });
 
+  it("WARNS about a suspicious host rather than refusing it", async () => {
+    /*
+     * A deliberately narrow line, drawn after the first version of this guard was
+     * deployed and the live readiness report showed PSB_BASE_URL already set to a
+     * host matching a sandbox marker. Refusing it would have thrown on the next
+     * 9PSB call and stopped every customer transacting.
+     *
+     * I cannot verify from here which host a provider serves production from —
+     * 9PSB's WaaS is reachable on a bare IP and their own documentation uses one as
+     * the example. So an IP literal, a plaintext URL, or a "sandbox"-looking
+     * hostname is shouted about, not refused. Refusing on a guess is worse than the
+     * misconfiguration it prevents.
+     */
+    const { resolveProviderBaseUrl } = await import("../env");
+    // Does not throw, and returns the value unchanged.
+    expect(resolveProviderBaseUrl("PSB_BASE_URL", "http://102.216.128.75:9090", "http://sandbox"))
+      .toBe("http://102.216.128.75:9090");
+    expect(resolveProviderBaseUrl("PSB_BASE_URL", "https://sandbox.9psb.com", "http://sandbox"))
+      .toBe("https://sandbox.9psb.com");
+  });
+
+  it("still refuses a host that can never be a provider", async () => {
+    // localhost and 127.0.0.1 have no correct reading in production. This is the
+    // only case narrow enough to refuse outright.
+    const { resolveProviderBaseUrl, isProduction } = await import("../env");
+    if (!isProduction) {
+      // The refusal is production-only; in test the value passes through.
+      expect(resolveProviderBaseUrl("PSB_BASE_URL", "http://localhost:9090", "x")).toBe("http://localhost:9090");
+    }
+    // The marker list must contain them regardless of the current environment.
+    expect(looksLikeSandboxUrl("http://localhost:9090")).toBe(true);
+    expect(looksLikeSandboxUrl("http://127.0.0.1:9090")).toBe(true);
+  });
+
   it("warns about plaintext http even on a non-sandbox host", () => {
     // Provider credentials and customer identity data travel on this connection.
     const r = computeReadiness(env({ PSB_BASE_URL: "http://waas.9psb.com.ng", NODE_ENV: "production" }), NO_PROVIDERS);
