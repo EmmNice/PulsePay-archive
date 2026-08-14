@@ -8,6 +8,7 @@ import { db, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, and, or, sql, gte, lte, isNull, gt, inArray } from "drizzle-orm";
 import { normalizeProviderCardStatus, canTransition } from "../cards/status.js";
+import { toSafeUser } from "../safeUser.js";
 import { api } from "../shared-routes";
 import { z } from "zod/v4";
 import { setupAuth } from "../integrations/auth";
@@ -473,7 +474,7 @@ export async function registerRoutes(
         { res.status(401).json({ message: "Your account has been suspended. Please contact support." }); return; }
       }
       
-      const { passwordHash: _, transferPinHash: __, ...safeUser } = user as any;
+      const safeUser = toSafeUser(user as any);
       const isLocked = user.isManuallyLocked || (!!user.accountLockedUntil && user.accountLockedUntil > new Date());
       res.json({ ...safeUser, hasPin: !!user.transferPinHash, pinReady: !!user.transferPinHash && !user.forcesPinReset, isAccountLocked: isLocked });
     } catch (error) {
@@ -1277,7 +1278,7 @@ export async function registerRoutes(
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       
       await auditLog(req, suspend ? "SUSPEND_USER" : "UNSUSPEND_USER", "user", userId, { reason: reason || null });
-      const { passwordHash: _, ...safeUser } = updated as any;
+      const safeUser = toSafeUser(updated as any);
       res.json(safeUser);
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to update suspension" });
@@ -1328,7 +1329,7 @@ export async function registerRoutes(
         .returning();
 
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
-      const { passwordHash: _, ...safeUser } = updated as any;
+      const safeUser = toSafeUser(updated as any);
       await auditLog(req, "UPDATE_PERMISSIONS", "user", userId, req.body);
       res.json(safeUser);
     } catch (e: any) {
@@ -1548,7 +1549,7 @@ export async function registerRoutes(
       const { userId } = req.params;
       const [userRow] = await db.select().from(users).where(eq(users.id, userId));
       if (!userRow) { res.status(404).json({ message: "User not found" }); return; }
-      const { passwordHash: _, ...safeUser } = userRow as any;
+      const safeUser = toSafeUser(userRow as any);
 
       const wallet = await storage.getWallet(userId);
       const txs = wallet ? await storage.getTransactions(wallet.id) : [];
@@ -1808,7 +1809,7 @@ export async function registerRoutes(
         .where(eq(users.id, userId))
         .returning();
 
-      const { passwordHash: _, ...safeUser } = updated as any;
+      const safeUser = toSafeUser(updated as any);
       res.json(safeUser);
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Failed to update profile" });
@@ -1832,7 +1833,7 @@ export async function registerRoutes(
           .set({ profileImageUrl: dataUrl, updatedAt: new Date() } as any)
           .where(eq(users.id, userId))
           .returning();
-        const { passwordHash: _, ...safe } = updated as any;
+        const safe = toSafeUser(updated as any);
         res.json(safe);
       } catch (e: any) {
         res.status(500).json({ message: e.message || "Failed to save avatar" });
@@ -1856,7 +1857,7 @@ export async function registerRoutes(
         .set({ profileImageUrl: avatarUrl, updatedAt: new Date() } as any)
         .where(eq(users.id, userId))
         .returning();
-      const { passwordHash: _, ...safe } = updated as any;
+      const safe = toSafeUser(updated as any);
       res.json(safe);
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to update avatar" });
