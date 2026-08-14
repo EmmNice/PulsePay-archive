@@ -2,10 +2,16 @@ import React from "react";
 import { ArrowLeft } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
+import {
+  LOCK_OPTIONS,
+  readLockMode,
+  writeLockMode,
+  type LockMode as LockModeT,
+} from "./lockPolicy";
 
 /**
- * App lock timing. Client-only preference consumed by the app-lock gate in
- * App.tsx and hooks/use-inactivity-logout.ts.
+ * App lock settings screen. The policy it edits is defined in ./lockPolicy.ts
+ * and consumed by the app-lock gate in App.tsx.
  *
  * Moved out of pages/Settings.tsx into Security centre. The summary label used
  * to be duplicated as a second inline map in Settings with a DIFFERENT default
@@ -14,41 +20,22 @@ import { Layout } from "@/components/Layout";
  * source for both the options and the summary text.
  */
 
-export const LOCK_MODE_STORAGE_KEY = "pulsepay_lock_mode";
-
-export type LockMode = "immediately" | "1min" | "5min" | "10min" | "never";
-
-const LOCK_OPTIONS: { value: LockMode; label: string; desc: string; summary: string }[] = [
-  { value: "immediately", label: "Immediately",     desc: "Lock as soon as you leave the app",    summary: "Locks immediately" },
-  { value: "1min",        label: "After 1 minute",  desc: "Lock after 1 min in background",       summary: "Locks after 1 min" },
-  { value: "5min",        label: "After 5 minutes", desc: "Lock after 5 min in background",       summary: "Locks after 5 mins" },
-  { value: "10min",       label: "After 10 minutes",desc: "Lock after 10 min in background",      summary: "Locks after 10 mins" },
-  { value: "never",       label: "Never",           desc: "Stay unlocked — not recommended",      summary: "Never locks" },
-];
-
-const DEFAULT_LOCK_MODE: LockMode = "immediately";
-
-function readLockMode(): LockMode {
-  try {
-    const stored = localStorage.getItem(LOCK_MODE_STORAGE_KEY) as LockMode | null;
-    return LOCK_OPTIONS.some(o => o.value === stored) ? (stored as LockMode) : DEFAULT_LOCK_MODE;
-  } catch {
-    return DEFAULT_LOCK_MODE;
-  }
-}
-
-/** Summary line for the Security centre row. Single source of truth. */
-export function lockModeSummary(): string {
-  const mode = readLockMode();
-  return LOCK_OPTIONS.find(o => o.value === mode)?.summary ?? "Locks immediately";
-}
+// The policy now lives in lockPolicy.ts, imported by both this screen and the
+// gate in App.tsx. Re-exported here so existing importers keep working.
+export {
+  LOCK_MODE_STORAGE_KEY,
+  lockModeSummary,
+  type LockMode,
+} from "./lockPolicy";
 
 export function AppLockSettingsScreen({ onBack }: { onBack: () => void }) {
-  const [mode, setMode] = React.useState<LockMode>(readLockMode);
+  const [mode, setMode] = React.useState<LockModeT>(readLockMode);
 
-  function select(v: LockMode) {
+  function select(v: LockModeT) {
     setMode(v);
-    try { localStorage.setItem(LOCK_MODE_STORAGE_KEY, v); } catch { /* storage unavailable */ }
+    // writeLockMode also notifies a mounted gate, which previously kept using the
+    // old policy until the next route change or reload.
+    writeLockMode(v);
   }
 
   return (
@@ -67,8 +54,9 @@ export function AppLockSettingsScreen({ onBack }: { onBack: () => void }) {
 
         <div className="space-y-5">
           <p className="text-sm text-muted-foreground leading-relaxed">
-            Choose when PulsePay locks and requires your PIN or biometric to re-enter.
-            We recommend <span className="font-semibold text-foreground">Immediately</span> for maximum security.
+            Choose when PulsePay locks. Re-entering requires your account password,
+            verified with our servers. We recommend{" "}
+            <span className="font-semibold text-foreground">Immediately</span> for maximum security.
           </p>
 
           {/* Warning for "never" */}

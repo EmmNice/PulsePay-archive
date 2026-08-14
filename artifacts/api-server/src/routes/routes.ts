@@ -7301,7 +7301,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const { userId } = req.params;
       const adminId = getUserId(req);
       const [adminUser] = await db.select({ email: users.email }).from(users).where(eq(users.id, adminId));
-      await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0 }).where(eq(users.id, userId));
+      await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null }).where(eq(users.id, userId));
       await db.insert(adminAuditTrails).values({
         adminId,
         adminEmail: adminUser?.email || null,

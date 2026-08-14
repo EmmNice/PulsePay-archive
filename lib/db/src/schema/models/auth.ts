@@ -90,6 +90,21 @@ export const users = pgTable("users", {
   forcesPinReset: boolean("forces_pin_reset").default(false).notNull(),
   // Login brute-force protection
   passwordAttempts: integer("password_attempts").default(0).notNull(),
+  /**
+   * When a login block lapses on its own.
+   *
+   * `isLoginBlocked` alone was a permanent boolean with no expiry: five wrong
+   * passwords locked a customer out until an admin ran
+   * POST /api/admin/users/:id/unlock-login. There was no self-service path, no
+   * timer, and — the real trap — resetting the password did not clear it, so the
+   * one recovery a customer would naturally try left them still receiving 403.
+   *
+   * A timestamp turns the block into a cooling-off period, which is what actually
+   * defeats online brute force: the attacker's throughput collapses while the
+   * legitimate owner gets back in without a support ticket. NULL means blocked
+   * indefinitely, which is reserved for a deliberate administrative block.
+   */
+  loginBlockedUntil: timestamp("login_blocked_until"),
   isLoginBlocked: boolean("is_login_blocked").default(false).notNull(),
   // Referral & token system
   referralCode: varchar("referral_code"),          // unique 8-char code e.g. "PP7X9K2M"
