@@ -25,6 +25,8 @@ import * as psbWaas from "../psb-waas";
 import { normalizeGenderLabel } from "../psb-format";
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
+import { AllaweeError } from "../allawee";
+import { recordProviderFailure, recentProviderFailures } from "../providerDiag";
 import * as flutterwave from "../flutterwave";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
 import {
@@ -4807,8 +4809,26 @@ export async function registerRoutes(
           (user as any).allaweeCustomerId = customer.id;
           console.log(`[Cards] Allawee customer created on-demand before card: ${customer.id}`);
         } catch (err: any) {
-          console.error(`[Cards] Allawee customer creation failed — cannot create card:`, err.message);
-          { res.status(503).json({ message: "Card service pre-registration failed. Please try again in a moment." }); return; }
+          /*
+           * The customer keeps the generic sentence — a provider's rejection
+           * reason is not theirs to act on and can echo their own BVN back at
+           * them. The cause is recorded for admin diagnosis, because "try again
+           * in a moment" is wrong advice for a permanently rejected
+           * registration and there was previously no way to tell the two apart
+           * without server logs.
+           */
+          recordProviderFailure("allawee", err?.operation ?? "POST /customers", err);
+          console.error(
+            `[Cards] Allawee customer creation failed — cannot create card:`,
+            err?.status ?? "",
+            err?.message,
+            err?.detail ?? "",
+          );
+          res.status(503).json({
+            code: "CARD_PREREGISTRATION_FAILED",
+            message: "Card service pre-registration failed. Please try again in a moment.",
+          });
+          return;
         }
       }
 
@@ -4833,6 +4853,22 @@ export async function registerRoutes(
       // through /reveal so there is exactly one audited path to them.
       res.json(toSafeCard(dbCard));
     } catch (e: any) {
+      /*
+       * An issuer rejection is not a PulsePay bug and its text is not for the
+       * customer: it can echo the request (including the BVN we just sent) and
+       * reads as gibberish to them. Recorded for admin diagnosis, answered as a
+       * gateway failure so the client can tell "the issuer refused" from "we
+       * broke".
+       */
+      if (e instanceof AllaweeError) {
+        recordProviderFailure("allawee", e.operation, e);
+        console.error(`[Cards] Issuer refused card creation:`, e.status, e.message, e.detail ?? "");
+        res.status(502).json({
+          code: "ISSUER_REJECTED",
+          message: "The card issuer could not create this card right now. Please try again later or contact support.",
+        });
+        return;
+      }
       res.status(500).json({ message: e.message || "Failed to create card" });
     }
   });
@@ -6584,6 +6620,20 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    */
   app.get("/api/admin/diag/ai-health", isAuthenticated, isAdminMiddleware, (_req, res) => {
     res.json(modelHealth());
+  });
+
+  /**
+   * GET /api/admin/diag/provider-errors — the most recent upstream refusals.
+   *
+   * Customers see a deliberately generic sentence when a provider refuses, so
+   * without this the operator cannot distinguish an expired credential from a
+   * rejected BVN from an outage — all three previously surfaced as one 503 that
+   * advised retrying. In-memory and bounded; messages are scrubbed of digit
+   * runs and credentials before they are stored.
+   */
+  app.get("/api/admin/diag/provider-errors", isAuthenticated, isAdminMiddleware, (_req, res) => {
+    const failures = recentProviderFailures();
+    res.json({ count: failures.length, failures });
   });
 
   app.post("/api/ai/chat/public", async (req, res) => {
