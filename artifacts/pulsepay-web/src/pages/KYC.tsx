@@ -345,15 +345,13 @@ export default function KYC() {
               {/* OTP Verification Step */}
               <h2 className="text-xl font-bold mb-1">Enter Verification Code</h2>
               <p className="text-sm text-muted-foreground mb-6">
-                A 6-digit OTP has been sent to{" "}
-                {maskedPhone ? <span className="font-semibold text-foreground">{maskedPhone}</span> : "your registered phone number"}.
-                Enter it below to complete BVN verification.
+                Enter the 6-digit verification code to complete BVN verification.
               </p>
 
               <div className="space-y-4">
                 <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-primary/5 border border-primary/10 text-xs text-muted-foreground">
                   <ShieldCheck className="w-4 h-4 shrink-0 text-primary/70" />
-                  <span>This session stays available for 15 minutes, even if you leave this page. Check your SMS messages.</span>
+                  <span>9PSB sandbox does not send an SMS. Use the fixed test code <strong className="text-foreground">123456</strong>. The session expires after 15 minutes.</span>
                 </div>
 
                 <div className="space-y-2">

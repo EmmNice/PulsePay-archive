@@ -897,7 +897,26 @@ export async function identityVerifyOtp(
   transactionRef: string,
   otp:            string,
 ): Promise<IdentityVerifyOtpResult> {
-  const res = await waasRequest("POST", "/api/v1/identity/verify-otp", { transactionRef, otp });
+  let res: any;
+  try {
+    res = await waasRequest("POST", "/api/v1/identity/verify-otp", { transactionRef, otp });
+  } catch (error: any) {
+    const raw = error?.raw ?? {};
+    const responseCode = String(raw.responseCode ?? raw.data?.responseCode ?? "");
+
+    // 9PSB uses code 41 for expected OTP-domain rejections. Treat this as a
+    // normal failed verification so the API can return a safe 4xx response;
+    // otherwise the generic provider classifier rewrites "session not found"
+    // into the misleading internal message "completeIdentityOtp not found".
+    if (responseCode === "41") {
+      return {
+        status: "FAILED",
+        responseCode,
+        message: raw.message || "Invalid or expired verification code. Please start BVN verification again.",
+      };
+    }
+    throw error;
+  }
   const d = res.data ?? {};
   const ok = String(res.status ?? "").toUpperCase() === "SUCCESS";
   return {

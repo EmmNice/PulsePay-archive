@@ -264,12 +264,13 @@ export class PsbAdapter implements IPaymentProvider {
   async completeIdentityOtp(
     transactionRef: string,
     otp: string,
-  ): Promise<{ verified: boolean; message: string; identity?: psb.IdentityData }> {
+  ): Promise<{ verified: boolean; message: string; responseCode?: string; identity?: psb.IdentityData }> {
     try {
       const r = await psb.identityVerifyOtp(transactionRef, otp);
       return {
         verified: r.status === "SUCCESS" && (r.identityData?.validated ?? true),
         message: r.message,
+        responseCode: r.responseCode,
         identity: r.identityData,
       };
     } catch (err) {

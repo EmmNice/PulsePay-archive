@@ -99,7 +99,7 @@ export interface IPaymentProvider {
   completeIdentityOtp(
     transactionRef: string,
     otp: string,
-  ): Promise<{ verified: boolean; message: string; identity?: VerifiedIdentityDTO }>;
+  ): Promise<{ verified: boolean; message: string; responseCode?: string; identity?: VerifiedIdentityDTO }>;
 
   /**
    * Request a KYC tier upgrade on a provisioned wallet.
