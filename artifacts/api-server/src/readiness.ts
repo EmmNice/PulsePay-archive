@@ -20,6 +20,8 @@
 /** Captured once at module load, so it reflects this process, not the request. */
 const PROCESS_STARTED_AT = new Date().toISOString();
 
+import { isTestModeAllowed, isTestModeRefused } from "./env";
+
 export type ReadinessCheck =
   | "database"
   | "psbWaas"
@@ -130,6 +132,8 @@ export interface ReadinessReport {
   fabricatedDataSwitches: {
     mockVirtualCards: boolean;
     testModeWalletFunding: boolean;
+    /** ALLOW_TEST_MODE is set, but this is production so the shortcuts are refused. */
+    testModeRequestedButRefused: boolean;
     anyActive: boolean;
   };
   /** Which build is actually serving — see the note in computeReadiness(). */
@@ -180,10 +184,18 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     // Surfaced unauthenticated and on purpose: "is anything on this platform
     // fake right now?" must be answerable in one request, because the failure
     // mode is silent by nature. These are booleans, not secrets.
+    //
+    // `testModeWalletFunding` reports whether test mode is ACTIVE, which is not
+    // the same as whether it was requested. It previously read the flag alone, so
+    // a production deployment with a stray ALLOW_TEST_MODE=true reported
+    // fabricated data as active when — after the environment gate was added — it
+    // is refused. Both facts are now reported separately: an operator needs to
+    // know the shortcuts are off, AND that their flag is doing nothing.
     fabricatedDataSwitches: {
       mockVirtualCards: env.ALLOW_MOCK_CARDS === "true",
-      testModeWalletFunding: env.ALLOW_TEST_MODE === "true",
-      anyActive: env.ALLOW_MOCK_CARDS === "true" || env.ALLOW_TEST_MODE === "true",
+      testModeWalletFunding: isTestModeAllowed(env),
+      testModeRequestedButRefused: isTestModeRefused(env),
+      anyActive: env.ALLOW_MOCK_CARDS === "true" || isTestModeAllowed(env),
     },
 
     // WHICH BUILD IS ACTUALLY RUNNING.

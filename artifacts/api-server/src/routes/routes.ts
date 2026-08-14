@@ -131,7 +131,7 @@ async function sendWebPush(sub: { endpoint: string; p256dh: string; auth: string
     }
   }
 }
-import { isProduction as isProductionEnv } from "../env";
+import { isProduction as isProductionEnv, testModeAllowed, testModeRequestedButRefused } from "../env";
 import {
   enforceKycLimits,
   requireKycVerified,
@@ -269,7 +269,7 @@ const requireNoLockout = async (req: any, res: any, next: any) => {
  * Named rather than inlined so there is one place to grep for "can KYC be faked
  * here", matching the CARDS_ARE_FABRICATED pattern used for card issuance.
  */
-const KYC_MAY_BE_SIMULATED = process.env.ALLOW_TEST_MODE === "true" && !isProductionEnv;
+const KYC_MAY_BE_SIMULATED = testModeAllowed;
 
 export async function registerRoutes(
   httpServer: Server,
@@ -2038,9 +2038,7 @@ export async function registerRoutes(
    * off.
    */
   function sandboxOtpHintSuffix(): string {
-    return process.env.ALLOW_TEST_MODE === "true"
-      ? " Sandbox test code: 123456."
-      : "";
+    return testModeAllowed ? " Sandbox test code: 123456." : "";
   }
 
   /**
@@ -2049,7 +2047,7 @@ export async function registerRoutes(
    * the JSON entirely, so no client can render a hint that does not apply.
    */
   function sandboxOtpForClient(): string | undefined {
-    return process.env.ALLOW_TEST_MODE === "true" ? "123456" : undefined;
+    return testModeAllowed ? "123456" : undefined;
   }
 
   function mapKycErrorToUserMessage(e: any): { status: number; message: string } {
@@ -7175,6 +7173,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    *   - touches no user row and grants no tier — it cannot verify anybody
    *   - the submitted BVN/NIN is never logged or stored
    */
+  /*
+   * ALLOWLISTED: this reads the raw flag on purpose, and is exempt from the
+   * "never guard on ALLOW_TEST_MODE alone" rule enforced by
+   * __tests__/test-mode-gate.test.ts.
+   *
+   * That rule exists for switches that FABRICATE state — a skipped OTP, a fixed
+   * OTP, a wallet credited with no payment. This route fabricates nothing: it is
+   * super-admin only, touches no user row, grants no tier, and forwards a real
+   * BVN to 9PSB to read back the provider's own answer. It is a troubleshooting
+   * tool that is MORE useful in production than in sandbox, because production is
+   * where the confusing provider responses happen.
+   *
+   * If this is ever changed to write to a user row, it must move to
+   * `testModeAllowed` and come off the allowlist.
+   */
   const psbIdentityDiagGuard = (_req: any, res: any, next: any) => {
     if (process.env.ALLOW_TEST_MODE !== "true") {
       res.status(403).json({
@@ -7311,7 +7324,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       passwordSet: !!process.env.PSB_WAAS_PASSWORD,
       clientSecretSet: !!process.env.PSB_WAAS_CLIENT_SECRET,
       vasBaseUrl: process.env.PSB_VAS_BASE_URL ?? "(falls back to PSB_BASE_URL)",
-      allowTestMode: process.env.ALLOW_TEST_MODE === "true",
+      // Whether test mode is ACTIVE, not merely requested. Reporting the raw flag
+      // told an operator on production that test mode was on when the environment
+      // gate refuses it, which is the opposite of what a diagnostic is for.
+      allowTestMode: testModeAllowed,
+      allowTestModeRequestedButRefused: testModeRequestedButRefused,
     });
   });
 
@@ -9252,7 +9269,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let creditAmount = parseFloat(amount || "0");
 
       if (isTestMode) {
-        if (process.env.ALLOW_TEST_MODE !== "true") {
+        // Credits a wallet with no payment behind it, so it needs the
+        // environment guard as well as the flag. `isTestMode` keys off the
+        // provider being unconfigured, which is not by itself a statement about
+        // where this is running.
+        if (!testModeAllowed) {
           { res.status(503).json({ message: "Card funding is not available. Payment provider not configured." }); return; }
         }
         // Test mode — cap at ₦1,000,000 and validate amount
