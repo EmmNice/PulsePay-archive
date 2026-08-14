@@ -8,7 +8,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/hooks/use-theme";
 import {
-  ChevronRight, Moon, Sun, Monitor, Globe, Bell,
+  ChevronRight, Moon, Sun, Monitor, Bell,
   Trash2, AlertTriangle, Eye, EyeOff, Loader2, Lock,
 } from "lucide-react";
 import { motion } from "framer-motion";
@@ -144,13 +144,13 @@ export default function Settings() {
             />
           </Link>
 
-          <SettingsRow
-            icon={Globe}
-            label="Language"
-            subtitle="English (Nigeria)"
-            onClick={() => toast({ title: "Coming soon", description: "Language selection will be available soon." })}
-            data-testid="row-language"
-          />
+          {/*
+            The Language row was removed rather than left as a "Coming soon" toast.
+            A settings row that opens nothing is the clearest signal a product is a
+            prototype, and it invites the customer to keep tapping something that
+            will never respond. The app is English-only; when a second locale
+            actually exists, the row comes back with a real screen behind it.
+          */}
         </div>
 
         {/* ── Close Account ── */}

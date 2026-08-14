@@ -1162,6 +1162,26 @@ export async function registerRoutes(
     res.json(stats);
   });
 
+  /*
+   * REMOVED 2026-08-12 — the last of the pre-consolidation support endpoints.
+   *
+   *   GET   /api/admin/support               (support_messages)
+   *   PATCH /api/admin/support/:id/status    (support_messages)
+   *   POST  /api/support                     (support_messages)
+   *   POST  /api/support/public-ticket       (legacy public tickets)
+   *   POST  /api/support/:messageId/transfer (support_messages)
+   *
+   * The unified case system replaced these, and its migration already carried the
+   * historical rows into support_tickets, so removing the write paths loses
+   * nothing. Leaving them was the hazard: they were live, they wrote tables the
+   * support queue does not read, and the public contact form was still posting to
+   * one of them — so a complaint sent from the marketing site landed somewhere
+   * nobody looks. The Admin panel had already moved its support tab to
+   * SupportCenter and only fetched the old queue in order to discard it.
+   *
+   * Public enquiries now go to POST /api/support/contact (src/support/routes.ts),
+   * which creates a real case with a reference the sender can quote.
+   */
   app.get("/api/admin/users", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const allUsers = await storage.getAllUsers();
     res.json(allUsers);
@@ -1170,25 +1190,6 @@ export async function registerRoutes(
   app.get("/api/admin/transactions", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const allTxs = await storage.getAllTransactions();
     res.json(allTxs);
-  });
-
-  app.get("/api/admin/support", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    const msgs = await storage.getAllSupportMessages();
-    res.json(msgs);
-  });
-
-  app.patch("/api/admin/support/:id/status", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
-    try {
-      const id = parseInt(req.params.id);
-      const { status } = req.body;
-      if (!["open", "resolved"].includes(status)) {
-        { res.status(400).json({ message: "Invalid status" }); return; }
-      }
-      const msg = await storage.updateSupportMessageStatus(id, status);
-      res.json(msg);
-    } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to update status" });
-    }
   });
 
   app.patch("/api/admin/users/:id/role", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
@@ -1947,100 +1948,7 @@ export async function registerRoutes(
   });
 
   // Support messages — allows both authenticated and unauthenticated users
-  app.post("/api/support", async (req: any, res) => {
-    try {
-      // SECURITY: never trust a client-supplied userId — only derive it from the session,
-      // otherwise a guest could attach a support ticket to any user's account.
-      const userId = req.session?.userId || req.user?.claims?.sub || null;
-      const oidcEmail = req.user?.claims?.email;
-      const localEmail = req.localUser?.email;
-      const oidcName = req.user?.claims?.name;
-      const localName = req.localUser?.firstName;
-
-      const email = req.body.email || localEmail || oidcEmail || "";
-      const name = req.body.name || localName || oidcName || "";
-
-      const data = insertSupportMessageSchema.parse({
-        name,
-        email,
-        phone: req.body.phone || null,
-        subject: req.body.subject,
-        message: req.body.message,
-        userId,
-      });
-      const message = await storage.createSupportMessage(data);
-      res.status(201).json(message);
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        res.status(400).json({ message: error.issues[0].message });
-      } else {
-        res.status(500).json({ message: "Internal server error" });
-      }
-    }
-  });
-
   // ── Public landing page contact form (no auth required) ──────────────────────
-  app.post("/api/support/public-ticket", async (req, res) => {
-    try {
-      const { email, type, title, message } = req.body;
-
-      if (!email || !title || !message) {
-        { res.status(400).json({ message: "Email, title, and message are required." }); return; }
-      }
-      if (!z.string().email().safeParse(email).success) {
-        { res.status(400).json({ message: "A valid email address is required." }); return; }
-      }
-      const allowedTypes = ["info", "success", "warning", "alert"];
-      const ticketType = allowedTypes.includes(type) ? type : "info";
-
-      // Check if this email belongs to a registered user → associate ticket if so
-      const [existingUser] = await db.select({ id: users.id })
-        .from(users)
-        .where(eq(users.email, email.toLowerCase().trim()))
-        .limit(1);
-
-      const typeLabel: Record<string, string> = {
-        info: "General Inquiry", success: "Positive Feedback",
-        warning: "Account Issue", alert: "Urgent Matter",
-      };
-      const cleanEmail = email.toLowerCase().trim();
-      const cleanTitle = title.trim();
-      const cleanMessage = message.trim();
-      const registeredNote = existingUser ? " (registered user)" : "";
-
-      // 1) Deliver the actual message to the support inbox — the team replies from email.
-      const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL || "support@pulsepay.com.ng";
-      sendEmail({
-        to: SUPPORT_EMAIL,
-        replyTo: cleanEmail,
-        subject: `[LANDING][${ticketType.toUpperCase()}] ${cleanTitle} — from ${cleanEmail}`,
-        html: guestTicketAlertEmailHtml({
-          fromEmail: cleanEmail,
-          type: ticketType,
-          subject: cleanTitle,
-          message: cleanMessage,
-        }),
-      }).catch((e) => console.error("[public-ticket] support email failed", e));
-
-      // 2) Drop a lightweight, read-only notice in the admin panel so the team
-      //    knows an email just landed and can attend to it quickly. This is NOT a
-      //    replyable ticket — replies happen from the support@ inbox.
-      const [notice] = await db.insert(guestSupportMessages).values({
-        sessionId: `landing-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        guestName: `Landing Page Contact${registeredNote}`,
-        guestEmail: cleanEmail,
-        message: `[${typeLabel[ticketType] ?? "General Inquiry"}] ${cleanTitle}\n\n${cleanMessage}`,
-        isAdminReply: false,
-        isRead: false,
-      }).returning();
-
-      res.status(201).json({ ok: true, id: notice.id });
-    } catch (err) {
-      console.error("[public-ticket]", err);
-      res.status(500).json({ message: "Failed to submit ticket. Please try again." });
-    }
-  });
-
   /*
    * The chat-room API lived here: ten endpoints for rooms, messages, reopen,
    * handover and the admin views, plus a legacy singular alias. It was the second
@@ -9090,27 +8998,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // ── Support Ticket — Transfer to Another Admin ────────────────────────────
-  app.post("/api/support/:messageId/transfer", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
-    try {
-      const { messageId } = req.params;
-      const { targetAdminId, note } = req.body;
-      if (!targetAdminId) return res.status(400).json({ message: "targetAdminId required" });
-      const fromAdmin = getUserId(req);
-      const [updated] = await db.update(supportMessages)
-        .set({ assignedAdminId: targetAdminId, transferNote: note || null, updatedAt: new Date() } as any)
-        .where(eq(supportMessages.id, parseInt(messageId)))
-        .returning();
-      if (!updated) return res.status(404).json({ message: "Ticket not found" });
-      await logAdminAction(req, {
-        action: "TICKET_TRANSFERRED",
-        category: "CHAT",
-        targetId: messageId,
-        details: { from: fromAdmin, to: targetAdminId, note },
-      });
-      return res.json({ ok: true, ticket: updated });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
-  });
-
   // Get all admins for transfer dropdown
   app.get("/api/admin/members", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
