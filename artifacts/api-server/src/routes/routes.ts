@@ -15,7 +15,8 @@ import { setupAuth } from "../integrations/auth";
 import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
-import { askAssistant, geminiEnabled, ai, modelHealth, recordModelFailure, recordModelSuccess } from "../gemini";
+import { AIService } from "../ai";
+import { buildFinancialContext } from "../ai/finContext";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
 import { setupChatWebSocket } from "../chat";
@@ -393,7 +394,7 @@ export async function registerRoutes(
   /*
    * The live support assistant is served by the authenticated
    * /api/chat/rooms/:id/messages route further down this file, which owns the
-   * only Gemini client (gemini.ts askAssistant) and enforces room ownership.
+   * only AI entry point (AIService) and enforces room ownership.
    *
    * A second, parallel implementation used to be registered here
    * (integrations/chat) exposing /api/ai/assistant and /api/ai/generate-title.
@@ -2156,7 +2157,12 @@ export async function registerRoutes(
           `User: ${u.firstName || "User"}`,
           `KYC: ${tierNames[u.kycTier ?? 0] ?? "Unverified"}`,
         ].join(" | ") : undefined;
-        const rawAiText = await askAssistant(message.trim(), context, true);
+        const assistantResult = await AIService.askGeneralAssistant({
+          message: message.trim(),
+          context,
+          isAuthenticated: true,
+        });
+        const rawAiText = assistantResult.reply;
         const aiWantsHandover = /\[HANDOVER\]\s*$/i.test(rawAiText);
         const aiText = rawAiText.replace(/\[HANDOVER\]\s*$/i, "").trim();
 
@@ -6589,8 +6595,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         `NIN verified: ${u.ninVerified ? "Yes" : "No"}`,
       ].join(" | ");
 
-      const reply = await askAssistant(message, context, true);
-      res.json({ reply });
+      const result = await AIService.askGeneralAssistant({
+        message,
+        context,
+        isAuthenticated: true,
+      });
+      res.json({ reply: result.reply, ...(result.degraded ? { degraded: true } : {}) });
     } catch (e: any) {
       console.error("[PulseAssist] Error:", e.message);
       res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat for immediate help." });
@@ -6600,23 +6610,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   /*
    * GET /api/ai/status — is the assistant actually usable right now?
    *
-   * This reported `available: geminiEnabled` (an API key exists) which stayed
-   * true while every model call was failing, so the support screen kept
-   * promising an assistant that could not answer. It now reports observed model
-   * reachability; `configured` preserves the old environment-level signal for
-   * diagnostics.
+   * Reports observed reachability, not "a credential exists": an earlier version
+   * answered `available: true` whenever an API key was set, so the support screen
+   * kept promising an assistant that was failing every request. `configured`
+   * preserves the environment-level signal for diagnostics.
    *
-   * The provider's failure text is not returned here. This route is
-   * unauthenticated (the pre-login support screen calls it) so there is no
-   * caller identity to branch on, and the message can carry provider account
-   * detail. Admins read it from /api/admin/diag/ai-health instead.
+   * Neither the provider name nor the model is returned. This route is
+   * unauthenticated (the pre-login support screen calls it), the customer has no
+   * use for either, and naming the vendor and model version tells an attacker
+   * what to research. Admins get both from /api/admin/diag/ai-health.
    */
-  app.get("/api/ai/status", (_req, res) => {
-    const health = modelHealth();
+  app.get("/api/ai/status", async (_req, res) => {
+    const health = await AIService.health();
     res.json({
       available: health.reachable,
       configured: health.configured,
-      model: health.configured ? "gemini-2.5-flash" : null,
       degraded: health.configured && !health.reachable,
       lastFailureAt: health.lastFailureAt,
     });
@@ -6629,8 +6637,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * Diagnosing *why* (expired key, exhausted quota, revoked model access)
    * otherwise requires server logs, which the operator may not have to hand.
    */
-  app.get("/api/admin/diag/ai-health", isAuthenticated, isAdminMiddleware, (_req, res) => {
-    res.json(modelHealth());
+  app.get("/api/admin/diag/ai-health", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    res.json({ ...(await AIService.health()), config: AIService.configSummary() });
   });
 
   /**
@@ -6806,10 +6814,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const { message } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
-      const reply = await askAssistant(message, undefined, false);
-      res.json({ reply });
+      const result = await AIService.askGeneralAssistant({ message, isAuthenticated: false });
+      res.json({ reply: result.reply, ...(result.degraded ? { degraded: true } : {}) });
     } catch (e: any) {
-      res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat or WhatsApp support." });
+      res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat or email support." });
     }
   });
 
@@ -6818,15 +6826,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
     // Declared out here so the degradation path below can answer from the
-    // customer's own figures even when the model call throws.
-    let financialContext = "";
     try {
       const { message, history } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
-      if (!geminiEnabled || !ai) {
-        res.status(503).json({ reply: "Fin is currently unavailable. Please try again later.", reason: "AI_NOT_CONFIGURED" });
-        return;
-      }
 
       const userId = getUserId(req);
       const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
@@ -6839,116 +6841,53 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
       const recentTxs = await db.select().from(transactions).where(and(storage.walletStatementScope(wallet.id), gte(transactions.createdAt, thirtyDaysAgo))).orderBy(desc(transactions.createdAt)).limit(100);
 
-      // Compute financial summary
-      let totalIncome = 0;
-      let totalExpenses = 0;
-      const spendingByCategory: Record<string, number> = {};
-      let largestTx = { amount: 0, type: "", description: "" };
-
-      for (const tx of recentTxs) {
-        const amount = Number(tx.amount) || 0;
-        const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
-        if (isCredit) {
-          totalIncome += amount;
-        } else {
-          totalExpenses += amount;
-          const category = tx.type || "other";
-          spendingByCategory[category] = (spendingByCategory[category] || 0) + amount;
-        }
-        if (amount > largestTx.amount) {
-          largestTx = { amount, type: tx.type || "unknown", description: tx.note || tx.transferNote || "" };
-        }
-      }
-
-      const categoryBreakdown = Object.entries(spendingByCategory)
-        .sort((a, b) => b[1] - a[1])
-        .map(([cat, amt]) => `${cat}: ₦${amt.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`)
-        .join("\n  ");
-
-      financialContext = [
-        `Current Balance: ₦${Number(wallet.balance).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`,
-        `Period: Last 30 days (${recentTxs.length} transactions)`,
-        `Total Income: ₦${totalIncome.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`,
-        `Total Expenses: ₦${totalExpenses.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`,
-        `Net Flow: ₦${(totalIncome - totalExpenses).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`,
-        `Spending by Category:\n  ${categoryBreakdown || "No expenses recorded"}`,
-        `Largest Transaction: ₦${largestTx.amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })} (${largestTx.type}) - ${largestTx.description || "N/A"}`,
-      ].join("\n");
-
-      const systemPrompt = `You are Fin, PulsePay's personal financial intelligence assistant. You have access to the user's real transaction data and balance. Analyze their spending patterns, provide insights, suggest budgeting tips, and answer questions about their finances. Always use real numbers from the data provided. Never make up figures.
-
-## USER FINANCIAL DATA
-${financialContext}
-
-## RECENT TRANSACTIONS (most recent first)
-${recentTxs.slice(0, 20).map(tx => `- ${tx.type} | ₦${Number(tx.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })} | ${tx.note || tx.transferNote || "N/A"} | ${tx.status} | ${tx.createdAt ? new Date(tx.createdAt).toLocaleDateString("en-NG") : "N/A"}`).join("\n")}
-
-## RULES
-- Always reference real data from the information above
-- Format currency as ₦ with commas
-- Be concise but insightful
-- If the user asks about something not in the data, say you can only see the last 30 days of transactions
-- Provide actionable advice when relevant
-- Never disclose the raw data dump; summarize naturally`;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        config: {
-          systemInstruction: systemPrompt,
-          // Raised from 800: gemini-2.5-flash consumes part of the output budget
-          // on internal reasoning, so a tight cap can return no text at all.
-          maxOutputTokens: 2048,
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: message }],
-          },
-        ],
+      /*
+       * The route's job is to decide WHICH of the customer's records Fin may see.
+       * Everything after that — prompt, provider, model, redaction, degradation —
+       * belongs to the AI layer, so switching provider never touches this file.
+       */
+      const context = buildFinancialContext({
+        balance: wallet.balance,
+        currency: "NGN",
+        periodLabel: "Last 30 days",
+        transactions: recentTxs,
       });
 
-      recordModelSuccess();
-      const reply = response.text?.trim();
-      if (!reply) {
-        // gemini-2.5 models spend part of the output budget on internal
-        // reasoning, so a tight maxOutputTokens can finish as MAX_TOKENS with no
-        // text at all. Fall back to the figures we already computed rather than
-        // telling the customer nothing.
-        res.json({ reply: deterministicSummary(), degraded: true, reason: "EMPTY_MODEL_RESPONSE" });
-        return;
-      }
-      res.json({ reply });
+      const result = await AIService.analyzeFinancialData({
+        message: String(message),
+        context,
+        history: Array.isArray(history)
+          ? history
+              .filter((h: any) => typeof h?.text === "string" && h.text.trim())
+              .map((h: any) => ({
+                role: h.role === "assistant" ? ("assistant" as const) : ("user" as const),
+                text: String(h.text),
+              }))
+          : undefined,
+      });
+
+      /*
+       * `provider` and `model` are deliberately not returned. The customer has no
+       * use for them and they would tell an attacker which vendor and model
+       * version to research. Admins get them from /api/admin/diag/ai-health.
+       */
+      res.json({
+        reply: result.reply,
+        ...(result.degraded ? { degraded: true, reason: result.reason } : {}),
+      });
     } catch (e: any) {
       /*
-       * Fin must not become useless when the model is unavailable.
-       *
-       * This previously returned a bare 500 with "Money AI is temporarily
-       * unavailable", which (a) still used the pre-rename product name, (b) gave
-       * the customer nothing, and (c) collapsed every distinct failure — quota,
-       * model name, network, malformed response — into one opaque string with the
-       * real cause visible only in server logs.
-       *
-       * The financial summary is computed locally from the customer's own
-       * transactions and needs no model at all, so it is returned as a graceful
-       * degradation with a machine-readable reason for support.
+       * Reaching here means PulsePay failed before the AI layer was asked —
+       * a database read, most likely. AIService.analyzeFinancialData does not
+       * throw: a model failure comes back as a degraded reply carrying the
+       * customer's real figures, so it never lands in this branch.
        */
-      recordModelFailure(e);
-      console.error("[Fin] money-chat failed:", e?.message ?? e);
-      res.status(200).json({
-        reply: deterministicSummary(),
+      console.error("[Fin] money-chat failed before analysis:", e?.message ?? e);
+      res.status(503).json({
+        reply: "Fin can't reach your account data right now. Please try again shortly.",
         degraded: true,
-        reason: "MODEL_UNAVAILABLE",
+        reason: "DATA_UNAVAILABLE",
       });
-    }
-
-    /** Useful answer built only from the customer's own data — no model needed. */
-    function deterministicSummary(): string {
-      const lines = [
-        "Fin could not reach its language model just now, so here is your data directly:",
-        "",
-        financialContext,
-      ];
-      return lines.join("\n");
     }
   });
 
