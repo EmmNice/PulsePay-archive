@@ -26,6 +26,27 @@ export async function runSupportTicketMigration(): Promise<{
   migratedGuestThreads: number;
   migratedDisputes: number;
 }> {
+  /*
+   * Schema first, in its own transaction.
+   *
+   * The first version of this ran the DDL and every backfill inside one
+   * transaction, with each legacy read wrapped in a JS `.catch()`. That looked
+   * safe and was not: in Postgres a failed statement aborts the whole
+   * transaction, so catching the error in JavaScript changes nothing — every
+   * later statement, including COMMIT, fails too. One wrong column name in an
+   * optional read (guest_support_messages stores guest_name, not name) silently
+   * rolled back the table creation, and the support API answered 500 with the
+   * tables absent. Splitting them means a legacy source that cannot be read costs
+   * only that source.
+   */
+  /** Counted at function scope so a failed backfill still reports what landed. */
+  const migrated = {
+    migratedSupportMessages: 0,
+    migratedChatRooms: 0,
+    migratedGuestThreads: 0,
+    migratedDisputes: 0,
+  };
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -104,6 +125,19 @@ export async function runSupportTicketMigration(): Promise<{
       await client.query(`CREATE INDEX IF NOT EXISTS ${name} ON ${table}(${column})`);
     }
 
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    client.release();
+    throw err;
+  }
+
+  // ── Backfill ────────────────────────────────────────────────────────────
+  // Each source in its own transaction, so one unreadable legacy table cannot
+  // abort the others or the schema above.
+  try {
+    await client.query("BEGIN");
+
     /*
      * References for migrated rows are derived from the legacy id rather than
      * random, so re-running cannot mint a second reference for the same case and
@@ -112,12 +146,6 @@ export async function runSupportTicketMigration(): Promise<{
     const legacyReference = (prefix: string, id: string | number) =>
       `PP-${prefix}${String(id).replace(/\D/g, "").slice(-5).padStart(5, "0")}`;
 
-    const migrated = {
-      migratedSupportMessages: 0,
-      migratedChatRooms: 0,
-      migratedGuestThreads: 0,
-      migratedDisputes: 0,
-    };
 
     /** Insert a ticket plus its provenance event, skipping rows already carried. */
     async function migrateOne(params: {
@@ -202,7 +230,7 @@ export async function runSupportTicketMigration(): Promise<{
     const { rows: supportRows } = await client.query<any>(
       `SELECT id, user_id, name, email, phone, subject, message, status, created_at
          FROM support_messages ORDER BY id`,
-    ).catch(() => ({ rows: [] as any[] }));
+    );
 
     for (const row of supportRows) {
       const created = await migrateOne({
@@ -228,7 +256,7 @@ export async function runSupportTicketMigration(): Promise<{
     // ── chat_rooms: live chat threads, with their messages ──────────────────
     const { rows: roomRows } = await client.query<any>(
       `SELECT id, user_id, status, mode, title, created_at FROM chat_rooms ORDER BY id`,
-    ).catch(() => ({ rows: [] as any[] }));
+    );
 
     for (const room of roomRows) {
       const { rows: msgs } = await client.query<any>(
@@ -281,12 +309,12 @@ export async function runSupportTicketMigration(): Promise<{
     const { rows: guestRows } = await client.query<any>(
       `SELECT session_id,
               MIN(created_at) AS created_at,
-              MIN(name)       AS name,
-              MIN(email)      AS email,
+              MIN(guest_name)  AS name,
+              MIN(guest_email) AS email,
               string_agg(message, E'\n\n' ORDER BY created_at) AS body
          FROM guest_support_messages
         GROUP BY session_id`,
-    ).catch(() => ({ rows: [] as any[] }));
+    );
 
     for (const row of guestRows) {
       const created = await migrateOne({
@@ -312,7 +340,7 @@ export async function runSupportTicketMigration(): Promise<{
       `SELECT id, transaction_ref, transaction_type, amount, user_id, issue_type,
               status, user_comment, admin_notes, recipient_name, created_at
          FROM disputes ORDER BY created_at`,
-    ).catch(() => ({ rows: [] as any[] }));
+    );
 
     for (const row of disputeRows) {
       const status = String(row.status).toUpperCase();
@@ -350,7 +378,10 @@ export async function runSupportTicketMigration(): Promise<{
     return { created: true, ...migrated };
   } catch (err) {
     await client.query("ROLLBACK");
-    throw err;
+    // The schema is committed and new tickets work; only the carry-across of
+    // historical cases failed, so report it loudly rather than failing boot.
+    console.error("[SupportMigration] backfill failed:", (err as Error)?.message);
+    return { created: true, ...migrated };
   } finally {
     client.release();
   }
