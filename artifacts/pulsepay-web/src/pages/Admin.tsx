@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, Component } from "react";
 import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { format } from "date-fns";
+import { SupportCenter } from "@/components/admin/SupportCenter";
 import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
   Smartphone, Wifi, Zap, Tv, CreditCard, Receipt,
@@ -44,7 +45,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "chat" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "disputes" | "guest-chat" | "audit-log" | "pricing" | "compliance" | "tx-monitor" | "doc-vault" | "str-report";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "compliance" | "tx-monitor" | "doc-vault" | "str-report";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -1430,12 +1431,6 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to initiate dispute.", variant: "destructive" }),
   });
 
-  const updateDisputeMutation = useMutation({
-    mutationFn: ({ id, status, notes }: { id: number; status?: string; notes?: string }) =>
-      apiRequest("PATCH", `/api/admin/card-disputes/${id}`, { status, notes }),
-    onSuccess: () => { refetchDisputes(); toast({ title: "Dispute updated" }); },
-    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
-  });
 
   const cardReversalMutation = useMutation({
     mutationFn: ({ txId, reason }: { txId: number; reason: string }) =>
@@ -1674,32 +1669,8 @@ export default function Admin() {
   });
 
   // ── Admin Disputes ─────────────────────────────────────────────────────────
-  const [selectedDispute, setSelectedDispute] = useState<any>(null);
-  const [disputeAdminNotes, setDisputeAdminNotes] = useState("");
-  const [disputeNewStatus, setDisputeNewStatus] = useState("");
 
-  const { data: txDisputesList = [], refetch: refetchTxDisputes } = useQuery<any[]>({
-    queryKey: ["/api/admin/disputes"],
-    queryFn: async () => {
-      const res = await apiRequest("GET", "/api/admin/disputes");
-      return res.json();
-    },
-    enabled: tab === "disputes",
-    refetchInterval: 15000,
-  });
 
-  const updateTxDisputeMutation = useMutation({
-    mutationFn: async ({ id, status, adminNotes }: { id: string; status: string; adminNotes: string }) => {
-      const res = await apiRequest("PATCH", `/api/admin/disputes/${id}`, { status, adminNotes });
-      return res.json();
-    },
-    onSuccess: () => {
-      refetchTxDisputes();
-      setSelectedDispute(null);
-      toast({ title: "Dispute updated. User has been notified." });
-    },
-    onError: (e: any) => toast({ title: "Update failed", description: e.message, variant: "destructive" }),
-  });
 
   const sendNotifMutation = useMutation({
     mutationFn: async (data: { target: "all" | "user"; userId?: string; title: string; body: string; type: string }) => {
@@ -1870,15 +1841,12 @@ export default function Admin() {
     onError: () => toast({ title: "Error", description: "Failed to update transaction.", variant: "destructive" }),
   });
 
-  const openUserChat = (chatRoom: any) => {
-    if (!chatRoom) return;
-    navigateToTab("chat");
-    // Find and open this room once chat tab loads
-    setTimeout(() => {
-      const room = chatRoomsList.find(r => r.id === chatRoom.id);
-      if (room) openRoom(room);
-    }, 300);
-  };
+  /*
+   * The Users tab used to jump straight into a specific live-chat room. Chat rooms
+   * are no longer the unit of support — cases are — so this opens the Support
+   * Center, where the customer's cases can be found by searching their email.
+   */
+  const openUserSupport = () => navigateToTab("support");
 
   const [suspendReason, setSuspendReason] = useState("");
 
@@ -2073,7 +2041,7 @@ export default function Admin() {
   const { data: restRooms, refetch: refetchRooms } = useQuery<any[]>({
     queryKey: ["/api/admin/chat/rooms"],
     enabled: true,
-    refetchInterval: (tab === "chat" || (tab === "support" && supportSubTab === "live-chat")) ? 3000 : 20000,
+    refetchInterval: 20000,
   });
 
   // Update rooms list from REST — source of truth
@@ -2139,7 +2107,6 @@ export default function Admin() {
 
   // When switching to chat tab, refresh rooms from REST
   useEffect(() => {
-    if (tab === "chat") refetchRooms();
   }, [tab, refetchRooms]);
 
   useEffect(() => {
@@ -2180,15 +2147,24 @@ export default function Admin() {
     refetchInterval: tab === "kyc" ? 15000 : 60000,
   });
 
+  /* Badge count for the Support Center tab: open cases across every source. */
+  const { data: supportQueueSummary } = useQuery<{ counts?: { open?: number } }>({
+    queryKey: ["/api/admin/support/tickets", "counts"],
+    queryFn: async () => {
+      const res = await apiRequest("GET", "/api/admin/support/tickets?filter=open&limit=1");
+      return res.json();
+    },
+    refetchInterval: 30000,
+  });
+  const supportOpenCount = supportQueueSummary?.counts?.open;
+
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
     ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: adminUsers.length }] : []),
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
     { key: "kyc", label: "KYC Review", icon: ShieldCheck, count: pendingKyc.length || undefined },
-    { key: "disputes", label: "Disputes", icon: AlertTriangle },
-    { key: "support", label: "Support", icon: HeadphonesIcon, count: stats?.totalSupportMessages },
-    { key: "chat", label: "Live Chat", icon: MessageCircle, count: totalUnread || undefined },
+    { key: "support", label: "Support Center", icon: HeadphonesIcon, count: supportOpenCount },
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
     ...(isSuperAdmin || isCardAdmin ? [{ key: "cards" as const, label: isSuperAdmin ? "Card Settings" : "Card Support", icon: CreditCard }] : []),
     { key: "banners", label: "Banners", icon: Megaphone },
@@ -2196,7 +2172,6 @@ export default function Admin() {
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
     ...(isSuperAdmin ? [{ key: "security" as const, label: "Security", icon: ShieldCheck }] : []),
-    { key: "guest-chat", label: "Landing Emails", icon: Mail },
     ...(isSuperAdmin ? [{ key: "audit-log" as const, label: "Audit Trail", icon: Clock }] : []),
     ...(isSuperAdmin ? [{ key: "pricing" as const, label: "Pricing & Referrals", icon: DollarSign }] : []),
     ...(isSuperAdmin ? [{ key: "compliance" as const, label: "Compliance", icon: ShieldAlert }] : []),
@@ -2210,7 +2185,7 @@ export default function Admin() {
     { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
     { label: "Users", items: tabs.filter(t => ["users", "admin-members", "kyc"].includes(t.key)) },
     { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "pricing", "cards"].includes(t.key)) },
-    { label: "Operations", items: tabs.filter(t => ["support", "chat", "guest-chat", "disputes"].includes(t.key)) },
+    { label: "Operations", items: tabs.filter(t => ["support"].includes(t.key)) },
     { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
 
@@ -2979,229 +2954,15 @@ export default function Admin() {
           </div>
         )}
 
-        {tab === "support" && (
-          <div className="space-y-4">
-            {/* Sub-tab toggle */}
-            <div className="flex gap-1 bg-muted/50 p-1 rounded-xl w-fit">
-              <button
-                onClick={() => setSupportSubTab("public")}
-                data-testid="admin-support-subtab-public"
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${supportSubTab === "public" ? "bg-card shadow text-foreground" : "text-muted-foreground hover:text-foreground"}`}
-              >
-                <Mail className="w-4 h-4" />
-                Public Messages
-                {(supportMsgs ?? []).length > 0 && (
-                  <span className="text-xs bg-primary/10 text-primary px-2 py-0.5 rounded-full font-bold">
-                    {(supportMsgs ?? []).length}
-                  </span>
-                )}
-              </button>
-              <button
-                onClick={() => setSupportSubTab("live-chat")}
-                data-testid="admin-support-subtab-live-chat"
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${supportSubTab === "live-chat" ? "bg-card shadow text-foreground" : "text-muted-foreground hover:text-foreground"}`}
-              >
-                <MessageCircle className="w-4 h-4" />
-                Live Chat Tickets
-                {chatRoomsList.length > 0 && (
-                  <span className="text-xs bg-primary/10 text-primary px-2 py-0.5 rounded-full font-bold">
-                    {chatRoomsList.length}
-                  </span>
-                )}
-              </button>
-            </div>
-
-            {/* ── PUBLIC MESSAGES sub-tab ─────────────────────────────── */}
-            {supportSubTab === "public" && (
-              <div className="space-y-4">
-                <div className="flex gap-2 flex-wrap">
-                  {(["all", "open", "resolved"] as const).map((f) => (
-                    <Button key={f} variant={supportFilter === f ? "default" : "outline"} size="sm" onClick={() => setSupportFilter(f)} data-testid={`admin-support-filter-${f}`}>
-                      {f === "all" ? "All" : f === "open" ? `Open (${openCount})` : `Resolved (${resolvedCount})`}
-                    </Button>
-                  ))}
-                </div>
-
-                {supportLoading ? (
-                  <div className="space-y-3">{Array(5).fill(null).map((_, i) => <Skeleton key={i} className="h-16" />)}</div>
-                ) : filteredMsgs.length === 0 ? (
-                  <div className="text-center py-12 text-muted-foreground"><CheckCircle2 className="w-12 h-12 mx-auto mb-3 opacity-30" /><p>No public messages</p></div>
-                ) : (
-                  <div className="space-y-2">
-                    {filteredMsgs.map((m: any) => (
-                      <div key={m.id} className={`bg-card border rounded-xl cursor-pointer transition-all ${expandedMsg === m.id ? "border-primary/50 shadow-lg" : "border-border/60"}`} onClick={() => setExpandedMsg(expandedMsg === m.id ? null : m.id)} data-testid={`admin-support-${m.id}`}>
-                        {/* Collapsed Header */}
-                        <div className="p-4 flex items-start justify-between gap-4">
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 mb-1.5">
-                              <span className="text-micro px-2 py-0.5 rounded-full font-bold uppercase tracking-wide bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 shrink-0">Public Message</span>
-                              <span className={`text-micro px-2.5 py-0.5 rounded-full font-bold shrink-0 uppercase tracking-wide ${m.status === "open" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400" : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"}`}>{m.status}</span>
-                            </div>
-                            <p className="text-sm font-bold truncate mb-1">{m.subject}</p>
-                            <p className="text-xs text-muted-foreground mb-1">{m.name || "Anonymous"} · <a href={`mailto:${m.email}`} className="hover:underline">{m.email}</a>{m.phone && <> · {m.phone}</>}</p>
-                            <p className="text-xs text-muted-foreground">{m.createdAt ? format(new Date(m.createdAt), "MMM dd, yyyy · hh:mm a") : "Date unavailable"}</p>
-                          </div>
-                          {expandedMsg === m.id ? <ChevronUp className="w-5 h-5 text-muted-foreground shrink-0 mt-1" /> : <ChevronDown className="w-5 h-5 text-muted-foreground shrink-0 mt-1" />}
-                        </div>
-
-                        {/* Expanded Details */}
-                        {expandedMsg === m.id && (
-                          <div className="border-t border-border/50 bg-muted/20 p-4 space-y-4">
-                            <div className="space-y-2 pb-3 border-b border-border/50">
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                <div>
-                                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Sender Name</p>
-                                  <p className="text-sm font-medium text-foreground mt-0.5">{m.name || "Anonymous"}</p>
-                                </div>
-                                <div>
-                                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Email</p>
-                                  <p className="text-sm font-medium text-foreground mt-0.5"><a href={`mailto:${m.email}`} className="text-primary hover:underline">{m.email}</a></p>
-                                </div>
-                                {m.phone && (
-                                  <div>
-                                    <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Phone</p>
-                                    <p className="text-sm font-medium text-foreground mt-0.5">{m.phone}</p>
-                                  </div>
-                                )}
-                                <div>
-                                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Submitted</p>
-                                  <p className="text-sm font-medium text-foreground mt-0.5">{m.createdAt ? format(new Date(m.createdAt), "MMM dd, yyyy · hh:mm a") : "Date unavailable"}</p>
-                                </div>
-                                <div>
-                                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Status</p>
-                                  <span className={`inline-block text-xs px-2.5 py-1 rounded-full font-bold uppercase tracking-wide mt-1 ${m.status === "open" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400" : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"}`}>{m.status}</span>
-                                </div>
-                              </div>
-                            </div>
-                            <div>
-                              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Subject</p>
-                              <p className="text-sm font-medium text-foreground bg-background rounded-lg p-3 border border-border/30">{m.subject}</p>
-                            </div>
-                            <div>
-                              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Message</p>
-                              <p className="text-sm text-foreground whitespace-pre-wrap bg-background rounded-lg p-4 border border-border/30 max-h-80 overflow-y-auto">{m.message}</p>
-                            </div>
-                            <div className="flex gap-2 pt-2">
-                              <Button size="sm" variant={m.status === "open" ? "default" : "outline"} onClick={(e) => { e.stopPropagation(); statusMutation.mutate({ id: m.id, status: "open" }); }} disabled={statusMutation.isPending} data-testid={`admin-support-status-open-${m.id}`} className="flex-1">
-                                <Clock className="w-3.5 h-3.5 mr-2" />Mark as Open
-                              </Button>
-                              <Button size="sm" variant={m.status === "resolved" ? "default" : "outline"} onClick={(e) => { e.stopPropagation(); statusMutation.mutate({ id: m.id, status: "resolved" }); }} disabled={statusMutation.isPending} data-testid={`admin-support-status-resolved-${m.id}`} className="flex-1">
-                                <CheckCircle2 className="w-3.5 h-3.5 mr-2" />Mark as Resolved
-                              </Button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* ── LIVE CHAT TICKETS sub-tab ───────────────────────────── */}
-            {supportSubTab === "live-chat" && (() => {
-              const liveFiltered = chatRoomsList.filter(r =>
-                liveChatFilter === "all" || r.status === liveChatFilter
-              );
-              const openLive = chatRoomsList.filter(r => r.status === "open" || !r.status).length;
-              const pendingLive = chatRoomsList.filter(r => r.status === "pending").length;
-              const resolvedLive = chatRoomsList.filter(r => r.status === "resolved").length;
-              const reopenedLive = chatRoomsList.filter(r => r.status === "reopened").length;
-              return (
-                <div className="space-y-4">
-                  <div className="flex gap-2 flex-wrap">
-                    {(["all", "open", "pending", "reopened", "resolved"] as const).map((f) => (
-                      <Button key={f} variant={liveChatFilter === f ? "default" : "outline"} size="sm" onClick={() => setLiveChatFilter(f)} data-testid={`admin-chat-filter-${f}`}
-                        className={f === "reopened" && reopenedLive > 0 ? "border-orange-400 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-600" : ""}
-                      >
-                        {f === "all" ? `All (${chatRoomsList.length})`
-                          : f === "open" ? `Open (${openLive})`
-                          : f === "pending" ? `Pending (${pendingLive})`
-                          : f === "reopened" ? `Reopened (${reopenedLive})`
-                          : `Resolved (${resolvedLive})`}
-                      </Button>
-                    ))}
-                  </div>
-
-                  {liveFiltered.length === 0 ? (
-                    <div className="text-center py-12 text-muted-foreground">
-                      <MessageCircle className="w-12 h-12 mx-auto mb-3 opacity-30" />
-                      <p>No live chat tickets</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {liveFiltered.map((room: any) => {
-                        const name = room.firstName ? `${room.firstName} ${room.lastName || ""}`.trim() : room.email || `User #${room.userId?.slice(-4)}`;
-                        const lastMsg = room.lastMessage ? (typeof room.lastMessage === "string" ? room.lastMessage : (room.lastMessage as any).message) : null;
-                        const ticketStatus = room.status || "open";
-                        return (
-                          <div key={room.id} className="bg-card border border-border/60 rounded-xl p-4" data-testid={`admin-chat-ticket-${room.id}`}>
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="flex items-start gap-3 flex-1 min-w-0">
-                                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-sm font-bold shrink-0">
-                                  {(name[0] || "?").toUpperCase()}
-                                </div>
-                                <div className="flex-1 min-w-0">
-                                  <div className="flex items-center gap-2 flex-wrap mb-0.5">
-                                    <span className="text-micro px-2 py-0.5 rounded-full font-bold uppercase tracking-wide bg-primary/10 text-primary dark:bg-primary/10 dark:text-primary">Live Chat Ticket</span>
-                                    <span className={`text-micro px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wide ${
-                                      ticketStatus === "resolved" ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
-                                      : ticketStatus === "pending" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400"
-                                      : ticketStatus === "reopened" ? "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400"
-                                      : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
-                                    }`}>{ticketStatus}</span>
-                                    {room.unreadCount > 0 && (
-                                      <span className="text-micro px-2 py-0.5 rounded-full font-bold bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400">{room.unreadCount} unread</span>
-                                    )}
-                                  </div>
-                                  <div className="flex items-center gap-2">
-                                    <p className="text-sm font-semibold truncate">{name}</p>
-                                    {room.userId && (
-                                      <button onClick={(e) => { e.stopPropagation(); navigateToUser(room.userId); }} className="text-micro text-primary hover:underline shrink-0" data-testid={`admin-ticket-profile-${room.id}`}>Profile →</button>
-                                    )}
-                                  </div>
-                                  {room.email && <p className="text-xs text-muted-foreground truncate">{room.email}</p>}
-                                  {lastMsg && <p className="text-xs text-muted-foreground truncate mt-1 italic">"{lastMsg}"</p>}
-                                  {room.updatedAt && <p className="text-micro text-muted-foreground/60 mt-0.5">{format(new Date(room.updatedAt), "MMM d, yyyy · h:mm a")}</p>}
-                                </div>
-                              </div>
-                              <div className="flex flex-col gap-1.5 shrink-0">
-                                <Button size="sm" variant="outline" className="text-xs h-7 px-3" onClick={() => { openUserChat(room); }} data-testid={`admin-open-chat-${room.id}`}>
-                                  <MessageCircle className="w-3 h-3 mr-1" />Open Chat
-                                </Button>
-                              </div>
-                            </div>
-                            {/* Status update row */}
-                            <div className="flex gap-1.5 mt-3 pt-3 border-t border-border/40 flex-wrap">
-                              <span className="text-xs text-muted-foreground self-center mr-1">Set status:</span>
-                              {(["open", "pending", "reopened", "resolved"] as const).map(s => (
-                                <Button
-                                  key={s}
-                                  size="sm"
-                                  variant={ticketStatus === s ? "default" : "outline"}
-                                  className={`h-6 px-2.5 text-caption ${s === "reopened" && ticketStatus !== "reopened" ? "border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400" : ""}`}
-                                  onClick={() => chatRoomStatusMutation.mutate({ roomId: room.id, status: s })}
-                                  disabled={chatRoomStatusMutation.isPending}
-                                  data-testid={`admin-chat-status-${s}-${room.id}`}
-                                >
-                                  {s === "open" ? <><Clock className="w-3 h-3 mr-1" />Open</>
-                                   : s === "pending" ? <><RotateCcw className="w-3 h-3 mr-1" />Pending</>
-                                   : s === "reopened" ? <><AlertCircle className="w-3 h-3 mr-1" />Reopened</>
-                                   : <><CheckCircle2 className="w-3 h-3 mr-1" />Resolved</>}
-                                </Button>
-                              ))}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-          </div>
-        )}
-
+        {/*
+          One Support Center. This replaced four panels that lived here: the
+          Support tab (public web-form messages plus a live-chat sub-tab), the
+          Live Chat tab, Landing Emails (read-only, answered by mailto) and
+          Disputes. Each had its own queue, its own status words and no view of
+          the others, so a complaint and the conversation about it could not be
+          read together.
+        */}
+        {tab === "support" && <SupportCenter adminUserId={adminUserId} />}
         {tab === "admin-members" && (
           isSuperAdmin ? (
             <div className="space-y-4">
@@ -3395,663 +3156,6 @@ export default function Admin() {
               </div>
             </div>
           )
-        )}
-
-        {tab === "chat" && (
-          <div className="bg-card border border-border/60 rounded-2xl overflow-hidden flex flex-col h-[calc(100vh-200px)] lg:h-[600px]">
-            <div className="flex gap-0 flex-1 min-h-0">
-              {/* Rooms list */}
-              <div className={`${selectedRoom && showMobileChat ? "hidden" : "flex"} flex-col w-full lg:w-72 lg:shrink-0 border-r border-border/60 lg:border-r`}>
-                <div className="flex items-center justify-between px-4 py-3 border-b border-border/50 shrink-0">
-                  <div className="flex items-center gap-2">
-                    <MessageCircle className="w-4 h-4 text-primary" />
-                    <span className="font-bold text-sm">Conversations</span>
-                    {totalUnread > 0 && <span className="w-5 h-5 bg-red-500 text-white text-micro font-bold rounded-full flex items-center justify-center">{totalUnread}</span>}
-                  </div>
-                </div>
-                <div className="flex-1 overflow-y-auto divide-y divide-border/40">
-                  {chatRoomsList.filter(r => ["open", "pending", "reopened"].includes(r.status || "open")).length === 0 ? (
-                    <div className="py-12 text-center text-sm text-muted-foreground"><MessageCircle className="w-8 h-8 mx-auto mb-2 opacity-30" />No active conversations</div>
-                  ) : chatRoomsList.filter(r => ["open", "pending", "reopened"].includes(r.status || "open")).map(room => {
-                    const name = room.firstName ? `${room.firstName} ${room.lastName || ""}`.trim() : room.email || `User #${room.userId.slice(-4)}`;
-                    const isSelected = selectedRoom?.id === room.id;
-                    return (
-                      <button key={room.id} onClick={() => openRoom(room)} data-testid={`admin-chat-room-${room.id}`} className={`w-full flex items-start gap-3 px-4 py-3.5 text-left transition-colors ${isSelected ? "bg-primary/10 border-l-2 border-l-primary" : "hover:bg-muted/60"}`}>
-                        <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-xs font-bold shrink-0 mt-0.5">
-                          {(name[0] || "?").toUpperCase()}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-1">
-                            <p className={`text-sm truncate font-semibold ${isSelected ? "text-primary" : "text-foreground"}`}>{name}</p>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {room.status === "reopened" && <span className="text-micro px-1.5 py-0.5 rounded-full font-bold bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400">REOPENED</span>}
-                              {room.unreadCount > 0 && <span className="w-5 h-5 bg-red-500 text-white text-micro font-bold rounded-full flex items-center justify-center">{room.unreadCount}</span>}
-                            </div>
-                          </div>
-                          <p className="text-caption text-muted-foreground truncate mt-0.5">
-                            {room.lastMessage ? (typeof room.lastMessage === 'string' ? room.lastMessage : (room.lastMessage as any).message) : "No messages yet"}
-                          </p>
-                          {room.updatedAt && (
-                            <p className="text-micro text-muted-foreground/60 mt-0.5">
-                              {format(new Date(room.updatedAt), "MMM d · h:mm a")}
-                            </p>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Chat window */}
-              <div className={`${selectedRoom && showMobileChat ? "flex" : "hidden lg:flex"} flex-1 flex-col min-w-0 border-l border-border/60`}>
-                {!selectedRoom ? (
-                  <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground">
-                    <MessageCircle className="w-12 h-12 mb-3 opacity-30" />
-                    <p>Select a conversation to start chatting</p>
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex items-center justify-between px-4 py-3 border-b border-border/50 shrink-0 gap-2 flex-wrap">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <button onClick={() => setSelectedRoom(null)} className="lg:hidden p-1.5 hover:bg-muted rounded-lg shrink-0" data-testid="admin-chat-back">
-                          <ChevronLeft className="w-5 h-5" />
-                        </button>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <p className="font-semibold truncate text-sm">
-                              {selectedRoom.firstName
-                                ? `${selectedRoom.firstName} ${selectedRoom.lastName || ""}`.trim()
-                                : selectedRoom.email || `User #${selectedRoom.userId?.slice(-4)}`}
-                            </p>
-                            {selectedRoom.userId && (
-                              <button
-                                onClick={() => navigateToUser(selectedRoom.userId)}
-                                className="text-micro text-primary hover:underline shrink-0"
-                                data-testid={`admin-chat-view-profile-${selectedRoom.id}`}
-                              >
-                                View profile →
-                              </button>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <span className={`text-micro px-2 py-0.5 rounded-full font-bold uppercase tracking-wide ${
-                              selectedRoom.status === "resolved" ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
-                              : selectedRoom.status === "pending" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400"
-                              : selectedRoom.status === "reopened" ? "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400"
-                              : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
-                            }`}>{selectedRoom.status || "open"}</span>
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex gap-1 shrink-0 flex-wrap justify-end">
-                        {(["open", "pending", "resolved"] as const).map(s => (
-                          <Button
-                            key={s}
-                            size="sm"
-                            variant={(selectedRoom.status || "open") === s ? "default" : "outline"}
-                            className="h-7 px-2.5 text-caption"
-                            onClick={() => chatRoomStatusMutation.mutate({ roomId: selectedRoom.id, status: s })}
-                            disabled={chatRoomStatusMutation.isPending}
-                            data-testid={`admin-chat-header-status-${s}`}
-                          >
-                            {s === "open" ? <><Clock className="w-3 h-3 mr-1" />Open</>
-                              : s === "pending" ? <><RotateCcw className="w-3 h-3 mr-1" />Pending</>
-                              : <><CheckCircle2 className="w-3 h-3 mr-1" />Resolve</>}
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="flex-1 overflow-y-auto p-4 space-y-3 flex flex-col-reverse">
-                      <div ref={chatBottomRef} />
-                      {userTyping && (
-                        <div className="flex items-end gap-2">
-                          <Circle className="w-2 h-2 animate-bounce text-muted-foreground" />
-                          <p className="text-xs text-muted-foreground italic">User is typing...</p>
-                        </div>
-                      )}
-                      {chatMessages.map((msg: any) => (
-                        <div key={msg.id} className={`flex gap-2 ${msg.isAdmin ? "flex-row-reverse" : ""}`} data-testid={`admin-chat-msg-${msg.id}`}>
-                          <div className={`px-3 py-2 rounded-lg max-w-xs break-words ${msg.isAdmin ? "bg-primary text-primary-foreground" : "bg-muted"}`}>
-                            <p className="text-sm">{msg.message}</p>
-                            <p className="text-xs opacity-70 mt-1">{format(new Date(msg.createdAt), "HH:mm")}</p>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="p-4 border-t border-border/50 flex gap-2 shrink-0">
-                      <Input placeholder="Type..." value={chatInput} onChange={(e) => { setChatInput(e.target.value); chatSendTyping(selectedRoom.id); }} onKeyPress={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleAdminSend(); } }} className="bg-muted" data-testid="admin-chat-input" />
-                      <Button size="icon" onClick={handleAdminSend} disabled={!chatInput.trim()} data-testid="admin-chat-send"><Send className="w-4 h-4" /></Button>
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ── Kill Switches / Controls Tab ── */}
-        {tab === "controls" && (
-          <div className="space-y-8">
-            {/* Header */}
-            <div>
-              <h2 className="text-lg font-bold text-foreground">System Controls</h2>
-              <p className="text-sm text-muted-foreground mt-1">Manage live service toggles and financial parameters. Changes apply instantly.</p>
-            </div>
-
-            {controlsLoading ? (
-              <div className="space-y-3">{[...Array(8)].map((_, i) => <Skeleton key={i} className="h-[72px] rounded-2xl" />)}</div>
-            ) : (() => {
-              const boolCtrls = (controls ?? []).filter((c: any) => c.value === "true" || c.value === "false");
-              const numCtrls = (controls ?? []).filter((c: any) => c.value !== "true" && c.value !== "false");
-
-              const ctrlLabel: Record<string, string> = {
-                transfers_enabled: "Bank Transfers",
-                airtime_enabled: "Airtime Topup",
-                data_enabled: "Data Bundles",
-                electricity_enabled: "Electricity Bills",
-                cable_enabled: "Cable TV",
-                virtual_cards_enabled: "Virtual Cards",
-                vault_enabled: "Vault / Savings",
-                wallet_funding_enabled: "Wallet Funding",
-                maintenance_mode: "Maintenance Mode",
-              };
-              const ctrlDesc: Record<string, string> = {
-                transfers_enabled: "Allow users to send money to bank accounts",
-                airtime_enabled: "Enable airtime purchase for all networks",
-                data_enabled: "Enable data bundle purchases",
-                electricity_enabled: "Enable electricity bill payments",
-                cable_enabled: "Enable DSTV, GOtv, Startimes payments",
-                virtual_cards_enabled: "Allow users to create & fund virtual cards",
-                vault_enabled: "Enable the savings vault feature",
-                wallet_funding_enabled: "Allow users to add funds to wallet",
-                maintenance_mode: "Take the entire app offline for maintenance",
-                max_daily_transfer_ngn: "Maximum total transfers per user per day (₦)",
-                max_single_transfer_ngn: "Maximum single transfer amount (₦)",
-                min_transfer_ngn: "Minimum transfer amount (₦)",
-                max_add_funds_daily_ngn: "Maximum wallet funding per user per day (₦)",
-                float_alert_threshold_usd: "Alert threshold for card provider float (USD)",
-                // Per-amount transfer pricing lives in the Pricing Tiers table.
-                // This flat rate is only the fallback when no tier matches.
-                outbound_fee_flat_rate: "Fallback bank transfer fee when no pricing tier matches (₦)",
-                inbound_fee_enabled: "Charge a fee on wallet deposits",
-                inbound_fee_type: "Deposit fee model: 'flat' or 'percentage'",
-                inbound_flat_rate: "Deposit fee when model is flat (₦)",
-                inbound_percentage_rate: "Deposit fee when model is percentage (%)",
-                inbound_cap: "Maximum deposit fee, 0 = uncapped (₦)",
-                vas_convenience_fee_enabled: "Charge a convenience fee on electricity & cable",
-                utility_convenience_fee: "Electricity/cable convenience fee (₦)",
-                absorb_kyc_costs: "Platform pays BVN/NIN lookup costs instead of the user",
-                kyc_lookup_fee: "BVN/NIN lookup fee charged when not absorbed (₦)",
-                airtime_commission_percent: "Airtime margin — user is billed face value minus this (%)",
-                data_commission_percent: "Data margin — user is billed face value minus this (%)",
-              };
-
-              return (
-                <div className="space-y-8">
-                  {/* ── Service Toggles ── */}
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground mb-3">Service Toggles</p>
-                    <div className="grid gap-3">
-                      {boolCtrls.map((ctrl: any) => {
-                        const isOn = ctrl.value === "true";
-                        const isMaintenance = ctrl.key === "maintenance_mode";
-                        return (
-                          <div
-                            key={ctrl.key}
-                            className={[
-                              "flex items-center gap-4 px-5 py-4 rounded-2xl border transition-all",
-                              isOn && !isMaintenance ? "bg-emerald-500/5 border-emerald-500/20" : "",
-                              isMaintenance && isOn ? "bg-destructive/5 border-destructive/20" : "",
-                              !isOn ? "bg-card border-border/50" : "",
-                            ].join(" ")}
-                            data-testid={`control-row-${ctrl.key}`}
-                          >
-                            {/* Status dot */}
-                            <div className={["w-2 h-2 rounded-full shrink-0 mt-0.5", isOn && !isMaintenance ? "bg-emerald-500" : isMaintenance && isOn ? "bg-destructive" : "bg-muted-foreground/30"].join(" ")} />
-                            <div className="flex-1 min-w-0">
-                              <p className="text-sm font-semibold text-foreground">{ctrlLabel[ctrl.key] ?? ctrl.key}</p>
-                              <p className="text-xs text-muted-foreground mt-0.5">{ctrlDesc[ctrl.key] ?? ctrl.description ?? ""}</p>
-                            </div>
-                            {/* Premium toggle switch */}
-                            <button
-                              role="switch"
-                              aria-checked={isOn}
-                              onClick={() => controlMutation.mutate({ key: ctrl.key, value: String(!isOn) })}
-                              disabled={controlMutation.isPending}
-                              className={[
-                                "relative shrink-0 inline-flex h-6 w-11 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50",
-                                isOn && !isMaintenance ? "bg-emerald-500" : isMaintenance && isOn ? "bg-destructive" : "bg-muted-foreground/25",
-                              ].join(" ")}
-                              data-testid={`toggle-${ctrl.key}`}
-                            >
-                              <span className={["pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-md ring-0 transition-transform duration-200 ease-in-out", isOn ? "translate-x-5" : "translate-x-0"].join(" ")} />
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* ── Financial Parameters ── */}
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground mb-3">Financial Parameters</p>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      {numCtrls.filter((c: any) => c.key !== "maintenance_message").map((ctrl: any) => (
-                        <div key={ctrl.key} className="bg-card border border-border/60 rounded-2xl p-4" data-testid={`control-row-${ctrl.key}`}>
-                          <p className="text-sm font-semibold text-foreground">{ctrlLabel[ctrl.key] ?? ctrl.key.replace(/_/g, " ")}</p>
-                          <p className="text-xs text-muted-foreground mt-0.5 mb-3">{ctrlDesc[ctrl.key] ?? ctrl.description ?? ""}</p>
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="number"
-                              key={ctrl.value}
-                              defaultValue={ctrl.value}
-                              onBlur={(e) => { if (e.target.value !== ctrl.value) controlMutation.mutate({ key: ctrl.key, value: e.target.value }); }}
-                              className="flex-1 border border-border rounded-xl px-3 py-2 text-sm bg-muted text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                              data-testid={`input-${ctrl.key}`}
-                            />
-                            <button
-                              onClick={(e) => {
-                                const inp = (e.currentTarget.previousElementSibling as HTMLInputElement);
-                                controlMutation.mutate({ key: ctrl.key, value: inp.value });
-                              }}
-                              disabled={controlMutation.isPending}
-                              className="px-3 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors disabled:opacity-50"
-                            >
-                              Save
-                            </button>
-                          </div>
-                          {ctrl.updatedAt && <p className="text-micro text-muted-foreground mt-2">Last updated {format(new Date(ctrl.updatedAt), "MMM d, HH:mm")}</p>}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* ── Maintenance Message ── */}
-                  {numCtrls.find((c: any) => c.key === "maintenance_message") && (() => {
-                    const mc = numCtrls.find((c: any) => c.key === "maintenance_message");
-                    return (
-                      <div>
-                        <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground mb-3">Maintenance Message</p>
-                        <div className="bg-card border border-border/60 rounded-2xl p-4">
-                          <p className="text-xs text-muted-foreground mb-2">Shown to users when maintenance mode is active</p>
-                          <textarea
-                            key={mc.value}
-                            defaultValue={mc.value}
-                            rows={3}
-                            onBlur={(e) => { if (e.target.value !== mc.value) controlMutation.mutate({ key: mc.key, value: e.target.value }); }}
-                            className="w-full border border-border rounded-xl px-3 py-2 text-sm bg-muted text-foreground resize-none focus:outline-none focus:ring-2 focus:ring-ring"
-                          />
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
-              );
-            })()}
-
-            {/* ── Velocity Limits (Super Admin only) ── */}
-            {isSuperAdmin && <VelocityLimitsPanel />}
-            {isSuperAdmin && <ReconciliationPanel />}
-          </div>
-        )}
-
-        {/* ── Card Management & Compliance Tab ── */}
-        {tab === "cards" && (
-          <div className="space-y-6">
-            {/* Header */}
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-foreground">{isSuperAdmin ? "Card Management & Compliance" : "Card Support Console"}</h2>
-                <p className="text-sm text-muted-foreground">PCI DSS compliant — search by User ID, Transaction ID, or RRN only. Card credentials never displayed.</p>
-              </div>
-              <div className="flex items-center gap-2 px-3 py-1.5 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl">
-                <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                <p className="text-micro font-semibold text-amber-700 dark:text-amber-300">PCI DSS Compliant</p>
-              </div>
-            </div>
-
-            {/* ── PCI DSS Compliant Search ── */}
-            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
-              <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
-                <Search className="w-4 h-4 text-muted-foreground" />
-                <h3 className="font-bold text-sm">Complaint / Transaction Lookup</h3>
-                <span className="text-micro px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-semibold ml-auto">No raw card number search</span>
-              </div>
-              <div className="p-5 space-y-3">
-                <div className="flex gap-2 flex-wrap">
-                  {(["userId", "txId", "rrn"] as const).map(t => (
-                    <button key={t} onClick={() => setCardSearchType(t)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${cardSearchType === t ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border hover:bg-muted"}`}
-                      data-testid={`btn-search-type-${t}`}>
-                      {t === "userId" ? "By User ID" : t === "txId" ? "By Transaction ID" : "By RRN / Provider Ref"}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={cardSearchQuery}
-                    onChange={e => setCardSearchQuery(e.target.value)}
-                    placeholder={cardSearchType === "userId" ? "Enter user ID…" : cardSearchType === "txId" ? "Enter system transaction ID…" : "Enter RRN or aggregator reference…"}
-                    className="flex-1 px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
-                    data-testid="input-card-search"
-                    onKeyDown={e => { if (e.key === "Enter" && cardSearchQuery.trim()) { setCardSearchTriggered(cardSearchQuery.trim()); setCardSearchTypeTriggered(cardSearchType); } }}
-                  />
-                  <button
-                    onClick={() => { if (cardSearchQuery.trim()) { setCardSearchTriggered(cardSearchQuery.trim()); setCardSearchTypeTriggered(cardSearchType); } }}
-                    disabled={!cardSearchQuery.trim() || cardSearchLoading}
-                    className="px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 disabled:opacity-50 transition-colors flex items-center gap-2"
-                    data-testid="btn-card-search"
-                  >
-                    {cardSearchLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
-                    Search
-                  </button>
-                  {cardSearchTriggered && (
-                    <button onClick={() => { setCardSearchTriggered(""); setCardSearchQuery(""); }} className="px-3 py-2.5 rounded-xl border border-border text-sm hover:bg-muted transition-colors" data-testid="btn-card-search-clear">
-                      Clear
-                    </button>
-                  )}
-                </div>
-
-                {/* Search Results */}
-                {cardSearchTriggered && (
-                  <div className="space-y-4 pt-2 border-t border-border/40">
-                    {cardSearchLoading ? (
-                      <div className="space-y-2">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-14 rounded-xl" />)}</div>
-                    ) : !cardSearchResults ? null : (
-                      <>
-                        {/* Masked Card Details — PCI DSS: BIN + ****** + last 4 */}
-                        {cardSearchResults.cards.length > 0 && (
-                          <div>
-                            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Card Details (PCI Masked)</p>
-                            <div className="grid gap-2">
-                              {cardSearchResults.cards.map((card: any) => (
-                                <div key={card.id} className="bg-muted/40 border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-result-${card.id}`}>
-                                  <CreditCard className={`w-5 h-5 shrink-0 ${card.status === "frozen" ? "text-blue-500" : "text-green-500"}`} />
-                                  <div className="flex-1 min-w-0">
-                                    <p className="text-xs font-semibold font-mono tracking-wide">{card.maskedNumber}</p>
-                                    <p className="text-micro text-muted-foreground">{card.currency} · {card.cardType} · Exp {card.expiryMonth}/{card.expiryYear} · {card.nameOnCard}</p>
-                                  </div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-xs font-semibold">{card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance || "0").toFixed(2)}</span>
-                                    <span className={`text-micro px-2 py-0.5 rounded-full font-semibold ${card.status === "frozen" ? "bg-blue-100 text-blue-700" : card.status === "active" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-                                      {card.status.toUpperCase()}
-                                    </span>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Transaction Log */}
-                        <div>
-                          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Transaction Log ({cardSearchResults.transactions.length})</p>
-                          {cardSearchResults.transactions.length === 0 ? (
-                            <div className="text-center py-6 text-sm text-muted-foreground border border-dashed rounded-xl">No transactions found.</div>
-                          ) : (
-                            <div className="space-y-2 max-h-72 overflow-y-auto">
-                              {cardSearchResults.transactions.map((tx: any) => (
-                                <div key={tx.id} className="bg-card border border-border/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`card-tx-result-${tx.id}`}>
-                                  <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${tx.type === "CREDIT" ? "bg-green-100 text-green-700" : tx.type === "REVERSAL" ? "bg-purple-100 text-purple-700" : "bg-red-100 text-red-700"}`}>
-                                    {tx.type === "CREDIT" ? "+" : tx.type === "REVERSAL" ? "↩" : "−"}
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <p className="text-xs font-semibold truncate">{tx.description || tx.type}</p>
-                                      <span className="text-micro px-1.5 py-0.5 bg-muted rounded font-mono">#{tx.id}</span>
-                                    </div>
-                                    <div className="flex items-center gap-3 mt-0.5">
-                                      <p className="text-micro text-muted-foreground">{tx.createdAt ? format(new Date(tx.createdAt), "MMM d, HH:mm") : "—"}</p>
-                                      {tx.providerRef && <p className="text-micro font-mono text-muted-foreground">RRN: {tx.providerRef}</p>}
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    <div className="text-right">
-                                      <p className="text-sm font-bold">{tx.currency === "USD" ? "$" : "₦"}{parseFloat(tx.amount).toFixed(2)}</p>
-                                      <p className={`text-micro font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>{tx.status}</p>
-                                    </div>
-                                    <div className="flex flex-col gap-1">
-                                      <button
-                                        onClick={() => { setChargebackTxId(tx.id); setChargebackCardId(tx.cardId); setChargebackUserId(tx.userId); setChargebackRrn(tx.providerRef || ""); setShowChargebackDialog(true); }}
-                                        className="px-2 py-1 rounded-lg text-micro font-semibold bg-amber-100 text-amber-700 hover:bg-amber-200 transition-colors whitespace-nowrap"
-                                        data-testid={`btn-chargeback-${tx.id}`}
-                                      >
-                                        Dispute
-                                      </button>
-                                      {(isSuperAdmin || user?.isFinanceAdmin) && tx.type === "DEBIT" && tx.status === "SUCCESS" && (
-                                        <button
-                                          onClick={() => { setReversalTxTarget(tx); setShowReversalConfirm(true); }}
-                                          className="px-2 py-1 rounded-lg text-micro font-semibold bg-purple-100 text-purple-700 hover:bg-purple-200 transition-colors whitespace-nowrap"
-                                          data-testid={`btn-reverse-${tx.id}`}
-                                        >
-                                          Reverse
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Existing Disputes for this user */}
-                        {cardSearchResults.disputes.length > 0 && (
-                          <div>
-                            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Existing Disputes</p>
-                            <div className="space-y-2">
-                              {cardSearchResults.disputes.map((d: any) => (
-                                <div key={d.id} className="bg-amber-50 border border-amber-200/60 rounded-xl px-4 py-3 flex items-center gap-3" data-testid={`dispute-search-${d.id}`}>
-                                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                                  <div className="flex-1 min-w-0">
-                                    <p className="text-xs font-semibold truncate">{d.reason}</p>
-                                    <p className="text-micro text-muted-foreground">Tx#{d.txId} · RRN: {d.rrn || "—"} · by {d.adminEmail || d.adminId}</p>
-                                  </div>
-                                  <span className={`text-micro px-2 py-0.5 rounded-full font-semibold shrink-0 ${d.status === "RESOLVED" ? "bg-green-100 text-green-700" : d.status === "INVESTIGATING" ? "bg-blue-100 text-blue-700" : d.status === "REJECTED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
-                                    {d.status}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* ── Chargeback Disputes List ── */}
-            <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3 flex-wrap">
-                <AlertCircle className="w-4 h-4 text-amber-500" />
-                <h3 className="font-bold text-sm">Chargeback Disputes</h3>
-                <div className="flex gap-1.5 ml-auto flex-wrap">
-                  {["ALL", "OPEN", "INVESTIGATING", "RESOLVED", "REJECTED"].map(s => (
-                    <button key={s} onClick={() => setCardDisputeFilter(s)}
-                      className={`px-2.5 py-1 rounded-lg text-micro font-semibold border transition-colors ${cardDisputeFilter === s ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border hover:bg-muted"}`}
-                      data-testid={`filter-dispute-${s}`}>
-                      {s}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="p-4">
-                {cardDisputesLoading ? (
-                  <div className="space-y-2">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-16 rounded-xl" />)}</div>
-                ) : !cardDisputesData || cardDisputesData.length === 0 ? (
-                  <div className="text-center py-10 text-sm text-muted-foreground border border-dashed rounded-xl">
-                    <AlertCircle className="w-8 h-8 mx-auto mb-2 opacity-30" />
-                    No {cardDisputeFilter !== "ALL" ? cardDisputeFilter.toLowerCase() : ""} disputes found.
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {cardDisputesData.map((d: any) => (
-                      <div key={d.id} className="border border-border/60 rounded-xl px-4 py-3 space-y-2" data-testid={`dispute-item-${d.id}`}>
-                        <div className="flex items-start gap-3">
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <p className="text-xs font-bold">Dispute #{d.id}</p>
-                              {d.txId && <span className="text-micro font-mono bg-muted px-1.5 py-0.5 rounded">Tx#{d.txId}</span>}
-                              {d.rrn && <span className="text-micro font-mono bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded">RRN: {d.rrn}</span>}
-                            </div>
-                            <p className="text-xs text-muted-foreground mt-0.5 truncate">{d.reason}</p>
-                            <p className="text-micro text-muted-foreground">User: {d.userId} · by {d.adminEmail || d.adminId} · {d.createdAt ? format(new Date(d.createdAt), "MMM d, yyyy HH:mm") : "—"}</p>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className={`text-micro px-2 py-0.5 rounded-full font-semibold ${d.status === "RESOLVED" ? "bg-green-100 text-green-700" : d.status === "INVESTIGATING" ? "bg-blue-100 text-blue-700" : d.status === "REJECTED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
-                              {d.status}
-                            </span>
-                          </div>
-                        </div>
-                        {d.notes && <p className="text-micro bg-muted/60 rounded-lg px-3 py-2 text-muted-foreground">{d.notes}</p>}
-                        <div className="flex gap-1.5 flex-wrap">
-                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "INVESTIGATING", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-micro font-semibold bg-blue-100 text-blue-700 hover:bg-blue-200 transition-colors" data-testid={`dispute-investigate-${d.id}`}>Mark Investigating</button>}
-                          {d.status !== "RESOLVED" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "RESOLVED", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-micro font-semibold bg-green-100 text-green-700 hover:bg-green-200 transition-colors" data-testid={`dispute-resolve-${d.id}`}>Mark Resolved</button>}
-                          {d.status === "OPEN" && <button onClick={() => updateTxDisputeMutation.mutate({ id: d.id, status: "REJECTED", adminNotes: disputeAdminNotes })} className="px-2.5 py-1 rounded-lg text-micro font-semibold bg-red-100 text-red-700 hover:bg-red-200 transition-colors" data-testid={`dispute-reject-${d.id}`}>Reject</button>}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* ── Super Admin: Card System Settings ── */}
-            {isSuperAdmin && (
-              <>
-                <div className="border-t border-border/50 pt-2">
-                  <h3 className="font-bold text-base mb-4">Card System Settings</h3>
-                </div>
-                {cardSettingsLoading ? (
-                  <div className="space-y-3">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
-                ) : (
-                  <div className="grid gap-3">
-                    {(cardSettingsData ?? []).map((setting: any) => {
-                      const isBool = setting.value === "true" || setting.value === "false";
-                      const boolVal = setting.value === "true";
-                      const labelMap: Record<string, string> = {
-                        fx_base_rate: "NGN/USD Base Exchange Rate",
-                        fx_markup_rate: "FX Markup Rate (spread)",
-                        card_creation_fee_ngn: "NGN Card Creation Fee (₦)",
-                        usd_card_creation_fee: "USD Card Creation Fee (₦)",
-                        is_card_system_enabled: "Card System Master Switch",
-                      };
-                      return (
-                        <div key={setting.key} className="bg-card border border-border/60 rounded-2xl p-4 flex items-center gap-4" data-testid={`card-setting-${setting.key}`}>
-                          <div className="flex-1 min-w-0">
-                            <p className="font-semibold text-sm">{labelMap[setting.key] || setting.key}</p>
-                            <p className="text-xs text-muted-foreground font-mono mt-0.5">{setting.key}</p>
-                            {setting.description && <p className="text-xs text-muted-foreground mt-0.5">{setting.description}</p>}
-                            {setting.updatedAt && <p className="text-micro text-muted-foreground mt-1">Last updated: {format(new Date(setting.updatedAt), "MMM d, yyyy HH:mm")}</p>}
-                          </div>
-                          {isBool ? (
-                            <button onClick={() => cardSettingMutation.mutate({ key: setting.key, value: String(!boolVal) })} disabled={cardSettingMutation.isPending} className="shrink-0" data-testid={`toggle-card-${setting.key}`}>
-                              {boolVal ? <ToggleRight className="w-10 h-10 text-green-500" /> : <ToggleLeft className="w-10 h-10 text-red-400" />}
-                            </button>
-                          ) : (
-                            <input type="number" step="any" defaultValue={setting.value}
-                              onBlur={(e) => { if (e.target.value !== setting.value) cardSettingMutation.mutate({ key: setting.key, value: e.target.value }); }}
-                              className="w-28 border border-border rounded-lg px-2 py-1.5 text-sm bg-muted text-center shrink-0"
-                              data-testid={`input-card-${setting.key}`} />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            )}
-
-            {/* ── Chargeback Initiation Dialog ── */}
-            {showChargebackDialog && (
-              <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={e => { if (e.target === e.currentTarget) setShowChargebackDialog(false); }}>
-                <div className="bg-card border border-border rounded-2xl p-6 w-full max-w-md space-y-4 shadow-xl">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center">
-                      <AlertCircle className="w-5 h-5 text-amber-600" />
-                    </div>
-                    <div>
-                      <h3 className="font-bold">Initiate Chargeback Dispute Query</h3>
-                      <p className="text-xs text-muted-foreground">This will be logged with your admin ID and the timestamp.</p>
-                    </div>
-                    <button onClick={() => setShowChargebackDialog(false)} className="ml-auto"><X className="w-4 h-4 text-muted-foreground" /></button>
-                  </div>
-                  <div className="space-y-3 text-sm">
-                    <div className="bg-muted/60 rounded-xl p-3 space-y-1 font-mono text-xs">
-                      {chargebackTxId && <p>Tx ID: <span className="font-bold">#{chargebackTxId}</span></p>}
-                      {chargebackRrn && <p>RRN: <span className="font-bold">{chargebackRrn}</span></p>}
-                      <p>User: <span className="font-bold">{chargebackUserId}</span></p>
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-muted-foreground block mb-1">RRN / Aggregator Reference</label>
-                      <input value={chargebackRrn} onChange={e => setChargebackRrn(e.target.value)} placeholder="e.g. 240601123456789" className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" data-testid="input-chargeback-rrn" />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-muted-foreground block mb-1">Dispute Reason <span className="text-red-500">*</span></label>
-                      <textarea value={chargebackReason} onChange={e => setChargebackReason(e.target.value)} placeholder="Describe the complaint / error (e.g. 'User debited ₦5,000 for purchase but merchant claims no settlement received')" rows={3} className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none" data-testid="input-chargeback-reason" />
-                    </div>
-                  </div>
-                  <div className="flex gap-2 pt-2">
-                    <button onClick={() => setShowChargebackDialog(false)} className="flex-1 px-4 py-2.5 rounded-xl border border-border text-sm font-semibold hover:bg-muted transition-colors">Cancel</button>
-                    <button
-                      onClick={() => initiateChargebackMutation.mutate({ userId: chargebackUserId, cardId: chargebackCardId, txId: chargebackTxId, rrn: chargebackRrn, reason: chargebackReason })}
-                      disabled={!chargebackReason.trim() || initiateChargebackMutation.isPending}
-                      className="flex-1 px-4 py-2.5 rounded-xl bg-amber-600 text-white text-sm font-semibold hover:bg-amber-700 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
-                      data-testid="btn-confirm-chargeback"
-                    >
-                      {initiateChargebackMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-                      Log Dispute
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* ── Manual Reversal Confirm Dialog (Finance Admin / Super Admin only) ── */}
-            {showReversalConfirm && reversalTxTarget && (
-              <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={e => { if (e.target === e.currentTarget) { setShowReversalConfirm(false); setReversalTxTarget(null); } }}>
-                <div className="bg-card border border-border rounded-2xl p-6 w-full max-w-md space-y-4 shadow-xl">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-purple-100 flex items-center justify-center">
-                      <ArrowLeftRight className="w-5 h-5 text-purple-600" />
-                    </div>
-                    <div>
-                      <h3 className="font-bold">Manual Wallet Reversal</h3>
-                      <p className="text-xs text-muted-foreground">Finance Admin override — requires written justification.</p>
-                    </div>
-                    <button onClick={() => { setShowReversalConfirm(false); setReversalTxTarget(null); }} className="ml-auto"><X className="w-4 h-4 text-muted-foreground" /></button>
-                  </div>
-                  <div className="bg-purple-50 border border-purple-200 rounded-xl p-3 space-y-1 text-xs font-mono">
-                    <p>Tx <span className="font-bold">#{reversalTxTarget.id}</span> · {reversalTxTarget.currency} <span className="font-bold">{parseFloat(reversalTxTarget.amount).toFixed(2)}</span></p>
-                    <p>{reversalTxTarget.description}</p>
-                    <p className="text-muted-foreground">{reversalTxTarget.providerRef ? `RRN: ${reversalTxTarget.providerRef}` : "No provider ref"}</p>
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-muted-foreground block mb-1">Reversal Justification <span className="text-red-500">*</span></label>
-                    <textarea value={reversalReason} onChange={e => setReversalReason(e.target.value)} placeholder="e.g. 'Aggregator confirmed failed settlement — no funds received by merchant. Reversal authorised per ticket #REF-001'" rows={3} className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none" data-testid="input-reversal-reason" />
-                  </div>
-                  <div className="flex gap-2">
-                    <button onClick={() => { setShowReversalConfirm(false); setReversalTxTarget(null); setReversalReason(""); }} className="flex-1 px-4 py-2.5 rounded-xl border border-border text-sm font-semibold hover:bg-muted transition-colors">Cancel</button>
-                    <button
-                      onClick={() => cardReversalMutation.mutate({ txId: reversalTxTarget.id, reason: reversalReason })}
-                      disabled={!reversalReason.trim() || cardReversalMutation.isPending}
-                      className="flex-1 px-4 py-2.5 rounded-xl bg-purple-600 text-white text-sm font-semibold hover:bg-purple-700 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
-                      data-testid="btn-confirm-reversal"
-                    >
-                      {cardReversalMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-                      Confirm Reversal
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
         )}
 
         {/* ── Marketing Banners Tab ── */}
@@ -4696,93 +3800,6 @@ export default function Admin() {
           </div>
         )}
 
-        {/* ── Disputes Tab ── */}
-        {tab === "disputes" && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-foreground">Dispute Management</h2>
-                <p className="text-sm text-muted-foreground">All filed transaction disputes. Click a row to review and resolve.</p>
-              </div>
-              <span className="text-xs bg-muted text-muted-foreground px-2.5 py-1 rounded-full font-semibold">{txDisputesList.length} total</span>
-            </div>
-
-            {/* Status filter tabs */}
-            <div className="flex gap-2 flex-wrap">
-              {["ALL", "PENDING", "INVESTIGATING", "RESOLUTION_PENDING", "RESOLVED"].map(s => {
-                const count = s === "ALL" ? txDisputesList.length : txDisputesList.filter((d: any) => d.status === s).length;
-                return (
-                  <button key={s} onClick={() => {}} className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
-                    s === "PENDING" ? "border-amber-300 bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:border-amber-700 dark:text-amber-400"
-                    : s === "INVESTIGATING" ? "border-blue-300 bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:border-blue-700 dark:text-blue-400"
-                    : s === "RESOLVED" ? "border-green-300 bg-green-50 text-green-700 dark:bg-green-900/20 dark:border-green-700 dark:text-green-400"
-                    : "border-border text-muted-foreground bg-muted/40"
-                  }`}>
-                    {s} <span className="ml-1 opacity-70">({count})</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {txDisputesList.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-16 text-center">
-                <div className="w-14 h-14 rounded-2xl bg-muted flex items-center justify-center mb-3">
-                  <AlertTriangle className="w-6 h-6 text-muted-foreground/40" />
-                </div>
-                <p className="font-semibold text-foreground">No disputes filed yet</p>
-                <p className="text-sm text-muted-foreground mt-1">When users report problems, they appear here.</p>
-              </div>
-            ) : (
-              <div className="bg-card border border-border/50 rounded-2xl overflow-hidden shadow-e1">
-                {/* Table header */}
-                <div className="hidden md:grid grid-cols-6 px-4 py-2.5 bg-muted/50 border-b border-border/40 text-micro font-bold text-muted-foreground uppercase tracking-wider gap-3">
-                  <span className="col-span-2">Reference / User</span>
-                  <span>Issue</span>
-                  <span>Amount</span>
-                  <span>Status</span>
-                  <span>Filed</span>
-                </div>
-
-                {txDisputesList.map((d: any) => (
-                  <button
-                    key={d.id}
-                    onClick={() => { setSelectedDispute(d); setDisputeAdminNotes(d.adminNotes || ""); setDisputeNewStatus(d.status); }}
-                    className="w-full grid grid-cols-2 md:grid-cols-6 gap-3 px-4 py-3.5 border-b border-border/30 hover:bg-muted/30 transition-colors text-left last:border-0"
-                    data-testid={`dispute-row-${d.id}`}
-                  >
-                    <div className="col-span-2 md:col-span-2">
-                      <p className="text-xs font-mono font-bold text-foreground truncate">{d.transactionRef}</p>
-                      <p className="text-caption text-muted-foreground mt-0.5">{d.userFirstName} {d.userLastName} · {d.userEmail}</p>
-                    </div>
-                    <div className="hidden md:block">
-                      <p className="text-xs font-semibold text-foreground">{d.issueType?.replace(/_/g, " ")}</p>
-                    </div>
-                    <div className="hidden md:block">
-                      <p className="text-xs font-bold text-foreground">₦{parseFloat(d.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
-                    </div>
-                    <div>
-                      <span className={`inline-flex text-micro font-bold px-2 py-0.5 rounded-full ${
-                        d.status === "PENDING" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
-                        : d.status === "INVESTIGATING" ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
-                        : d.status === "RESOLUTION_PENDING" ? "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400"
-                        : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
-                      }`}>{d.status}</span>
-                    </div>
-                    <div className="hidden md:block">
-                      <p className="text-caption text-muted-foreground">{d.createdAt ? new Date(d.createdAt).toLocaleDateString("en-NG", { day: "2-digit", month: "short", year: "numeric" }) : "-"}</p>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ── Landing Page Emails (read-only notice board) ─────────────────── */}
-        {tab === "guest-chat" && (
-          <GuestChatPanel />
-        )}
-
         {/* ── Admin Audit Log ─────────────────────────────────────────────── */}
         {tab === "audit-log" && (
           <AuditLogPanel apiBase={API_BASE} />
@@ -4790,109 +3807,13 @@ export default function Admin() {
 
 
         {/* ── Dispute Detail Sidebar ── */}
-        {selectedDispute && (
-          <div className="fixed inset-0 z-50 flex items-stretch justify-end bg-black/50 backdrop-blur-sm" onClick={() => setSelectedDispute(null)}>
-            <div
-              className="w-full max-w-xl bg-card h-full overflow-y-auto shadow-2xl border-l border-border/50"
-              onClick={e => e.stopPropagation()}
-            >
-              {/* Sidebar Header */}
-              <div className="flex items-center justify-between px-5 py-4 border-b border-border/40 sticky top-0 bg-card/95 backdrop-blur-sm z-10">
-                <div>
-                  <h3 className="font-bold text-base">Dispute Detail</h3>
-                  <p className="text-xs text-muted-foreground font-mono">{selectedDispute.transactionRef}</p>
-                </div>
-                <button onClick={() => setSelectedDispute(null)} className="p-1.5 rounded-lg hover:bg-muted transition-colors">
-                  <X className="w-4 h-4 text-muted-foreground" />
-                </button>
-              </div>
-
-              <div className="p-5 space-y-5">
-                {/* Mini Receipt */}
-                <div className="bg-muted/40 rounded-2xl border border-border/40 overflow-hidden">
-                  <div className="bg-gradient-to-r from-primary to-primary/70 px-4 py-2.5 flex items-center justify-between">
-                    <p className="text-xs font-bold text-white uppercase tracking-wide">Transaction Receipt</p>
-                    <span className="text-micro text-white/80 font-semibold bg-white/20 px-2 py-0.5 rounded-full">{selectedDispute.transactionType?.toUpperCase()}</span>
-                  </div>
-                  <div className="px-4 py-3 space-y-2">
-                    {[
-                      ["Amount", `₦${parseFloat(selectedDispute.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`],
-                      ["User", `${selectedDispute.userFirstName || ""} ${selectedDispute.userLastName || ""} (${selectedDispute.userEmail})`],
-                      ["Recipient", selectedDispute.recipientName || "—"],
-                      ["Bank", selectedDispute.recipientBank || "—"],
-                      ["Filed", selectedDispute.createdAt ? new Date(selectedDispute.createdAt).toLocaleString("en-NG") : "—"],
-                    ].map(([label, value]) => (
-                      <div key={label} className="flex items-start justify-between gap-4">
-                        <span className="text-caption text-muted-foreground shrink-0">{label}</span>
-                        <span className="text-caption font-semibold text-foreground text-right break-words max-w-[60%]">{value}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* User Report */}
-                <div className="space-y-2">
-                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">User Report</p>
-                  <div className="bg-muted/30 rounded-xl p-3.5 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${
-                        selectedDispute.issueType === "FAILED_TRANSFER" ? "bg-red-100 text-red-700"
-                        : selectedDispute.issueType === "DOUBLE_DEBIT" ? "bg-orange-100 text-orange-700"
-                        : "bg-muted text-muted-foreground"
-                      }`}>{selectedDispute.issueType?.replace(/_/g, " ")}</span>
-                    </div>
-                    <p className="text-sm text-foreground leading-relaxed">{selectedDispute.userComment || <em className="text-muted-foreground">No comment provided</em>}</p>
-                  </div>
-                </div>
-
-                {/* Admin Investigation Notes */}
-                <div className="space-y-2">
-                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Admin Investigation Notes</label>
-                  <textarea
-                    value={disputeAdminNotes}
-                    onChange={e => setDisputeAdminNotes(e.target.value)}
-                    placeholder="Internal notes visible only to admins…"
-                    rows={4}
-                    className="w-full px-3 py-2.5 text-sm rounded-xl border border-input bg-background resize-none focus:outline-none focus:ring-2 focus:ring-ring/40 text-foreground"
-                  />
-                </div>
-
-                {/* Status Update */}
-                <div className="space-y-2">
-                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Update Status</label>
-                  <div className="relative">
-                    <select
-                      value={disputeNewStatus}
-                      onChange={e => setDisputeNewStatus(e.target.value)}
-                      className="w-full h-11 pl-3 pr-8 rounded-xl border border-input bg-background text-sm appearance-none focus:outline-none focus:ring-2 focus:ring-ring/40 text-foreground"
-                    >
-                      <option value="PENDING">PENDING</option>
-                      <option value="INVESTIGATING">INVESTIGATING</option>
-                      <option value="RESOLUTION_PENDING">RESOLUTION PENDING</option>
-                      <option value="RESOLVED">RESOLVED</option>
-                    </select>
-                    <ChevronDown className="absolute right-3 top-3 w-4 h-4 text-muted-foreground pointer-events-none" />
-                  </div>
-                  {(disputeNewStatus === "INVESTIGATING" || disputeNewStatus === "RESOLVED") && (
-                    <p className="text-caption text-blue-600 dark:text-blue-400 font-medium flex items-center gap-1">
-                      <Bell className="w-3 h-3" /> User will be notified via in-app notification and email.
-                    </p>
-                  )}
-                </div>
-
-                {/* Save */}
-                <button
-                  onClick={() => updateTxDisputeMutation.mutate({ id: selectedDispute.id, status: disputeNewStatus, adminNotes: disputeAdminNotes })}
-                  disabled={updateTxDisputeMutation.isPending}
-                  className="w-full h-12 rounded-2xl bg-primary text-primary-foreground font-bold text-sm flex items-center justify-center gap-2 hover:opacity-90 transition-opacity disabled:opacity-50"
-                >
-                  {updateTxDisputeMutation.isPending ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</> : "Save & Notify User"}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
+        {/*
+          The dispute detail sidebar lived here. Disputes are support cases now:
+          existing rows were migrated into support_tickets and are worked in the
+          Support Center, which shows the transaction, the customer, the
+          conversation and the audit timeline in one place instead of a
+          notes-and-status drawer.
+        */}
         {/* ── Pricing Tiers & Referrals Tab ── */}
         {tab === "pricing" && isSuperAdmin && (
           <div className="space-y-6">

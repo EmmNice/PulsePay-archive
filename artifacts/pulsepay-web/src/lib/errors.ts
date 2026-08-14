@@ -44,7 +44,8 @@ export type ErrorContext =
   | "card"
   | "kyc"
   | "auth"
-  | "load";
+  | "load"
+  | "support";
 
 const FALLBACKS: Record<ErrorContext, string> = {
   generic: "Something went wrong on our side. Please try again in a moment.",
@@ -55,6 +56,10 @@ const FALLBACKS: Record<ErrorContext, string> = {
   kyc: "We could not verify your details right now. Please check the information and try again.",
   auth: "We could not sign you in. Please check your details and try again.",
   load: "We could not load this. Check your connection and try again.",
+  // Support failures must never imply the case itself was lost: a customer who
+  // thinks their complaint vanished files it again, and the queue fills with
+  // duplicates of the same issue.
+  support: "We could not complete that just now. Your case is safe — please try again in a moment.",
 };
 
 /** Error codes the API returns that deserve specific wording. */

@@ -522,6 +522,141 @@ export type Dispute = typeof disputes.$inferSelect;
 export type InsertDispute = typeof disputes.$inferInsert;
 export const insertDisputeSchema = createInsertSchema(disputes).omit({ id: true, createdAt: true, updatedAt: true });
 
+/* ────────────────────────────────────────────────────────────────────────────
+ * SUPPORT TICKETS — the single support case record
+ *
+ * Support used to be four unrelated systems: `support_messages` (public form),
+ * `chat_rooms`/`chat_messages` (live chat, which the admin UI already called
+ * "tickets"), `guest_support_messages` (landing page, read-only in admin, replied
+ * to by mailto), and `disputes` (transaction complaints, admin-created only,
+ * uppercase status vocabulary of its own). Four inboxes, three status
+ * vocabularies, no reference number a customer could quote, and no way to see a
+ * complaint and its conversation in one place.
+ *
+ * These three tables replace all four. The ticket is the primary object; AI and
+ * human agents are service layers that act on it. Chat rooms remain for the live
+ * transport only — see migrate_support_tickets.ts for how existing records were
+ * carried across rather than discarded.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+export const supportTickets = pgTable(
+  "support_tickets",
+  {
+    id: serial("id").primaryKey(),
+    /** Customer-quotable reference, e.g. PP-102394. Unique, never reused. */
+    reference: text("reference").notNull().unique(),
+    /**
+     * Null for a public/landing-page complaint: the submitter has no account yet.
+     * Staff can associate one later, which is why this is nullable rather than a
+     * placeholder user.
+     */
+    userId: varchar("user_id").references(() => users.id),
+    /** Where the ticket came from: app | transaction | public. */
+    source: text("source").notNull().default("app"),
+    category: text("category").notNull(),
+    issueType: text("issue_type").notNull(),
+    subject: text("subject").notNull(),
+    description: text("description").notNull(),
+    /**
+     * SUBMITTED | RECEIVED | UNDER_REVIEW | ACTION_REQUIRED | ESCALATED
+     * | RESOLVED | CLOSED. Uppercase to match the disputes convention it
+     * absorbs; the customer-facing label is derived, never stored.
+     */
+    status: text("status").notNull().default("SUBMITTED"),
+    priority: text("priority").notNull().default("normal"), // low | normal | high | urgent
+    assignedToAdminId: varchar("assigned_to_admin_id").references(() => users.id),
+
+    // ── Contact details for a public complaint ─────────────────────────────
+    contactName: text("contact_name"),
+    contactEmail: text("contact_email"),
+    contactPhone: text("contact_phone"),
+
+    // ── Attached transaction context ──────────────────────────────────────
+    // Denormalised on purpose. A ticket is a historical record of what the
+    // customer was looking at when they complained; if the transaction is later
+    // amended or the row is archived, the case must still show what was reported.
+    transactionId: integer("transaction_id"),
+    transactionReference: text("transaction_reference"),
+    transactionType: text("transaction_type"),
+    transactionAmount: numeric("transaction_amount", { precision: 12, scale: 2 }),
+    transactionStatus: text("transaction_status"),
+    transactionDate: timestamp("transaction_date"),
+    transactionCounterparty: text("transaction_counterparty"),
+    transactionProviderRef: text("transaction_provider_ref"),
+
+    // ── Lifecycle ─────────────────────────────────────────────────────────
+    resolution: text("resolution"),
+    resolvedAt: timestamp("resolved_at"),
+    closedAt: timestamp("closed_at"),
+    escalatedAt: timestamp("escalated_at"),
+    /** Bounded to stop a resolved case being reopened indefinitely. */
+    reopenCount: integer("reopen_count").notNull().default(0),
+    /** Set when the customer confirms the resolution was correct. */
+    resolutionConfirmedAt: timestamp("resolution_confirmed_at"),
+    lastCustomerReplyAt: timestamp("last_customer_reply_at"),
+    lastAgentReplyAt: timestamp("last_agent_reply_at"),
+    /** True once PulseAssist has answered on this ticket. */
+    aiAssisted: boolean("ai_assisted").notNull().default(false),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("idx_support_tickets_user").on(t.userId),
+    index("idx_support_tickets_status").on(t.status),
+    index("idx_support_tickets_assigned").on(t.assignedToAdminId),
+    index("idx_support_tickets_created").on(t.createdAt),
+  ],
+);
+
+export const supportTicketMessages = pgTable(
+  "support_ticket_messages",
+  {
+    id: serial("id").primaryKey(),
+    ticketId: integer("ticket_id")
+      .notNull()
+      .references(() => supportTickets.id, { onDelete: "cascade" }),
+    /** customer | agent | ai | system */
+    authorType: text("author_type").notNull(),
+    authorId: varchar("author_id"),
+    authorName: text("author_name").notNull(),
+    body: text("body").notNull(),
+    /**
+     * Internal notes are for staff only and are filtered out of every
+     * customer-facing read. Kept in the same table so the agent sees one
+     * chronological thread instead of reconciling two.
+     */
+    isInternalNote: boolean("is_internal_note").notNull().default(false),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [index("idx_support_ticket_messages_ticket").on(t.ticketId)],
+);
+
+export const supportTicketEvents = pgTable(
+  "support_ticket_events",
+  {
+    id: serial("id").primaryKey(),
+    ticketId: integer("ticket_id")
+      .notNull()
+      .references(() => supportTickets.id, { onDelete: "cascade" }),
+    /** created | status_changed | assigned | escalated | resolved | closed | reopened | confirmed */
+    type: text("type").notNull(),
+    fromStatus: text("from_status"),
+    toStatus: text("to_status"),
+    /** customer | agent | ai | system */
+    actorType: text("actor_type").notNull(),
+    actorId: varchar("actor_id"),
+    actorName: text("actor_name"),
+    detail: text("detail"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [index("idx_support_ticket_events_ticket").on(t.ticketId)],
+);
+
+export type SupportTicket = typeof supportTickets.$inferSelect;
+export type InsertSupportTicket = typeof supportTickets.$inferInsert;
+export type SupportTicketMessage = typeof supportTicketMessages.$inferSelect;
+export type SupportTicketEvent = typeof supportTicketEvents.$inferSelect;
+
 // ── Push Subscriptions (Web Push API) ─────────────────────────────────────────
 export const pushSubscriptions = pgTable("push_subscriptions", {
   id: serial("id").primaryKey(),

@@ -3,7 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
 import { apiRequest } from "@/lib/queryClient";
-import { Brain, Send, Loader2, Sparkles, TrendingUp, TrendingDown, ArrowUpRight } from "lucide-react";
+import { Send, Loader2, TrendingUp, TrendingDown, ArrowUpRight } from "lucide-react";
+import { FinMark } from "@/components/brand/AssistMark";
 import { cn } from "@/lib/utils";
 import { formatNaira } from "@/lib/format";
 import { useAuth } from "@/hooks/use-auth";
@@ -130,7 +131,7 @@ export default function MoneyAI() {
         <div className="shrink-0 px-4 pt-4 pb-3">
           <div className="flex items-center gap-3 mb-3">
             <div className="w-10 h-10 rounded-2xl bg-primary/10 flex items-center justify-center">
-              <Brain className="w-5 h-5 text-primary" />
+              <FinMark className="w-5 h-5 text-primary" />
             </div>
             <div>
               <h1 className="text-lg font-bold text-foreground">Fin</h1>
@@ -192,7 +193,7 @@ export default function MoneyAI() {
           {showWelcome && (
             <div className="flex flex-col items-center justify-center h-full gap-4">
               <div className="w-16 h-16 rounded-3xl bg-primary/10 flex items-center justify-center">
-                <Brain className="w-8 h-8 text-primary" />
+                <FinMark className="w-8 h-8 text-primary" />
               </div>
               <div className="text-center">
                 <h2 className="text-base font-bold text-foreground mb-1">Ask about your finances</h2>
@@ -228,7 +229,7 @@ export default function MoneyAI() {
                 >
                   {msg.role === "assistant" && (
                     <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center shrink-0 mt-0.5">
-                      <Brain className="w-3.5 h-3.5 text-primary" />
+                      <FinMark className="w-3.5 h-3.5 text-primary" />
                     </div>
                   )}
                   <div
@@ -248,7 +249,7 @@ export default function MoneyAI() {
               {loading && (
                 <div className="flex gap-2">
                   <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
-                    <Brain className="w-3.5 h-3.5 text-primary" />
+                    <FinMark className="w-3.5 h-3.5 text-primary" />
                   </div>
                   <div className="bg-muted rounded-2xl rounded-tl-sm px-4 py-3 flex items-center gap-1.5">
                     <span className="w-2 h-2 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:0ms]" />

@@ -12,6 +12,11 @@ import {
   formatGeneralContext,
   type GeneralAssistantContext,
 } from "./prompts/general.js";
+import {
+  buildTicketSystemPrompt,
+  TICKET_ASSISTANT_UNAVAILABLE,
+  type TicketContext,
+} from "./prompts/ticket.js";
 import { prepareForModel } from "./redact.js";
 import type { AIHealth, AIMessage, AITask, AITextResponse } from "./types/dtos.js";
 import { AIError, classifyAIError } from "./types/errors.js";
@@ -218,6 +223,62 @@ export const AIService = {
     }
   },
 
+  /**
+   * PulseAssist working inside a support case.
+   *
+   * Separate from askGeneralAssistant because the assistant is given the case
+   * file: what the customer reported, the attached transaction and the thread so
+   * far. That is the difference between a chatbot and support — the customer
+   * should not have to explain their problem a second time.
+   *
+   * Returns `handover: true` when the assistant judged the case needs a person.
+   * The caller decides what to do about it, because escalation changes ticket
+   * state and that is not the AI layer's business.
+   */
+  async assistWithTicket(params: {
+    message: string;
+    ticket: TicketContext;
+  }): Promise<AssistantReply & { handover: boolean }> {
+    const { text: safeMessage, redactions } = prepareForModel(params.message);
+    if (redactions.length) {
+      console.warn(`[AI] redacted from ticket assistance input: ${redactions.join(", ")}`);
+    }
+
+    const systemPrompt = prepareForModel(buildTicketSystemPrompt(params.ticket)).text;
+    const messages: AIMessage[] = [
+      ...params.ticket.history.slice(-8).map((h) => ({
+        role: (h.author === "customer" ? "user" : "assistant") as AIMessage["role"],
+        text: prepareForModel(h.body).text,
+      })),
+      { role: "user" as const, text: safeMessage },
+    ];
+
+    try {
+      const response = await generateWithChain({
+        task: "general",
+        systemPrompt,
+        messages,
+        operation: "assistWithTicket",
+      });
+      const handover = /\[HANDOVER\]\s*$/i.test(response.text);
+      return {
+        reply: response.text.replace(/\[HANDOVER\]\s*$/i, "").trim(),
+        degraded: false,
+        provider: response.provider,
+        model: response.model,
+        handover,
+      };
+    } catch (err) {
+      const classified = err instanceof AIError ? err : classifyAIError("unknown", err);
+      return {
+        reply: TICKET_ASSISTANT_UNAVAILABLE,
+        degraded: true,
+        reason: classified.code,
+        handover: false,
+      };
+    }
+  },
+
   /** Health of the active provider, for status and diagnostics endpoints. */
   async health(): Promise<AIHealth & { activeProvider: AIProviderName; fallbackProvider: AIProviderName | null }> {
     const active = aiConfig.provider;
@@ -249,4 +310,4 @@ export const AIService = {
   },
 };
 
-export type { FinancialContext, GeneralAssistantContext };
+export type { FinancialContext, GeneralAssistantContext, TicketContext };

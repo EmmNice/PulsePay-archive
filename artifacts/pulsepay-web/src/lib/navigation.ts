@@ -6,7 +6,6 @@ import {
   CreditCard,
   FileText,
   Gift,
-  HeadphonesIcon,
   Home,
   LayoutGrid,
   type LucideIcon,
@@ -22,6 +21,7 @@ import {
   Wifi,
   Zap,
 } from "lucide-react";
+import { PulseAssistMark } from "@/components/brand/AssistMark";
 
 /**
  * PulsePay information architecture — single source of truth.
@@ -154,9 +154,9 @@ export const SERVICE_GROUPS: NavGroup[] = [
     items: [
       {
         href: "/support",
-        label: "Help and support",
-        description: "Chat with us, browse answers or report a problem",
-        icon: HeadphonesIcon,
+        label: "PulsePay Support",
+        description: "Report an issue, track your cases or browse answers",
+        icon: PulseAssistMark,
       },
       // /faq and /contact deliberately excluded: they are public marketing
       // pages rendered in marketing chrome, so linking them from inside the

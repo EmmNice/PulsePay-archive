@@ -1,0 +1,522 @@
+import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+
+import { db } from "../db.js";
+import {
+  supportTicketEvents,
+  supportTicketMessages,
+  supportTickets,
+  transactions,
+  users,
+} from "@workspace/db";
+import { generateTicketReference } from "./reference.js";
+import {
+  canTransition,
+  customerFacing,
+  isTicketStatus,
+  MAX_REOPENS,
+  type TicketStatus,
+} from "./status.js";
+import { defaultSubject, initialPriority, isSensitiveIssue } from "./taxonomy.js";
+
+/**
+ * The support case service.
+ *
+ * Every status change goes through here so that three things can never drift
+ * apart: the ticket row, the timeline the customer reads, and the transition
+ * rules. Routes decide who is allowed to ask; this decides what actually happens.
+ */
+
+export type ActorType = "customer" | "agent" | "ai" | "system";
+
+export interface Actor {
+  type: ActorType;
+  id?: string | null;
+  name: string;
+}
+
+export interface CreateTicketInput {
+  userId?: string | null;
+  source: "app" | "transaction" | "public";
+  category: string;
+  issueType: string;
+  subject?: string;
+  description: string;
+  contact?: { name?: string; email?: string; phone?: string };
+  transactionId?: number | null;
+}
+
+/** Safe subset of a transaction attached to a case. */
+interface AttachedTransaction {
+  transactionId: number;
+  transactionReference: string | null;
+  transactionType: string | null;
+  transactionAmount: string | null;
+  transactionStatus: string | null;
+  transactionDate: Date | null;
+  transactionCounterparty: string | null;
+  transactionProviderRef: string | null;
+}
+
+/**
+ * Read the transaction the customer is complaining about, keeping only what a
+ * support agent needs.
+ *
+ * Ownership is checked here rather than trusted from the caller: a ticket that
+ * quietly attaches someone else's transaction would leak their counterparty and
+ * amounts to whoever opened the case.
+ */
+async function attachTransaction(
+  userId: string,
+  transactionId: number,
+): Promise<AttachedTransaction | null> {
+  const [tx] = await db
+    .select()
+    .from(transactions)
+    .where(eq(transactions.id, transactionId))
+    .limit(1);
+  if (!tx) return null;
+
+  const walletRows = await db.execute(
+    sql`SELECT id FROM wallets WHERE user_id = ${userId}`,
+  );
+  const walletIds = (walletRows.rows as Array<{ id: number }>).map((r) => r.id);
+  const belongsToCustomer =
+    (tx.fromWalletId !== null && walletIds.includes(tx.fromWalletId)) ||
+    (tx.toWalletId !== null && walletIds.includes(tx.toWalletId));
+  if (!belongsToCustomer) return null;
+
+  const counterparty =
+    (tx as any).recipientName ??
+    (tx as any).recipientAccountName ??
+    (tx as any).senderName ??
+    null;
+
+  return {
+    transactionId: tx.id,
+    transactionReference:
+      (tx as any).walletTransactionReference ?? (tx as any).referenceId ?? null,
+    transactionType: tx.type ?? null,
+    transactionAmount: tx.amount != null ? String(tx.amount) : null,
+    transactionStatus: tx.status ?? null,
+    transactionDate: tx.createdAt ?? null,
+    transactionCounterparty: counterparty,
+    transactionProviderRef: (tx as any).gatewayTransactionReference ?? null,
+  };
+}
+
+async function recordEvent(params: {
+  ticketId: number;
+  type: string;
+  actor: Actor;
+  fromStatus?: TicketStatus | null;
+  toStatus?: TicketStatus | null;
+  detail?: string | null;
+}): Promise<void> {
+  await db.insert(supportTicketEvents).values({
+    ticketId: params.ticketId,
+    type: params.type,
+    actorType: params.actor.type,
+    actorId: params.actor.id ?? null,
+    actorName: params.actor.name,
+    fromStatus: params.fromStatus ?? null,
+    toStatus: params.toStatus ?? null,
+    detail: params.detail ?? null,
+  });
+}
+
+export const TicketService = {
+  async create(input: CreateTicketInput, actor: Actor) {
+    const attached =
+      input.transactionId && input.userId
+        ? await attachTransaction(input.userId, input.transactionId)
+        : null;
+
+    const subject = input.subject?.trim() || defaultSubject(input.category, input.issueType);
+
+    /*
+     * Retry on reference collision rather than pre-checking for one. A SELECT
+     * followed by an INSERT is not atomic across replicas; the unique constraint
+     * is the only real guarantee, so the constraint is what we lean on.
+     */
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const reference = generateTicketReference();
+      try {
+        const [ticket] = await db
+          .insert(supportTickets)
+          .values({
+            reference,
+            userId: input.userId ?? null,
+            source: input.source,
+            category: input.category,
+            issueType: input.issueType,
+            subject,
+            description: input.description,
+            status: "SUBMITTED",
+            priority: initialPriority(input.category, input.issueType),
+            contactName: input.contact?.name ?? null,
+            contactEmail: input.contact?.email ?? null,
+            contactPhone: input.contact?.phone ?? null,
+            ...(attached ?? {}),
+          })
+          .returning();
+
+        await recordEvent({
+          ticketId: ticket.id,
+          type: "created",
+          actor,
+          toStatus: "SUBMITTED",
+          detail: attached ? "Transaction attached automatically" : null,
+        });
+
+        // The customer's own words are the first message in the thread, so the
+        // agent reads one conversation rather than a form plus a conversation.
+        await db.insert(supportTicketMessages).values({
+          ticketId: ticket.id,
+          authorType: "customer",
+          authorId: input.userId ?? null,
+          authorName: actor.name,
+          body: input.description,
+        });
+
+        /*
+         * Acknowledge immediately. A case that sits at SUBMITTED until a human
+         * happens to open it looks ignored, and "we have it" is true the moment
+         * it is in the queue.
+         */
+        await this.transition(ticket.id, "RECEIVED", {
+          type: "system",
+          name: "PulsePay",
+        });
+
+        return this.getById(ticket.id);
+      } catch (err: any) {
+        const isDuplicateReference =
+          String(err?.code) === "23505" && String(err?.constraint ?? "").includes("reference");
+        if (!isDuplicateReference) throw err;
+      }
+    }
+    throw new Error("Could not allocate a unique ticket reference");
+  },
+
+  async getById(id: number) {
+    const [ticket] = await db.select().from(supportTickets).where(eq(supportTickets.id, id));
+    return ticket ?? null;
+  },
+
+  async getByReference(reference: string) {
+    const [ticket] = await db
+      .select()
+      .from(supportTickets)
+      .where(eq(supportTickets.reference, reference));
+    return ticket ?? null;
+  },
+
+  /** Messages on a ticket. Internal notes are excluded unless staff is asking. */
+  async messages(ticketId: number, opts: { includeInternal: boolean }) {
+    const where = opts.includeInternal
+      ? eq(supportTicketMessages.ticketId, ticketId)
+      : and(
+          eq(supportTicketMessages.ticketId, ticketId),
+          eq(supportTicketMessages.isInternalNote, false),
+        );
+    return db
+      .select()
+      .from(supportTicketMessages)
+      .where(where)
+      .orderBy(supportTicketMessages.createdAt);
+  },
+
+  async events(ticketId: number) {
+    return db
+      .select()
+      .from(supportTicketEvents)
+      .where(eq(supportTicketEvents.ticketId, ticketId))
+      .orderBy(supportTicketEvents.createdAt);
+  },
+
+  async listForCustomer(userId: string) {
+    return db
+      .select()
+      .from(supportTickets)
+      .where(eq(supportTickets.userId, userId))
+      .orderBy(desc(supportTickets.updatedAt));
+  },
+
+  /**
+   * Change status, refusing illegal transitions.
+   *
+   * Returns the updated ticket, or null when the transition is not allowed, so
+   * the caller can answer 409 rather than silently doing nothing.
+   */
+  async transition(
+    ticketId: number,
+    to: TicketStatus,
+    actor: Actor,
+    opts: { detail?: string; resolution?: string } = {},
+  ) {
+    const ticket = await this.getById(ticketId);
+    if (!ticket) return null;
+    const from = ticket.status as TicketStatus;
+    if (!isTicketStatus(to) || !canTransition(from, to)) return null;
+    if (from === to && !opts.resolution) return ticket;
+
+    const now = new Date();
+    const patch: Record<string, unknown> = { status: to, updatedAt: now };
+    if (to === "RESOLVED") {
+      patch.resolvedAt = now;
+      if (opts.resolution) patch.resolution = opts.resolution;
+    }
+    if (to === "CLOSED") patch.closedAt = now;
+    if (to === "ESCALATED") patch.escalatedAt = now;
+
+    const [updated] = await db
+      .update(supportTickets)
+      .set(patch)
+      .where(eq(supportTickets.id, ticketId))
+      .returning();
+
+    await recordEvent({
+      ticketId,
+      type:
+        to === "ESCALATED"
+          ? "escalated"
+          : to === "RESOLVED"
+            ? "resolved"
+            : to === "CLOSED"
+              ? "closed"
+              : "status_changed",
+      actor,
+      fromStatus: from,
+      toStatus: to,
+      detail: opts.detail ?? null,
+    });
+
+    return updated;
+  },
+
+  async addMessage(params: {
+    ticketId: number;
+    authorType: ActorType;
+    authorId?: string | null;
+    authorName: string;
+    body: string;
+    isInternalNote?: boolean;
+  }) {
+    const [message] = await db
+      .insert(supportTicketMessages)
+      .values({
+        ticketId: params.ticketId,
+        authorType: params.authorType,
+        authorId: params.authorId ?? null,
+        authorName: params.authorName,
+        body: params.body,
+        isInternalNote: params.isInternalNote ?? false,
+      })
+      .returning();
+
+    // Internal notes are invisible to the customer, so they must not move the
+    // case or touch the reply timestamps the queue sorts on.
+    if (params.isInternalNote) return message;
+
+    const now = new Date();
+    const patch: Record<string, unknown> = { updatedAt: now };
+    if (params.authorType === "customer") patch.lastCustomerReplyAt = now;
+    if (params.authorType === "agent") patch.lastAgentReplyAt = now;
+    if (params.authorType === "ai") patch.aiAssisted = true;
+
+    await db.update(supportTickets).set(patch).where(eq(supportTickets.id, params.ticketId));
+
+    /*
+     * A customer replying to ACTION_REQUIRED has given us what we asked for, so
+     * the case returns to the review queue by itself. Leaving it as
+     * ACTION_REQUIRED would park it in the "waiting for customer" filter forever
+     * and nobody would look at it again.
+     */
+    const ticket = await this.getById(params.ticketId);
+    if (ticket && params.authorType === "customer" && ticket.status === "ACTION_REQUIRED") {
+      await this.transition(params.ticketId, "UNDER_REVIEW", {
+        type: "system",
+        name: "PulsePay",
+      }, { detail: "Customer replied" });
+    }
+
+    return message;
+  },
+
+  /**
+   * Escalate to a human, from the customer or from the assistant.
+   *
+   * Idempotent: a customer pressing "talk to a human" twice must not produce two
+   * escalation events, and a case already with a human is already escalated.
+   */
+  async escalate(ticketId: number, actor: Actor, reason: string) {
+    const ticket = await this.getById(ticketId);
+    if (!ticket) return null;
+    if (ticket.status === "ESCALATED") return ticket;
+    if (ticket.status === "CLOSED") return null;
+
+    const updated = await this.transition(ticketId, "ESCALATED", actor, { detail: reason });
+    if (updated) {
+      await this.addMessage({
+        ticketId,
+        authorType: "system",
+        authorName: "PulsePay",
+        body: "This case has been passed to our support team. An agent will review your case and reply here.",
+      });
+    }
+    return updated;
+  },
+
+  async assign(ticketId: number, adminId: string, actor: Actor, adminName: string) {
+    const ticket = await this.getById(ticketId);
+    if (!ticket) return null;
+    const [updated] = await db
+      .update(supportTickets)
+      .set({ assignedToAdminId: adminId, updatedAt: new Date() })
+      .where(eq(supportTickets.id, ticketId))
+      .returning();
+    await recordEvent({
+      ticketId,
+      type: "assigned",
+      actor,
+      detail: `Assigned to ${adminName}`,
+    });
+    // Picking a case up is the moment work starts, so reflect that rather than
+    // leaving it looking untouched.
+    if (updated.status === "SUBMITTED" || updated.status === "RECEIVED") {
+      return this.transition(ticketId, "UNDER_REVIEW", actor);
+    }
+    return updated;
+  },
+
+  /** Customer confirms the resolution was right. Closes the case. */
+  async confirmResolution(ticketId: number, actor: Actor) {
+    const ticket = await this.getById(ticketId);
+    if (!ticket || ticket.status !== "RESOLVED") return null;
+    await db
+      .update(supportTickets)
+      .set({ resolutionConfirmedAt: new Date(), updatedAt: new Date() })
+      .where(eq(supportTickets.id, ticketId));
+    await recordEvent({ ticketId, type: "confirmed", actor, detail: "Customer confirmed resolution" });
+    return this.transition(ticketId, "CLOSED", actor, { detail: "Confirmed by customer" });
+  },
+
+  /**
+   * Customer reopens a resolved case.
+   *
+   * Bounded by MAX_REOPENS: past that the honest answer is that this case is not
+   * going to be solved by reopening it again, and a fresh ticket gets a fresh
+   * look. Returns a reason code so the route can explain which limit was hit.
+   */
+  async reopen(
+    ticketId: number,
+    actor: Actor,
+    reason: string,
+  ): Promise<{ ok: true; ticket: any } | { ok: false; code: "NOT_REOPENABLE" | "LIMIT_REACHED" }> {
+    const ticket = await this.getById(ticketId);
+    if (!ticket) return { ok: false, code: "NOT_REOPENABLE" };
+    if (ticket.status !== "RESOLVED") return { ok: false, code: "NOT_REOPENABLE" };
+    if (ticket.reopenCount >= MAX_REOPENS) return { ok: false, code: "LIMIT_REACHED" };
+
+    await db
+      .update(supportTickets)
+      .set({
+        reopenCount: ticket.reopenCount + 1,
+        resolvedAt: null,
+        resolutionConfirmedAt: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(supportTickets.id, ticketId));
+
+    await recordEvent({ ticketId, type: "reopened", actor, detail: reason });
+    await this.addMessage({
+      ticketId,
+      authorType: "customer",
+      authorId: actor.id ?? null,
+      authorName: actor.name,
+      body: reason,
+    });
+    const updated = await this.transition(ticketId, "UNDER_REVIEW", actor, {
+      detail: "Reopened by customer",
+    });
+    return { ok: true, ticket: updated };
+  },
+
+  /**
+   * The admin queue.
+   *
+   * Search covers reference, customer name, email, phone and transaction
+   * reference, because those are the five things a customer says on a phone call.
+   */
+  async adminList(params: {
+    status?: TicketStatus[];
+    assignedTo?: string;
+    search?: string;
+    limit?: number;
+  }) {
+    const conditions: any[] = [];
+    if (params.status?.length) conditions.push(inArray(supportTickets.status, params.status));
+    if (params.assignedTo) conditions.push(eq(supportTickets.assignedToAdminId, params.assignedTo));
+
+    if (params.search?.trim()) {
+      const term = `%${params.search.trim()}%`;
+      conditions.push(
+        or(
+          ilike(supportTickets.reference, term),
+          ilike(supportTickets.subject, term),
+          ilike(supportTickets.contactEmail, term),
+          ilike(supportTickets.contactName, term),
+          ilike(supportTickets.contactPhone, term),
+          ilike(supportTickets.transactionReference, term),
+        ),
+      );
+    }
+
+    const rows = await db
+      .select({
+        ticket: supportTickets,
+        customerFirstName: users.firstName,
+        customerLastName: users.lastName,
+        customerEmail: users.email,
+        customerPhone: users.phone,
+      })
+      .from(supportTickets)
+      .leftJoin(users, eq(supportTickets.userId, users.id))
+      .where(conditions.length ? and(...conditions) : undefined)
+      .orderBy(desc(supportTickets.updatedAt))
+      .limit(params.limit ?? 100);
+
+    return rows.map((r) => ({
+      ...r.ticket,
+      customerFacingStatus: customerFacing(r.ticket.status as TicketStatus),
+      customer: r.ticket.userId
+        ? {
+            name: [r.customerFirstName, r.customerLastName].filter(Boolean).join(" ").trim() || null,
+            email: r.customerEmail,
+            phone: r.customerPhone,
+          }
+        : {
+            name: r.ticket.contactName,
+            email: r.ticket.contactEmail,
+            phone: r.ticket.contactPhone,
+          },
+    }));
+  },
+
+  /** Counts for the queue tabs, in one round trip. */
+  async adminCounts() {
+    const rows = await db
+      .select({ status: supportTickets.status, count: sql<number>`count(*)::int` })
+      .from(supportTickets)
+      .groupBy(supportTickets.status);
+    const byStatus = Object.fromEntries(rows.map((r) => [r.status, r.count]));
+    const open = (["SUBMITTED", "RECEIVED", "UNDER_REVIEW", "ACTION_REQUIRED", "ESCALATED"] as const)
+      .reduce((sum, s) => sum + (byStatus[s] ?? 0), 0);
+    return { byStatus, open };
+  },
+
+  /** Whether this case should go straight to a human rather than the assistant. */
+  isSensitive(ticket: { category: string; issueType: string }) {
+    return isSensitiveIssue(ticket.category, ticket.issueType);
+  },
+};
