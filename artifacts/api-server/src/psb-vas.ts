@@ -1,3 +1,4 @@
+import { resolveProviderBaseUrl } from "./env";
 /**
  * 9PSB VAS (Value Added Services) raw client — bill payments & topup.
  *
@@ -13,7 +14,13 @@
  * updated"), confidential internal doc.
  */
 
-const PSB_VAS_BASE_URL = process.env.PSB_VAS_BASE_URL || process.env.PSB_BASE_URL || "http://102.216.128.75:9090";
+// Same sandbox-fallback hazard as psb-waas.ts: a missing variable in production
+// would have pointed bill payments at a test host that answers like the live one.
+const PSB_VAS_BASE_URL = resolveProviderBaseUrl(
+  "PSB_VAS_BASE_URL",
+  process.env.PSB_VAS_BASE_URL || process.env.PSB_BASE_URL,
+  "http://102.216.128.75:9090",
+);
 const PSB_VAS_API_KEY = process.env.PSB_VAS_API_KEY;
 const PSB_VAS_SECRET_KEY = process.env.PSB_VAS_SECRET_KEY;
 // The 9PSB account to debit for topup/bills. Falls back to the shared WAAS

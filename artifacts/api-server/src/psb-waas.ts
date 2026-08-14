@@ -15,7 +15,21 @@
 
 import { recordProviderFailure } from "./providerDiag";
 
-const PSB_BASE_URL = process.env.PSB_BASE_URL || "http://102.216.128.75:9090";
+import { resolveProviderBaseUrl } from "./env";
+/*
+ * The sandbox default is used ONLY outside production.
+ *
+ * This was a bare `process.env.PSB_BASE_URL || "http://102.216.128.75:9090"`, so a
+ * missing or misspelled variable in production silently pointed every wallet,
+ * transfer and bill operation at 9PSB's SANDBOX over plain HTTP — and they would
+ * all appear to succeed, because the sandbox answers exactly like production.
+ * `resolveProviderBaseUrl` refuses to start instead. See env.ts.
+ */
+const PSB_BASE_URL = resolveProviderBaseUrl(
+  "PSB_BASE_URL",
+  process.env.PSB_BASE_URL,
+  "http://102.216.128.75:9090",
+);
 const PSB_WAAS_USERNAME      = process.env.PSB_WAAS_USERNAME;
 const PSB_WAAS_PASSWORD      = process.env.PSB_WAAS_PASSWORD;
 const PSB_WAAS_CLIENT_ID     = process.env.PSB_WAAS_CLIENT_ID;

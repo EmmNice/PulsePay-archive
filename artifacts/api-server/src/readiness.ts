@@ -20,7 +20,7 @@
 /** Captured once at module load, so it reflects this process, not the request. */
 const PROCESS_STARTED_AT = new Date().toISOString();
 
-import { isTestModeAllowed, isTestModeRefused } from "./env";
+import { isTestModeAllowed, isTestModeRefused, providerUrlWarnings } from "./env";
 
 export type ReadinessCheck =
   | "database"
@@ -136,6 +136,8 @@ export interface ReadinessReport {
     testModeRequestedButRefused: boolean;
     anyActive: boolean;
   };
+  /** Provider base URLs that look like sandbox hosts or use plaintext http. */
+  providerUrlWarnings: string[];
   /** Which build is actually serving — see the note in computeReadiness(). */
   deployment: { commit: string; branch: string; startedAt: string; uptimeSeconds: number };
   features: Record<string, boolean>;
@@ -197,6 +199,19 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       testModeRequestedButRefused: isTestModeRefused(env),
       anyActive: env.ALLOW_MOCK_CARDS === "true" || isTestModeAllowed(env),
     },
+
+    /*
+     * GO-LIVE: is any provider pointing somewhere it should not be?
+     *
+     * PSB_BASE_URL defaulted to 9PSB's sandbox IP over plain HTTP, so a missing
+     * variable in production silently sent every wallet, transfer and bill
+     * operation to a test host — which answers exactly like the live one, so
+     * nothing looked wrong. The boot now refuses that outright; this reports it
+     * from outside the container so it can be checked BEFORE anyone cuts over.
+     *
+     * Non-empty here means do not go live.
+     */
+    providerUrlWarnings: providerUrlWarnings(env),
 
     // WHICH BUILD IS ACTUALLY RUNNING.
     //
