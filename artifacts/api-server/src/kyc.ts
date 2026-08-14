@@ -39,6 +39,18 @@ export type KycTier = 0 | 1 | 2 | 3;
 // Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 let _encKeyWarned = false;
+
+/**
+ * Durable identity sessions must never use the development fallback key.
+ * Call this before persisting recoverable BVN/DOB/phone data.
+ */
+export function assertKycEncryptionConfigured(): void {
+  const hex = process.env.KYC_ENCRYPTION_KEY;
+  if (!hex || !/^[0-9a-fA-F]{64}$/.test(hex)) {
+    throw new Error("KYC_ENCRYPTION_KEY must be a valid 64-character hexadecimal key");
+  }
+}
+
 function getEncKey(): Buffer {
   const hex = process.env.KYC_ENCRYPTION_KEY;
   if (hex && hex.length === 64) return Buffer.from(hex, "hex");

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest, API_BASE } from "@/lib/queryClient";
+import { apiRequest, API_BASE, ApiError } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { toUserMessage } from "@/lib/errors";
 import {
@@ -51,51 +51,129 @@ export default function KYC() {
   const [maskedPhone, setMaskedPhone] = useState("");
   const [otpValue, setOtpValue] = useState("");
   const [otpError, setOtpError] = useState("");
+  const [identityRecovery, setIdentityRecovery] = useState<any | null>(null);
+  const [recoveryClock, setRecoveryClock] = useState(Date.now());
 
   const kycTier = (user as any)?.kycTier ?? 0;
   const bvnVerified = (user as any)?.bvnVerified ?? false;
   const ninVerified = (user as any)?.ninVerified ?? false;
 
   const { data: kycStatus } = useQuery<any>({ queryKey: ["/api/kyc/status"] });
+  const { data: identitySession } = useQuery<any>({
+    queryKey: ["/api/kyc/identity-session"],
+    enabled: !bvnVerified,
+    staleTime: 0,
+  });
   const kycStatusValue = kycStatus?.kycStatus;
   const kycRejectionReason = kycStatus?.kycRejectionReason;
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
     queryClient.invalidateQueries({ queryKey: ["/api/kyc/status"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/kyc/identity-session"] });
     if (refetchUser) refetchUser();
   };
 
+  // Restore the exact safe server-side state after refresh/navigation. Only the
+  // opaque provider reference and masked phone reach the browser; BVN/DOB/phone
+  // remain encrypted on the API server.
+  useEffect(() => {
+    if (identitySession?.status === "PENDING_OTP") {
+      setTransactionRef(identitySession.transactionRef || "");
+      setMaskedPhone(identitySession.maskedPhone || "");
+      setIdentityRecovery(null);
+      setOtpStep(true);
+      setView("bvn");
+    } else if (identitySession?.status === "RECOVERING" || identitySession?.status === "VERIFYING_OTP") {
+      setIdentityRecovery(identitySession);
+      setOtpStep(false);
+      setView("bvn");
+    } else if (identitySession?.status === "NONE") {
+      setIdentityRecovery(null);
+      setOtpStep(false);
+      setTransactionRef("");
+      setMaskedPhone("");
+      setOtpValue("");
+      setOtpError("");
+    }
+  }, [identitySession]);
+
   const tier1Mutation = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/kyc/tier1", {
-        bvn, dateOfBirth: dob, phone,
-        // Omitted entirely when not chosen, so the server keeps preferring the
-        // authoritative value from the BVN record.
-        ...(gender ? { gender } : {}),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Verification failed");
-      return data;
+    mutationFn: async (options?: { resume?: boolean }) => {
+      const payload = options?.resume
+        ? { resume: true }
+        : {
+            bvn, dateOfBirth: dob, phone,
+            // Omitted entirely when not chosen, so the server keeps preferring
+            // the authoritative value from the BVN record.
+            ...(gender ? { gender } : {}),
+          };
+      const res = await apiRequest("POST", "/api/kyc/tier1", payload);
+      return await res.json();
     },
     onSuccess: (data: any) => {
       if (data.status === "PENDING_OTP") {
-        // OTP was dispatched - transition to OTP input step
         setTransactionRef(data.transactionRef || "");
         setMaskedPhone(data.maskedPhone || "");
+        setIdentityRecovery(null);
         setOtpStep(true);
         setOtpValue("");
         setOtpError("");
+        queryClient.setQueryData(["/api/kyc/identity-session"], data);
+        return;
+      }
+      if (data.status === "RECOVERING" || data.status === "VERIFYING_OTP") {
+        setIdentityRecovery(data);
+        setOtpStep(false);
+        setView("bvn");
+        queryClient.setQueryData(["/api/kyc/identity-session"], data);
         return;
       }
       // Immediate success (e.g. FACIAL path or dev mode)
       invalidate();
       toast({ title: "BVN Verified", description: "Your identity has been confirmed. Tier 1 is now active." });
       setBvn(""); setDob(""); setPhone(""); setGender("");
+      setIdentityRecovery(null);
       setView("checklist");
     },
-    onError: (e: any) => toast({ title: "Verification failed", description: toUserMessage(e, "kyc"), variant: "destructive" }),
+    onError: (e: any) => {
+      // Backward-compatible recovery for an older API replica that still emits
+      // the duplicate state as 409 while a rolling deployment is in progress.
+      if (e instanceof ApiError && e.status === 409 && /progress|duplicate/i.test(e.message)) {
+        const retryAt = new Date(Date.now() + 15_000).toISOString();
+        setIdentityRecovery({
+          status: "RECOVERING",
+          code: "IDENTITY_CHECK_IN_PROGRESS",
+          retryAt,
+          retryAfterSeconds: 15,
+          message: "Your BVN check is still in progress. We will safely resume it without asking you to start over.",
+        });
+        return;
+      }
+      toast({ title: "Verification failed", description: toUserMessage(e, "kyc"), variant: "destructive" });
+    },
   });
+
+  useEffect(() => {
+    if (!identityRecovery) return;
+    setRecoveryClock(Date.now());
+    const timer = window.setInterval(() => setRecoveryClock(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [identityRecovery]);
+
+  const recoveryRetrySeconds = identityRecovery?.retryAt
+    ? Math.max(0, Math.ceil((new Date(identityRecovery.retryAt).getTime() - recoveryClock) / 1000))
+    : 0;
+
+  useEffect(() => {
+    if (!identityRecovery?.expiresAt) return;
+    if (new Date(identityRecovery.expiresAt).getTime() > recoveryClock) return;
+    setIdentityRecovery(null);
+    setOtpStep(false);
+    setTransactionRef("");
+    setMaskedPhone("");
+    queryClient.invalidateQueries({ queryKey: ["/api/kyc/identity-session"] });
+  }, [identityRecovery, recoveryClock, queryClient]);
 
   const otpVerifyMutation = useMutation({
     mutationFn: async () => {
@@ -120,10 +198,25 @@ export default function KYC() {
       }
       // Reset all BVN/OTP state
       setBvn(""); setDob(""); setPhone(""); setGender("");
+      setIdentityRecovery(null);
       setOtpStep(false); setTransactionRef(""); setMaskedPhone(""); setOtpValue(""); setOtpError("");
       setView("checklist");
     },
     onError: (e: any) => {
+      if (e instanceof ApiError && e.code === "OTP_SESSION_EXPIRED") {
+        setOtpStep(false);
+        setTransactionRef("");
+        setMaskedPhone("");
+        setOtpValue("");
+        setIdentityRecovery(null);
+        queryClient.invalidateQueries({ queryKey: ["/api/kyc/identity-session"] });
+        toast({
+          title: "Verification code expired",
+          description: "Start BVN verification again to receive a new code.",
+          variant: "destructive",
+        });
+        return;
+      }
       setOtpError(e.message || "Invalid or expired OTP. Please try again.");
     },
   });
@@ -174,7 +267,80 @@ export default function KYC() {
     return (
       <Layout>
         <div className="max-w-md mx-auto select-none">
-          {otpStep ? (
+          {identityRecovery ? (
+            <>
+              <h2 className="text-xl font-bold mb-1">Verification in progress</h2>
+              <p className="text-sm text-muted-foreground mb-6">
+                Our banking partner is finishing your BVN check. Your details are securely saved, so you can leave this page and return without starting over.
+              </p>
+
+              <div className="space-y-4" data-testid="kyc-recovery-panel">
+                <div className="rounded-xl border border-primary/15 bg-primary/5 p-4 space-y-3">
+                  <div className="flex items-start gap-3">
+                    <div className="mt-0.5 rounded-full bg-primary/10 p-2">
+                      <Clock className="h-4 w-4 text-primary" />
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold">No need to submit your BVN again</p>
+                      <p className="text-xs text-muted-foreground">
+                        {identityRecovery.message || "We can safely continue the verification already in progress."}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <Button
+                  className="w-full h-11 font-semibold"
+                  disabled={recoveryRetrySeconds > 0 || tier1Mutation.isPending}
+                  onClick={() => {
+                    if (identityRecovery.status === "VERIFYING_OTP") {
+                      setTransactionRef(identityRecovery.transactionRef || "");
+                      setMaskedPhone(identityRecovery.maskedPhone || "");
+                      setIdentityRecovery(null);
+                      setOtpStep(true);
+                      return;
+                    }
+                    tier1Mutation.mutate({ resume: true });
+                  }}
+                  data-testid="button-resume-bvn"
+                >
+                  {identityRecovery.status === "VERIFYING_OTP" && recoveryRetrySeconds > 0 ? (
+                    <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Checking verification code...</>
+                  ) : identityRecovery.status === "VERIFYING_OTP" ? (
+                    <><ShieldCheck className="w-4 h-4 mr-2" /> Retry verification code</>
+                  ) : tier1Mutation.isPending ? (
+                    <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Resuming...</>
+                  ) : recoveryRetrySeconds > 0 ? (
+                    <><Clock className="w-4 h-4 mr-2" /> Continue in {recoveryRetrySeconds}s</>
+                  ) : (
+                    <><ShieldCheck className="w-4 h-4 mr-2" /> Continue verification</>
+                  )}
+                </Button>
+
+                {identityRecovery.status === "RECOVERING" && identityRecovery.transactionRef && (
+                  <Button
+                    variant="outline"
+                    className="w-full h-11 font-semibold"
+                    onClick={() => {
+                      setTransactionRef(identityRecovery.transactionRef);
+                      setMaskedPhone(identityRecovery.maskedPhone || "");
+                      setIdentityRecovery(null);
+                      setOtpStep(true);
+                      setOtpValue("");
+                      setOtpError("");
+                    }}
+                    data-testid="button-enter-existing-otp"
+                  >
+                    I already received a verification code
+                  </Button>
+                )}
+
+                <p className="text-center text-xs text-muted-foreground">
+                  If an OTP was already sent, the next step will open the code entry screen.
+                </p>
+              </div>
+            </>
+          ) : otpStep ? (
             <>
               {/* OTP Verification Step */}
               <h2 className="text-xl font-bold mb-1">Enter Verification Code</h2>
@@ -187,7 +353,7 @@ export default function KYC() {
               <div className="space-y-4">
                 <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-primary/5 border border-primary/10 text-xs text-muted-foreground">
                   <ShieldCheck className="w-4 h-4 shrink-0 text-primary/70" />
-                  <span>This code expires in 5 minutes. Check your SMS messages.</span>
+                  <span>This session stays available for 15 minutes, even if you leave this page. Check your SMS messages.</span>
                 </div>
 
                 <div className="space-y-2">
@@ -276,9 +442,9 @@ export default function KYC() {
                 </div>
                 <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-muted/60 text-xs text-muted-foreground">
                   <ShieldCheck className="w-4 h-4 shrink-0 text-primary/70" />
-                  <span>Your information is encrypted and processed securely. We never store sensitive identity data.</span>
+                  <span>Your information is encrypted and processed securely.</span>
                 </div>
-                <Button className="w-full h-11 font-semibold" disabled={bvn.length !== 11 || !dob || !phone || tier1Mutation.isPending} onClick={() => tier1Mutation.mutate()} data-testid="button-verify-bvn">
+                <Button className="w-full h-11 font-semibold" disabled={bvn.length !== 11 || !dob || !phone || tier1Mutation.isPending} onClick={() => tier1Mutation.mutate(undefined)} data-testid="button-verify-bvn">
                   {tier1Mutation.isPending ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Verifying Identity...</> : <><ShieldCheck className="w-4 h-4 mr-2" /> Verify BVN</>}
                 </Button>
               </div>

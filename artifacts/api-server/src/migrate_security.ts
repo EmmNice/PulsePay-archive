@@ -3,6 +3,7 @@ import { pool } from "./db.js";
 export async function runMigrations() {
   const client = await pool.connect();
   try {
+    await client.query("BEGIN");
     const cmds = [
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS transfer_pin_hash varchar",
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_attempts integer NOT NULL DEFAULT 0",
@@ -22,10 +23,42 @@ export async function runMigrations() {
       // Surfaces the reason a detached wallet-provisioning attempt failed, which
       // was previously only a console.warn on the server.
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS wallet_provisioning_error text",
+      // BVN verification can span an OTP round-trip and must survive deploys,
+      // process restarts, and multiple API replicas. OTPs are never stored; the
+      // identity inputs needed after OTP are encrypted with KYC_ENCRYPTION_KEY.
+      `CREATE TABLE IF NOT EXISTS identity_verification_sessions (
+        user_id varchar PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        transaction_ref text NOT NULL UNIQUE,
+        provider_transaction_ref text,
+        attempt_version integer NOT NULL DEFAULT 1,
+        status varchar NOT NULL DEFAULT 'INITIATING',
+        bvn_encrypted text,
+        date_of_birth_encrypted text,
+        phone_encrypted text,
+        gender varchar,
+        masked_phone varchar,
+        expires_at timestamp NOT NULL,
+        retry_after timestamp,
+        last_error_code varchar,
+        created_at timestamp NOT NULL DEFAULT now(),
+        updated_at timestamp NOT NULL DEFAULT now()
+      )`,
+      "CREATE INDEX IF NOT EXISTS idx_identity_sessions_expires_at ON identity_verification_sessions(expires_at)",
+      "ALTER TABLE identity_verification_sessions ADD COLUMN IF NOT EXISTS provider_transaction_ref text",
+      "ALTER TABLE identity_verification_sessions ADD COLUMN IF NOT EXISTS attempt_version integer NOT NULL DEFAULT 1",
+      // Safe if a previous deploy created the first draft with NOT NULL. Terminal
+      // sessions scrub these values while retaining only non-sensitive metadata.
+      "ALTER TABLE identity_verification_sessions ALTER COLUMN bvn_encrypted DROP NOT NULL",
+      "ALTER TABLE identity_verification_sessions ALTER COLUMN date_of_birth_encrypted DROP NOT NULL",
+      "ALTER TABLE identity_verification_sessions ALTER COLUMN phone_encrypted DROP NOT NULL",
     ];
     for (const cmd of cmds) {
       await client.query(cmd);
     }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
   } finally {
     client.release();
   }

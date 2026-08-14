@@ -244,7 +244,8 @@ app.use("/api/", generalApiLimiter);
   try {
     await runMigrations();
   } catch (e) {
-    logger.warn({ err: e }, "Startup migrations failed (non-fatal)");
+    logger.error({ err: e }, "Required security/KYC migrations failed — refusing to serve an unsafe partial schema");
+    throw e;
   }
   await registerRoutes(httpServer, app);
 
