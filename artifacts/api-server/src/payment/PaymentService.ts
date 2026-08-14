@@ -216,7 +216,7 @@ export const PaymentService = Object.freeze({
   completeIdentityOtp(
     transactionRef: string,
     otp: string,
-  ): Promise<{ verified: boolean; message: string; identity?: VerifiedIdentityDTO }> {
+  ): Promise<{ verified: boolean; message: string; responseCode?: string; identity?: VerifiedIdentityDTO }> {
     return callWithRetry("psb", "completeIdentityOtp", () =>
       PaymentProviderFactory.getProvider("psb").completeIdentityOtp(transactionRef, otp),
     );

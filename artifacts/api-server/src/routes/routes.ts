@@ -2803,18 +2803,32 @@ export async function registerRoutes(
         throw providerError;
       }
       if (!result.verified) {
+        const otpSessionExpired = result.responseCode === "41";
         await db.update(identityVerificationSessions).set({
-          status: "PENDING_OTP",
+          status: otpSessionExpired ? "EXPIRED" : "PENDING_OTP",
           retryAfter: null,
-          lastErrorCode: "OTP_REJECTED",
+          lastErrorCode: otpSessionExpired ? "OTP_SESSION_EXPIRED" : "OTP_REJECTED",
+          ...(otpSessionExpired ? {
+            bvnEncrypted: null,
+            dateOfBirthEncrypted: null,
+            phoneEncrypted: null,
+          } : {}),
           updatedAt: new Date(),
         }).where(and(
           eq(identityVerificationSessions.userId, userId),
           otpReferenceMatches,
           eq(identityVerificationSessions.status, "VERIFYING_OTP"),
         ));
-        // 9PSB returns responseCode 41 for an invalid/expired OTP.
-        { res.status(400).json({ message: result.message || "Invalid or expired OTP." }); return; }
+        // 9PSB uses response code 41 when its OTP session is invalid or has
+        // expired. The reference cannot be reused, even with sandbox code
+        // 123456, so clear it and make the customer start a fresh attempt.
+        if (otpSessionExpired) {
+          { res.status(410).json({
+            message: "This verification session has expired. Start BVN verification again, then use sandbox code 123456.",
+            code: "OTP_SESSION_EXPIRED",
+          }); return; }
+        }
+        { res.status(400).json({ message: result.message || "Invalid verification code." }); return; }
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
