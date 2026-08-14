@@ -1,6 +1,7 @@
 import { db } from "./db";
 import { runningBalance } from "./money";
 import {
+  supportTickets,
   wallets,
   transactions,
   subscriptions,
@@ -1009,17 +1010,76 @@ export class DatabaseStorage implements IStorage {
     await db.execute(sql`DELETE FROM push_subscriptions WHERE user_id = ${userId} AND endpoint = ${endpoint}`);
   }
 
-  async getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number; totalRevenue: string }> {
+  /**
+   * Headline dashboard counters.
+   *
+   * Three of these were previously unreliable:
+   *
+   *   totalVolume was SUM(amount) across the whole transactions table. That adds
+   *   debits to credits, includes failed and refunded rows as if they had settled,
+   *   and double-counts every internal transfer (which is written as two rows). It
+   *   is now settled money leaving the platform, excluding internal transfers,
+   *   which is a figure with a definition.
+   *
+   *   totalSupportMessages counted `support_messages` — the table the unified case
+   *   system replaced. The dashboard was reporting a count from a table nothing
+   *   writes any more. It now counts support_tickets.
+   *
+   *   totalRevenue was gross fees presented as revenue. It now reports net margin,
+   *   with gross alongside it so the difference is visible.
+   *
+   * GET /api/admin/financial-position is the full breakdown; this stays small
+   * because it backs a header strip.
+   */
+  async getAdminStats(): Promise<{
+    totalUsers: number;
+    totalTransactions: number;
+    totalVolume: string;
+    totalSupportMessages: number;
+    totalRevenue: string;
+    totalRevenueGross: string;
+    customerFundsHeld: string;
+  }> {
     const [userCount] = await db.select({ count: sql<number>`count(*)` }).from(users);
-    const [txCount] = await db.select({ count: sql<number>`count(*)`, volume: sql<string>`coalesce(sum(amount), 0)` }).from(transactions);
-    const [msgCount] = await db.select({ count: sql<number>`count(*)` }).from(supportMessages);
-    const [revTotal] = await db.select({ total: sql<string>`coalesce(sum(amount), 0)` }).from(platformRevenue);
+    const [txCount] = await db.select({ count: sql<number>`count(*)` }).from(transactions);
+    const [settled] = await db
+      .select({ volume: sql<string>`coalesce(sum(${transactions.amount}), 0)` })
+      .from(transactions)
+      .where(
+        sql`${transactions.status} = 'completed'
+            AND ${transactions.type} NOT IN ('transfer_out','transfer_in')
+            AND (${transactions.direction} = 'DEBIT'
+                 OR (${transactions.direction} IS NULL
+                     AND ${transactions.fromWalletId} IS NOT NULL
+                     AND ${transactions.toWalletId} IS NULL))`,
+      );
+    // Query builder, not db.execute: db.execute returns a driver result object
+    // rather than an array, so destructuring it yields undefined and the count
+    // would have silently reported 0 — the same class of quietly-wrong number this
+    // change exists to remove.
+    const [ticketCount] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(supportTickets);
+    const [revTotal] = await db
+      .select({
+        gross: sql<string>`coalesce(sum(${platformRevenue.amount}), 0)`,
+        net: sql<string>`coalesce(sum(coalesce(${platformRevenue.netMargin}, ${platformRevenue.amount})), 0)`,
+      })
+      .from(platformRevenue);
+    // Customer money held. A liability, surfaced here because it is the single most
+    // important figure for a payment business and was absent entirely.
+    const [funds] = await db
+      .select({ v: sql<string>`coalesce(sum(${wallets.balance}), 0)` })
+      .from(wallets);
+
     return {
       totalUsers: Number(userCount?.count ?? 0),
       totalTransactions: Number(txCount?.count ?? 0),
-      totalVolume: Number(txCount?.volume ?? 0).toFixed(2),
-      totalSupportMessages: Number(msgCount?.count ?? 0),
-      totalRevenue: Number(revTotal?.total ?? 0).toFixed(2),
+      totalVolume: Number(settled?.volume ?? 0).toFixed(2),
+      totalSupportMessages: Number(ticketCount?.count ?? 0),
+      totalRevenue: Number(revTotal?.net ?? 0).toFixed(2),
+      totalRevenueGross: Number(revTotal?.gross ?? 0).toFixed(2),
+      customerFundsHeld: Number(funds?.v ?? 0).toFixed(2),
     };
   }
 }

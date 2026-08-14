@@ -79,6 +79,7 @@ import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
 import { assembleStatement, renderStatementPdf } from "../statements";
+import { financialPosition } from "../adminFinance";
 import {
   cancellationWindowDays,
   computeRetentionUntil,
@@ -5688,27 +5689,61 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   app.get("/api/admin/revenue", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
+      /*
+       * The listed rows are the most recent 200; the totals are NOT.
+       *
+       * This previously summed only the fetched page and labelled the result
+       * "total", so the dashboard reported the revenue of the last 200 events as
+       * lifetime revenue — a figure that silently stopped growing once the table
+       * passed 200 rows. Totals are now aggregated in SQL over the whole table,
+       * and the row list is explicitly described as a recent sample.
+       */
       const rows = await db.select().from(platformRevenue).orderBy(desc(platformRevenue.createdAt)).limit(200);
-      // `total` is GROSS fees collected. It overstates profit, because we also
-      // pay the provider per transaction — so report cost and net alongside it.
-      // Module 5A: exact kobo sums. Adding NUMERIC strings as floats compounds a
-      // little representation error per row, so large ledgers report skewed totals.
-      const total = koboToNumber(sumKobo(rows.map((r) => r.amount)));
-      const totalWholesaleCost = koboToNumber(sumKobo(rows.map((r) => r.wholesaleCost)));
-      // Rows predating the margin columns have no recorded cost; treat their
-      // gross fee as net rather than silently counting them as zero profit.
-      const totalNetMargin = koboToNumber(
-        sumKobo(rows.map((r) => (r.netMargin != null ? r.netMargin : r.amount))),
-      );
+      const [totals] = await db
+        .select({
+          gross: sql<string>`coalesce(sum(${platformRevenue.amount}), 0)`,
+          cost: sql<string>`coalesce(sum(${platformRevenue.wholesaleCost}), 0)`,
+          // Rows predating the margin columns have no recorded cost; treat their
+          // gross fee as net rather than silently counting them as zero profit.
+          net: sql<string>`coalesce(sum(coalesce(${platformRevenue.netMargin}, ${platformRevenue.amount})), 0)`,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(platformRevenue);
+
+      const gross = Number(totals?.gross ?? 0);
       res.json({
         rows,
-        total: total.toFixed(2),
-        totalGross: total.toFixed(2),
-        totalWholesaleCost: totalWholesaleCost.toFixed(2),
-        totalNetMargin: totalNetMargin.toFixed(2),
+        rowsAreRecentSample: true,
+        totalRowCount: Number(totals?.count ?? 0),
+        // `total` retained for existing callers; it is GROSS, and overstates
+        // profit because we also pay the provider per transaction.
+        total: gross.toFixed(2),
+        totalGross: gross.toFixed(2),
+        totalWholesaleCost: Number(totals?.cost ?? 0).toFixed(2),
+        totalNetMargin: Number(totals?.net ?? 0).toFixed(2),
       });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
+    }
+  });
+
+  /*
+   * GET /api/admin/financial-position — the platform's money, separated by kind.
+   *
+   * Four independent sections with no total spanning them, because customer funds
+   * are a liability and platform income is revenue; a figure that adds them
+   * flatters the business and is the sort of thing that becomes a regulatory
+   * finding. Every value carries the query that produced it, since the figures this
+   * replaces were wrong in ways the UI gave no way to notice.
+   *
+   * See src/adminFinance.ts for what each number means and why.
+   */
+  app.get("/api/admin/financial-position", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
+    try {
+      res.json(await financialPosition());
+    } catch (e: any) {
+      console.error("[GET /api/admin/financial-position] Error:", e?.message);
+      res.status(500).json({ message: "Could not compute the financial position." });
     }
   });
 
