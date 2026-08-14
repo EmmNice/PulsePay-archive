@@ -4148,6 +4148,99 @@ export async function registerRoutes(
   // The single generic inbound webhook route.
   app.post("/api/webhooks/:provider", webhookIpAllowlist, async (req: any, res) => {
     const slug = String(req.params.provider ?? "").toLowerCase();
+
+    /*
+     * ── 9PSB corporate-account decision (?event=corporate-account) ──────────
+     *
+     * Handled before the money-movement pipeline because it is not a money event:
+     * it carries an onboarding decision for a business, per director/signatory, and
+     * has none of the amount/reference fields the inbound-credit normaliser
+     * requires. Routing it through that path would fail confirmation and be
+     * recorded as an unprocessable credit.
+     *
+     * Payload shape is 9PSB's own sample:
+     *   { finalStatus, organization: { status, tin, accountNumber, accountName,
+     *     declinedItems }, members: [{ bvn, name, type, status, declinedItems }] }
+     */
+    if (slug === "psb" && String(req.query?.event ?? "") === "corporate-account") {
+      try {
+        const body = req.body ?? {};
+        const org = body.organization ?? {};
+        const tin = String(org.tin ?? "").trim();
+        if (!tin) {
+          console.warn("[PSB Webhook] corporate-account with no TIN — cannot match an application");
+          res.json({ success: true, message: "No TIN supplied; nothing to match" });
+          return;
+        }
+
+        const finalStatus = String(body.finalStatus ?? org.status ?? "").toUpperCase();
+        const [application] = await db
+          .select()
+          .from(businessVerifications)
+          .where(eq(businessVerifications.tin, tin));
+
+        if (!application) {
+          console.warn(`[PSB Webhook] corporate-account for unknown TIN ${tin}`);
+          res.json({ success: true, message: "No matching application" });
+          return;
+        }
+
+        await db.update(businessVerifications).set({
+          providerStatus: finalStatus || "UNKNOWN",
+          // Keep the per-item rejection detail: it is the only thing that says
+          // WHICH document or director 9PSB refused.
+          reviewNote: org.declinedItems && Object.keys(org.declinedItems).length
+            ? `9PSB declined items: ${JSON.stringify(org.declinedItems).slice(0, 900)}`
+            : application.reviewNote,
+          updatedAt: new Date(),
+        }).where(eq(businessVerifications.id, application.id));
+
+        /*
+         * A provider APPROVAL does not by itself grant business limits.
+         *
+         * The internal decision already did that — this webhook confirms 9PSB has
+         * opened the corporate account. Letting a provider callback flip
+         * `account_type` would make an unauthenticated inbound request the thing
+         * that lifts every balance and spend ceiling.
+         */
+        await logComplianceAudit({
+          actorId: "SYSTEM",
+          actionType: "CORPORATE_WEBHOOK_RECEIVED",
+          provider: "PSB",
+          payload: {
+            applicationId: application.id, tin, finalStatus,
+            accountNumber: org.accountNumber ?? null,
+            accountName: org.accountName ?? null,
+            declinedItems: org.declinedItems ?? null,
+            members: Array.isArray(body.members)
+              ? body.members.map((m: any) => ({ type: m?.type, status: m?.status, declinedItems: m?.declinedItems ?? null }))
+              : null,
+          },
+          severity: finalStatus === "APPROVED" ? "INFO" : "WARNING",
+        });
+
+        if (application.userId) {
+          notifyUser(
+            application.userId,
+            finalStatus === "APPROVED"
+              ? "Your business account is open"
+              : "Update on your business verification",
+            finalStatus === "APPROVED"
+              ? `<p><strong>${application.businessName}</strong> has been opened with our banking partner${org.accountNumber ? ` (account ${org.accountNumber})` : ""}.</p><p>PulsePay Team</p>`
+              : `<p>Our banking partner needs more information for <strong>${application.businessName}</strong>. Our team will contact you with the details.</p><p>PulsePay Team</p>`,
+          );
+        }
+
+        console.log(`[PSB Webhook] corporate-account ${finalStatus} for TIN ${tin} (application ${application.id})`);
+        res.json({ success: true });
+        return;
+      } catch (e: any) {
+        console.error("[PSB Webhook] corporate-account handling failed:", e?.message);
+        res.status(500).json({ success: false, message: "Could not process corporate decision" });
+        return;
+      }
+    }
+
     const provider = getInboundWebhookProvider(slug);
 
     if (!provider) {
@@ -11073,6 +11166,138 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Could not record decision" });
+    }
+  });
+
+  /**
+   * Submit an approved business to 9PSB for corporate onboarding.
+   *
+   * Deliberately a SEPARATE, admin-triggered step rather than something the
+   * approval does automatically. 9PSB's corporate submission is a large multipart
+   * payload with directors, signatories and up to fourteen documents; if the
+   * bundle is incomplete they answer with a generic validation failure. Firing it
+   * implicitly from approval would mean an admin approves a business, sees success,
+   * and only discovers days later that the provider never accepted it.
+   *
+   * Uses 9PSB's documented operations only: POST /api/v1/corporates/submit and
+   * GET /api/v1/corporates/status?tin=. Nothing invented.
+   */
+  app.post("/api/admin/business/verifications/:id/submit-to-provider", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      const [application] = await db.select().from(businessVerifications).where(eq(businessVerifications.id, id));
+      if (!application) { res.status(404).json({ message: "Application not found" }); return; }
+
+      if (application.status !== "APPROVED") {
+        res.status(409).json({
+          code: "NOT_APPROVED",
+          message: "Approve the application internally before submitting it to 9PSB.",
+        });
+        return;
+      }
+      if (!application.tin) {
+        // 9PSB keys corporate status lookups on the TIN. Without one there is no
+        // way to ever ask them what happened to the submission.
+        res.status(400).json({
+          code: "TIN_REQUIRED",
+          message: "A Tax Identification Number is required — 9PSB keys corporate status on the TIN.",
+        });
+        return;
+      }
+      if (!psbWaas.psbWaasEnabled) {
+        res.status(503).json({ code: "PROVIDER_UNAVAILABLE", message: "9PSB is not configured." });
+        return;
+      }
+
+      const directors = (() => { try { return JSON.parse(application.directors ?? "[]"); } catch { return []; } })();
+      const signatories = (() => { try { return JSON.parse(req.body?.accountSignatories ?? "null") ?? directors; } catch { return directors; } })();
+      if (!Array.isArray(directors) || directors.length === 0) {
+        res.status(400).json({
+          code: "DIRECTORS_REQUIRED",
+          message: "At least one director with a BVN is required for corporate onboarding.",
+        });
+        return;
+      }
+
+      const psbRes = await psbWaas.corporateSubmitRaw({
+        taxIDNo: application.tin,
+        businessName: application.businessName,
+        email: req.body?.email ?? "",
+        phoneNo: req.body?.phoneNo ?? "",
+        address: application.businessAddress ?? "",
+        industrialSector: req.body?.industrialSector ?? "",
+        businessType: application.businessType ?? "",
+        contactPersonFirstName: req.body?.contactPersonFirstName ?? "",
+        contactPersonLastName: req.body?.contactPersonLastName ?? "",
+        dateIncorporated: application.incorporationDate ?? undefined,
+        registrationNumber: application.registrationNumber,
+        directors,
+        accountSignatories: signatories,
+        documents: req.body?.documents,
+      });
+
+      const text = await psbRes.text();
+      let payload: any;
+      try { payload = JSON.parse(text); } catch { payload = { raw: text.slice(0, 800) }; }
+
+      await db.update(businessVerifications).set({
+        providerRef: payload?.data?.reference ?? payload?.reference ?? application.tin,
+        // Verbatim, so an operator sees exactly what 9PSB said rather than our
+        // interpretation of it.
+        providerStatus: psbRes.ok
+          ? String(payload?.finalStatus ?? payload?.status ?? "SUBMITTED").toUpperCase()
+          : `FAILED: ${String(payload?.message ?? psbRes.status).slice(0, 200)}`,
+        updatedAt: new Date(),
+      }).where(eq(businessVerifications.id, id));
+
+      await logComplianceAudit({
+        actorId: getUserId(req),
+        actionType: "CORPORATE_SUBMITTED_TO_PROVIDER",
+        provider: "PSB",
+        payload: { applicationId: id, tin: application.tin, httpStatus: psbRes.status, providerMessage: payload?.message ?? null },
+        severity: psbRes.ok ? "INFO" : "WARNING",
+      });
+      await auditLog(req, "CORPORATE_SUBMITTED_TO_PROVIDER", "business_verification", String(id), { tin: application.tin, ok: psbRes.ok });
+
+      res.status(psbRes.ok ? 200 : 502).json({
+        ok: psbRes.ok,
+        httpStatus: psbRes.status,
+        provider: payload,
+        message: psbRes.ok
+          ? "Submitted to 9PSB. Poll the status endpoint or wait for the corporate-account webhook."
+          : "9PSB rejected the submission. Their response is included verbatim — correct the bundle and resubmit.",
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /** Ask 9PSB what happened to a corporate submission. */
+  app.get("/api/admin/business/verifications/:id/provider-status", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      const [application] = await db.select().from(businessVerifications).where(eq(businessVerifications.id, id));
+      if (!application?.tin) { res.status(400).json({ code: "TIN_REQUIRED", message: "No TIN on this application." }); return; }
+      if (!psbWaas.psbWaasEnabled) { res.status(503).json({ message: "9PSB is not configured." }); return; }
+
+      const status = await psbWaas.corporateStatus(application.tin);
+
+      await db.update(businessVerifications).set({
+        providerStatus: status.finalStatus || application.providerStatus,
+        updatedAt: new Date(),
+      }).where(eq(businessVerifications.id, id));
+
+      res.json({
+        finalStatus: status.finalStatus,
+        accountNumber: status.accountNumber,
+        accountName: status.accountName,
+        // Surfaced rather than swallowed: this is the only thing that tells an
+        // operator WHICH document 9PSB refused.
+        declinedItems: status.declinedItems ?? null,
+        members: status.members ?? null,
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
     }
   });
 
