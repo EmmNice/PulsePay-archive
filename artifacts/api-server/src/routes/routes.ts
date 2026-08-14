@@ -20,7 +20,6 @@ import { buildFinancialContext } from "../ai/finContext";
 import { registerSupportRoutes } from "../support/routes";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
-import { setupChatWebSocket } from "../chat";
 import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
@@ -2042,246 +2041,20 @@ export async function registerRoutes(
     }
   });
 
-  // Admin: update chat room status (open | pending | resolved | reopened)
-  app.patch("/api/admin/chat/rooms/:roomId/status", isAuthenticated, isAdminMiddleware, async (req, res) => {
-    try {
-      const { status } = req.body;
-      if (!["open", "pending", "resolved", "reopened"].includes(status)) {
-        { res.status(400).json({ message: "Invalid status. Use: open, pending, resolved, reopened" }); return; }
-      }
-      const [updated] = await db
-        .update(chatRooms)
-        .set({ status, updatedAt: new Date() })
-        .where(eq(chatRooms.id, Number(req.params.roomId)))
-        .returning();
-      if (!updated) { res.status(404).json({ message: "Chat room not found" }); return; }
-      res.json(updated);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to update ticket status" });
-    }
-  });
-
-  // ── Live Chat REST ──────────────────────────────────────────
-
-  // GET /api/chat/rooms — all rooms for logged-in user (newest first)
-  app.get("/api/chat/rooms", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const rooms = await db.select().from(chatRooms)
-        .where(eq(chatRooms.userId, userId))
-        .orderBy(desc(chatRooms.updatedAt));
-      res.json(rooms);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to fetch rooms" });
-    }
-  });
-
-  // POST /api/chat/rooms — create a fresh room with PulseAssist greeting
-  app.post("/api/chat/rooms", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const [room] = await db.insert(chatRooms).values({ userId, status: "open", mode: "ai" }).returning();
-      await db.insert(chatMessages).values({
-        roomId: room.id,
-        senderId: "ai-assistant",
-        senderName: "PulseAssist",
-        isAdmin: false,
-        message: "👋 Hi! I'm **PulseAssist**, your PulsePay AI assistant.\n\nI can help you with airtime, data, transfers, KYC, Pulse Vault, virtual cards, and any questions about your account. What can I help you with today?",
-        isRead: true,
-      });
-      res.json(room);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to create chat room" });
-    }
-  });
-
-  // GET /api/chat/rooms/:id/messages — messages for a specific room (ownership enforced)
-  app.get("/api/chat/rooms/:id/messages", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const roomId = parseInt(req.params.id);
-      const [room] = await db.select().from(chatRooms)
-        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) { res.status(403).json({ message: "Not found" }); return; }
-      const msgs = await db.select().from(chatMessages)
-        .where(eq(chatMessages.roomId, roomId))
-        .orderBy(chatMessages.createdAt)
-        .limit(200);
-      res.json(msgs);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to fetch messages" });
-    }
-  });
-
-  // POST /api/chat/rooms/:id/reopen — user reopens a resolved ticket
-  app.post("/api/chat/rooms/:id/reopen", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const roomId = parseInt(req.params.id);
-      const [room] = await db.select().from(chatRooms)
-        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) { res.status(403).json({ message: "Not found" }); return; }
-      if (room.status !== "resolved") { res.status(400).json({ message: "Ticket is not resolved" }); return; }
-      const [updated] = await db.update(chatRooms)
-        .set({ status: "reopened", updatedAt: new Date() })
-        .where(eq(chatRooms.id, roomId))
-        .returning();
-      // Insert system message so admin sees the reopen notification in the thread
-      await db.insert(chatMessages).values({
-        roomId,
-        senderId: userId,
-        senderName: "System",
-        isAdmin: false,
-        message: "⚠️ This ticket was reopened by the user. They still need help with this issue.",
-        isRead: false,
-      });
-      res.json(updated);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to reopen ticket" });
-    }
-  });
-
-  // POST /api/chat/rooms/:id/messages — unified AI + human message endpoint
-  app.post("/api/chat/rooms/:id/messages", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const roomId = parseInt(req.params.id);
-      const { message } = req.body;
-      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
-
-      const [room] = await db.select().from(chatRooms)
-        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) { res.status(403).json({ message: "Not found" }); return; }
-      if (room.status === "resolved") { res.status(400).json({ message: "Ticket is resolved" }); return; }
-
-      const [u] = await db.select({ firstName: users.firstName, lastName: users.lastName, email: users.email, kycTier: users.kycTier })
-        .from(users).where(eq(users.id, userId));
-      const userName = [u?.firstName, u?.lastName].filter(Boolean).join(" ") || u?.email || "User";
-
-      const [userMsg] = await db.insert(chatMessages).values({
-        roomId, senderId: userId, senderName: userName, isAdmin: false,
-        message: message.trim(), isRead: false,
-      }).returning();
-
-      await db.update(chatRooms).set({ updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
-
-      if (room.mode === "ai") {
-        // AI-only mode — handover is triggered exclusively by the AI (via [HANDOVER] tag)
-        const tierNames: Record<number, string> = { 0: "Unverified", 1: "Tier 1 (BVN)", 2: "Tier 2 (Full KYC)", 3: "Tier 3 (Premium)" };
-        const context = u ? [
-          `User: ${u.firstName || "User"}`,
-          `KYC: ${tierNames[u.kycTier ?? 0] ?? "Unverified"}`,
-        ].join(" | ") : undefined;
-        const assistantResult = await AIService.askGeneralAssistant({
-          message: message.trim(),
-          context,
-          isAuthenticated: true,
-        });
-        const rawAiText = assistantResult.reply;
-        const aiWantsHandover = /\[HANDOVER\]\s*$/i.test(rawAiText);
-        const aiText = rawAiText.replace(/\[HANDOVER\]\s*$/i, "").trim();
-
-        const [aiMsg] = await db.insert(chatMessages).values({
-          roomId, senderId: "ai-assistant", senderName: "PulseAssist", isAdmin: false, isRead: true,
-          message: aiText,
-        }).returning();
-
-        if (aiWantsHandover) {
-          await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
-          await db.insert(chatMessages).values({
-            roomId, senderId: "system", senderName: "System", isAdmin: false, isRead: true,
-            message: "🤝 You've been connected to a live PulsePay support agent. Our team will respond shortly — typical wait is under 10 minutes.",
-          });
-        }
-        { res.json({ userMessage: userMsg, aiMessage: aiMsg, handover: aiWantsHandover, mode: aiWantsHandover ? "human" : "ai" }); return; }
-      }
-
-      // Human mode — message saved, WS server will broadcast
-      { res.json({ userMessage: userMsg, mode: "human" }); return; }
-    } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to send message" });
-    }
-  });
-
-  // POST /api/chat/rooms/:id/handover — explicit human agent request
-  app.post("/api/chat/rooms/:id/handover", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const roomId = parseInt(req.params.id);
-      const [room] = await db.select().from(chatRooms)
-        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) { res.status(403).json({ message: "Not found" }); return; }
-      if (room.mode === "human") { res.json({ mode: "human" }); return; }
-
-      await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
-      await db.insert(chatMessages).values({
-        roomId, senderId: "system", senderName: "System", isAdmin: false, isRead: true,
-        message: "🔄 You've been connected to a live support agent. Our team typically responds within a few minutes. You can also reach us at support@pulsepay.com.ng.",
-      });
-      res.json({ mode: "human" });
-    } catch (e) {
-      res.status(500).json({ message: "Failed to request handover" });
-    }
-  });
-
-  // Legacy alias kept for backward compatibility
-  app.post("/api/chat/room", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const existing = await db.select().from(chatRooms)
-        .where(and(eq(chatRooms.userId, userId)))
-        .orderBy(desc(chatRooms.updatedAt))
-        .limit(1);
-      const active = existing.find(r => ["open", "pending", "reopened"].includes(r.status));
-      if (active) { res.json(active); return; }
-      const [room] = await db.insert(chatRooms).values({ userId, status: "open" }).returning();
-      res.json(room);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to get/create chat room" });
-    }
-  });
-
-  // Admin: list all rooms with meta (lastMessage + unreadCount)
-  app.get("/api/admin/chat/rooms", isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    try {
-      const baseRooms = await db.select({
-        id: chatRooms.id,
-        userId: chatRooms.userId,
-        status: chatRooms.status,
-        updatedAt: chatRooms.updatedAt,
-        createdAt: chatRooms.createdAt,
-        firstName: users.firstName,
-        lastName: users.lastName,
-        email: users.email,
-      }).from(chatRooms).leftJoin(users, eq(chatRooms.userId, users.id)).orderBy(desc(chatRooms.updatedAt));
-
-      const result = [];
-      for (const r of baseRooms) {
-        const [lastMsg] = await db.select().from(chatMessages)
-          .where(eq(chatMessages.roomId, r.id)).orderBy(desc(chatMessages.createdAt)).limit(1);
-        const unread = await db.select().from(chatMessages)
-          .where(and(eq(chatMessages.roomId, r.id), eq(chatMessages.isAdmin, false), eq(chatMessages.isRead, false)));
-        result.push({ ...r, lastMessage: lastMsg || null, unreadCount: unread.length });
-      }
-      res.json(result);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to fetch rooms" });
-    }
-  });
-
-  // Admin: get room messages
-  app.get("/api/admin/chat/rooms/:roomId/messages", isAuthenticated, isAdminMiddleware, async (req, res) => {
-    try {
-      const msgs = await db.select().from(chatMessages)
-        .where(eq(chatMessages.roomId, Number(req.params.roomId)))
-        .orderBy(chatMessages.createdAt)
-        .limit(200);
-      res.json(msgs);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to fetch messages" });
-    }
-  });
-
+  /*
+   * The chat-room API lived here: ten endpoints for rooms, messages, reopen,
+   * handover and the admin views, plus a legacy singular alias. It was the second
+   * of the four support systems and the admin UI already called its rooms
+   * "tickets" — but a room had no reference, no category, no transaction and no
+   * status a customer could read, so a complaint and the conversation about it
+   * could never be seen together.
+   *
+   * Support is case-based now (see support/routes.ts). The chat_rooms and
+   * chat_messages tables are kept and every room was migrated into a case with
+   * its full message history — see migrate_support_tickets.ts — so nothing was
+   * lost. The endpoints are removed rather than deprecated because leaving a
+   * parallel, working support API invites new code to be written against it.
+   */
   // ── KYC Routes ─────────────────────────────────────────────────────────────
 
   /**
@@ -9379,7 +9152,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
     // Set up WebSocket chat server
-  setupChatWebSocket(httpServer);
+  /*
+   * The live-chat WebSocket server was started here. It carried the chat-room
+   * transport for the support system that cases replaced, and with the rooms API
+   * and its only two clients gone it had no consumer — while still accepting
+   * connections and relaying messages between users and admins. Removed with the
+   * rest of that system; case replies go through the ticket API, which is
+   * authenticated per request and leaves an auditable trail.
+   */
 
 
   // ── Uptime Monitor ────────────────────────────────────────────────────────
