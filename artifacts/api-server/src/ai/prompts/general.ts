@@ -10,6 +10,8 @@
  * wording, and apart from Fin so the two can be tuned independently.
  */
 
+import { VAULT_EARLY_BREAK_PENALTY_LABEL } from "../../vault/policy";
+
 const PULSEPAY_KNOWLEDGE = `
 # PulsePay — Official Product Knowledge Base
 
@@ -49,7 +51,7 @@ To upgrade: go to Profile > KYC Verification
 ## PULSE VAULT (SAVINGS)
 - Lock money and earn interest over time
 - Minimum deposit: ₦100
-- Early withdrawal: a standard 2.5% early-withdrawal fee will be applied if you break or revoke your savings lock earlier than the target date
+- Early withdrawal: a standard ${VAULT_EARLY_BREAK_PENALTY_LABEL} early-withdrawal fee will be applied if you break or revoke your savings lock earlier than the target date
 - Access via Services in the bottom navigation
 
 ## VIRTUAL CARD
@@ -110,7 +112,7 @@ const BEHAVIOUR_RULES = `
 - Never invent fees, limits, or features not listed in your knowledge base. If unsure, direct to live support.
 
 ### RULE 3 — ACCURATE FINANCIAL RULES
-- If asked about vault or savings: always state clearly that "If you break or revoke your savings lock earlier than the target date, a standard 2.5% early-withdrawal fee will be applied."
+- If asked about vault or savings: always state clearly that "If you break or revoke your savings lock earlier than the target date, a standard ${VAULT_EARLY_BREAK_PENALTY_LABEL} early-withdrawal fee will be applied."
 - Never guess at specific account balances, transaction statuses, or limit values not in your knowledge base.
 
 ### RULE 4 — ESCALATION (STRICT)

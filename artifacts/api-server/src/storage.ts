@@ -1,5 +1,6 @@
 import { db } from "./db";
 import { runningBalance } from "./money";
+import { quoteVaultBreak, penaltyNote } from "./vault/policy";
 import {
   supportTickets,
   wallets,
@@ -716,35 +717,66 @@ export class DatabaseStorage implements IStorage {
         .returning();
       if (!updated) throw new Error("Vault not found or already withdrawn");
 
-      const saved = parseFloat(updated.savedAmount);
-      const isLocked = updated.isLocked && updated.lockUntil && new Date() < new Date(updated.lockUntil);
-      const PENALTY_RATE = 0.025; // 2.5% early-break penalty
-      const penalty = isLocked ? parseFloat((saved * PENALTY_RATE).toFixed(2)) : 0;
-      const payout = parseFloat((saved - penalty).toFixed(2));
+      // Same pure function the /withdraw-preview endpoint uses, so the figure the
+      // customer confirmed cannot differ from the figure charged.
+      const quote = quoteVaultBreak({
+        savedAmount: updated.savedAmount,
+        isLocked: updated.isLocked,
+        lockUntil: updated.lockUntil,
+      });
+      const { saved, penalty, payout } = quote;
 
-      if (payout > 0) {
+      if (saved > 0) {
         // Resolve the owner's wallet inside the same tx (create if missing)
         let [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, userId));
         if (!wallet) {
           [wallet] = await tx.insert(wallets).values({ userId, balance: "0.00", currency: "NGN" }).returning();
         }
-        // Lock + credit the wallet
+        // Lock the wallet for the rest of the transaction
         await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
-        const [vaultWallet] = await tx
+
+        // ── Credit the GROSS principal ────────────────────────────────────────
+        // This used to credit the NET payout and write one ledger row for it, so
+        // a ₦10,000 vault broken early produced a single ₦9,750 "Vault
+        // withdrawal" credit and nothing whatsoever accounting for the missing
+        // ₦250. The customer could not reconcile their own statement, and
+        // support had no row to point at.
+        //
+        // Gross credit followed by an explicit penalty debit is the honest
+        // double entry: the net cash effect is identical, but both the money
+        // returned and the fee charged appear as separate lines with correct
+        // running balances.
+        const [grossWallet] = await tx
           .update(wallets)
-          .set({ balance: sql`${wallets.balance} + ${payout.toFixed(2)}::numeric` })
+          .set({ balance: sql`${wallets.balance} + ${saved.toFixed(2)}::numeric` })
           .where(eq(wallets.id, wallet.id))
           .returning();
         await tx.insert(transactions).values({
           fromWalletId: null,
           toWalletId: wallet.id,
-          amount: payout.toFixed(2),
+          amount: saved.toFixed(2),
           type: "vault_withdrawal",
           status: "completed",
           note: `Vault withdrawal: ${updated.name}`,
-          ...runningBalance(vaultWallet.balance, payout.toFixed(2), "CREDIT"),
+          ...runningBalance(grossWallet.balance, saved.toFixed(2), "CREDIT"),
         });
+
         if (penalty > 0) {
+          // ── Debit the penalty as its own visible ledger line ────────────────
+          const [netWallet] = await tx
+            .update(wallets)
+            .set({ balance: sql`${wallets.balance} - ${penalty.toFixed(2)}::numeric` })
+            .where(eq(wallets.id, wallet.id))
+            .returning();
+          await tx.insert(transactions).values({
+            fromWalletId: wallet.id,
+            toWalletId: null,
+            amount: penalty.toFixed(2),
+            type: "vault_break_penalty",
+            status: "completed",
+            note: penaltyNote(updated.name, quote),
+            ...runningBalance(netWallet.balance, penalty.toFixed(2), "DEBIT"),
+          });
           await tx.insert(platformRevenue).values({
             type: "vault_break_penalty",
             amount: penalty.toFixed(2),
