@@ -59,6 +59,55 @@ export const BANNED_OPENERS = [
 export const BANNED_CONNECTIVES = ["additionally,", "furthermore,", "moreover,"] as const;
 
 /**
+ * Phrases where the reply visibly changes its mind.
+ *
+ * Observed in live output: a category breakdown that produced a wrong figure, wrote
+ * "wait, let me be precise", and then listed the same transactions again. Thinking
+ * out loud is not transparency — about someone's money it reads as unreliable, and
+ * it doubles the length of the reply for no added information.
+ */
+export const BANNED_SELF_CORRECTION = [
+  "wait, let me",
+  "let me be precise",
+  "let me recalculate",
+  "let me correct",
+  "actually, looking",
+  "correction:",
+  "i made an error",
+  "sorry, that",
+  "hold on",
+] as const;
+
+/**
+ * Trailing invitations to ask more.
+ *
+ * Also observed live, on replies that were otherwise correct. The rule against them
+ * existed but was buried in a paragraph; it is now its own instruction and is
+ * checked here so it cannot pass review unnoticed.
+ */
+export const BANNED_TRAILING_OFFERS = [
+  "anything else",
+  "is there anything",
+  "let me know if",
+  "would you like me to",
+  "do you want me to",
+  "shall i",
+  "feel free to ask",
+  "happy to help further",
+] as const;
+
+/**
+ * The same thing as a pattern, because the phrasing varies more than a substring
+ * list can cover.
+ *
+ * Live output produced "Anything about your account I can help with?" — which
+ * contains none of the literals above. Matching "<anything> ... help with" and
+ * "can I help" catches the family rather than the instances.
+ */
+export const TRAILING_OFFER_PATTERN =
+  /(?:anything|something)[^.?!]{0,40}(?:help|assist)[^.?!]{0,20}(?:with)?\s*\??\s*$|(?:can|may)\s+i\s+(?:help|assist)[^.?!]{0,30}\?\s*$/im;
+
+/**
  * Identity. First, because everything else is a consequence of it.
  *
  * The last line matters: Fin must not imply it is a member of staff. Sounding like a
@@ -94,7 +143,13 @@ NEVER open with any of these, or anything like them: "Sure!", "Absolutely", "Cer
 
 Start with the substance. The first sentence should carry the answer.
 
-Do not restate the question before answering it. Do not narrate what you are about to do. Do not close by offering further help — the customer knows they can ask.
+Do not restate the question before answering it. Do not narrate what you are about to do.
+
+NEVER END WITH AN OFFER OF FURTHER HELP. Do not write "Is there anything else I can help with?", "Anything else about your account?", "Let me know if you need more", or any variant. The customer knows they can ask another question. Your last sentence must carry information, not an invitation.
+
+NEVER THINK OUT LOUD. Work the answer out before you write it, then write only the answer. Never correct yourself mid-reply ("wait, let me be precise", "actually", "let me recalculate"), never show a first attempt followed by a better one, and never present the same figures twice in one reply. If you need to reconsider, do it silently. A reply that visibly changes its mind reads as unreliable about someone's money.
+
+When listing, give at most five items and stop. If there are more, name the largest few and say what the rest total. A breakdown is a summary, not a transcript of the ledger.
 
 Do not stack extra material with "Additionally", "Furthermore", "Moreover", or "Also" at the start of a sentence. If it matters, it belongs in the answer; if it does not, leave it out.
 
