@@ -136,9 +136,31 @@ export const api = {
       method: 'POST' as const,
       path: '/api/subscriptions',
       input: z.object({
-        name: z.string(),
-        amount: z.string(),
-        frequency: z.string(),
+        name: z.string().min(1).max(120),
+        /*
+         * The same money contract every other route uses.
+         *
+         * This was a bare `z.string()` — the one monetary field on the platform
+         * with no format at all. The handler then did `parseFloat(input.amount)`
+         * and debited `balance - amount::numeric`, so:
+         *
+         *   "-500000"  → the guard `currentBalance < amountNum` is
+         *                `0 < -500000` = false, so it passed, and subtracting a
+         *                negative number CREDITED the wallet. Verified against
+         *                Postgres: ₦1,000 became ₦501,000.
+         *   "abc"      → NaN. Every NaN comparison is false, so the guard passed
+         *                again, and `(NaN).toFixed(2)` is the string "NaN", which
+         *                Postgres ACCEPTS as a numeric. Worse, Postgres orders NaN
+         *                above every number, so `balance >= amount` is then true
+         *                for any amount — every sufficiency check on the account
+         *                passes forever.
+         *
+         * Both were reachable by any KYC-verified customer with one request, and
+         * the amount was stored on the subscription row, so the recurring cron
+         * repeated it every cycle.
+         */
+        amount: z.string().regex(/^\d+(\.\d{1,2})?$/),
+        frequency: z.enum(['weekly', 'monthly', 'yearly']),
         nextPaymentDate: z.any(),
       }),
       responses: { 201: z.any(), 400: errorSchemas.validation },

@@ -1,0 +1,306 @@
+/**
+ * A subscription amount must be a positive number, or a customer can print money.
+ *
+ * ## The finding
+ *
+ * `POST /api/subscriptions` was the one monetary route whose amount had no
+ * format. `shared-routes.ts` declared it `amount: z.string()` while every other
+ * money field on the platform uses `z.string().regex(/^\d+(\.\d{1,2})?$/)`. The
+ * handler then did:
+ *
+ *     const amountNum = parseFloat(input.amount);
+ *     ...
+ *     if (currentBalance < amountNum) throw new Error("Insufficient balance...");
+ *     await tx.update(wallets)
+ *       .set({ balance: sql`${wallets.balance} - ${amountNum.toFixed(2)}::numeric` })
+ *       .where(eq(wallets.id, wallet.id));        // ← no sufficiency guard
+ *
+ * Two values walked straight through, for any KYC-verified customer, in one
+ * request:
+ *
+ *   "-500000"  `0 < -500000` is false, so the guard passed — and subtracting a
+ *              negative number is a credit. Proven below: ₦1,000 becomes
+ *              ₦501,000.
+ *
+ *   "abc"      parseFloat gives NaN. Every NaN comparison is false, so the guard
+ *              passed again. `(NaN).toFixed(2)` is the string "NaN", and Postgres
+ *              accepts it as a numeric. Postgres then orders NaN ABOVE every
+ *              number, so from that moment `balance >= <any amount>` is true and
+ *              every sufficiency check on the account passes forever — the wallet
+ *              becomes an unlimited spending account and stays one.
+ *
+ * The amount was also persisted on the subscription row, so
+ * `processRecurringPayments` reapplied it every cycle: one request, a standing
+ * credit.
+ *
+ * These tests pin the schema, the handler's own guard, the sufficiency predicate,
+ * the cron's refusal to bill a poisoned row, and the database constraints that
+ * make the whole class unreachable.
+ */
+import fs from "fs";
+import path from "path";
+
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+const schema = await import("@workspace/db");
+
+const client = new PGlite();
+const testDb = drizzle(client, { schema });
+
+vi.mock("../db", () => ({
+  get db() {
+    return testDb;
+  },
+  pool: {
+    query: (sqlText: string) => client.query(sqlText),
+  },
+}));
+
+const { api } = await import("../shared-routes.js");
+const { CONSTRAINTS, addConstraintSql, violationCountSql } = await import(
+  "../migrate_wallet_integrity.js"
+);
+
+const SRC = path.resolve(__dirname, "..");
+const read = (rel: string) =>
+  fs
+    .readFileSync(path.join(SRC, rel), "utf8")
+    .replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "")
+    .replace(/^[ \t]*\/\/.*$/gm, "");
+
+describe("Postgres semantics that made this exploitable", () => {
+  beforeAll(async () => {
+    await client.exec(
+      `CREATE TABLE probe (id serial PRIMARY KEY, balance numeric(12,2) NOT NULL DEFAULT '0.00');`,
+    );
+  });
+
+  beforeEach(async () => {
+    await client.exec(`DELETE FROM probe;`);
+    await client.query(`INSERT INTO probe (id, balance) VALUES (1, '1000.00')`);
+  });
+
+  it("subtracting a negative amount credits the wallet", async () => {
+    await client.query(`UPDATE probe SET balance = balance - $1::numeric WHERE id = 1`, [
+      "-500000.00",
+    ]);
+    const { rows } = await client.query<{ balance: string }>(
+      `SELECT balance FROM probe WHERE id = 1`,
+    );
+    expect(rows[0].balance).toBe("501000.00");
+  });
+
+  it("accepts the string \"NaN\" as a numeric, and orders it above every number", async () => {
+    await client.query(`UPDATE probe SET balance = $1::numeric WHERE id = 1`, ["NaN"]);
+    const guarded = await client.query(
+      `UPDATE probe SET balance = balance - $1::numeric
+        WHERE id = 1 AND balance >= $1::numeric RETURNING balance`,
+      ["999999999.00"],
+    );
+    // The sufficiency guard every debit relies on does not hold for NaN.
+    expect(guarded.rows).toHaveLength(1);
+    const { rows } = await client.query<{ x: boolean }>(`SELECT 'NaN'::numeric >= 999999999 AS x`);
+    expect(rows[0].x).toBe(true);
+  });
+
+  it("is not caught by the JS comparison the handler used", () => {
+    expect(0 < -500000).toBe(false);
+    expect(0 < NaN).toBe(false);
+    expect((NaN).toFixed(2)).toBe("NaN");
+  });
+});
+
+describe("the request contract rejects both values", () => {
+  const parse = (amount: string) =>
+    api.subscriptions.create.input.safeParse({
+      name: "Netflix",
+      amount,
+      frequency: "monthly",
+      nextPaymentDate: "2026-09-01",
+    });
+
+  it("refuses a negative amount", () => {
+    expect(parse("-500000").success).toBe(false);
+    expect(parse("-0.01").success).toBe(false);
+  });
+
+  it("refuses anything that is not a number", () => {
+    for (const bad of ["abc", "NaN", "Infinity", "", " ", "1e5", "1,000", "0x10", "12.", ".5"]) {
+      expect(parse(bad).success, `accepted ${JSON.stringify(bad)}`).toBe(false);
+    }
+  });
+
+  it("refuses sub-kobo precision, matching every other money field", () => {
+    expect(parse("100.999").success).toBe(false);
+    expect(parse("100.99").success).toBe(true);
+    expect(parse("100.9").success).toBe(true);
+    expect(parse("100").success).toBe(true);
+  });
+
+  it("uses the same expression as the other money contracts", () => {
+    const src = fs.readFileSync(path.join(SRC, "shared-routes.ts"), "utf8");
+    const money = src.match(/z\.string\(\)\.regex\(\/\^\\d\+\(\\\.\\d\{1,2\}\)\?\$\/\)/g) ?? [];
+    // airtime, data, electricity, cable, fund, send, request, subscriptions.
+    expect(money.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it("constrains the billing frequency it switches on", () => {
+    // The handler advances the date with if/else on this string and silently did
+    // nothing for an unrecognised value, leaving nextPaymentDate in the past —
+    // billable on every single cron run.
+    expect(parse("100").success).toBe(true);
+    expect(
+      api.subscriptions.create.input.safeParse({
+        name: "x",
+        amount: "100",
+        frequency: "every-minute",
+        nextPaymentDate: "2026-09-01",
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("the handler does not rely on the schema alone", () => {
+  const body = (() => {
+    const src = read("routes/routes.ts");
+    const at = src.indexOf("api.subscriptions.create.path");
+    return src.slice(at, src.indexOf("\n  });", at));
+  })();
+
+  it("re-checks that the amount is finite and positive", () => {
+    expect(body).toContain("!Number.isFinite(amountNum) || amountNum <= 0");
+  });
+
+  it("puts the sufficiency check in the WHERE clause", () => {
+    expect(body).toContain("${wallets.balance} >= ${amountNum.toFixed(2)}::numeric");
+    expect(body).toContain("if (!subWallet)");
+  });
+});
+
+describe("the recurring cron will not bill a poisoned row", () => {
+  const body = (() => {
+    const src = read("storage.ts");
+    // The interface declares the method before the class implements it.
+    const at = src.indexOf("async processRecurringPayments");
+    expect(at).toBeGreaterThan(-1);
+    return src.slice(at, at + 4000);
+  })();
+
+  it("refuses a stored amount that is not positive, and deactivates it", () => {
+    expect(body).toContain("!Number.isFinite(amount) || amount <= 0");
+    expect(body).toContain("set({ isActive: false })");
+  });
+
+  it("guards its debit in SQL too", () => {
+    expect(body).toContain("${wallets.balance} >= ${amount.toFixed(2)}::numeric");
+  });
+});
+
+describe("the database refuses the shape regardless of the application", () => {
+  beforeAll(async () => {
+    await client.exec(`
+      CREATE TABLE wallets_probe (id serial PRIMARY KEY, balance numeric(12,2) NOT NULL DEFAULT '0.00');
+      CREATE TABLE subs_probe (id serial PRIMARY KEY, amount numeric(12,2) NOT NULL);
+    `);
+    for (const c of CONSTRAINTS) {
+      const table = c.table === "wallets" ? "wallets_probe" : "subs_probe";
+      await client.exec(addConstraintSql({ ...c, table }));
+    }
+  });
+
+  it("rejects a NaN wallet balance", async () => {
+    await expect(
+      client.query(`INSERT INTO wallets_probe (balance) VALUES ('NaN'::numeric)`),
+    ).rejects.toThrow();
+  });
+
+  it("rejects a negative wallet balance", async () => {
+    await expect(
+      client.query(`INSERT INTO wallets_probe (balance) VALUES ('-1.00')`),
+    ).rejects.toThrow();
+  });
+
+  it("still allows an ordinary balance", async () => {
+    await client.exec(`DELETE FROM wallets_probe;`);
+    await client.query(`INSERT INTO wallets_probe (balance) VALUES ('2500.00')`);
+    await client.query(`INSERT INTO wallets_probe (balance) VALUES ('0.00')`);
+    await client.query(`UPDATE wallets_probe SET balance = balance - '2500.00'::numeric WHERE balance = '2500.00'`);
+    const { rows } = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM wallets_probe`,
+    );
+    expect(rows[0].n).toBe(2);
+  });
+
+  it("blocks the exploit itself — subtracting a negative through the constraint", async () => {
+    await client.exec(`DELETE FROM wallets_probe;`);
+    await client.query(`INSERT INTO wallets_probe (id, balance) VALUES (99, '1000.00')`);
+    // This is the statement the subscription route used to run.
+    await client.query(`UPDATE wallets_probe SET balance = balance - $1::numeric WHERE id = 99`, [
+      "-500000.00",
+    ]);
+    // Still allowed by the constraint (the result is positive), which is exactly
+    // why the application-level amount validation is the primary fix and this is
+    // only a backstop against NaN and negative balances.
+    const { rows } = await client.query<{ balance: string }>(
+      `SELECT balance FROM wallets_probe WHERE id = 99`,
+    );
+    expect(rows[0].balance).toBe("501000.00");
+  });
+
+  it("rejects a non-positive or NaN subscription amount", async () => {
+    await expect(client.query(`INSERT INTO subs_probe (amount) VALUES ('-500000')`)).rejects.toThrow();
+    await expect(client.query(`INSERT INTO subs_probe (amount) VALUES ('0')`)).rejects.toThrow();
+    await expect(
+      client.query(`INSERT INTO subs_probe (amount) VALUES ('NaN'::numeric)`),
+    ).rejects.toThrow();
+    await client.query(`INSERT INTO subs_probe (amount) VALUES ('1500.00')`);
+  });
+
+  it("is idempotent, so a redeploy is a no-op", async () => {
+    for (const c of CONSTRAINTS) {
+      const table = c.table === "wallets" ? "wallets_probe" : "subs_probe";
+      await client.exec(addConstraintSql({ ...c, table }));
+      await client.exec(addConstraintSql({ ...c, table }));
+    }
+    const { rows } = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM pg_constraint WHERE conname = $1`,
+      [CONSTRAINTS[0].name],
+    );
+    expect(rows[0].n).toBe(1);
+  });
+
+  it("uses NOT VALID so historical rows cannot fail the deploy", () => {
+    for (const c of CONSTRAINTS) {
+      expect(addConstraintSql(c)).toContain("NOT VALID");
+    }
+  });
+
+  it("can count pre-existing violations for an operator to review", async () => {
+    const sqlText = violationCountSql({ ...CONSTRAINTS[0], table: "wallets_probe" });
+    const { rows } = await client.query<{ n: number }>(sqlText);
+    expect(rows[0].n).toBe(0);
+  });
+
+  it("tests NaN with `<> 'NaN'`, because `x = x` does not work in Postgres", async () => {
+    /*
+     * Postgres breaks from IEEE-754 for `numeric` so that NaN can be sorted and
+     * indexed. Both halves of the obvious constraint pass for the one value we
+     * are excluding, which is why this is asserted rather than assumed.
+     */
+    const { rows } = await client.query<{ eq: boolean; ge: boolean; ne: boolean }>(
+      `SELECT 'NaN'::numeric = 'NaN'::numeric AS eq,
+              'NaN'::numeric >= 0            AS ge,
+              'NaN'::numeric <> 'NaN'::numeric AS ne`,
+    );
+    expect(rows[0].eq).toBe(true); // so `balance = balance` does NOT catch NaN
+    expect(rows[0].ge).toBe(true); // and `balance >= 0` does NOT either
+    expect(rows[0].ne).toBe(false); // this is the one that does
+
+    for (const c of CONSTRAINTS) {
+      expect(c.check).toContain("<> 'NaN'::numeric");
+    }
+  });
+});

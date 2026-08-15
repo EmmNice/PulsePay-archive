@@ -1003,7 +1003,21 @@ export async function registerRoutes(
         { res.status(400).json({ message: "Invalid date format" }); return; }
       }
 
+      /*
+       * Belt and braces behind the schema.
+       *
+       * The contract in shared-routes.ts is shared with the clients and is the
+       * real guard, but this handler debits a wallet — it should not be one edit
+       * to a zod schema away from crediting one instead. A non-finite or
+       * non-positive amount can never be a subscription.
+       */
       const amountNum = parseFloat(input.amount);
+      if (!Number.isFinite(amountNum) || amountNum <= 0) {
+        { res.status(400).json({ message: "Invalid amount" }); return; }
+      }
+      if (amountNum > 1_000_000) {
+        { res.status(400).json({ message: "Maximum subscription amount is ₦1,000,000" }); return; }
+      }
 
       // Compute next payment date before the transaction
       const nextDate = new Date(nextPaymentDate);
@@ -1032,11 +1046,25 @@ export async function registerRoutes(
           isActive: true,
         }]).returning();
         sub = newSub;
-        // Debit wallet
+        /*
+         * Debit with the sufficiency guard in the WHERE clause, like every other
+         * debit in the codebase (see storage.debitWallet).
+         *
+         * This was `.where(eq(wallets.id, wallet.id))` — the only debit UPDATE
+         * without it, relying entirely on the JS comparison above. That made the
+         * JS read the sole line of defence, which is what let a negative and a
+         * NaN amount through: both make `currentBalance < amountNum` false.
+         */
         const [subWallet] = await tx.update(wallets)
           .set({ balance: sql`${wallets.balance} - ${amountNum.toFixed(2)}::numeric` })
-          .where(eq(wallets.id, wallet.id))
+          .where(and(
+            eq(wallets.id, wallet.id),
+            sql`${wallets.balance} >= ${amountNum.toFixed(2)}::numeric`,
+          ))
           .returning();
+        if (!subWallet) {
+          throw new Error(`Insufficient balance. Available: ₦${currentBalance.toLocaleString("en-NG")}`);
+        }
         // Log the transaction
         await tx.insert(transactions).values({
           fromWalletId: wallet.id, toWalletId: null,

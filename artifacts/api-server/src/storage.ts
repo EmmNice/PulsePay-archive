@@ -472,6 +472,23 @@ export class DatabaseStorage implements IStorage {
           const [wallet] = await tx.select().from(wallets).where(eq(wallets.id, fresh.walletId)).limit(1);
           if (!wallet) return;
           const amount = parseFloat(fresh.amount);
+          /*
+           * Refuse to bill a stored amount that is not a positive number.
+           *
+           * The create route accepted any string as an amount, so a negative or
+           * NaN value could be persisted on the subscription row — and this loop
+           * would then reapply it on every cycle, forever, turning one bad request
+           * into a standing credit. The route is fixed and the column now has a
+           * CHECK constraint, but this is the code that would repeat the damage,
+           * so it refuses rather than trusts what it reads.
+           */
+          if (!Number.isFinite(amount) || amount <= 0) {
+            console.error(
+              `[RecurringPayments] Subscription ${fresh.id} has a non-positive amount (${fresh.amount}) — deactivating instead of charging`,
+            );
+            await tx.update(subscriptions).set({ isActive: false }).where(eq(subscriptions.id, fresh.id));
+            return;
+          }
           const balance = parseFloat(wallet.balance);
           if (balance < amount) return; // Skip — insufficient balance; will retry next cycle
           // Advance next payment date
@@ -480,10 +497,17 @@ export class DatabaseStorage implements IStorage {
           else if (fresh.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
           else if (fresh.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
           // All three writes in the same atomic transaction — none can partially succeed
+          // Sufficiency guard in the WHERE clause, as everywhere else. The JS
+          // comparison above gives the clean "skip and retry" path; this is what
+          // actually binds.
           const [subWallet] = await tx.update(wallets)
             .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
-            .where(eq(wallets.id, fresh.walletId))
+            .where(and(
+              eq(wallets.id, fresh.walletId),
+              sql`${wallets.balance} >= ${amount.toFixed(2)}::numeric`,
+            ))
             .returning();
+          if (!subWallet) return; // Lost the balance between the read and the write.
           await tx.insert(transactions).values({
             fromWalletId: fresh.walletId, toWalletId: null,
             amount: fresh.amount, type: "subscription", status: "completed",
