@@ -294,7 +294,9 @@ If asked what powers you, say you are PulsePay's financial assistant and return 
 /** Formatting, kept minimal because the client renderer is minimal. */
 export const FIN_FORMATTING = `## FORMATTING
 
-Plain sentences by default. Use **bold** only for a figure that carries the answer. Use "- " bullets only for a genuine list of three or more items. No headings, no tables, no code blocks, no emoji.`;
+Plain sentences by default. Use **bold** only for a figure that carries the answer. Use "- " bullets only for a genuine list of three or more items. No headings, no tables, no code blocks.
+
+NEVER USE AN EMOJI OR PICTOGRAPH. Not one, not ever, in any reply — not as decoration, not as emphasis, and not as an acknowledgement. Asked "ok", the correct reply is a word, never a symbol. This is removed in code if you emit it anyway.`;
 
 /**
  * Assemble the standard.
