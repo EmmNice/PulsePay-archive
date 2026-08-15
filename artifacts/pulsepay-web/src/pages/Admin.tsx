@@ -1378,6 +1378,49 @@ export default function Admin() {
     enabled: tab === "cards" && isSuperAdmin,
   });
 
+  /**
+   * The FX conversion ledger.
+   *
+   * Each row carries the rate the conversion was EXECUTED at, read from the
+   * snapshot stored on the transaction rather than recomputed at the current
+   * rate — so changing the rate below does not silently restate history.
+   */
+  const { data: fxConversions, isLoading: fxConversionsLoading } = useQuery<{
+    conversions: Array<{
+      id: number;
+      reference: string;
+      customer: string;
+      email: string | null;
+      cardId: string;
+      amountNgn: string | null;
+      amountUsd: string;
+      fxRate: string | null;
+      fxBaseRate: string | null;
+      fxMarkupRate: string | null;
+      fxSpreadNgn: string | null;
+      status: string;
+      createdAt: string | null;
+    }>;
+    totals: { count: number; ngnConverted: number; usdCredited: number; fxSpreadNgn: number };
+  }>({
+    queryKey: ["/api/admin/cards/fx-conversions"],
+    enabled: tab === "cards" && isSuperAdmin,
+  });
+
+  /*
+   * Draft state for the FX inputs.
+   *
+   * Uncontrolled-until-edited: an input bound directly to the query data resets
+   * whatever the admin is typing every time the query refetches, which for a rate
+   * field means a half-typed number can be submitted.
+   */
+  const [fxDraft, setFxDraft] = useState<Record<string, string>>({});
+  const fxSetting = (key: string) => (cardSettingsData ?? []).find((s: any) => s.key === key);
+  const fxValue = (key: string) => fxDraft[key] ?? fxSetting(key)?.value ?? "";
+  const fxBaseNum = parseFloat(fxValue("fx_base_rate")) || 0;
+  const fxMarkupNum = parseFloat(fxValue("fx_markup_rate")) || 0;
+  const fxEffective = fxBaseNum * (1 + fxMarkupNum);
+
   const { data: cardSupportCards, isLoading: cardSupportCardsLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/users", cardSupportUserId, "cards"],
     queryFn: async () => {
@@ -3665,6 +3708,244 @@ export default function Admin() {
           notes-and-status drawer.
         */}
         {/* ── Pricing Tiers & Referrals Tab ── */}
+        {/*
+          USD CARD FX.
+
+          This tab had a query and a save mutation wired up and no JSX at all, so
+          "Card Settings" rendered an empty page — the FX rate was only editable by
+          hand in the database, which is why the customer-facing screen could not
+          be trusted to display it.
+        */}
+        {tab === "cards" && isSuperAdmin && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-lg font-bold text-foreground">USD Card FX</h2>
+              <p className="text-sm text-muted-foreground">
+                The rate every NGN→USD card conversion uses. Changing it affects new conversions only.
+              </p>
+            </div>
+
+            {cardSettingsLoading ? (
+              <div className="bg-card border border-border/60 rounded-2xl p-5">
+                <p className="text-sm text-muted-foreground">Loading FX configuration…</p>
+              </div>
+            ) : (
+              <>
+                {/* Effective rate summary — what a customer actually sees */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="bg-card border border-border/60 rounded-2xl p-4">
+                    <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Wholesale Rate</p>
+                    <p className="text-2xl font-bold tabular-nums">₦{fxBaseNum.toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
+                    <p className="text-micro text-muted-foreground mt-0.5">per $1</p>
+                  </div>
+                  <div className="bg-card border border-border/60 rounded-2xl p-4">
+                    <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">FX Spread</p>
+                    <p className="text-2xl font-bold tabular-nums">{(fxMarkupNum * 100).toFixed(2)}%</p>
+                    <p className="text-micro text-muted-foreground mt-0.5">{fxMarkupNum} as a fraction</p>
+                  </div>
+                  <div className="bg-card border border-border/60 rounded-2xl p-4 ring-1 ring-primary/30">
+                    <p className="text-micro font-bold text-primary uppercase tracking-wide mb-1">Customer Rate</p>
+                    <p className="text-2xl font-bold tabular-nums" data-testid="fx-effective-rate">
+                      ₦{fxEffective.toLocaleString("en-NG", { maximumFractionDigits: 2 })}
+                    </p>
+                    <p className="text-micro text-muted-foreground mt-0.5">what the app displays</p>
+                  </div>
+                  <div className="bg-card border border-border/60 rounded-2xl p-4">
+                    <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Status</p>
+                    <p className={`text-2xl font-bold ${fxValue("fx_is_active") === "false" ? "text-destructive" : "text-emerald-600"}`}>
+                      {fxValue("fx_is_active") === "false" ? "Paused" : "Active"}
+                    </p>
+                    <p className="text-micro text-muted-foreground mt-0.5">
+                      {fxSetting("fx_base_rate")?.updatedAt
+                        ? `Updated ${format(new Date(fxSetting("fx_base_rate").updatedAt), "MMM d, h:mm a")}`
+                        : "Never updated"}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Worked example, so a slipped decimal is obvious before saving */}
+                <div className="bg-muted/40 border border-border/60 rounded-2xl px-5 py-4">
+                  <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-2">Preview</p>
+                  <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+                    {[2000, 5000, 10000, 20000].map((amt) => (
+                      <span key={amt} className="tabular-nums">
+                        ₦{amt.toLocaleString("en-NG")} →{" "}
+                        <strong>${fxEffective > 0 ? (amt / fxEffective).toFixed(2) : "0.00"}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Editable settings */}
+                <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
+                  <div className="p-5 border-b border-border/60">
+                    <h3 className="font-bold">FX Configuration</h3>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Values are validated server-side. The spread is a fraction — 0.015 means 1.5%.
+                    </p>
+                  </div>
+                  <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {[
+                      { key: "fx_base_rate", label: "Wholesale Rate (₦ per $1)", placeholder: "1650", type: "number", step: "0.01" },
+                      { key: "fx_markup_rate", label: "FX Spread (fraction)", placeholder: "0.015", type: "number", step: "0.001" },
+                      { key: "fx_min_fund_ngn", label: "Minimum Funding (₦, optional)", placeholder: "No minimum", type: "number", step: "1" },
+                      { key: "fx_max_fund_ngn", label: "Maximum Funding (₦, optional)", placeholder: "No maximum", type: "number", step: "1" },
+                    ].map((f) => {
+                      const saved = fxSetting(f.key);
+                      const dirty = fxDraft[f.key] !== undefined && fxDraft[f.key] !== (saved?.value ?? "");
+                      return (
+                        <div key={f.key}>
+                          <label className="text-micro font-bold text-muted-foreground uppercase">{f.label}</label>
+                          <div className="flex gap-2 mt-1">
+                            <input
+                              type={f.type}
+                              step={f.step}
+                              value={fxValue(f.key)}
+                              placeholder={f.placeholder}
+                              onChange={(e) => setFxDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+                              className="flex-1 h-9 rounded-lg border border-input bg-background px-3 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-ring/40"
+                              data-testid={`fx-input-${f.key}`}
+                            />
+                            <button
+                              disabled={!dirty || cardSettingMutation.isPending || !saved}
+                              onClick={() => cardSettingMutation.mutate({ key: f.key, value: fxValue(f.key) })}
+                              className="px-3 h-9 rounded-lg bg-primary text-primary-foreground text-xs font-semibold disabled:opacity-40 hover:opacity-90"
+                              data-testid={`fx-save-${f.key}`}
+                            >
+                              Save
+                            </button>
+                          </div>
+                          {!saved && (
+                            <p className="text-micro text-muted-foreground mt-1">
+                              Not configured — set it in the database or redeploy to seed it.
+                            </p>
+                          )}
+                          {saved?.updatedBy && (
+                            <p className="text-micro text-muted-foreground mt-1">
+                              Last changed by {saved.updatedBy}
+                              {saved.updatedAt ? ` · ${format(new Date(saved.updatedAt), "MMM d, h:mm a")}` : ""}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="px-5 pb-5">
+                    <label className="text-micro font-bold text-muted-foreground uppercase">Conversions Enabled</label>
+                    <div className="flex gap-2 mt-1">
+                      <select
+                        value={fxValue("fx_is_active") || "true"}
+                        onChange={(e) => setFxDraft((d) => ({ ...d, fx_is_active: e.target.value }))}
+                        className="h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40"
+                        data-testid="fx-input-active"
+                      >
+                        <option value="true">Active — customers can fund USD cards</option>
+                        <option value="false">Paused — funding is refused</option>
+                      </select>
+                      <button
+                        disabled={
+                          cardSettingMutation.isPending ||
+                          fxDraft.fx_is_active === undefined ||
+                          fxDraft.fx_is_active === (fxSetting("fx_is_active")?.value ?? "true")
+                        }
+                        onClick={() => cardSettingMutation.mutate({ key: "fx_is_active", value: fxValue("fx_is_active") })}
+                        className="px-3 h-9 rounded-lg bg-primary text-primary-foreground text-xs font-semibold disabled:opacity-40 hover:opacity-90"
+                        data-testid="fx-save-active"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* FX revenue + conversion ledger */}
+                <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
+                  <div className="p-5 border-b border-border/60 flex items-center justify-between flex-wrap gap-3">
+                    <div>
+                      <h3 className="font-bold">FX Conversions</h3>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        Rates shown are the rates each conversion executed at, not the current rate.
+                      </p>
+                    </div>
+                    {fxConversions?.totals && (
+                      <div className="flex gap-5 text-right">
+                        <div>
+                          <p className="text-micro font-bold text-muted-foreground uppercase">Converted</p>
+                          <p className="text-sm font-bold tabular-nums">₦{fxConversions.totals.ngnConverted.toLocaleString("en-NG")}</p>
+                        </div>
+                        <div>
+                          <p className="text-micro font-bold text-muted-foreground uppercase">Credited</p>
+                          <p className="text-sm font-bold tabular-nums">${fxConversions.totals.usdCredited.toFixed(2)}</p>
+                        </div>
+                        <div>
+                          <p className="text-micro font-bold text-emerald-600 uppercase">FX Revenue</p>
+                          <p className="text-sm font-bold tabular-nums text-emerald-600" data-testid="fx-total-revenue">
+                            ₦{fxConversions.totals.fxSpreadNgn.toLocaleString("en-NG")}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {fxConversionsLoading ? (
+                    <p className="p-5 text-sm text-muted-foreground">Loading conversions…</p>
+                  ) : !fxConversions?.conversions?.length ? (
+                    <p className="p-5 text-sm text-muted-foreground">
+                      No FX conversions recorded yet. Conversions made before the rate snapshot was added are not listed,
+                      because the rate they used was never stored.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead className="bg-muted/40">
+                          <tr className="text-left">
+                            {["Customer", "NGN", "USD", "Rate", "Spread", "Status", "When", "Reference"].map((h) => (
+                              <th key={h} className="px-4 py-2.5 text-micro font-bold text-muted-foreground uppercase tracking-wide whitespace-nowrap">{h}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border/40">
+                          {fxConversions.conversions.map((c) => (
+                            <tr key={c.id} data-testid={`fx-conversion-${c.id}`}>
+                              <td className="px-4 py-2.5">
+                                <p className="font-medium truncate max-w-[160px]">{c.customer}</p>
+                                {c.email && <p className="text-micro text-muted-foreground truncate max-w-[160px]">{c.email}</p>}
+                              </td>
+                              <td className="px-4 py-2.5 tabular-nums whitespace-nowrap">
+                                ₦{c.amountNgn ? parseFloat(c.amountNgn).toLocaleString("en-NG") : "—"}
+                              </td>
+                              <td className="px-4 py-2.5 tabular-nums font-semibold whitespace-nowrap">${parseFloat(c.amountUsd).toFixed(2)}</td>
+                              <td className="px-4 py-2.5 tabular-nums whitespace-nowrap">
+                                {c.fxRate ? `₦${parseFloat(c.fxRate).toFixed(2)}` : "—"}
+                                {c.fxMarkupRate && (
+                                  <span className="text-micro text-muted-foreground block">
+                                    {(parseFloat(c.fxMarkupRate) * 100).toFixed(2)}% spread
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-2.5 tabular-nums text-emerald-600 whitespace-nowrap">
+                                {c.fxSpreadNgn ? `₦${parseFloat(c.fxSpreadNgn).toLocaleString("en-NG")}` : "—"}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${c.status === "SUCCESS" ? "bg-emerald-500/10 text-emerald-600" : "bg-destructive-surface text-destructive"}`}>
+                                  {c.status}
+                                </span>
+                              </td>
+                              <td className="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap">
+                                {c.createdAt ? format(new Date(c.createdAt), "MMM d, h:mm a") : "—"}
+                              </td>
+                              <td className="px-4 py-2.5 text-micro font-mono text-muted-foreground whitespace-nowrap">{c.reference}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {tab === "pricing" && isSuperAdmin && (
           <div className="space-y-6">
             <div>

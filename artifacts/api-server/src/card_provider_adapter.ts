@@ -120,24 +120,24 @@ export async function terminateCard(cardId: string): Promise<void> {
 }
 
 /**
- * Fund a USD card from NGN wallet.
- * FX engine: final_rate = base_rate + markup_rate (admin-configurable).
- * The calculated USD amount is passed to AllaweeAdapter.fundVirtualCard.
+ * Credit an already-converted USD amount to the card at the issuer.
+ *
+ * This used to be `fundCardUsd`, which did three things: computed the FX
+ * conversion, called the issuer, and returned the margin. That coupling caused
+ * the bug it is being split to fix — because the conversion and the provider call
+ * were one await, there was no point between them at which the caller could take
+ * the customer's naira, so the issuer was funded before the wallet was debited.
+ *
+ * The arithmetic now lives in `cards/fx.ts` (the single rate authority) and this
+ * function does exactly one thing: tell the issuer. The caller decides the order,
+ * which is the only place that decision can safely be made.
  */
-export async function fundCardUsd(params: {
+export async function fundCardUsdAtIssuer(params: {
   cardId: string;
-  amountNgn: number;
-  fxBaseRate: number;
-  fxMarkupRate: number;
-}): Promise<{ amountUsd: number; effectiveRate: number; fxProfit: number }> {
-  const effectiveRate = params.fxBaseRate * (1 + params.fxMarkupRate);
-  const amountUsd = parseFloat((params.amountNgn / effectiveRate).toFixed(2));
-  const fxProfit = parseFloat((params.amountNgn * params.fxMarkupRate / effectiveRate).toFixed(4));
-
+  amountUsd: number;
+}): Promise<void> {
   // Delegate real API call to AllaweeAdapter (handles mock internally)
-  await getAllawee().fundVirtualCard(params.cardId, amountUsd);
-
-  return { amountUsd, effectiveRate, fxProfit };
+  await getAllawee().fundVirtualCard(params.cardId, params.amountUsd);
 }
 
 /**
@@ -153,8 +153,11 @@ export async function fundCardNgn(params: {
 
 /**
  * Withdraw from card back to wallet.
- * USD card → converts at spot rate (no markup on withdrawal).
+ * USD card → converts at the wholesale rate (no markup on the way out).
  * NGN card → 1:1.
+ *
+ * The rate is passed in rather than read here, because `cards/fx.ts` is the only
+ * module that reads it.
  */
 export async function withdrawFromCard(params: {
   cardId: string;

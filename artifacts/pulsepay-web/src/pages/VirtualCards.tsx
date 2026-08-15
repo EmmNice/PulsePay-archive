@@ -1,5 +1,5 @@
 import { useState, useRef } from "react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
@@ -18,7 +18,7 @@ import {
   ChevronRight, Settings, Bell, BellOff, HelpCircle, Wifi,
   X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw,
   History, Trash2, AlertTriangle, Globe, DollarSign, KeyRound, Smartphone, WifiOff,
-  Archive,
+  Archive, ArrowLeft,
 } from "lucide-react";
 import { PulsePayMark } from "@/components/brand/PulsePayMark";
 
@@ -430,7 +430,20 @@ type ViewState =
   | { screen: "create" };
 
 // ── PIN Gate ────────────────────────────────────────────────────────────────
-function PinGate({ onUnlocked, userId }: { onUnlocked: () => void; userId: string }) {
+/**
+ * The card-access PIN gate.
+ *
+ * `onCancel` is not optional, and that is the point. This screen had no way out:
+ * it renders instead of the whole Cards page, outside `<Layout>`, so neither the
+ * app header nor the bottom tab bar was on screen. Tapping the Cards tab by
+ * accident meant entering your transfer PIN to get back to anything else — a
+ * confirmation dialog you can only dismiss by authenticating.
+ *
+ * The back affordance matches `features/security/PinScreen.tsx`, which is the
+ * app's established pattern for a full-screen gate: an ArrowLeft ghost button in
+ * a header row, with the title beside it.
+ */
+function PinGate({ onUnlocked, onCancel, userId }: { onUnlocked: () => void; onCancel: () => void; userId: string }) {
   const [digits, setDigits] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [locked, setLocked] = useState(false);
@@ -499,7 +512,23 @@ function PinGate({ onUnlocked, userId }: { onUnlocked: () => void; userId: strin
   const pad = ["1","2","3","4","5","6","7","8","9","","0","⌫"];
 
   return (
-    <div className="min-h-screen bg-background flex flex-col items-center justify-center px-6">
+    <div className="min-h-screen bg-background flex flex-col px-6">
+      {/*
+        The way out. Positioned in a header row rather than floating, so it is in
+        the place a back button is on every other screen in the app.
+      */}
+      <div className="pt-5 pb-2">
+        <button
+          onClick={onCancel}
+          className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted active:scale-95 transition-all"
+          aria-label="Go back"
+          data-testid="pin-gate-back"
+        >
+          <ArrowLeft className="w-5 h-5 text-foreground" />
+        </button>
+      </div>
+
+      <div className="flex-1 flex flex-col items-center justify-center pb-16">
       <div className="w-full max-w-xs text-center">
         <div className="w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto mb-5">
           <CreditCard className="w-8 h-8 text-primary" />
@@ -563,6 +592,30 @@ function PinGate({ onUnlocked, userId }: { onUnlocked: () => void; userId: strin
             })}
           </div>
         )}
+
+        {/*
+          A locked-out customer has no PIN to enter, so the keypad is hidden and
+          the only useful actions are leaving and getting help. Previously this
+          state showed an error above an invisible keypad with no way forward at
+          all — a dead end inside a dead end.
+        */}
+        {locked && (
+          <div className="space-y-2">
+            <button
+              onClick={onCancel}
+              className="w-full h-11 rounded-xl bg-primary text-primary-foreground font-semibold text-sm active:scale-[0.98] transition-all"
+              data-testid="pin-locked-leave"
+            >
+              Go back
+            </button>
+            <Link href="/support">
+              <button className="w-full h-11 rounded-xl border border-border/60 font-semibold text-sm hover:bg-muted active:scale-[0.98] transition-all">
+                Contact support
+              </button>
+            </Link>
+          </div>
+        )}
+      </div>
       </div>
     </div>
   );
@@ -620,6 +673,18 @@ export default function VirtualCards() {
   const carouselRef = useRef<HTMLDivElement>(null);
 
   const hasPin = (user as any)?.hasPin ?? false;
+  const [, navigate] = useLocation();
+
+  /**
+   * Leaving the Cards section without unlocking it.
+   *
+   * Navigates rather than calling `history.back()`: the gate is reachable from a
+   * notification deep link, a direct URL and a hard refresh, in which case there
+   * is no in-app history entry to go back to and `back()` would leave the browser
+   * or do nothing. `/dashboard` is the tab bar's default and the app's own
+   * fallback destination elsewhere.
+   */
+  const leaveCards = () => navigate("/dashboard");
 
   // PIN gate is rendered inside JSX below (after all hooks)
 
@@ -678,6 +743,57 @@ export default function VirtualCards() {
     queryKey: ["/api/cards/pricing"],
     queryFn: () => apiRequest("GET", "/api/cards/pricing").then((r) => r.json()),
   });
+
+  /**
+   * The live NGN→USD rate, from the server.
+   *
+   * The rate is NEVER hardcoded here. The client is told `effectiveRate` at full
+   * precision and reproduces the server's arithmetic locally so the preview
+   * updates on every keystroke without a request per character — but the server
+   * recalculates from its own configuration when funding is confirmed, and
+   * rejects a preview built on a stale rate with FX_RATE_CHANGED.
+   *
+   * `staleTime: 0` with a refetch on mount: an operator can change the rate at
+   * any time, and showing a cached rate from an earlier visit is how a customer
+   * ends up confirming a number that is no longer true.
+   */
+  const { data: fx, isLoading: fxLoading, isError: fxError } = useQuery<{
+    baseRate: number;
+    effectiveRate: number;
+    markupRate: number;
+    spreadIncluded: boolean;
+    isActive: boolean;
+    minFundNgn: number | null;
+    maxFundNgn: number | null;
+    display: string;
+  }>({
+    queryKey: ["/api/cards/fx"],
+    queryFn: () => apiRequest("GET", "/api/cards/fx").then((r) => r.json()),
+    staleTime: 0,
+  });
+
+  /**
+   * The conversion preview.
+   *
+   * Mirrors `quoteNgnToUsd` on the server exactly, including the 2dp rounding —
+   * if these two ever diverge the customer is shown one figure and charged
+   * another, so the rounding is deliberate and must stay in step with
+   * cards/fx.ts.
+   */
+  const fundNgn = parseFloat(fundAmt);
+  const fundPreview = (() => {
+    if (!fx || !Number.isFinite(fundNgn) || fundNgn <= 0) return null;
+    const amountUsd = parseFloat((fundNgn / fx.effectiveRate).toFixed(2));
+    const belowMin = fx.minFundNgn !== null && fundNgn < fx.minFundNgn;
+    const aboveMax = fx.maxFundNgn !== null && fundNgn > fx.maxFundNgn;
+    return {
+      amountUsd,
+      belowMin,
+      aboveMax,
+      tooSmall: amountUsd <= 0,
+      acceptable: !belowMin && !aboveMax && amountUsd > 0 && fx.isActive,
+    };
+  })();
 
   const issuanceFeeNgn = pricing ? pricing.issuance[newCurrency].amountNgn : null;
   const maintenanceFeeNgn = pricing ? pricing.maintenance[newCurrency].amountNgn : null;
@@ -748,18 +864,57 @@ export default function VirtualCards() {
   });
 
   const fundMutation = useMutation({
-    mutationFn: ({ cardId, amount }: { cardId: string; amount: number }) =>
-      apiRequest("POST", `/api/cards/${cardId}/fund`, { amountNgn: amount }, {
+    mutationFn: ({ cardId, amount, expectedUsd }: { cardId: string; amount: number; expectedUsd?: number }) =>
+      apiRequest("POST", `/api/cards/${cardId}/fund`, {
+        amountNgn: amount,
+        /*
+         * What we showed the customer.
+         *
+         * The server recalculates independently and refuses if it disagrees, so
+         * the customer can never be charged against a rate they did not see. This
+         * is a check, not an instruction — the server does not use this value for
+         * anything except comparison.
+         */
+        ...(expectedUsd === undefined ? {} : { expectedUsd }),
+      }, {
         // One key per funding action, so a double-tap tops the card up once.
         idempotencyKey: newIdempotencyKey(),
       }).then((r) => r.json()),
     onSuccess: (updated) => {
       invalidate();
-      if (updated.alertsEnabled) toast({ title: "Card funded!" });
+      // Re-read the rate: this conversion may have been the last one at it.
+      queryClient.invalidateQueries({ queryKey: ["/api/cards/fx"] });
+      if (updated.alertsEnabled) {
+        toast({
+          title: "Card funded",
+          description: updated.conversion
+            ? `$${updated.conversion.amountUsd.toFixed(2)} added at ₦${updated.conversion.effectiveRate.toFixed(2)}/$`
+            : undefined,
+        });
+      }
       setFundAmt("");
       setView({ screen: "detail", card: updated });
     },
-    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
+    onError: (e: any) => {
+      /*
+       * The rate moved between preview and confirmation.
+       *
+       * Handled distinctly because the fix is "look at the new number", not "try
+       * again" — the generic retry copy would have the customer re-submitting
+       * against a rate that will keep being rejected.
+       */
+      const code = e?.body?.code ?? e?.code;
+      if (code === "FX_RATE_CHANGED") {
+        queryClient.invalidateQueries({ queryKey: ["/api/cards/fx"] });
+        toast({
+          title: "The rate changed",
+          description: "Please check the new amount and confirm again.",
+          variant: "destructive",
+        });
+        return;
+      }
+      toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" });
+    },
   });
 
   const withdrawMutation = useMutation({
@@ -846,7 +1001,7 @@ export default function VirtualCards() {
 
   // ── PIN GATE (after all hooks — Rules of Hooks compliant) ──────────────────
   if (hasPin && !pinUnlocked) {
-    return <PinGate onUnlocked={() => setPinUnlocked(true)} userId={user?.id ?? ""} />;
+    return <PinGate onUnlocked={() => setPinUnlocked(true)} onCancel={leaveCards} userId={user?.id ?? ""} />;
   }
 
   /* ── CONNECTED SUBSCRIPTIONS / MERCHANT CONTROLS SCREEN ── */
@@ -1038,28 +1193,153 @@ export default function VirtualCards() {
           <p className="text-sm text-muted-foreground mb-6">{card.maskedNumber}</p>
           <div className="space-y-4">
             <div className="space-y-1">
-              <Label>{isUsd ? "Amount in ₦ (converted to $)" : "Amount in ₦"}</Label>
-              <Input type="number" placeholder="e.g. 5,000" value={fundAmt} onChange={(e) => setFundAmt(e.target.value)} className="h-12 text-base" />
-              {isUsd && (
-                <p className="text-xs text-muted-foreground">FX spread applied. Final USD amount shown after confirmation.</p>
-              )}
+              <Label>Amount</Label>
+              <Input
+                type="number"
+                inputMode="decimal"
+                placeholder="e.g. 5,000"
+                value={fundAmt}
+                onChange={(e) => setFundAmt(e.target.value)}
+                className="h-12 text-base"
+                data-testid="input-fund-amount"
+              />
             </div>
+
             <div className="flex gap-2">
               {[2000, 5000, 10000, 20000].map((amt) => (
-                <button key={amt} onClick={() => setFundAmt(String(amt))} className="flex-1 py-2 rounded-xl border border-border/60 text-xs font-semibold hover:bg-muted transition-colors">
+                <button
+                  key={amt}
+                  onClick={() => setFundAmt(String(amt))}
+                  className="flex-1 py-2 rounded-xl border border-border/60 text-xs font-semibold hover:bg-muted transition-colors"
+                  data-testid={`preset-${amt}`}
+                >
                   ₦{(amt / 1000).toFixed(0)}k
                 </button>
               ))}
             </div>
+
+            {/*
+              CONVERSION PREVIEW.
+
+              The screen used to say "FX spread applied. Final USD amount shown
+              after confirmation." — i.e. it asked the customer to convert an
+              unknown amount of money at an undisclosed rate and find out
+              afterwards. The rate and the dollars now appear as soon as an amount
+              is typed, and the same numbers are repeated on the button, so there
+              is no point in the flow where the customer does not know what they
+              are buying.
+
+              The preset buttons write into the same `fundAmt` state, so they get
+              the preview for free rather than through a second code path.
+            */}
+            {isUsd && (
+              <div className="rounded-2xl border border-border/60 bg-card px-4 py-3.5" data-testid="fx-preview">
+                {fxLoading ? (
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Fetching today's rate…
+                  </div>
+                ) : fxError || !fx ? (
+                  /* Never guess a rate on the client. If the server cannot quote
+                     one, say so and refuse rather than showing a plausible
+                     number. */
+                  <p className="text-sm text-destructive">
+                    Could not load the exchange rate. Please try again in a moment.
+                  </p>
+                ) : !fx.isActive ? (
+                  <p className="text-sm text-destructive">
+                    USD funding is temporarily unavailable.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-xs text-muted-foreground">Rate</span>
+                      <span className="text-sm font-medium tabular-nums" data-testid="fx-rate">
+                        ₦{fx.effectiveRate.toLocaleString("en-NG", { maximumFractionDigits: 2 })} / $1
+                      </span>
+                    </div>
+                    <div className="h-px bg-border/60" />
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-xs text-muted-foreground">You'll receive</span>
+                      <span className="text-lg font-bold tabular-nums" data-testid="fx-receive">
+                        {fundPreview ? `$${fundPreview.amountUsd.toFixed(2)}` : "$0.00"}
+                      </span>
+                    </div>
+                    {fx.spreadIncluded && (
+                      <p className="text-micro text-muted-foreground">Rate includes FX spread</p>
+                    )}
+                    {fundPreview?.belowMin && fx.minFundNgn !== null && (
+                      <p className="text-xs text-destructive font-medium">
+                        Minimum is ₦{fx.minFundNgn.toLocaleString("en-NG")}
+                      </p>
+                    )}
+                    {fundPreview?.aboveMax && fx.maxFundNgn !== null && (
+                      <p className="text-xs text-destructive font-medium">
+                        Maximum is ₦{fx.maxFundNgn.toLocaleString("en-NG")}
+                      </p>
+                    )}
+                    {fundPreview?.tooSmall && (
+                      <p className="text-xs text-destructive font-medium">
+                        That's less than $0.01 at today's rate.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <Button
               className="w-full h-11"
-              disabled={!fundAmt || parseFloat(fundAmt) <= 0 || fundMutation.isPending}
-              onClick={() => fundMutation.mutate({ cardId: card.cardId, amount: parseFloat(fundAmt) })}
+              disabled={
+                !fundAmt ||
+                !Number.isFinite(fundNgn) ||
+                fundNgn <= 0 ||
+                fundMutation.isPending ||
+                // A USD card cannot be funded without a rate to fund it at.
+                (isUsd && (!fx || !fundPreview?.acceptable))
+              }
+              onClick={() =>
+                fundMutation.mutate({
+                  cardId: card.cardId,
+                  amount: fundNgn,
+                  // Only sent for USD, where a rate exists to disagree about.
+                  ...(isUsd && fundPreview ? { expectedUsd: fundPreview.amountUsd } : {}),
+                })
+              }
               data-testid="button-confirm-fund"
             >
               {fundMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ArrowDownLeft className="w-4 h-4 mr-2" />}
-              Fund ₦{fundAmt ? Number(fundAmt).toLocaleString() : "0"}
+              {/*
+                The button names what the customer GETS, not what they pay.
+                "Fund ₦5,000" describes the debit; the point of this screen is
+                the dollars arriving on the card.
+              */}
+              {isUsd
+                ? fundPreview
+                  ? `Fund Card — $${fundPreview.amountUsd.toFixed(2)}`
+                  : "Fund Card"
+                : `Fund ₦${fundAmt ? Number(fundAmt).toLocaleString() : "0"}`}
             </Button>
+
+            {/* Final summary, repeated immediately above the action so the three
+                facts are on screen together at the moment of commitment. */}
+            {isUsd && fundPreview?.acceptable && fx && (
+              <div className="rounded-xl bg-muted/50 px-3.5 py-3 space-y-1.5" data-testid="fund-summary">
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground">NGN amount</span>
+                  <span className="font-medium tabular-nums">₦{fundNgn.toLocaleString("en-NG")}</span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground">FX rate</span>
+                  <span className="font-medium tabular-nums">
+                    ₦{fx.effectiveRate.toLocaleString("en-NG", { maximumFractionDigits: 2 })}/$1
+                  </span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground">USD credited</span>
+                  <span className="font-semibold tabular-nums">${fundPreview.amountUsd.toFixed(2)}</span>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </Layout>
@@ -1858,7 +2138,7 @@ export default function VirtualCards() {
 
   // PIN gate — shown after all hooks are called (Rules of Hooks compliant)
   if (hasPin && !pinUnlocked) {
-    return <PinGate onUnlocked={() => setPinUnlocked(true)} userId={user?.id ?? ""} />;
+    return <PinGate onUnlocked={() => setPinUnlocked(true)} onCancel={leaveCards} userId={user?.id ?? ""} />;
   }
 
   const activeCount = safeCards.filter((c) => c.status === "active").length;

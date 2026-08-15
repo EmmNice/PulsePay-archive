@@ -12,8 +12,8 @@
  * THE FX RATE WAS A SIXTH, STALE COPY. The cron hardcoded 1600 NGN/USD. Card
  * *funding* reads `fx_base_rate` from `card_settings` (default 1650), which an
  * operator can actually update. So fees were charged at a rate nobody could
- * change and which already disagreed with the funding rate. This module reads the
- * same setting funding does.
+ * change and which already disagreed with the funding rate. The rate now has
+ * exactly one reader, `./fx`, which this module delegates to.
  *
  * NGN CARDS WERE CHARGED A USD MAINTENANCE FEE. The cron selected every active
  * card with no currency filter, so ₦-denominated cards were billed a fee that is
@@ -34,8 +34,7 @@
  * daily run does not re-send the same warning.
  */
 
-import { sql } from "drizzle-orm";
-import { cardSettings } from "@workspace/db";
+import { getFxConfig } from "./fx.js";
 
 // ── Pricing ─────────────────────────────────────────────────────────────────
 
@@ -136,8 +135,11 @@ export function isCycleAlreadyCharged(
 
 // ── FX ──────────────────────────────────────────────────────────────────────
 
-/** Default used when no operator setting and no env override is present. */
-export const FALLBACK_NGN_PER_USD = 1650;
+/**
+ * Re-exported for compatibility. The constant now lives in ./fx, which is the
+ * single reader of the operator's rate.
+ */
+export { FALLBACK_NGN_PER_USD } from "./fx.js";
 
 type Executor = { select: (...args: any[]) => any };
 
@@ -147,25 +149,14 @@ type Executor = { select: (...args: any[]) => any };
  * Only `fx_base_rate` is applied. The `fx_markup_rate` used when funding is our
  * spread on a customer's conversion; charging it on our own fee would be
  * marking up our own price.
+ *
+ * This used to read `card_settings` itself, which made it the second of four
+ * independent readers of the rate. It now delegates to ./fx so that a change to
+ * the fallback chain, the parsing rules, or the settings keys cannot make fees
+ * and funding disagree about what the rate is.
  */
 export async function ngnPerUsd(exec: Executor): Promise<number> {
-  try {
-    const rows = await exec
-      .select({ key: cardSettings.key, value: cardSettings.value })
-      .from(cardSettings)
-      .where(sql`${cardSettings.key} = 'fx_base_rate'`);
-    const raw = rows.find((r: any) => r.key === "fx_base_rate")?.value;
-    const parsed = parseFloat(raw ?? process.env.NGN_USD_RATE ?? String(FALLBACK_NGN_PER_USD));
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  } catch (e: any) {
-    // Fall through to the env/default chain so billing never stops outright, but
-    // say so: a silent fallback here means fees are quietly charged at a rate the
-    // operator did not set, which is exactly the class of bug this module exists
-    // to remove.
-    console.error("[CardFees] Could not read fx_base_rate, using fallback rate:", e?.message);
-  }
-  const envRate = parseFloat(process.env.NGN_USD_RATE ?? "");
-  return Number.isFinite(envRate) && envRate > 0 ? envRate : FALLBACK_NGN_PER_USD;
+  return (await getFxConfig(exec)).baseRate;
 }
 
 /** Round a naira amount to kobo. */

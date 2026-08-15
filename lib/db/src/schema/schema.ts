@@ -332,6 +332,32 @@ export const cardTransactions = pgTable("card_transactions", {
   status: text("status").default("SUCCESS").notNull(), // SUCCESS | FAILED | PENDING
   description: text("description"),
   providerRef: text("provider_ref"),
+  /*
+   * FX SNAPSHOT — the rate this conversion actually happened at.
+   *
+   * Stored on the row rather than derived at read time. Without it, every past
+   * conversion silently re-prices itself in the admin ledger the moment the
+   * operator changes the rate, so the FX revenue figure cannot be reconciled
+   * against anything and a reversal hands back a different amount of naira than
+   * the customer originally paid.
+   *
+   * Nullable because rows written before this existed have no snapshot. Readers
+   * must treat null as "unknown", never as zero — see the reversal route, which
+   * falls back to the current wholesale rate only when the snapshot is absent.
+   *
+   * `amount` above is the USD credited; `sourceAmountNgn` is what the customer
+   * paid. Both are needed: the pair is the conversion, and neither can be
+   * recomputed from the other once the rate moves.
+   */
+  sourceAmountNgn: numeric("source_amount_ngn", { precision: 14, scale: 2 }),
+  /** The effective customer rate: baseRate × (1 + markupRate). */
+  fxRate: numeric("fx_rate", { precision: 14, scale: 4 }),
+  /** The wholesale rate, for margin reconciliation and reversals. */
+  fxBaseRate: numeric("fx_base_rate", { precision: 14, scale: 4 }),
+  /** The spread as a fraction at the time, e.g. 0.015000. */
+  fxMarkupRate: numeric("fx_markup_rate", { precision: 10, scale: 6 }),
+  /** Our margin on this conversion, in naira. */
+  fxSpreadNgn: numeric("fx_spread_ngn", { precision: 14, scale: 2 }),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

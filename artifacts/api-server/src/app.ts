@@ -15,6 +15,7 @@ import {
 import { runMigrations } from "./migrate_security";
 import { runCardPciMigration } from "./migrate_card_pci";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
+import { runCardFxMigrations } from "./migrate_card_fx";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 import { runFlatPricingMigration } from "./migrate_flat_pricing";
 import { runSupportTicketMigration } from "./migrate_support_tickets";
@@ -264,6 +265,18 @@ app.use("/api/", generalApiLimiter);
     await runFlatPricingMigration();
   } catch (e) {
     logger.error({ err: e }, "Flat pricing migration FAILED — transfer fees may not match the intended ₦50");
+  }
+  /*
+   * FX snapshot columns on card_transactions + the FX settings rows.
+   *
+   * Logged rather than fatal, but note what a failure means: funding still works
+   * and still converts correctly, it just cannot record the rate it used, so the
+   * admin FX ledger and reversals fall back to the live rate for those rows.
+   */
+  try {
+    await runCardFxMigrations();
+  } catch (e) {
+    logger.error({ err: e }, "Card FX migration FAILED — conversions will not record the rate they used");
   }
   /*
    * Unified support cases. Creates the three ticket tables and carries the four
