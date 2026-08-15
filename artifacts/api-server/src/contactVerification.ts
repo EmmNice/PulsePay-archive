@@ -16,7 +16,7 @@ import { and, desc, eq, isNull } from "drizzle-orm";
 import { contactVerifications, users } from "@workspace/db";
 import { db } from "./db.js";
 import { sendEmail, otpEmailHtml } from "./email.js";
-import { sendSms, smsOtp } from "./sms.js";
+import { sendSms, smsDeliverable, smsOtp } from "./sms.js";
 import { recordProviderFailure } from "./providerDiag.js";
 import { logSecurityEvent } from "./securityTelemetry.js";
 
@@ -129,6 +129,8 @@ export interface IssueResult {
    * The caller must not tell the customer to check for a message in that case.
    */
   undeliverable: boolean;
+  /** Set when a fixed sandbox code is being accepted instead of a real SMS. */
+  sandboxCode?: string | null;
   expiresAt: Date;
 }
 
@@ -193,20 +195,71 @@ export async function issueCode(opts: {
     };
   }
 
-  if (!phoneVerificationEnforced()) {
+  /*
+   * ── PHONE ────────────────────────────────────────────────────────────────────
+   *
+   * This guard used to read `if (!phoneVerificationEnforced())`, which was correct
+   * only while that function meant "TERMII_API_KEY is set". Making phone
+   * verification mandatory changed it to always return true, which made this branch
+   * DEAD — execution fell through to a `sendSms` that silently no-ops without a key
+   * and then returned `sent: true`. Signup told the customer a code was on its way
+   * to their phone, nothing had been sent, and because the phone step is now binding
+   * they were stranded there permanently.
+   *
+   * That is the same defect as the verification-email one, and the lesson is the
+   * same: ask the question you mean. This asks whether SMS can be DELIVERED, which
+   * is a different question from whether verification is REQUIRED.
+   */
+  const masked = maskPhone(destination);
+  const sandbox = sandboxPhoneCode();
+
+  if (!smsDeliverable()) {
+    if (sandbox) {
+      /*
+       * Sandbox: nothing was transmitted, but a known code IS accepted, so this is
+       * actionable rather than a dead end. `sent` stays false because no message
+       * left the building — overstating that is what the email bug did — while
+       * `undeliverable` is false because the customer can still complete the step.
+       */
+      console.warn(
+        `[ContactVerification] SMS not configured — ${masked} must use the sandbox code (SANDBOX_PHONE_OTP).`,
+      );
+      return { sent: false, destination, masked, undeliverable: false, expiresAt, sandboxCode: sandbox };
+    }
+
     /*
-     * No provider. The code is still stored so an operator who configures Termii
-     * mid-signup can resend without the customer starting over, but we say
-     * plainly that nothing was sent rather than inviting them to wait for it.
+     * No provider AND no sandbox code, with the phone step mandatory: the customer
+     * cannot finish. Recorded as a provider failure so it shows up in the admin
+     * diagnostics rather than only in a log line, because this state blocks every
+     * new signup and must not be discovered by a customer.
      */
-    console.warn(
-      `[ContactVerification] SMS is not configured (TERMII_API_KEY unset) — no code delivered to ${maskPhone(destination)}.`,
+    recordProviderFailure("sms", "sendVerificationCode", {
+      message:
+        "No SMS provider configured and SANDBOX_PHONE_OTP is unset, so the mandatory phone " +
+        "verification step cannot be completed. Set TERMII_API_KEY for real delivery, or " +
+        "SANDBOX_PHONE_OTP for sandbox testing.",
+    });
+    console.error(
+      `[ContactVerification] SMS is not configured and no sandbox code is set — ${masked} CANNOT verify.`,
     );
-    return { sent: false, destination, masked: maskPhone(destination), undeliverable: true, expiresAt };
+    return { sent: false, destination, masked, undeliverable: true, expiresAt };
   }
 
-  await sendSms(destination, smsOtp(code, "10 mins"));
-  return { sent: true, destination, masked: maskPhone(destination), undeliverable: false, expiresAt };
+  const smsResult = await sendSms(destination, smsOtp(code, "10 mins"));
+  if (!smsResult.ok) {
+    recordProviderFailure("sms", "sendVerificationCode", {
+      message: smsResult.error ?? smsResult.skipped ?? "SMS provider reported failure",
+      code: smsResult.skipped,
+    });
+    console.error(`[ContactVerification] verification SMS to ${masked} FAILED: ${smsResult.error ?? smsResult.skipped}`);
+  }
+  return {
+    sent: smsResult.ok,
+    destination,
+    masked,
+    undeliverable: !smsResult.ok,
+    expiresAt,
+  };
 }
 
 export type VerifyOutcome =

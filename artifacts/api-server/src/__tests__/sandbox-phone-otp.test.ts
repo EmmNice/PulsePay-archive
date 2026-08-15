@@ -153,3 +153,66 @@ describe("sandbox phone code — scope", () => {
     expect(src).toContain('phone_verified_via_sandbox_code: "high"');
   });
 });
+
+// ───────────────────────────────────────────────────────────────────────────────
+// The regression that making phone verification mandatory introduced.
+// ───────────────────────────────────────────────────────────────────────────────
+
+describe("issueCode never claims an SMS was sent when none was", () => {
+  const fs = require("fs") as typeof import("fs");
+  const path = require("path") as typeof import("path");
+  const src = fs.readFileSync(path.resolve(__dirname, "../contactVerification.ts"), "utf8");
+
+  it("asks whether SMS is DELIVERABLE, not whether verification is REQUIRED", () => {
+    /*
+     * The guard read `if (!phoneVerificationEnforced())`, which was correct only
+     * while that function meant "TERMII_API_KEY is set". Making verification
+     * mandatory changed it to always return true, so the branch became dead code:
+     * execution fell through to a sendSms that silently no-ops without a key and
+     * then returned `sent: true`. Signup told the customer a code was on its way,
+     * nothing had been sent, and because the phone step is now binding they were
+     * stranded there permanently.
+     */
+    expect(src).toContain("if (!smsDeliverable()) {");
+    expect(src).not.toMatch(/if \(!phoneVerificationEnforced\(\)\)\s*\{/);
+  });
+
+  it("returns sent:false when there is no provider, sandbox code or not", () => {
+    // `sent` describes transmission. Nothing was transmitted in either case.
+    const branch = src.slice(src.indexOf("if (!smsDeliverable()) {"), src.indexOf("const smsResult ="));
+    expect(branch).toContain("return { sent: false, destination, masked, undeliverable: false, expiresAt, sandboxCode: sandbox }");
+    expect(branch).toContain("return { sent: false, destination, masked, undeliverable: true, expiresAt }");
+    expect(branch).not.toContain("sent: true");
+  });
+
+  it("reports the un-completable state to provider diagnostics", () => {
+    // No provider AND no sandbox code means every new signup is blocked. That must
+    // not be discovered by a customer.
+    const branch = src.slice(src.indexOf("if (!smsDeliverable()) {"), src.indexOf("const smsResult ="));
+    expect(branch).toContain('recordProviderFailure("sms", "sendVerificationCode"');
+  });
+
+  it("inspects the SMS result when a provider IS configured", () => {
+    // sendSms returned void, so a Termii rejection was indistinguishable from a
+    // delivered message — the same defect as the verification email.
+    expect(src).toContain("const smsResult = await sendSms(destination, smsOtp(code, \"10 mins\"));");
+    expect(src).toContain("sent: smsResult.ok,");
+    expect(src).toContain("undeliverable: !smsResult.ok,");
+  });
+});
+
+describe("sendSms reports what happened", () => {
+  it("returns a result rather than void", async () => {
+    const { sendSms } = await import("../sms.js");
+    delete process.env.TERMII_API_KEY;
+    const r = await sendSms("08031234567", "test");
+    expect(r.ok).toBe(false);
+    expect(r.skipped).toBe("not_configured");
+  });
+
+  it("still does not throw, because ~30 alert call sites depend on that", async () => {
+    const { sendSms } = await import("../sms.js");
+    delete process.env.TERMII_API_KEY;
+    await expect(sendSms("08031234567", "test")).resolves.toBeDefined();
+  });
+});
