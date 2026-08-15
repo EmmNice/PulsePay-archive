@@ -6188,18 +6188,24 @@ export async function registerRoutes(
       }
 
       /*
-       * Only keys that exist may be written.
+       * The key must be one we recognise — but for FX keys, it need not already
+       * exist.
        *
        * `db.update(...).where(key = ...)` silently no-ops on an unknown key, so a
-       * typo in the key name previously returned 200 with an empty body and
-       * changed nothing — indistinguishable from success.
+       * typo previously returned 200 with an empty body and changed nothing,
+       * indistinguishable from success. Requiring the row to pre-exist fixed that
+       * but created a different trap: the optional limits (`fx_min_fund_ngn`,
+       * `fx_max_fund_ngn`) are deliberately unseeded, because an absent row means
+       * "no limit". So the admin panel offered fields that could never be saved.
+       *
+       * The whitelist is what protects against typos, not the row's existence, so
+       * a known FX key is upserted and anything else must already exist.
        */
       const [existing] = await db.select().from(cardSettings).where(eq(cardSettings.key, key));
-      if (!existing) {
-        const [known] = await db.select({ key: cardSettings.key }).from(cardSettings);
+      if (!existing && !cardFx.isFxSettingKey(key)) {
         res.status(404).json({
           message: `Unknown card setting "${key}"`,
-          hint: known ? "Compare against GET /api/admin/card-settings." : undefined,
+          hint: "Compare against GET /api/admin/card-settings.",
         });
         return;
       }
@@ -6211,14 +6217,28 @@ export async function registerRoutes(
       }
 
       const next = String(value).trim();
-      await db.update(cardSettings)
-        .set({ value: next, updatedAt: new Date(), updatedBy: getUserId(req) })
-        .where(eq(cardSettings.key, key));
+      if (existing) {
+        await db.update(cardSettings)
+          .set({ value: next, updatedAt: new Date(), updatedBy: getUserId(req) })
+          .where(eq(cardSettings.key, key));
+      } else {
+        await db.insert(cardSettings).values({
+          key,
+          value: next,
+          description: "Set from the admin panel",
+          updatedAt: new Date(),
+          updatedBy: getUserId(req),
+        });
+      }
       const [updated] = await db.select().from(cardSettings).where(eq(cardSettings.key, key));
 
       // The rate is a financial control; who changed it and from what has to be
       // answerable later.
-      await auditLog(req, "CARD_SETTING_UPDATE", "card_setting", key, { from: existing.value, to: next });
+      await auditLog(req, "CARD_SETTING_UPDATE", "card_setting", key, {
+        from: existing?.value ?? null,
+        to: next,
+        created: !existing,
+      });
 
       res.json(updated);
     } catch (e: any) {
