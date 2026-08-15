@@ -232,7 +232,20 @@ export const registrationLimiter = rateLimit({
  * In production these are omitted for a stricter baseline.
  */
 function buildCsp(): string {
-  const isDev = process.env.NODE_ENV !== "production";
+  /*
+   * `isProductionEnv`, not a raw NODE_ENV comparison.
+   *
+   * This read `process.env.NODE_ENV !== "production"` while the HSTS header a few
+   * lines below used the normalised `isProductionEnv`. The live deployment has run
+   * with NODE_ENV set to "production " — with a trailing space; see the comments in
+   * env.ts and app.ts — and under that value the two disagree: HSTS was sent, and
+   * this function took the DEVELOPMENT branch and shipped
+   * `script-src 'self' 'unsafe-inline' 'unsafe-eval'` plus `connect-src https:`.
+   *
+   * The strongest XSS mitigation in the application, disabled in production by one
+   * whitespace character, in the last place still reading the raw value.
+   */
+  const isDev = !isProductionEnv;
   const scriptSrc = isDev
     ? "'self' 'unsafe-inline' 'unsafe-eval'"
     : "'self'";
@@ -498,12 +511,22 @@ export const adminOtpLimiter = rateLimit({
 const ADMIN_PORTAL_KEY = process.env.ADMIN_PORTAL_KEY ?? "";
 
 export function adminPortalKeyGuard(req: Request, res: Response, next: NextFunction): void {
-  // Only enforce in production and only if key is configured
-  if (process.env.NODE_ENV !== "production" || !ADMIN_PORTAL_KEY) {
+  /*
+   * `isProductionEnv`, for the same reason as buildCsp() above.
+   *
+   * This read the raw `process.env.NODE_ENV`, and the live deployment has run with
+   * that set to "production " — with a trailing space. Under that value this guard
+   * returned `next()` unconditionally, so the whole layer was off in production
+   * while reading as on. That is the second place the untrimmed comparison
+   * silently disabled a control.
+   */
+  if (!isProductionEnv || !ADMIN_PORTAL_KEY) {
     return next();
   }
   const provided = req.headers["x-admin-key"] as string | undefined;
-  if (provided === ADMIN_PORTAL_KEY) {
+  // Constant-time, like every other secret comparison in this file: `===` on a
+  // shared secret returns as soon as it finds a differing byte.
+  if (provided && timingSafeStringEqual(provided, ADMIN_PORTAL_KEY)) {
     return next();
   }
   // Return 404 — not 401/403. Attacker sees "not found" and gives up.
