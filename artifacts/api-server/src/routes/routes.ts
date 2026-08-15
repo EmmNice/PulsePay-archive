@@ -1325,9 +1325,34 @@ export async function registerRoutes(
       if (password.length < 8) { res.status(400).json({ message: "Password must be at least 8 characters" }); return; }
       const cleanFirst = String(firstName).trim();
       const cleanLast = String(lastName).trim();
-      const [invite] = await db.select().from(adminInvites).where(and(eq(adminInvites.token, token), gt(adminInvites.expiresAt, new Date())));
-      if (!invite) { res.status(404).json({ message: "Invalid or expired invitation link." }); return; }
-      if (invite.usedAt) { res.status(410).json({ message: "This invitation has already been used." }); return; }
+      /*
+       * Claim the invitation atomically.
+       *
+       * This was `SELECT ... if (invite.usedAt) 410` and then, twenty lines and a
+       * bcrypt hash later, `UPDATE ... SET used_at = now()`. bcrypt at cost 12
+       * takes roughly a third of a second, so two accepts posted together both saw
+       * `used_at IS NULL` and both ran to completion — the second one overwriting
+       * the first's password on the admin account the token had just created. One
+       * leaked link, two people with admin credentials, and only the second one
+       * knowing it.
+       *
+       * The UPDATE ... RETURNING is the claim: exactly one caller can win it.
+       */
+      const claimed = await db.execute(sql`
+        UPDATE admin_invites
+           SET used_at = now()
+         WHERE token = ${token}
+           AND used_at IS NULL
+           AND expires_at > now()
+        RETURNING id, email, role
+      `);
+      const invite = claimed.rows[0] as { id: number; email: string; role: string } | undefined;
+      if (!invite) {
+        // Unknown, expired or already claimed — all answered the same way, so the
+        // response cannot be used to probe which tokens exist.
+        res.status(410).json({ message: "This invitation link is invalid, expired or has already been used." });
+        return;
+      }
       const passwordHash = await bcrypt.hash(password, 12);
       const isNewSuperAdmin = invite.role === "super_admin";
       const isFinanceAdminRole = invite.role === "finance_admin";
@@ -1342,13 +1367,49 @@ export async function registerRoutes(
       };
       const [existingUser] = await db.select().from(users).where(eq(users.email, invite.email));
       if (existingUser) {
-        await db.update(users).set({ passwordHash, ...roleFlags, firstName: cleanFirst, lastName: cleanLast }).where(eq(users.id, existingUser.id));
-      } else {
-        const newUserId = `admin_${randomBytes(8).toString("hex")}`;
-        await db.insert(users).values({ id: newUserId, email: invite.email, firstName: cleanFirst, lastName: cleanLast, passwordHash, ...roleFlags, authProvider: "local", isVerified: true });
-        await storage.createWallet(newUserId);
+        /*
+         * Grant the role. Do NOT replace the password of an account that has one.
+         *
+         * This wrote `{ passwordHash, ...roleFlags, firstName, lastName }`
+         * unconditionally, which made an invitation a password-reset primitive: a
+         * leaked or intercepted invite link addressed to an existing customer
+         * handed the holder that customer's account — new password of their
+         * choosing, name of their choosing, and admin on top — while the real owner
+         * simply found their password no longer worked.
+         *
+         * An account that has no password yet (invited before ever signing in, or
+         * created through the identity provider) still needs one set, or the invite
+         * would leave them unable to log in at all.
+         */
+        const needsPassword = !existingUser.passwordHash;
+        await db
+          .update(users)
+          .set({
+            ...roleFlags,
+            ...(needsPassword ? { passwordHash, firstName: cleanFirst, lastName: cleanLast } : {}),
+          })
+          .where(eq(users.id, existingUser.id));
+
+        logSecurityEvent("admin_privilege_bootstrapped", {
+          userId: existingUser.id,
+          ipAddress: getClientIp(req),
+          severity: "high",
+          endpoint: "/api/admin/invites/accept",
+          details: `Existing account granted role ${invite.role} by invitation${needsPassword ? " (password set — account had none)" : " (existing password kept)"}`,
+        }).catch(() => {});
+
+        res.json({
+          message: needsPassword
+            ? "Account activated. You can now log in to the admin console."
+            : "Admin access granted. Sign in with your existing PulsePay password.",
+          passwordUnchanged: !needsPassword,
+        });
+        return;
       }
-      await db.update(adminInvites).set({ usedAt: new Date() }).where(eq(adminInvites.id, invite.id));
+
+      const newUserId = `admin_${randomBytes(8).toString("hex")}`;
+      await db.insert(users).values({ id: newUserId, email: invite.email, firstName: cleanFirst, lastName: cleanLast, passwordHash, ...roleFlags, authProvider: "local", isVerified: true });
+      await storage.createWallet(newUserId);
       res.json({ message: "Account activated. You can now log in to the admin console." });
     } catch (e: any) { res.status(500).json({ message: e.message || "Failed to accept invitation" }); }
   });
@@ -2805,8 +2866,37 @@ export async function registerRoutes(
         .from(identityVerificationSessions)
         .where(otpReferenceMatches)
         .limit(1);
-      if (!pending || pending.expiresAt.getTime() <= Date.now() || pending.status === "EXPIRED") {
-        if (pending) {
+
+      /*
+       * Bind the session to its owner FIRST. A ref issued to one customer must not
+       * be usable — or destroyable — by another.
+       *
+       * This check used to sit after the expiry branch below, and that branch
+       * wrote `status: 'EXPIRED'` and nulled bvn_encrypted / date_of_birth_encrypted
+       * / phone_encrypted for `pending.userId` — the row's owner, not the caller.
+       * So an authenticated customer who supplied somebody else's transactionRef
+       * wiped that person's in-flight identity session and its encrypted BVN, date
+       * of birth and phone number, forcing them to start verification over. It cost
+       * one request and needed no privileges. The ownership check that was meant to
+       * prevent exactly this ran one branch too late to matter.
+       *
+       * A ref that is not ours is answered identically to one that does not exist.
+       * Distinguishing them (410 vs 403) confirmed to a caller that a given
+       * reference was real and belonged to someone else.
+       */
+      const notOurs = !!pending && pending.userId !== userId;
+      if (notOurs) {
+        logSecurityEvent("idor_attempt", {
+          userId,
+          endpoint: "/api/kyc/verify-otp",
+          severity: "high",
+          details: "Attempted to complete an identity OTP session belonging to another user",
+        });
+      }
+
+      if (!pending || notOurs || pending.expiresAt.getTime() <= Date.now() || pending.status === "EXPIRED") {
+        // Only ever clear the caller's own sessions.
+        if (pending && !notOurs) {
           await db.update(identityVerificationSessions)
             .set({
               status: "EXPIRED",
@@ -2821,16 +2911,6 @@ export async function registerRoutes(
           message: "This verification session has expired. Please start again.",
           code: "OTP_SESSION_EXPIRED",
         }); return; }
-      }
-      // Bind the session to its owner — a ref issued to one user must not be
-      // completable by another.
-      if (pending.userId !== userId) {
-        logSecurityEvent("idor_attempt", {
-          userId,
-          endpoint: "/api/kyc/verify-otp",
-          details: "Attempted to complete an identity OTP session belonging to another user",
-        });
-        { res.status(403).json({ message: "Forbidden" }); return; }
       }
       if (pending.status === "VERIFIED") {
         const account = await storage.getVirtualAccount(userId);
@@ -8514,10 +8594,20 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const mapVerified = Date.now() < mapExpiry;
       const sessionVerified = !!(req.session as any).adminOtpVerified;
       const otpVerified = isSuperAdmin || dbVerified || mapVerified || sessionVerified;
-      if (otpVerified) {
-        (req.session as any).adminLastActivity = Date.now();
-        if (!mapVerified) adminVerifiedMap.set(userId, Date.now() + 8 * 60 * 60 * 1000);
-      }
+
+      /*
+       * Report the session state. Do not renew it.
+       *
+       * This used to set `adminLastActivity = Date.now()` and re-arm the in-memory
+       * eight-hour OTP entry on every call. The admin console polls this endpoint
+       * to decide whether to show the console — so the 30-minute inactivity
+       * timeout enforced in isAdminMiddleware could never fire. An admin console
+       * left open on an unattended machine stayed authorised indefinitely, and the
+       * timeout appeared to work in code review while being unreachable in practice.
+       *
+       * Activity is now recorded only by isAdminMiddleware, i.e. only when an
+       * admin actually does something. A status poll is not activity.
+       */
       { res.json({ ok: otpVerified, isSuperAdmin, userId }); return; }
     } catch (e: any) {
       res.status(500).json({ ok: false, reason: e.message });
@@ -9974,19 +10064,52 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // ══ Guest Support Chat (pre-login visitors) ════════════════════════════════
+  /*
+   * A guest has no account, so the session id is the only thing protecting the
+   * thread — and it was chosen by the client. Whoever posted first decided how
+   * guessable their own conversation was, and a caller who picked "aaaaaaaa…"
+   * (or reused a value from another visitor) got a thread anyone could read
+   * through GET /api/support/guest/:sessionId. That endpoint's shape check
+   * enforces a length and charset, which is not the same as entropy.
+   *
+   * The id is now minted here from a CSPRNG and returned to the caller.
+   * Continuing an existing thread requires an id that this server already issued,
+   * so a client can neither invent one nor adopt somebody else's.
+   */
   app.post("/api/support/guest", async (req: any, res) => {
     try {
-      const { message, guestName, guestEmail, sessionId } = req.body;
-      if (!message?.trim() || !sessionId) return res.status(400).json({ message: "Message and sessionId required" });
+      const { message, guestName, guestEmail, sessionId } = req.body ?? {};
+      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+
+      let thread: string;
+      if (sessionId) {
+        const existing = await db
+          .select({ sessionId: guestSupportMessages.sessionId })
+          .from(guestSupportMessages)
+          .where(eq(guestSupportMessages.sessionId, String(sessionId)))
+          .limit(1);
+        if (!existing.length) {
+          logSecurityEvent("idor_attempt", {
+            endpoint: "/api/support/guest",
+            severity: "medium",
+            details: "Rejected a client-invented guest support session id",
+          });
+          return res.status(400).json({ code: "INVALID_SESSION", message: "Unknown support session." });
+        }
+        thread = String(sessionId);
+      } else {
+        thread = randomBytes(24).toString("base64url");
+      }
+
       const [row] = await db.insert(guestSupportMessages).values({
-        sessionId,
+        sessionId: thread,
         guestName: guestName?.trim() || "Guest",
         guestEmail: guestEmail?.trim() || null,
         message: message.trim(),
         isAdminReply: false,
         isRead: false,
       }).returning();
-      return res.json({ success: true, id: row.id });
+      return res.json({ success: true, id: row.id, sessionId: thread });
     } catch (e: any) { return res.status(500).json({ message: e.message }); }
   });
 
@@ -10590,8 +10713,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const userId = getUserId(req);
       const cardId = parseInt(req.params.cardId);
       if (isNaN(cardId)) { res.status(400).json({ message: "Invalid cardId" }); return; }
-      const [card] = await db.select({ id: virtualCards.id, userId: virtualCards.userId, allaweeCardId: virtualCards.cardId }).from(virtualCards).where(eq(virtualCards.id, cardId));
-      if (!card || card.userId !== userId) { res.status(403).json({ message: "Card not found" }); return; }
+      /*
+       * Scope the lookup in SQL, and answer 404 for a card that is not ours.
+       *
+       * This was the one card route that fetched on `id` alone and compared
+       * ownership afterwards, and the one that answered 403. Neither was
+       * exploitable — nothing happened between the read and the check — but "403
+       * for someone else's row, 404 for a row that does not exist" tells a caller
+       * which card ids are real, and every sibling route puts the owner in the
+       * WHERE clause precisely so that an ownership check can never be forgotten.
+       */
+      const [card] = await db
+        .select({ id: virtualCards.id, allaweeCardId: virtualCards.cardId })
+        .from(virtualCards)
+        .where(and(eq(virtualCards.id, cardId), eq(virtualCards.userId, userId)));
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
       const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.allaweeCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
       res.json(txs);
     } catch (e: any) { res.status(500).json({ message: e.message }); }
@@ -10679,7 +10815,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // ── Admin: Provider Float / Balance Monitor ───────────────────────────────────
-  app.get("/api/admin/provider-float", isAuthenticated, isFinanceAdminMiddleware, async (_req, res) => {
+  /*
+   * The only one of the finance routes that omitted isAdminMiddleware.
+   *
+   * isFinanceAdminMiddleware checks a role flag and nothing else — the admin OTP
+   * freshness window and the 30-minute inactivity timeout both live in
+   * isAdminMiddleware. Every sibling reads
+   * `isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware`; this one
+   * reached the platform's total customer liability, 30-day inflow/outflow and
+   * float position on a role flag alone, with no second factor and no idle expiry.
+   */
+  app.get("/api/admin/provider-float", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
       // Total funds users hold across all wallets
       const walletRows = await db.select({ balance: wallets.balance }).from(wallets);
@@ -11203,9 +11349,43 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         if (verified.status !== "success") {
           { res.status(400).json({ message: "Payment not confirmed. Please complete payment first." }); return; }
         }
-        // Ownership check: the reference must have been initialized by this user
+        /*
+         * Ownership: the reference must have been initialized by this caller.
+         *
+         * This was `if (ownerUserId && ownerUserId !== userId)`. The leading
+         * truthiness test made the check optional — a verification response that
+         * carried no `meta.userId` skipped it entirely and credited whoever
+         * presented the reference. We set `metadata: { userId, fundingType }` at
+         * /initialize, but "the provider always echoes our metadata back" is an
+         * assumption about someone else's API, and the consequence of it being
+         * wrong is one customer's payment landing in another's wallet.
+         *
+         * Missing metadata now falls back to the account fingerprint we build into
+         * the reference ourselves at /initialize (`PP-CARD-<ts>-<userId[0..8]>-<rand>`),
+         * so the check can never be skipped, and the fallback is recorded because
+         * absent metadata means the provider contract has changed.
+         */
         const ownerUserId = verified.metadata?.userId as string | undefined;
-        if (ownerUserId && ownerUserId !== userId) {
+        const referenceOwnerTag = String(reference).split("-")[3] ?? "";
+        const ownsReference = ownerUserId
+          ? ownerUserId === userId
+          : referenceOwnerTag.length > 0 && referenceOwnerTag === userId.slice(0, 8);
+
+        if (!ownerUserId) {
+          logSecurityEvent("provider_metadata_missing", {
+            userId,
+            endpoint: "/api/wallet/fund-card/verify",
+            severity: "medium",
+            details: `Card verification for ${reference} returned no metadata.userId — fell back to the reference fingerprint`,
+          }).catch(() => {});
+        }
+        if (!ownsReference) {
+          logSecurityEvent("idor_attempt", {
+            userId,
+            endpoint: "/api/wallet/fund-card/verify",
+            severity: "high",
+            details: `Attempted to claim card payment reference ${reference} belonging to another account`,
+          }).catch(() => {});
           { res.status(403).json({ message: "Reference does not belong to this account." }); return; }
         }
         creditAmount = verified.amount; // already converted from kobo → NGN inside adapter

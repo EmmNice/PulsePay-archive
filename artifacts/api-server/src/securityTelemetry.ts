@@ -96,7 +96,18 @@ export type SecurityEventType =
    * this event an account verified this way is indistinguishable afterwards from
    * one verified properly.
    */
-  | "phone_verified_via_sandbox_code";
+  | "phone_verified_via_sandbox_code"
+  /*
+   * A payment provider's verification response did not carry the metadata we
+   * attached when we started the payment.
+   *
+   * The card-funding route uses `metadata.userId` to prove a reference belongs to
+   * the caller before crediting a wallet. It now falls back to the account
+   * fingerprint built into our own reference, so nothing is credited unchecked —
+   * but this event is the only signal that the provider's contract has changed
+   * under us, and it should be investigated rather than absorbed.
+   */
+  | "provider_metadata_missing";
 
 export type Severity = "low" | "medium" | "high" | "critical";
 
@@ -152,6 +163,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   // Someone hit the endpoint while it was disabled/misconfigured.
   admin_privilege_bootstrapped: "critical",
   phone_verified_via_sandbox_code: "high",
+  provider_metadata_missing: "medium",
   admin_force_reset_blocked: "high",
 };
 

@@ -64,10 +64,13 @@ const SRC = path.resolve(__dirname, "..");
  * The fixes are explained in prose that quotes the very shapes these assertions
  * forbid, so matching raw source would match the explanation rather than the code.
  */
+// The `/*` must start a line: routes.ts contains a line comment mentioning the
+// route pattern "/api/admin/invites/*", and treating that as a comment opener
+// swallows 130 lines of real code.
 const read = (rel: string) =>
   fs
     .readFileSync(path.join(SRC, rel), "utf8")
-    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "")
     .replace(/^[ \t]*\/\/.*$/gm, "");
 
 const USER = "u1";
