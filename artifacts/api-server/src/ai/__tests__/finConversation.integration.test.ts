@@ -303,6 +303,38 @@ describe("conversation lifecycle", () => {
     expect(row.preview).toContain("Line one Line two");
   });
 
+  it("leaves the title unset for a greeting, then takes the next message", async () => {
+    /*
+     * Now that Fin answers "Hi" with a greeting rather than a balance, opening a thread
+     * that way is normal — and a history list of conversations all called "Hello"
+     * distinguishes nothing. No retry mechanism is needed: `titleIfUnset` runs on every
+     * turn and only writes while the title is NULL.
+     */
+    const id = await fin.getOrCreateActiveConversation(ALICE);
+    await fin.appendTurn(ALICE, id, { role: "user", text: "Hello" });
+    await fin.titleIfUnset(ALICE, id, "Hello");
+    expect((await fin.loadConversationById(ALICE, id))?.title).toBeNull();
+
+    await fin.appendTurn(ALICE, id, { role: "user", text: "How much did I spend on airtime?" });
+    await fin.titleIfUnset(ALICE, id, "How much did I spend on airtime?");
+    expect((await fin.loadConversationById(ALICE, id))?.title).toBe(
+      "How much did I spend on airtime?",
+    );
+  });
+
+  it("shows a greeting-only thread in history without a title", async () => {
+    // It still has to be openable and previewable — a missing title is not a missing row.
+    const id = await fin.getOrCreateActiveConversation(ALICE);
+    await fin.appendTurn(ALICE, id, { role: "user", text: "Hi" });
+    await fin.appendTurn(ALICE, id, { role: "assistant", text: "Hi. What can I look up for you?" });
+    await fin.titleIfUnset(ALICE, id, "Hi");
+
+    const [row] = await fin.listConversations(ALICE);
+    expect(row.id).toBe(id);
+    expect(row.title).toBeNull();
+    expect(row.preview).toContain("What can I look up");
+  });
+
   it("titles a thread once and does not rewrite it", async () => {
     const id = await fin.getOrCreateActiveConversation(ALICE);
     await fin.titleIfUnset(ALICE, id, "Monthly spending review");
