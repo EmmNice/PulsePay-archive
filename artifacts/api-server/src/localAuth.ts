@@ -26,9 +26,50 @@ import {
   maskEmail,
 } from "./device-auth";
 import { generateUniqueReferralCode, registerReferral } from "./referral";
+import {
+  issueCode,
+  verifyCode,
+  hasLiveCode,
+  maskPhone,
+  advanceIfContactsVerified,
+  phoneVerificationEnforced,
+} from "./contactVerification";
 
 function generateId() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
+/**
+ * The Terms version a signup is recorded against.
+ *
+ * A consent record without a version says the customer agreed to something, but
+ * not to what — which is most of the value of having the record. Bump this when
+ * /terms or /privacy changes materially.
+ */
+export const CURRENT_TERMS_VERSION = "2026-08-15";
+
+/**
+ * Normalise a Nigerian mobile number to `0XXXXXXXXXX`, or null if implausible.
+ *
+ * Phone was previously stored verbatim with no validation at all, so "0801",
+ * "+234 801 234 5678" and "08012345678" were three different values for one
+ * customer — and 9PSB needs one canonical number to open a wallet and to match a
+ * BVN record. Accepts the four forms Nigerians actually type.
+ */
+export function normalizeNgPhone(input: unknown): string | null {
+  const digits = String(input ?? "").replace(/\D/g, "");
+  if (/^0[789]\d{9}$/.test(digits)) return digits;                       // 08012345678
+  if (/^2340[789]\d{9}$/.test(digits)) return digits.slice(3);           // +234 (0) 801… — the
+                                                                        // trunk 0 survives the
+                                                                        // strip and is legitimate
+  if (/^234[789]\d{9}$/.test(digits)) return "0" + digits.slice(3);      // 2348012345678
+  if (/^[789]\d{9}$/.test(digits)) return "0" + digits;                  // 8012345678
+  return null;
+}
+
+/** A deliberately loose check — the verification email is the real proof. */
+export function isPlausibleEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
 }
 
 /**
@@ -96,11 +137,52 @@ export function registerLocalAuthRoutes(app: Express) {
   // Sign up — Step 1: create unverified account + send OTP
   app.post("/api/auth/signup", authLimiter, registrationLimiter, async (req: any, res) => {
     try {
-      const { email, password, firstName, lastName, middleName, phone, referralCode: incomingReferralCode } = req.body;
+      const {
+        email, password, firstName, lastName, middleName, phone,
+        termsAccepted, termsVersion,
+        referralCode: incomingReferralCode,
+      } = req.body;
       const normalEmail = (email || "").toLowerCase().trim();
+      const normalPhone = normalizeNgPhone(phone);
 
       if (!normalEmail || !password || !firstName || !lastName) {
         { res.status(400).json({ message: "Email, password, surname and first name are required" }); return; }
+      }
+      if (!isPlausibleEmail(normalEmail)) {
+        { res.status(400).json({ code: "EMAIL_INVALID", message: "Enter a valid email address" }); return; }
+      }
+      /*
+       * Phone is required, and validated.
+       *
+       * It was previously optional and accepted verbatim with no format check, so
+       * a customer could register with "0801" or nothing at all — and since 9PSB
+       * needs a phone number to open a wallet, that surfaced much later as an
+       * unexplained provisioning failure.
+       */
+      if (!normalPhone) {
+        {
+          res.status(400).json({
+            code: "PHONE_INVALID",
+            message: "Enter a valid Nigerian phone number, e.g. 0801 234 5678",
+          });
+          return;
+        }
+      }
+      /*
+       * Consent is enforced HERE, not only in the browser.
+       *
+       * The form has always had a required checkbox and the client stripped
+       * `termsAccepted` out of the body before sending it, so the server had no
+       * idea whether anyone had agreed to anything and nothing was recorded.
+       */
+      if (termsAccepted !== true) {
+        {
+          res.status(400).json({
+            code: "TERMS_NOT_ACCEPTED",
+            message: "You must accept the Terms of Service and Privacy Policy to create an account.",
+          });
+          return;
+        }
       }
 
       // Strong password policy
@@ -114,59 +196,115 @@ export function registerLocalAuthRoutes(app: Express) {
         { res.status(409).json({ message: "An account with this email already exists" }); return; }
       }
 
+      const passwordHash = await bcrypt.hash(password, 12);
+      const consent = {
+        termsAcceptedAt: new Date(),
+        termsVersion: String(termsVersion || CURRENT_TERMS_VERSION),
+        termsAcceptedIp: getClientIp(req) ?? null,
+      };
+
       const [existing] = await db.select().from(users).where(eq(users.email, normalEmail));
+      let userId: string;
+      let resumed = false;
+
       if (existing) {
         if (existing.isVerified) {
           { res.status(409).json({ message: "An account with this email already exists" }); return; }
         }
-        // Unverified stale account — delete it so we can re-register cleanly
-        await db.execute(sql`DELETE FROM wallets WHERE user_id = ${existing.id}`);
-        await db.delete(users).where(eq(users.id, existing.id));
+        /*
+         * RESUME the unverified registration instead of deleting it.
+         *
+         * This used to `DELETE FROM wallets` and then delete the user row. With a
+         * single-screen signup that was merely wasteful; with a five-step flow it
+         * is destructive — a customer who abandoned at the address step and came
+         * back would silently lose their verified email, their verified phone and
+         * their personal details, and be sent to step one. It also meant any row
+         * that ever referenced the user id (security events, referrals) pointed at
+         * a user that no longer existed.
+         *
+         * Re-registering now updates the details and re-issues codes, keeping the
+         * same id and whatever progress was already made.
+         */
+        userId = existing.id;
+        resumed = true;
+        const phoneChanged = existing.phone !== normalPhone;
+        await db.update(users).set({
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+          middleName: middleName?.trim() || null,
+          phone: normalPhone,
+          passwordHash,
+          // A changed number has not been proven, so drop any prior proof.
+          ...(phoneChanged ? { phoneVerified: false, phoneVerifiedAt: null } : {}),
+          // Never move a resumed registration backwards past VERIFY.
+          onboardingStep: existing.onboardingStep === "ACCOUNT" ? "VERIFY" : existing.onboardingStep,
+          ...consent,
+          updatedAt: new Date(),
+        }).where(eq(users.id, userId));
+      } else {
+        userId = generateId();
+        const referralCode = await generateUniqueReferralCode();
+        const referredBy = incomingReferralCode?.trim().toUpperCase() || null;
+        await db.insert(users).values({
+          id: userId,
+          email: normalEmail,
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+          middleName: middleName?.trim() || null,
+          phone: normalPhone,
+          passwordHash,
+          authProvider: "local",
+          isVerified: false,
+          onboardingStep: "VERIFY",
+          referralCode,
+          referredBy,
+          ...consent,
+        });
       }
 
-      const passwordHash = await bcrypt.hash(password, 12);
-      const id = generateId();
-      const referralCode = await generateUniqueReferralCode();
-      const referredBy = incomingReferralCode?.trim().toUpperCase() || null;
-
-      await db.insert(users).values({
-        id,
-        email: normalEmail,
-        firstName: firstName.trim(),
-        lastName: lastName.trim(),
-        middleName: middleName?.trim() || null,
-        phone: phone?.trim() || null,
-        passwordHash,
-        authProvider: "local",
-        isVerified: false,
-        referralCode,
-        referredBy,
-      });
-
-      // Generate OTP and persist it
-      const code = generateOtp();
-      const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-      await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
-      await db.insert(otpVerifications).values({ email: normalEmail, code, expiresAt });
-
-      // Send verification email — if it fails, roll back so the user can try again
+      /*
+       * Issue a code per channel — two DIFFERENT codes.
+       *
+       * Previously one code was emailed and the same one texted, so verifying by
+       * email marked the account verified and the phone was never proven. A typo'd
+       * number sailed through, and every SMS alert and OTP afterwards went to a
+       * stranger.
+       */
+      let emailIssue;
       try {
-        await sendEmail({
-          to: normalEmail,
-          subject: "Your PulsePay Registration Code",
-          html: otpEmailHtml(firstName.trim(), code),
-        });
-        // Also send OTP via SMS if phone provided
-        if (phone) {
-          sendSms(phone, smsOtp(code)).catch(() => {});
-        }
+        emailIssue = await issueCode({ userId, channel: "EMAIL", destination: normalEmail, firstName });
       } catch (emailErr) {
-        console.error("OTP email failed:", emailErr);
+        console.error("[Signup] verification email failed:", emailErr);
         { res.status(500).json({ message: "Could not send verification email. Please try again." }); return; }
       }
+      // A failure to text must not fail the signup — email is the primary channel.
+      const phoneIssue = await issueCode({ userId, channel: "PHONE", destination: normalPhone, firstName })
+        .catch((e) => {
+          console.error("[Signup] verification SMS failed:", e?.message);
+          return null;
+        });
 
-      logSecurityEvent("signup_otp_sent", { userId: id, ipAddress: getClientIp(req), endpoint: "/api/auth/signup", details: "OTP sent for email verification" });
-      { res.status(201).json({ pendingVerification: true, email: normalEmail, firstName: firstName.trim() }); return; }
+      logSecurityEvent("signup_otp_sent", { userId, ipAddress: getClientIp(req), endpoint: "/api/auth/signup", details: resumed ? "Resumed pending registration; codes re-issued" : "Verification codes sent" });
+      {
+        res.status(201).json({
+          pendingVerification: true,
+          resumed,
+          email: normalEmail,
+          firstName: firstName.trim(),
+          onboardingStep: "VERIFY",
+          verification: {
+            email: { masked: emailIssue.masked, sent: true },
+            phone: {
+              masked: maskPhone(normalPhone),
+              // Never claim a message was sent when no provider is configured.
+              sent: !!phoneIssue?.sent,
+              required: phoneVerificationEnforced(),
+              undeliverable: phoneIssue?.undeliverable ?? true,
+            },
+          },
+        });
+        return;
+      }
     } catch (err: any) {
       console.error("Signup error:", err);
       res.status(500).json({ message: "Signup failed. Please try again." });
@@ -180,50 +318,88 @@ export function registerLocalAuthRoutes(app: Express) {
       const normalEmail = (email || "").toLowerCase().trim();
       if (!normalEmail || !code) { res.status(400).json({ message: "Email and code are required" }); return; }
 
-      const [record] = await db.select().from(otpVerifications).where(eq(otpVerifications.email, normalEmail));
-      if (!record) {
-        { res.status(400).json({ message: "No pending verification found. Please sign up again." }); return; }
-      }
-      if (new Date() > record.expiresAt!) {
-        await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
-        { res.status(400).json({ code: "OTP_EXPIRED", message: "Verification code has expired. Please sign up again." }); return; }
-      }
-      if (record.code !== String(code).trim()) {
-        { res.status(400).json({ message: "Invalid verification code. Please try again." }); return; }
+      const [pending] = await db.select().from(users).where(eq(users.email, normalEmail));
+      if (!pending) { res.status(400).json({ message: "Account not found. Please sign up again." }); return; }
+      if (pending.isVerified) {
+        { res.status(400).json({ code: "ALREADY_VERIFIED", message: "This email is already verified. Please log in." }); return; }
       }
 
-      // Mark user as verified
+      const outcome = await verifyCode({ userId: pending.id, channel: "EMAIL", code });
+
+      /*
+       * Fall back to the legacy table for signups that were mid-flight when the
+       * hashed store shipped. Removable once no unconsumed rows remain in
+       * otp_verifications; nothing writes there any more.
+       */
+      let verified = outcome.ok;
+      if (!outcome.ok && outcome.code === "NO_CODE") {
+        const [legacy] = await db.select().from(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+        if (legacy && new Date() <= legacy.expiresAt! && legacy.code === String(code).trim()) {
+          verified = true;
+          await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+        }
+      }
+
+      if (!verified && !outcome.ok) {
+        // Keep the legacy `OTP_EXPIRED` contract both clients already branch on,
+        // while passing the remaining-attempts count the new store can provide.
+        res.status(400).json({
+          code: outcome.code === "EXPIRED" || outcome.code === "NO_CODE" ? "OTP_EXPIRED" : outcome.code,
+          message: outcome.message,
+          ...(outcome.code === "INCORRECT" ? { attemptsLeft: outcome.attemptsLeft } : {}),
+        });
+        return;
+      }
+
       const [user] = await db.update(users)
-        .set({ isVerified: true })
+        .set({ isVerified: true, emailVerifiedAt: new Date(), updatedAt: new Date() })
         .where(eq(users.email, normalEmail))
         .returning();
       if (!user) { res.status(400).json({ message: "Account not found. Please sign up again." }); return; }
 
-      // Create wallet now that the account is confirmed
+      // Local ledger row. NOT the 9PSB account number — that needs KYC and is
+      // provisioned later, from the dashboard's Generate Account action.
       await storage.createWallet(user.id);
 
-      // Register referral relationship if the user signed up via a referral code
       if (user.referredBy) {
         registerReferral(user.id, user.referredBy).catch(() => {});
       }
 
-      // Clean up OTP record
-      await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
-
-      // Send welcome email (non-blocking)
       sendEmail({
         to: user.email!,
-        subject: "Welcome to PulsePay! 🎉",
+        subject: "Welcome to PulsePay!",
         html: welcomeEmailHtml(user.firstName || "there"),
       }).catch(() => {});
 
-      // Create authenticated session
       req.session.userId = user.id;
       req.session.authProvider = "local";
+      /*
+       * Persist the session before responding.
+       *
+       * This was missing here while login and test-verify both had it. The comment
+       * on saveSession spells out the consequence: a success response followed by
+       * 401 on every subsequent call. It mattered less when the client waited on a
+       * four-second countdown before navigating; with a staged flow the next step
+       * posts immediately.
+       */
+      const saved = await saveSession(req);
+      if (saved !== "ok") {
+        res.status(500).json({ message: "Session could not be persisted. Please try again." });
+        return;
+      }
 
-      logSecurityEvent("signup_verified", { userId: user.id, ipAddress: getClientIp(req), endpoint: "/api/auth/verify-otp", details: "Email verified, account activated" });
+      const nextStep = await advanceIfContactsVerified(user.id);
+
+      logSecurityEvent("signup_verified", { userId: user.id, ipAddress: getClientIp(req), endpoint: "/api/auth/verify-otp", details: "Email verified" });
       const safeUser = toSafeUser(user as any);
-      { res.status(200).json(safeUser); return; }
+      {
+        res.status(200).json({
+          ...safeUser,
+          onboardingStep: nextStep,
+          phoneVerificationRequired: phoneVerificationEnforced() && !user.phoneVerified,
+        });
+        return;
+      }
     } catch (err: any) {
       console.error("verify-otp error:", err);
       res.status(500).json({ message: "Verification failed. Please try again." });
@@ -300,27 +476,97 @@ export function registerLocalAuthRoutes(app: Express) {
 
       const [user] = await db.select().from(users).where(eq(users.email, normalEmail));
       if (!user) { res.status(404).json({ message: "No account found for this email." }); return; }
-      if (user.isVerified) { res.status(400).json({ message: "This account is already verified." }); return; }
 
-      const code = generateOtp();
-      const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-      await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
-      await db.insert(otpVerifications).values({ email: normalEmail, code, expiresAt });
+      /*
+       * `channel` selects which code to re-send. Defaults to email so the existing
+       * clients, which send only `{ email }`, keep working unchanged.
+       */
+      const channel = String(req.body?.channel ?? "email").toUpperCase() === "PHONE" ? "PHONE" : "EMAIL";
 
-      try {
-        await sendEmail({
-          to: normalEmail,
-          subject: "Your PulsePay Registration Code",
-          html: otpEmailHtml(user.firstName || "there", code),
-        });
-      } catch {
-        { res.status(500).json({ message: "Could not send verification email. Please try again." }); return; }
+      if (channel === "EMAIL" && user.isVerified) {
+        { res.status(400).json({ message: "This account is already verified." }); return; }
+      }
+      if (channel === "PHONE" && user.phoneVerified) {
+        { res.status(400).json({ message: "This phone number is already verified." }); return; }
+      }
+      if (channel === "PHONE" && !user.phone) {
+        { res.status(400).json({ code: "PHONE_MISSING", message: "No phone number is on this account." }); return; }
       }
 
-      { res.json({ success: true }); return; }
+      const issued = await issueCode({
+        userId: user.id,
+        channel,
+        destination: channel === "EMAIL" ? normalEmail : user.phone!,
+        firstName: user.firstName,
+      });
+
+      {
+        res.json({
+          success: true,
+          channel: channel.toLowerCase(),
+          masked: issued.masked,
+          // False when SMS has no configured provider. Telling the customer to
+          // check their messages in that case is the one thing worse than saying
+          // nothing.
+          sent: issued.sent,
+          undeliverable: issued.undeliverable,
+        });
+        return;
+      }
     } catch (err: any) {
       console.error("resend-otp error:", err);
       res.status(500).json({ message: "Could not resend code. Please try again." });
+    }
+  });
+
+  /**
+   * POST /api/auth/verify-phone — prove possession of the phone number.
+   *
+   * Accepts either an authenticated session or `{ email, code }`, because the
+   * customer verifies their phone during signup, when a session may not exist yet
+   * (email may be verified first, or second).
+   *
+   * There was no phone-verification endpoint before this. Signup texted the SAME
+   * code it emailed, so verifying by email marked the account verified and the
+   * phone was never proven.
+   */
+  app.post("/api/auth/verify-phone", authLimiter, async (req: any, res) => {
+    try {
+      const { email, code } = req.body ?? {};
+      if (!code) { res.status(400).json({ message: "Verification code is required" }); return; }
+
+      const sessionUserId: string | undefined = req.session?.userId;
+      const normalEmail = (email || "").toLowerCase().trim();
+      const [user] = sessionUserId
+        ? await db.select().from(users).where(eq(users.id, sessionUserId))
+        : normalEmail
+          ? await db.select().from(users).where(eq(users.email, normalEmail))
+          : [undefined as any];
+
+      if (!user) { res.status(404).json({ message: "No account found." }); return; }
+      if (user.phoneVerified) { res.json({ success: true, alreadyVerified: true, onboardingStep: user.onboardingStep }); return; }
+      if (!user.phone) { res.status(400).json({ code: "PHONE_MISSING", message: "No phone number is on this account." }); return; }
+
+      const outcome = await verifyCode({ userId: user.id, channel: "PHONE", code });
+      if (!outcome.ok) {
+        res.status(400).json({
+          code: outcome.code,
+          message: outcome.message,
+          ...(outcome.code === "INCORRECT" ? { attemptsLeft: outcome.attemptsLeft } : {}),
+        });
+        return;
+      }
+
+      await db.update(users)
+        .set({ phoneVerified: true, phoneVerifiedAt: new Date(), updatedAt: new Date() })
+        .where(eq(users.id, user.id));
+
+      const nextStep = await advanceIfContactsVerified(user.id);
+      logSecurityEvent("phone_verified", { userId: user.id, ipAddress: getClientIp(req), endpoint: "/api/auth/verify-phone", details: "Phone number verified" });
+      res.json({ success: true, onboardingStep: nextStep });
+    } catch (err: any) {
+      console.error("verify-phone error:", err);
+      res.status(500).json({ message: "Verification failed. Please try again." });
     }
   });
 

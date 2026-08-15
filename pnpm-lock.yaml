@@ -196,6 +196,9 @@ importers:
       '@workspace/db':
         specifier: workspace:*
         version: link:../../lib/db
+      '@workspace/nigeria':
+        specifier: workspace:*
+        version: link:../../lib/nigeria
       bcryptjs:
         specifier: ^3.0.3
         version: 3.0.3
@@ -639,6 +642,9 @@ importers:
 
   artifacts/pulsepay-web:
     dependencies:
+      '@workspace/nigeria':
+        specifier: workspace:*
+        version: link:../../lib/nigeria
       success:
         specifier: ^0.1.0
         version: 0.1.0
@@ -875,6 +881,8 @@ importers:
       drizzle-kit:
         specifier: ^0.31.10
         version: 0.31.10
+
+  lib/nigeria: {}
 
   scripts:
     devDependencies:

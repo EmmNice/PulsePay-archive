@@ -177,6 +177,7 @@ import * as cardFees from "../cards/fees";
 // The single authority on the NGN/USD rate. Nothing else in this file may read
 // `card_settings.fx_*` or write a rate literal — there were four such readers.
 import * as cardFx from "../cards/fx";
+import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus } from "../onboarding";
 import { enforceFraudControls } from "../fraud/middleware";
 import * as fraudEngine from "../fraud/engine";
 
@@ -3204,6 +3205,23 @@ export async function registerRoutes(
           // the row itself records that the verification did not happen.
           identityStatus: simulatedGrant ? "SIMULATED" : "VERIFIED",
           dateOfBirth,
+          /*
+           * Mark the date of birth as bank-sourced — but only when a provider
+           * really checked it.
+           *
+           * Onboarding collects a self-entered date of birth before this point,
+           * because 9PSB needs one to open a wallet and the customer is the only
+           * source available then. From here on the bank's record is
+           * authoritative, and `dateOfBirthSource` is what stops the profile
+           * screen later overwriting a verified date with a typed one — a silent
+           * change that would break the BVN match on every subsequent provider
+           * call.
+           *
+           * A simulated grant deliberately does NOT claim BVN provenance: nothing
+           * verified that date, so calling it verified would launder a sandbox
+           * shortcut into the compliance record.
+           */
+          ...(simulatedGrant ? {} : { dateOfBirthSource: "BVN" }),
           ...(resolvedGender ? { gender: resolvedGender } : {}),
           updatedAt: new Date(),
         }).where(eq(users.id, userId));
@@ -4174,6 +4192,26 @@ export async function registerRoutes(
         { res.status(403).json({
           message: "BVN verification required before generating your account numbers. Please complete Tier 1 verification.",
           code: "KYC_TIER_REQUIRED",
+        }); return; }
+      }
+
+      /*
+       * Onboarding must be finished before an account can be opened.
+       *
+       * 9PSB `open_wallet` needs a date of birth, a gender and an address. Before
+       * onboarding collected them, this route's own comments record the result:
+       * gender was absent for every customer, `toPsbGender` threw, and the caller
+       * swallowed it and told them the account was "being created". Refusing here
+       * with the list of what is missing is the difference between a fixable
+       * message and an account that never appears.
+       */
+      if (!onboardingComplete((user as any).onboardingStep)) {
+        const status = buildOnboardingStatus(user);
+        { res.status(409).json({
+          code: "ONBOARDING_INCOMPLETE",
+          message: "Finish setting up your profile to generate your account.",
+          missing: status.missing,
+          onboardingStep: status.step,
         }); return; }
       }
 
@@ -5217,6 +5255,15 @@ export async function registerRoutes(
    * request recalculates from scratch and rejects a stale preview with
    * FX_RATE_CHANGED rather than honouring a number the customer saw minutes ago.
    */
+  /*
+   * Staged onboarding: /api/onboarding/status, /states, /personal, /address.
+   *
+   * Registered from its own module rather than inlined here — this file is already
+   * 12k lines, and the onboarding step machine is the kind of thing that must be
+   * readable in one screen to be verifiable.
+   */
+  registerOnboardingRoutes(app, isAuthenticated, getUserId);
+
   app.get("/api/cards/fx", isAuthenticated, async (req: any, res) => {
     try {
       const config = await cardFx.getFxConfig(db);
