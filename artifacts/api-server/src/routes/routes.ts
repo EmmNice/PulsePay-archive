@@ -8230,6 +8230,62 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /**
+   * POST /api/admin/diag/email/self-test — prove mail can actually be delivered.
+   *
+   * The same gap the storage self-test closes, for email. Configuration
+   * diagnostics can only report that RESEND_API_KEY is present; they cannot tell
+   * a working key from a revoked one, or a verified sending domain from one whose
+   * DNS records were never finished. Both look identical from outside until a
+   * customer never receives a verification code.
+   *
+   * That is not hypothetical: every signup silently failed while readiness
+   * reported `email: configured`, because Resend was refusing each send with
+   * 403 "the pulsepay.com.ng domain is not verified" and nothing surfaced it.
+   *
+   * Sends one real message and returns the provider's own words on failure, so
+   * that fixing the DNS can be confirmed without registering a throwaway account
+   * to see whether an email arrives.
+   *
+   * Body: `{ "to": "you@example.com" }`, defaulting to EMAIL_FROM's own address.
+   * POST because it has an outbound side effect. Super-admin for the same reason.
+   */
+  app.post("/api/admin/diag/email/self-test", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    const { emailConfig } = await import("../email/config.js");
+    const { sendEmail, activeEmailProviderName } = await import("../email/send.js");
+
+    // EMAIL_FROM is "Name <addr@host>"; the bare address is the safe default
+    // recipient, because it is a mailbox the operator demonstrably controls.
+    const fromRaw = emailConfig.from;
+    const fallback = fromRaw.match(/<([^>]+)>/)?.[1] ?? fromRaw;
+    const to = typeof req.body?.to === "string" && req.body.to.includes("@") ? req.body.to.trim() : fallback;
+
+    const stamp = new Date().toISOString();
+    const result = await sendEmail({
+      to,
+      subject: `PulsePay email self-test — ${stamp}`,
+      html:
+        `<p>This is a PulsePay deliverability self-test.</p>` +
+        `<p>If you are reading it, outbound email works: the provider accepted the ` +
+        `message and it reached a real inbox.</p>` +
+        `<p>Requested at ${stamp}.</p>`,
+    });
+
+    res.status(result.ok ? 200 : 503).json({
+      ok: result.ok,
+      provider: activeEmailProviderName(),
+      from: fromRaw,
+      to,
+      providerMessageId: result.providerMessageId,
+      skipped: result.skipped ?? null,
+      // Verbatim. A summarised provider error is what made this undiagnosable.
+      error: result.error ?? null,
+      message: result.ok
+        ? "The provider accepted the message. Confirm it arrives in the inbox — acceptance is not delivery."
+        : "The provider refused the message. Its exact words are in `error`.",
+    });
+  });
+
+  /**
    * POST /api/admin/kyc/docs/backfill — copy pre-S3 documents into the bucket.
    *
    * The same routine as `dist/migrate_kyc_docs_to_s3.mjs`, over HTTP, because on

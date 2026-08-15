@@ -23,6 +23,7 @@
 const PROCESS_STARTED_AT = new Date().toISOString();
 
 import { isTestModeAllowed, isTestModeRefused, providerUrlWarnings } from "./env";
+import { recentProviderFailures } from "./providerDiag";
 
 export type ReadinessCheck =
   | "database"
@@ -219,6 +220,8 @@ export interface ReadinessReport {
     outbound: boolean;
     inbound: boolean;
     problem: string | null;
+    /** The provider's own words the last time it refused a send, if it has. */
+    lastFailure: { at: string; operation: string; message: string } | null;
   };
   /** Which AI provider is active and whether it is configured. Diagnostic only. */
   ai: {
@@ -314,6 +317,25 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       outbound: flags.emailConfigured,
       inbound: flags.inboundEmailConfigured,
       problem: flags.emailProviderProblem,
+
+      /**
+       * The last thing the provider actually said, when it refused.
+       *
+       * `outbound: true` means only that a credential is present, and a present
+       * API key is not a working one. During a real outage this block reported
+       * `provider: resend, outbound: true, problem: null` while Resend was
+       * answering 403 "the domain is not verified" to every single send —
+       * so the one report built to answer "why did no mail go out" confidently
+       * said nothing was wrong.
+       *
+       * Read from the in-memory failure buffer, so it costs nothing and cannot
+       * itself fail. Absence of a failure here is not proof of deliverability;
+       * `POST /api/admin/diag/email/self-test` is how that gets proven.
+       */
+      lastFailure: (() => {
+        const recent = recentProviderFailures().find((f) => f.provider === "email");
+        return recent ? { at: recent.at, operation: recent.operation, message: recent.message } : null;
+      })(),
     },
 
     /**
