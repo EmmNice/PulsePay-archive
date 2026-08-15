@@ -11,11 +11,19 @@ import { Check } from "lucide-react";
  * most of the width, so the step name is only rendered for the current step and
  * the rest are numbers or ticks.
  */
+/**
+ * Three stages that take input, then the dashboard.
+ *
+ * This listed five. Two of them were a problem: "Personal" and "Address" were
+ * separate screens for five short fields between them, and "Ready" took no input
+ * at all — so the rail promised five steps when only four ever asked for anything.
+ * Counting a screen the customer never fills in makes the flow look longer than it
+ * is, which is the one thing a signup rail must not do.
+ */
 export const ONBOARDING_RAIL = [
   { key: "ACCOUNT", label: "Account" },
   { key: "VERIFY", label: "Verify" },
-  { key: "PERSONAL", label: "Personal" },
-  { key: "ADDRESS", label: "Address" },
+  { key: "PROFILE", label: "About you" },
   { key: "COMPLETE", label: "Ready" },
 ] as const;
 

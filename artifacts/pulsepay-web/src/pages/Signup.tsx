@@ -125,6 +125,7 @@ function OtpVerificationScreen({
   firstName,
   onSuccess,
   channel = "email",
+  sandboxCode = null,
   maskedDestination,
   undeliverable = false,
 }: {
@@ -140,6 +141,8 @@ function OtpVerificationScreen({
    * two verifications, but only one keypad.
    */
   channel?: "email" | "phone";
+  /** Fixed sandbox code, when the server says it is accepting one. */
+  sandboxCode?: string | null;
   /** Server-supplied mask, e.g. `080•••5678`. Never the full number. */
   maskedDestination?: string;
   /** True when SMS has no configured provider, so no code was actually sent. */
@@ -286,18 +289,39 @@ function OtpVerificationScreen({
                 {channel === "phone" ? "Check your phone" : "Check your email"}
               </h1>
               <p className="text-muted-foreground mt-2 text-sm select-none">
-                {undeliverable ? (
+                {sandboxCode ? (
                   /*
-                   * No SMS provider is configured, so no code was sent. Saying
-                   * "check your phone" here would leave the customer waiting for a
-                   * message that does not exist.
+                   * Sandbox mode: no SMS provider, but phone verification is
+                   * mandatory, so the server accepts a fixed code. Telling the
+                   * tester to "check your phone" would leave them waiting for a
+                   * message that was never sent.
                    */
-                  <>We could not send an SMS right now. Ask support to verify your number, or continue and add it later.</>
+                  <>Enter the sandbox test code for <span className="font-semibold text-foreground">{destination}</span></>
+                ) : undeliverable ? (
+                  <>We could not send an SMS right now. Please try again shortly, or contact support.</>
                 ) : (
                   <>We sent a 6-digit code to <span className="font-semibold text-foreground">{destination}</span></>
                 )}
               </p>
             </div>
+
+            {/*
+              * The sandbox code, stated plainly.
+              *
+              * Deliberately not disguised: its entire purpose is to be known, and
+              * hiding it would be theatre over a bypass while making the flow
+              * untestable. It vanishes the moment TERMII_API_KEY is configured,
+              * because the server stops returning it.
+              */}
+            {sandboxCode && (
+              <div className="mb-6 rounded-xl border border-warning/40 bg-warning/5 px-4 py-3 text-center">
+                <p className="text-micro font-bold uppercase tracking-wide text-warning">Sandbox mode</p>
+                <p className="mt-1 text-sm text-foreground">
+                  SMS is not live yet. Use code{" "}
+                  <span className="font-mono text-base font-bold tracking-widest">{sandboxCode}</span>
+                </p>
+              </div>
+            )}
 
             <div className="mb-6">
               <StepRail current="VERIFY" />
@@ -504,7 +528,16 @@ export default function Signup() {
     required: boolean;
     masked: string;
     undeliverable: boolean;
-  }>({ required: false, masked: "", undeliverable: false });
+    /**
+     * The fixed code the server is accepting while no SMS provider is configured.
+     *
+     * Shown to the tester because phone verification is mandatory and the real code
+     * cannot be delivered — without it they are asked for something that never
+     * arrived. Null the moment TERMII_API_KEY is set, at which point real codes are
+     * sent and this disappears from the response entirely.
+     */
+    sandboxCode: string | null;
+  }>({ required: false, masked: "", undeliverable: false, sandboxCode: null });
 
   const form = useForm<SignupForm>({
     resolver: zodResolver(signupSchema),
@@ -533,12 +566,13 @@ export default function Signup() {
       setPendingEmail(data.email);
       setPendingFirstName(data.firstName || form.getValues("firstName"));
       setPhoneState({
-        // The server decides whether the phone step is binding — it is skipped
-        // when no SMS provider is configured, because a code that cannot be
-        // delivered would trap the customer here.
+        // Always binding now. It used to be skipped when no SMS provider was
+        // configured; the delivery problem is solved by the sandbox code below
+        // instead of by relaxing the requirement.
         required: !!data.verification?.phone?.required,
         masked: data.verification?.phone?.masked ?? "",
         undeliverable: !!data.verification?.phone?.undeliverable,
+        sandboxCode: data.verification?.phone?.sandboxCode ?? null,
       });
       setStep("otp");
     },
@@ -550,7 +584,7 @@ export default function Signup() {
   const handleOtpSuccess = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
     queryClient.invalidateQueries({ queryKey: ["/api/onboarding/status"] });
-    // Prove the phone next when it is binding; otherwise straight on.
+    // Both contacts are proven before onboarding continues.
     setStep(phoneState.required ? "phone" : "welcome");
   };
 
@@ -578,6 +612,7 @@ export default function Signup() {
         channel="phone"
         maskedDestination={phoneState.masked}
         undeliverable={phoneState.undeliverable}
+        sandboxCode={phoneState.sandboxCode}
         onSuccess={handlePhoneSuccess}
       />
     );

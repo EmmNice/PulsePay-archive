@@ -31,12 +31,41 @@ import { normalizeGenderLabel } from "./psb-format.js";
 import { phoneVerificationEnforced } from "./contactVerification.js";
 
 /** In order. A customer's position is an index into this. */
-export const ONBOARDING_STEPS = ["ACCOUNT", "VERIFY", "PERSONAL", "ADDRESS", "COMPLETE"] as const;
+/**
+ * The stages a new customer passes through.
+ *
+ * Three stages plus the flag that unlocks the dashboard. `PERSONAL` (date of
+ * birth, gender) and `ADDRESS` (street, state, LGA) used to be two separate
+ * screens for five short fields between them, which made the progress indicator
+ * read "5" when only four screens ever accepted input — and `COMPLETE` takes no
+ * input at all. They are now one `PROFILE` step.
+ */
+export const ONBOARDING_STEPS = ["ACCOUNT", "VERIFY", "PROFILE", "COMPLETE"] as const;
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
 
+/**
+ * Steps that existed before PERSONAL and ADDRESS were merged.
+ *
+ * A customer part-way through onboarding has one of these written on their row.
+ * Without this map `stepIndex` would not recognise the value, return 0, and send
+ * someone who had already verified their email and phone all the way back to
+ * stage one — losing their place for no reason. The database is backfilled too
+ * (see migrateOnboardingSteps), but the code must not depend on that having run.
+ */
+const LEGACY_STEP_ALIASES: Record<string, OnboardingStep> = {
+  PERSONAL: "PROFILE",
+  ADDRESS: "PROFILE",
+};
+
+/** Normalise any stored step value, current or legacy, to a current one. */
+export function normaliseStep(step: string | null | undefined): OnboardingStep {
+  const raw = step ?? "ACCOUNT";
+  if ((ONBOARDING_STEPS as readonly string[]).includes(raw)) return raw as OnboardingStep;
+  return LEGACY_STEP_ALIASES[raw] ?? "ACCOUNT";
+}
+
 export function stepIndex(step: string | null | undefined): number {
-  const i = ONBOARDING_STEPS.indexOf((step ?? "ACCOUNT") as OnboardingStep);
-  return i === -1 ? 0 : i;
+  return ONBOARDING_STEPS.indexOf(normaliseStep(step));
 }
 
 /** True when the customer has finished onboarding and may use the product. */
@@ -220,28 +249,39 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
   });
 
   /**
-   * POST /api/onboarding/personal — date of birth and gender.
+   * POST /api/onboarding/profile — date of birth, gender and residential address.
    *
-   * `dateOfBirthSource` is recorded as SELF. The Tier 1 identity path overwrites
-   * both the date and the source with the bank's record, and never the reverse —
-   * see the note on that column.
+   * One screen, replacing the separate `/personal` and `/address` steps. Between
+   * them they collected five short fields, which did not justify two screens or the
+   * extra round trip, and it made the progress indicator claim five stages when only
+   * four ever took input.
+   *
+   * Both legacy paths remain mounted as thin forwarders so a client mid-release does
+   * not break; see below.
+   *
+   * Nigeria is assumed — there is no country field. State and LGA are validated as
+   * a PAIR: an LGA that exists but belongs to another state is exactly what a
+   * dependent dropdown produces when the state is changed after the LGA is chosen,
+   * and three LGA names legitimately repeat across states, so checking the LGA alone
+   * would accept the mismatch.
    */
-  app.post("/api/onboarding/personal", isAuthenticated, async (req: any, res) => {
+  app.post("/api/onboarding/profile", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "Account not found" }); return; }
 
-      // Ordering, enforced server-side: contacts first.
-      if (stepIndex(user.onboardingStep) < stepIndex("PERSONAL")) {
+      // Ordering, enforced server-side: both contacts verified first.
+      if (stepIndex(user.onboardingStep) < stepIndex("PROFILE")) {
         res.status(409).json({
           code: "VERIFY_CONTACTS_FIRST",
-          message: "Verify your email and phone number before continuing.",
-          onboardingStep: user.onboardingStep,
+          message: "Verify your email address and phone number before continuing.",
+          onboardingStep: normaliseStep(user.onboardingStep),
         });
         return;
       }
 
+      // ── Personal ────────────────────────────────────────────────────────────
       const dob = validateDateOfBirth(req.body?.dateOfBirth);
       if (!dob.ok) { res.status(400).json({ code: "DOB_INVALID", message: dob.message }); return; }
 
@@ -254,65 +294,16 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
         return;
       }
 
-      /*
-       * Do not overwrite a BVN-sourced date of birth with a typed one.
-       *
-       * A customer can reach this screen again (editing their profile, or resuming
-       * after their BVN was already verified). The bank's record is authoritative:
-       * letting a self-entered value win would break the BVN match on every later
-       * provider call, and nothing would report it.
-       */
-      const keepVerifiedDob = user.dateOfBirthSource === "BVN" && !!user.dateOfBirth;
-
-      const nextStep = stepIndex(user.onboardingStep) < stepIndex("ADDRESS") ? "ADDRESS" : user.onboardingStep;
-      const [updated] = await db.update(users).set({
-        ...(keepVerifiedDob ? {} : { dateOfBirth: dob.value, dateOfBirthSource: "SELF" }),
-        gender,
-        onboardingStep: nextStep,
-        updatedAt: new Date(),
-      }).where(eq(users.id, userId)).returning();
-
-      logSecurityEvent("onboarding_step_completed", {
-        userId, ipAddress: getClientIp(req), endpoint: "/api/onboarding/personal",
-        details: keepVerifiedDob ? "Personal details saved; BVN date of birth preserved" : "Personal details saved",
-      });
-
-      res.json({
-        success: true,
-        onboardingStep: nextStep,
-        dateOfBirthFromBvn: keepVerifiedDob,
-        user: toSafeUser(updated as any),
-      });
-    } catch (e: any) {
-      res.status(500).json({ message: e.message || "Could not save your details" });
-    }
-  });
-
-  /**
-   * POST /api/onboarding/address — residential address.
-   *
-   * Nigeria is assumed; there is no country field. State and LGA are validated as
-   * a PAIR: an LGA that exists but belongs to another state is exactly what a
-   * dependent dropdown produces when the state is changed after the LGA is
-   * chosen, and three LGA names legitimately repeat across states so checking the
-   * LGA alone would accept the mismatch.
-   */
-  app.post("/api/onboarding/address", isAuthenticated, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) { res.status(404).json({ message: "Account not found" }); return; }
-
-      if (stepIndex(user.onboardingStep) < stepIndex("ADDRESS")) {
-        res.status(409).json({
-          code: "PERSONAL_DETAILS_FIRST",
-          message: "Add your date of birth and gender before continuing.",
-          onboardingStep: user.onboardingStep,
-        });
-        return;
-      }
-
+      // ── Residential ─────────────────────────────────────────────────────────
       const street = String(req.body?.street ?? req.body?.address ?? "").trim();
+      /*
+       * City is accepted but no longer required.
+       *
+       * The specified fields were address, state and LGA. City was a fourth thing
+       * being demanded on the slowest screen in the flow, and in Nigeria the LGA
+       * already identifies the locality — so requiring it added a keystroke and a
+       * failure mode without adding information.
+       */
       const city = String(req.body?.city ?? "").trim();
       const state = String(req.body?.state ?? "").trim();
       const lga = String(req.body?.lga ?? "").trim();
@@ -334,13 +325,27 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
       }
 
       /*
+       * Do not overwrite a BVN-sourced date of birth with a typed one.
+       *
+       * A customer can reach this screen again (editing their profile, or resuming
+       * after their BVN was already verified). The bank's record is authoritative:
+       * letting a self-entered value win would break the BVN match on every later
+       * provider call, and nothing would report it.
+       */
+      const keepVerifiedDob = user.dateOfBirthSource === "BVN" && !!user.dateOfBirth;
+
+      /*
        * The composed line is what 9PSB takes and what provisionPsbWallet reads.
-       * Structured columns are the source of truth; this is the only place they
-       * are flattened, so every caller gets the same shape.
+       * Structured columns are the source of truth; this is the only place they are
+       * flattened, so every caller gets the same shape.
        */
       const composed = formatNigerianAddress({ street, city, lga, state });
 
+      // One write for both halves: a customer cannot end up with a date of birth
+      // saved and an address lost because the second request never arrived.
       const [updated] = await db.update(users).set({
+        ...(keepVerifiedDob ? {} : { dateOfBirth: dob.value, dateOfBirthSource: "SELF" }),
+        gender,
         streetAddress: street,
         city: city || null,
         state,
@@ -351,13 +356,39 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
       }).where(eq(users.id, userId)).returning();
 
       logSecurityEvent("onboarding_step_completed", {
-        userId, ipAddress: getClientIp(req), endpoint: "/api/onboarding/address",
-        details: "Residential address saved; onboarding complete",
+        userId, ipAddress: getClientIp(req), endpoint: "/api/onboarding/profile",
+        details: keepVerifiedDob
+          ? "Profile saved; onboarding complete; BVN date of birth preserved"
+          : "Profile saved; onboarding complete",
       });
 
-      res.json({ success: true, onboardingStep: "COMPLETE", user: toSafeUser(updated as any) });
+      res.json({
+        success: true,
+        onboardingStep: "COMPLETE",
+        dateOfBirthFromBvn: keepVerifiedDob,
+        user: toSafeUser(updated as any),
+      });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Could not save your address" });
+      res.status(500).json({ message: e.message || "Could not save your details" });
     }
   });
+
+  /*
+   * ── Legacy step endpoints ────────────────────────────────────────────────────
+   *
+   * `/personal` and `/address` are kept so a browser holding a cached bundle, or
+   * the mobile app before its next release, does not hit a 404 mid-onboarding.
+   * They answer 409 with the merged endpoint's name rather than silently accepting
+   * half a profile, because a partial write is what the merge exists to prevent.
+   */
+  for (const legacy of ["personal", "address"] as const) {
+    app.post(`/api/onboarding/${legacy}`, isAuthenticated, async (_req: any, res) => {
+      res.status(409).json({
+        code: "ONBOARDING_STEPS_MERGED",
+        message:
+          "Personal and residential details are now saved together. Please reload the app and try again.",
+        endpoint: "/api/onboarding/profile",
+      });
+    });
+  }
 }
