@@ -66,6 +66,7 @@ interface AIConfigShape {
     present: Record<string, boolean>;
     resolved: { region: string; credentialSource: string; configured: boolean };
     missing: string[];
+    legacyNames: string[];
     hint: string | null;
   };
   readonly bedrock: {
@@ -139,11 +140,34 @@ export const aiConfig: AIConfigShape = {
      * credential source is reported by `credentialSource`, and
      * `credentialDiagnostics` names exactly which variables were found.
      */
+    /**
+     * Accepted spellings, in precedence order.
+     *
+     * `AWS_ACCESS_KEY` / `AWS_SECRET_KEY` are the LEGACY AWS names — older AWS SDKs
+     * and boto accepted them, and they are still what people type from memory. The
+     * live deployment had exactly this: `AWS_SECRET_ACCESS_KEY` set correctly
+     * alongside `AWS_ACCESS_KEY` (missing the `_ID`), so the pair never completed
+     * and Bedrock reported itself unconfigured with no indication why.
+     *
+     * Accepting them costs nothing — credentials are passed to the Bedrock client
+     * explicitly, so we are not relying on the SDK to recognise the name — and it
+     * removes a failure whose only symptom is an assistant that silently never
+     * answers. The standard names remain first, and `credentialDiagnostics` reports
+     * which spelling was actually found so the legacy one can be corrected.
+     */
     get accessKeyId(): string | undefined {
-      return env("AWS_ACCESS_KEY_ID") ?? env("AI_BEDROCK_ACCESS_KEY_ID");
+      return (
+        env("AWS_ACCESS_KEY_ID") ??
+        env("AI_BEDROCK_ACCESS_KEY_ID") ??
+        env("AWS_ACCESS_KEY")
+      );
     },
     get secretAccessKey(): string | undefined {
-      return env("AWS_SECRET_ACCESS_KEY") ?? env("AI_BEDROCK_SECRET_ACCESS_KEY");
+      return (
+        env("AWS_SECRET_ACCESS_KEY") ??
+        env("AI_BEDROCK_SECRET_ACCESS_KEY") ??
+        env("AWS_SECRET_KEY")
+      );
     },
     get sessionToken(): string | undefined {
       return env("AWS_SESSION_TOKEN") ?? env("AI_BEDROCK_SESSION_TOKEN");
@@ -200,6 +224,9 @@ export const aiConfig: AIConfigShape = {
       "AWS_SECRET_ACCESS_KEY",
       "AI_BEDROCK_ACCESS_KEY_ID",
       "AI_BEDROCK_SECRET_ACCESS_KEY",
+      // Legacy spellings, reported separately so a near-miss is obvious.
+      "AWS_ACCESS_KEY",
+      "AWS_SECRET_KEY",
       "AWS_SESSION_TOKEN",
       "AI_BEDROCK_REGION",
       "AWS_REGION",
@@ -220,20 +247,42 @@ export const aiConfig: AIConfigShape = {
     const present: Record<string, boolean> = {};
     for (const n of names) present[n] = env(n) !== undefined;
 
-    const hasKeyId = present.AWS_ACCESS_KEY_ID || present.AI_BEDROCK_ACCESS_KEY_ID;
-    const hasSecret = present.AWS_SECRET_ACCESS_KEY || present.AI_BEDROCK_SECRET_ACCESS_KEY;
+    const hasKeyId =
+      present.AWS_ACCESS_KEY_ID || present.AI_BEDROCK_ACCESS_KEY_ID || present.AWS_ACCESS_KEY;
+    const hasSecret =
+      present.AWS_SECRET_ACCESS_KEY || present.AI_BEDROCK_SECRET_ACCESS_KEY || present.AWS_SECRET_KEY;
 
     const missing: string[] = [];
     if (!hasKeyId) missing.push("AWS_ACCESS_KEY_ID (or AI_BEDROCK_ACCESS_KEY_ID)");
     if (!hasSecret) missing.push("AWS_SECRET_ACCESS_KEY (or AI_BEDROCK_SECRET_ACCESS_KEY)");
 
+    /**
+     * Names that are ALMOST right.
+     *
+     * Called out explicitly because a near-miss is the hardest kind of
+     * misconfiguration to see: the variable is present, spelled plausibly, and
+     * scanning the list gives no hint that anything is wrong. This is what actually
+     * happened in production — `AWS_ACCESS_KEY` sitting next to a correct
+     * `AWS_SECRET_ACCESS_KEY`.
+     */
+    const legacyNames: string[] = [];
+    if (present.AWS_ACCESS_KEY && !present.AWS_ACCESS_KEY_ID) {
+      legacyNames.push("AWS_ACCESS_KEY is set but the standard name is AWS_ACCESS_KEY_ID");
+    }
+    if (present.AWS_SECRET_KEY && !present.AWS_SECRET_ACCESS_KEY) {
+      legacyNames.push("AWS_SECRET_KEY is set but the standard name is AWS_SECRET_ACCESS_KEY");
+    }
+
     let hint: string | null = null;
-    if (aiConfig.bedrock.configured) {
+    if (legacyNames.length) {
+      hint = `${legacyNames.join("; ")}. Accepted for compatibility, but rename for the AWS SDK's own credential chain to work too.`;
+    } else if (aiConfig.bedrock.configured) {
       hint = null;
     } else if (hasKeyId && !hasSecret) {
       hint = "An access key id is set but the secret access key is not. Both are required.";
     } else if (!hasKeyId && hasSecret) {
-      hint = "A secret access key is set but the access key id is not. Both are required.";
+      hint =
+        "A secret access key is set but the access key id is not. Both are required — check for a near-miss spelling such as AWS_ACCESS_KEY instead of AWS_ACCESS_KEY_ID.";
     } else {
       hint =
         "No Bedrock credentials are visible to the server process. Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY on the API service (not only on the project), then redeploy so the process restarts with them.";
@@ -247,6 +296,7 @@ export const aiConfig: AIConfigShape = {
         configured: aiConfig.bedrock.configured,
       },
       missing,
+      legacyNames,
       hint,
     };
   },

@@ -71,6 +71,11 @@ const ENV_KEYS = [
   "AWS_REGION",
   "AWS_ACCESS_KEY_ID",
   "AWS_SECRET_ACCESS_KEY",
+  "AI_BEDROCK_ACCESS_KEY_ID",
+  "AI_BEDROCK_SECRET_ACCESS_KEY",
+  "AWS_ACCESS_KEY",
+  "AWS_SECRET_KEY",
+  "AWS_PROFILE",
   "GEMINI_API_KEY",
   "AI_REQUEST_TIMEOUT_MS",
 ];
@@ -523,5 +528,123 @@ describe("parseJsonPayload", () => {
 
   it("returns null rather than guessing at unparseable output", () => {
     expect(parseJsonPayload("I cannot answer that")).toBeNull();
+  });
+});
+
+
+/**
+ * Bedrock credential resolution, and the near-miss that took PulseAssist down.
+ *
+ * These are regression tests for a real production outage, not hypotheticals. The
+ * live deployment had `AI_BEDROCK_REGION`, `AI_PROVIDER`, both Bedrock model ids and
+ * `AWS_SECRET_ACCESS_KEY` all set correctly — and `AWS_ACCESS_KEY` instead of
+ * `AWS_ACCESS_KEY_ID`. The pair never completed, Bedrock reported itself
+ * unconfigured, and every AI reply fell back to "temporarily unavailable" with
+ * nothing in the config to suggest why. Scanning the variable list gave no hint,
+ * because the name looks right.
+ */
+describe("Bedrock credential resolution", () => {
+  beforeEach(() => {
+    process.env.AI_PROVIDER = "bedrock";
+    process.env.AI_BEDROCK_REGION = "us-east-1";
+  });
+
+  it("is configured by the standard AWS names", () => {
+    process.env.AWS_ACCESS_KEY_ID = "AKIAEXAMPLE";
+    process.env.AWS_SECRET_ACCESS_KEY = "secret";
+    expect(aiConfig.bedrock.configured).toBe(true);
+    expect(aiConfig.bedrock.credentialSource).toBe("explicit-keys");
+  });
+
+  it("is NOT configured when only the secret is set — the exact production failure", () => {
+    process.env.AWS_SECRET_ACCESS_KEY = "secret";
+    expect(aiConfig.bedrock.configured).toBe(false);
+    expect(aiConfig.bedrock.credentialSource).toBe("none");
+  });
+
+  it("accepts the legacy AWS_ACCESS_KEY spelling rather than silently failing", () => {
+    process.env.AWS_ACCESS_KEY = "AKIAEXAMPLE";
+    process.env.AWS_SECRET_ACCESS_KEY = "secret";
+    // Older AWS SDKs and boto accepted this name, so it is what people type from
+    // memory. Credentials are passed to the client explicitly, so honouring it costs
+    // nothing and removes a failure whose only symptom is silence.
+    expect(aiConfig.bedrock.configured).toBe(true);
+    expect(aiConfig.bedrock.accessKeyId).toBe("AKIAEXAMPLE");
+  });
+
+  it("accepts the AI_BEDROCK_ prefixed aliases, matching AI_BEDROCK_REGION", () => {
+    process.env.AI_BEDROCK_ACCESS_KEY_ID = "AKIAPREFIXED";
+    process.env.AI_BEDROCK_SECRET_ACCESS_KEY = "secret";
+    expect(aiConfig.bedrock.configured).toBe(true);
+    expect(aiConfig.bedrock.accessKeyId).toBe("AKIAPREFIXED");
+  });
+
+  it("prefers the standard name when both spellings are present", () => {
+    process.env.AWS_ACCESS_KEY_ID = "AKIASTANDARD";
+    process.env.AWS_ACCESS_KEY = "AKIALEGACY";
+    process.env.AWS_SECRET_ACCESS_KEY = "secret";
+    expect(aiConfig.bedrock.accessKeyId).toBe("AKIASTANDARD");
+  });
+
+  it("trims whitespace, because Railway values are pasted by hand", () => {
+    process.env.AWS_ACCESS_KEY_ID = "  AKIAEXAMPLE  ";
+    process.env.AWS_SECRET_ACCESS_KEY = "secret";
+    // A trailing space produces an opaque 401 that looks like a revoked credential.
+    expect(aiConfig.bedrock.accessKeyId).toBe("AKIAEXAMPLE");
+  });
+
+  it("treats an empty-string variable as absent", () => {
+    process.env.AWS_ACCESS_KEY_ID = "";
+    process.env.AWS_SECRET_ACCESS_KEY = "secret";
+    expect(aiConfig.bedrock.configured).toBe(false);
+  });
+});
+
+describe("credential diagnostics", () => {
+  beforeEach(() => {
+    process.env.AI_PROVIDER = "bedrock";
+    process.env.AI_BEDROCK_REGION = "us-east-1";
+  });
+
+  it("names the near-miss instead of only reporting failure", () => {
+    process.env.AWS_ACCESS_KEY = "AKIAEXAMPLE";
+    process.env.AWS_SECRET_ACCESS_KEY = "secret";
+    const diag = aiConfig.credentialDiagnostics;
+    expect(diag.legacyNames.join(" ")).toMatch(/AWS_ACCESS_KEY is set but the standard name/);
+    expect(diag.hint).toMatch(/rename/i);
+  });
+
+  it("points at the near-miss when only the secret resolves", () => {
+    process.env.AWS_SECRET_ACCESS_KEY = "secret";
+    // The hint has to volunteer the likely cause. "Both are required" alone sends the
+    // operator to re-check a variable that is already correct.
+    expect(aiConfig.credentialDiagnostics.hint).toMatch(/AWS_ACCESS_KEY instead of AWS_ACCESS_KEY_ID/);
+  });
+
+  it("lists which variables are present, and never their values", () => {
+    process.env.AWS_ACCESS_KEY_ID = "AKIASECRETVALUE";
+    process.env.AWS_SECRET_ACCESS_KEY = "shhh";
+    const diag = aiConfig.credentialDiagnostics;
+    expect(diag.present.AWS_ACCESS_KEY_ID).toBe(true);
+    expect(diag.present.AWS_SECRET_ACCESS_KEY).toBe(true);
+    // The whole point of returning booleans. This endpoint is admin-reachable, and a
+    // diagnostic that leaks the credential it is diagnosing is not a diagnostic.
+    const serialised = JSON.stringify(diag);
+    expect(serialised).not.toContain("AKIASECRETVALUE");
+    expect(serialised).not.toContain("shhh");
+  });
+
+  it("reports nothing missing and no hint once correctly configured", () => {
+    process.env.AWS_ACCESS_KEY_ID = "AKIAEXAMPLE";
+    process.env.AWS_SECRET_ACCESS_KEY = "secret";
+    const diag = aiConfig.credentialDiagnostics;
+    expect(diag.missing).toEqual([]);
+    expect(diag.legacyNames).toEqual([]);
+    expect(diag.hint).toBeNull();
+    expect(diag.resolved.configured).toBe(true);
+  });
+
+  it("tells an operator to check the service, not the project, when nothing is set", () => {
+    expect(aiConfig.credentialDiagnostics.hint).toMatch(/on the API service/);
   });
 });
