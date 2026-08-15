@@ -105,7 +105,7 @@ import {
   withIdempotency,
   idempotent,
   readIdempotencyKey,
-  paymentFingerprint,
+  fingerprintOf,
   creditNoteTag,
   isDuplicateCreditMarker,
   countIndeterminateKeys,
@@ -650,7 +650,7 @@ export async function registerRoutes(
     res.status(500).json({ message: err?.message || fallbackMessage });
   };
 
-  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", paymentFingerprint), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.airtime"), async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.airtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -739,7 +739,7 @@ export async function registerRoutes(
     res.json(catalogue);
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", paymentFingerprint), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data", async (req: any) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data", async (req: any) => {
     // Same catalogue lookup the handler makes for pricing, so the fraud engine
     // scores the actual charge rather than a client-supplied figure that has had
     // no bearing on the price since the pricing fix above. Read-only and cached
@@ -829,7 +829,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", paymentFingerprint), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.electricity"), async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", fingerprintOf({ body: ["disco", "meterNumber", "type", "amount"] })), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.electricity"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -1573,7 +1573,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", paymentFingerprint), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.cable"), async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", fingerprintOf({ body: ["provider", "smartcardNumber", "planName", "amount"] })), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.cable"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -6374,7 +6374,7 @@ export async function registerRoutes(
   // instrument usable anywhere, so it carries the same PIN requirement as a
   // transfer. It previously had none — a stolen session could drain a wallet
   // onto a USD card without ever knowing the customer's PIN.
-  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId), idempotent("card.fund", (req) => ({ ...paymentFingerprint(req), cardId: req.params.cardId })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
+  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId), idempotent("card.fund", fingerprintOf({ body: ["amountNgn"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -6587,7 +6587,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/:cardId/withdraw", isAuthenticated, checkSuspension, financialLimiter, idempotent("card.withdraw", (req) => ({ ...paymentFingerprint(req), cardId: req.params.cardId })), async (req: any, res) => {
+  app.post("/api/cards/:cardId/withdraw", isAuthenticated, checkSuspension, financialLimiter, idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -7453,7 +7453,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/vault/:id/deposit", isAuthenticated, idempotent("vault.deposit", (req) => ({ ...paymentFingerprint(req), vaultId: req.params.id })), checkSuspension, requireService("vault_enabled"), requireKycVerified, async (req: any, res) => {
+  app.post("/api/vault/:id/deposit", isAuthenticated, idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -7569,7 +7569,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/vault/:id/withdraw", isAuthenticated, idempotent("vault.withdraw", (req) => ({ ...paymentFingerprint(req), vaultId: req.params.id })), checkSuspension, async (req: any, res) => {
+  app.post("/api/vault/:id/withdraw", isAuthenticated, idempotent("vault.withdraw", fingerprintOf({ params: ["id"] })), checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);

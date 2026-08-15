@@ -130,20 +130,50 @@ function canonicalise(value: unknown): unknown {
 }
 
 /**
- * Default fingerprint for a payment request: the whole body minus fields that
- * are not part of "which payment is this".
+ * A payment's identity, from an EXPLICIT list of fields.
  *
- * `pin` is excluded deliberately. It is a credential, not an instruction, and
- * including it would mean a customer who mistyped their PIN and retried with the
- * corrected one presented a different fingerprint for the same intended payment.
+ * ## Why paymentFingerprint above is not enough
+ *
+ * `paymentFingerprint` is an allow-everything fingerprint: it takes the whole
+ * request body and removes four credential fields. That is fine as a denylist for
+ * secrets, and useless as an identity.
+ *
+ * The four bill routes deliberately run on SERVER-DERIVED keys — the caller sends
+ * no Idempotency-Key, and `requestKey` becomes `"auto:" + <hash of fingerprint>`.
+ * The 120-second window on that derived key is their only replay protection. With
+ * an allow-everything fingerprint, adding one field the handler never reads is
+ * enough to change the hash, change the key, and get no dedupe at all:
+ *
+ *     { network, phoneNumber, amount, "_": 1 }
+ *     { network, phoneNumber, amount, "_": 2 }   ← different payment, as far as the key is concerned
+ *
+ * Worse on `bill.data`, where `amount` is accepted and then IGNORED (the price
+ * comes from the provider catalogue). Two identical purchases of the same plan sent
+ * with `amount: "1"` and `amount: "2"` were the same payment with two different
+ * fingerprints — the exact double-vend the derived key exists to prevent.
+ *
+ * An allowlist inverts the default: a field nobody named cannot affect the
+ * fingerprint, so unknown input cannot manufacture a new key. Each route states
+ * what makes its payment unique, which also documents it.
+ *
+ * Route params are included by name where the resource is part of the identity
+ * (the card being funded, the vault being deposited into).
  */
-export function paymentFingerprint(req: { body?: any }): Record<string, unknown> {
-  const body: Record<string, unknown> = { ...(req.body ?? {}) };
-  delete body.idempotencyKey;
-  delete body.pin;
-  delete body.transferPin;
-  delete body.otp;
-  return body;
+export function fingerprintOf(spec: { body?: string[]; params?: string[] }) {
+  return (req: { body?: any; params?: any }): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const field of spec.body ?? []) {
+      const value = req.body?.[field];
+      // Absent and null collapse to the same thing, so a client cannot get a
+      // second fingerprint by sending `note: null` instead of omitting it.
+      if (value !== undefined && value !== null) out[`b.${field}`] = value;
+    }
+    for (const field of spec.params ?? []) {
+      const value = req.params?.[field];
+      if (value !== undefined && value !== null) out[`p.${field}`] = value;
+    }
+    return out;
+  };
 }
 
 /** Read a client key, rejecting values too long or too short to be meaningful. */

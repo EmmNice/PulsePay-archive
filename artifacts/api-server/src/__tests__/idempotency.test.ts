@@ -54,7 +54,7 @@ vi.mock("../db", () => ({
 const {
   withIdempotency,
   fingerprintRequest,
-  paymentFingerprint,
+  fingerprintOf,
   readIdempotencyKey,
   creditNoteTag,
   purgeExpiredIdempotencyKeys,
@@ -413,10 +413,49 @@ describe("fingerprinting", () => {
   });
 
   it("excludes credentials, so a corrected PIN is still the same payment", () => {
-    const a = paymentFingerprint({ body: { amount: "100", pin: "1234" } });
-    const b = paymentFingerprint({ body: { amount: "100", pin: "9999" } });
+    const fp = fingerprintOf({ body: ["amount"] });
+    const a = fp({ body: { amount: "100", pin: "1234" } });
+    const b = fp({ body: { amount: "100", pin: "9999" } });
     expect(fingerprintRequest(a)).toBe(fingerprintRequest(b));
-    expect(a).not.toHaveProperty("pin");
+    expect(JSON.stringify(a)).not.toContain("pin");
+  });
+
+  it("ignores a field nobody named, so junk cannot mint a new key", () => {
+    /*
+     * The bill routes run on server-derived keys, and the 120-second window on
+     * that key is their only replay protection. The previous fingerprint took the
+     * whole body, so one extra field the handler never reads produced a different
+     * hash, a different key, and no dedupe at all.
+     */
+    const fp = fingerprintOf({ body: ["network", "phoneNumber", "amount"] });
+    const honest = fp({ body: { network: "MTN", phoneNumber: "08031234567", amount: "500" } });
+    const padded = fp({
+      body: { network: "MTN", phoneNumber: "08031234567", amount: "500", _: 1, extra: "x" },
+    });
+    expect(fingerprintRequest(padded)).toBe(fingerprintRequest(honest));
+  });
+
+  it("treats an omitted field and an explicit null as the same payment", () => {
+    const fp = fingerprintOf({ body: ["toUserId", "amount", "note"] });
+    const a = fp({ body: { toUserId: "u2", amount: "100" } });
+    const b = fp({ body: { toUserId: "u2", amount: "100", note: null } });
+    expect(fingerprintRequest(a)).toBe(fingerprintRequest(b));
+  });
+
+  it("includes the route resource, so two cards are two payments", () => {
+    const fp = fingerprintOf({ body: ["amountNgn"], params: ["cardId"] });
+    const one = fp({ body: { amountNgn: "1000" }, params: { cardId: "card-1" } });
+    const two = fp({ body: { amountNgn: "1000" }, params: { cardId: "card-2" } });
+    expect(fingerprintRequest(one)).not.toBe(fingerprintRequest(two));
+  });
+
+  it("cannot be confused by a body field named like a param", () => {
+    // Body and param keys are namespaced, so `{ body: { cardId } }` cannot
+    // impersonate `{ params: { cardId } }`.
+    const fp = fingerprintOf({ body: ["amount"], params: ["cardId"] });
+    const real = fp({ body: { amount: "1" }, params: { cardId: "c1" } });
+    const spoofed = fp({ body: { amount: "1", cardId: "c1" }, params: { cardId: "c2" } });
+    expect(fingerprintRequest(real)).not.toBe(fingerprintRequest(spoofed));
   });
 });
 

@@ -505,6 +505,26 @@ export function registerLocalAuthRoutes(app: Express) {
         html: welcomeEmailHtml(user.firstName || "there"),
       }).catch(() => {});
 
+      /*
+       * New session id on authentication.
+       *
+       * A session id that existed before the caller proved who they were must not
+       * be carried forward as an authenticated one — that is session fixation. The
+       * reactivation route already did this; the three paths that actually log
+       * people in did not.
+       *
+       * It matters more since the reactivation flow started writing a pre-auth
+       * marker into the session: from that point an unauthenticated caller can
+       * legitimately hold a PulsePay session cookie, so "no cookie exists before
+       * login" stopped being true. Regenerating is also simply correct — anything
+       * that can plant a cookie on a victim's browser, a shared machine included,
+       * otherwise ends up holding a valid session for whoever logs in next.
+       */
+      const regenerated = await regenerateSession(req);
+      if (regenerated !== "ok") {
+        { res.status(503).json({ message: "Verification service temporarily unavailable. Please try again in a moment." }); return; }
+      }
+
       req.session.userId = user.id;
       req.session.authProvider = "local";
       /*
@@ -581,6 +601,26 @@ export function registerLocalAuthRoutes(app: Express) {
 
       // Clean up OTP record
       await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+
+      /*
+       * New session id on authentication.
+       *
+       * A session id that existed before the caller proved who they were must not
+       * be carried forward as an authenticated one — that is session fixation. The
+       * reactivation route already did this; the three paths that actually log
+       * people in did not.
+       *
+       * It matters more since the reactivation flow started writing a pre-auth
+       * marker into the session: from that point an unauthenticated caller can
+       * legitimately hold a PulsePay session cookie, so "no cookie exists before
+       * login" stopped being true. Regenerating is also simply correct — anything
+       * that can plant a cookie on a victim's browser, a shared machine included,
+       * otherwise ends up holding a valid session for whoever logs in next.
+       */
+      const regenerated = await regenerateSession(req);
+      if (regenerated !== "ok") {
+        { res.status(503).json({ message: "Verification service temporarily unavailable. Please try again in a moment." }); return; }
+      }
 
       // Create authenticated session
       req.session.userId = updatedUser.id;
@@ -925,6 +965,26 @@ export function registerLocalAuthRoutes(app: Express) {
           endpoint: "/api/auth/login",
           details: "isAdmin+isSuperAdmin granted because the account matches ADMIN_EMAIL",
         }).catch(() => {});
+      }
+
+      /*
+       * New session id on authentication.
+       *
+       * A session id that existed before the caller proved who they were must not
+       * be carried forward as an authenticated one — that is session fixation. The
+       * reactivation route already did this; the three paths that actually log
+       * people in did not.
+       *
+       * It matters more since the reactivation flow started writing a pre-auth
+       * marker into the session: from that point an unauthenticated caller can
+       * legitimately hold a PulsePay session cookie, so "no cookie exists before
+       * login" stopped being true. Regenerating is also simply correct — anything
+       * that can plant a cookie on a victim's browser, a shared machine included,
+       * otherwise ends up holding a valid session for whoever logs in next.
+       */
+      const regenerated = await regenerateSession(req);
+      if (regenerated !== "ok") {
+        { res.status(503).json({ message: "Login service temporarily unavailable. Please try again in a moment." }); return; }
       }
 
       req.session.userId = user.id;
