@@ -1198,7 +1198,7 @@ export default function Admin() {
 
   // ── Admin session guard ─────────────────────────────────────────────────
   // We use the /api/admin/session endpoint instead of just useAuth because:
-  //  1. useAuth uses OIDC which doesn't work on Railway (non-Replit env)
+  //  1. useAuth relies on OIDC, which is not configured on this deployment (Railway)
   //  2. /api/admin/session checks both the DB-level admin flag AND the OTP verified flag
   //  3. This correctly handles the Vercel→Railway cross-origin session cookie flow
   const [adminSessionState, setAdminSessionState] = React.useState<"checking" | "ok" | "redirect">("checking");

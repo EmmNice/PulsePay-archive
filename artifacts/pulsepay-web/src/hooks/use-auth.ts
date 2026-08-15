@@ -60,7 +60,7 @@ export function useAuth() {
     },
     onError: () => {
       purgeClientSession();
-      // Fallback: Replit OIDC logout
+      // Fallback: server-side OIDC logout
       window.location.replace("/api/logout");
     }
   });

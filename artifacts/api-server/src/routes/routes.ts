@@ -215,7 +215,7 @@ function formatAmount(amount: number): string {
   return `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-// Unified auth middleware — works for both local session and Replit OIDC
+// Unified auth middleware — works for both local session and the configured OIDC provider
 const isAuthenticated = async (req: any, res: any, next: any) => {
   // 1. Local session auth
   if (req.session?.userId) {
@@ -225,7 +225,7 @@ const isAuthenticated = async (req: any, res: any, next: any) => {
       return next();
     }
   }
-  // 2. Replit OIDC auth
+  // 2. OIDC auth
   if (req.isAuthenticated && req.isAuthenticated()) {
     const oidcUser = req.user as any;
     if (oidcUser?.expires_at) {
@@ -516,7 +516,7 @@ export async function registerRoutes(
   // dead code. The surviving route now requires ADMIN_RESET_SECRET and fails
   // closed when it is unset.
 
-  // Auth setup (Replit OIDC + session middleware)
+  // Auth setup (OIDC + session middleware)
   await setupAuth(app);
 
   /*
@@ -641,7 +641,7 @@ export async function registerRoutes(
     }
   });
 
-  // Replit OIDC callback/logout still needed
+  // OIDC callback/logout still needed
   // (setupAuth registers /api/login, /api/callback, /api/logout)
 
   // Helper to get or create wallet for logged in user

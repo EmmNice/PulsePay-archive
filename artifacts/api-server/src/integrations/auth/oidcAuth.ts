@@ -153,8 +153,9 @@ export async function setupAuth(app: Express) {
     }
   });
 
-  // OIDC is only active when REPL_ID is set (Replit dev environment).
-  // On Railway / any other cloud, REPL_ID is not set and local auth handles everything.
+  // OIDC is only active when REPL_ID is set, i.e. this deployment has an OIDC
+  // identity provider configured (ISSUER_URL/REPL_ID).
+  // On Railway / any other cloud where that is unset, local auth handles everything.
   if (!process.env.REPL_ID) {
     console.log("[Auth] OIDC provider not configured — local auth only.");
     app.get("/api/login", (_req, res) => res.redirect("/login"));

@@ -35,7 +35,8 @@ process.on("uncaughtException", (err: Error) => {
 const app: Express = express();
 const httpServer = createServer(app);
 
-// Trust the first proxy layer (required for correct IP in rate limiters on Replit)
+// Trust the first proxy layer — required for correct client IP in rate
+// limiters behind any reverse proxy (Railway included).
 app.set("trust proxy", 1);
 
 /*

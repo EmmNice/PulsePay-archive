@@ -236,7 +236,7 @@ export default function SecurityCenter() {
                 <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               </button>
 
-              {/* Password — local-auth accounts only. Replit-OIDC accounts have
+              {/* Password — local-auth accounts only. OIDC-authenticated accounts have
                   no PulsePay password to change. */}
               {isLocalAuth && (
                 <div>
