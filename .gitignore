@@ -54,3 +54,11 @@ Thumbs.db
 # live tree — so every repo-wide grep for those hazards returned false positives.
 # Recoverable from git history if ever needed.
 .migration-backup/
+
+
+# Local document storage. This is where the local-disk provider in
+# src/documentStorage keeps KYC identity documents during development — customer
+# passports, driver's licences and utility bills. Nothing here may ever be
+# committed. In production these live in S3 (KYC_S3_BUCKET) and this directory
+# should not exist at all.
+uploads/

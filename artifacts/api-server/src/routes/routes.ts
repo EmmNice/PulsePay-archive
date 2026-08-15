@@ -157,9 +157,11 @@ import {
   generateDocToken,
   verifyDocToken,
   kycUpload,
-  KYC_UPLOAD_DIR,
-
 } from "../kyc";
+// NOTE: ../documentStorage, not ../storage. `src/storage.ts` is the database
+// repository layer; this is object storage for identity documents. The names are
+// unfortunately close, so the import path is the only thing keeping them apart.
+import { StorageService, storageConfig } from "../documentStorage";
 import {
   getTierLimits,
   balanceCapFor,
@@ -454,6 +456,16 @@ export async function registerRoutes(
           : aiConfig.gemini.configured
             ? "explicit-keys"
             : "none",
+      /*
+       * Durability, asked of the storage layer rather than re-derived from env here.
+       *
+       * `isDurable` is deliberately stricter than "a provider is selected": local
+       * disk is always selectable and always loses the documents on Railway, so a
+       * presence check would have reported this as ready on the very deployment
+       * that was losing customer KYC evidence.
+       */
+      documentStorageDurable: StorageService.isDurable,
+      documentStorageProvider: StorageService.providerName,
     }));
   });
 
@@ -1959,11 +1971,24 @@ export async function registerRoutes(
       try {
         const userId = getUserId(req);
         if (!req.file) return res.status(400).json({ message: "No file provided" });
-        const fileData = fs.readFileSync(req.file.path);
-        const b64 = fileData.toString("base64");
+        /*
+         * Avatars are stored as a data URL in `users.profile_image_url`, not as an
+         * object — unchanged by the S3 work, deliberately.
+         *
+         * This previously wrote the upload to disk, read it back, and unlinked it,
+         * purely because multer was configured for disk storage. With memory
+         * storage the buffer is already here, so the write/read/unlink round trip
+         * is gone. That also removes the failure mode where the unlink was skipped
+         * on an error path and a customer's photo was left on the KYC volume.
+         *
+         * A 5 MB photo becomes a ~6.7 MB base64 column, which is not a good way
+         * to store images — but moving avatars to S3 changes what the column
+         * means and what every client does with it, so it is not being smuggled
+         * into a KYC durability fix.
+         */
+        const b64 = req.file.buffer.toString("base64");
         const mime = req.file.mimetype || "image/jpeg";
         const dataUrl = `data:${mime};base64,${b64}`;
-        fs.unlinkSync(req.file.path);
         const [updated] = await db
           .update(users)
           .set({ profileImageUrl: dataUrl, updatedAt: new Date() } as any)
@@ -3597,13 +3622,47 @@ export async function registerRoutes(
       }
       if (!req.file) { res.status(400).json({ message: "No document file uploaded" }); return; }
 
+      /*
+       * Store the document BEFORE marking the application as submitted.
+       *
+       * The order matters. Previously multer had already written the file to disk
+       * by the time this handler ran, so the two could not disagree — but the
+       * file was on an ephemeral volume, so the row ended up pointing at nothing
+       * anyway. Now that storage is a network call it can fail, and a row that
+       * says PENDING_REVIEW for a document that was never stored puts an
+       * application into the review queue with no evidence attached, which an
+       * admin can only resolve by rejecting a customer who did nothing wrong.
+       *
+       * So: store first, and if storage fails, leave the customer's KYC state
+       * untouched and tell them to retry.
+       */
+      let storedKey: string;
+      try {
+        storedKey = await StorageService.putKycDocument(
+          userId,
+          req.file.buffer,
+          req.file.originalname ?? "document",
+          req.file.mimetype,
+        );
+      } catch (storageErr: any) {
+        console.error("[KYC Upload] Storage failed:", storageErr?.code, storageErr?.message);
+        res.status(503).json({
+          message:
+            "We could not store your document just now. Please try again in a moment — " +
+            "your verification status has not changed.",
+        });
+        return;
+      }
+
       await db.update(users).set({
         kycStatus: "PENDING_REVIEW",
-        kycDocPath: req.file.filename,
+        kycDocPath: storedKey,
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
-      console.log(`[KYC Tier3] Address doc uploaded by user ${userId}: ${req.file.filename}`);
+      console.log(
+        `[KYC Tier3] Address doc uploaded by user ${userId} to ${StorageService.providerName}: ${storedKey}`,
+      );
       res.json({ success: true, message: "Address document submitted. An admin will review it within 24 hours." });
     } catch (e: any) {
       console.error("[KYC Upload] Error:", e);
@@ -3651,11 +3710,44 @@ export async function registerRoutes(
         return;
       }
 
-      const docFile = path.join(KYC_UPLOAD_DIR, requestedDoc);
-      if (!fs.existsSync(docFile)) { res.status(404).json({ message: "Document not found" }); return; }
+      /*
+       * Fetch using the value the DATABASE holds, not the basename above.
+       *
+       * The basename comparison is a traversal and cross-customer defence and
+       * nothing more — it must not become the thing that locates the object.
+       * Keys are now `kyc-docs/<userId>/<uuid>.jpg`, so basenaming to
+       * `<uuid>.jpg` and joining it onto a directory would look up the wrong
+       * place entirely. The stored value is the authority for both checks: it
+       * decided whether this token is valid, and it decides what gets read.
+       */
+      let doc: Awaited<ReturnType<typeof StorageService.getDocument>>;
+      try {
+        doc = await StorageService.getDocument(owner!.kycDocPath!);
+      } catch (storageErr: any) {
+        /*
+         * Distinguish "no such document" from "storage is broken".
+         *
+         * Returning 404 for a storage outage tells an admin the customer never
+         * uploaded anything, which is how a working application gets rejected.
+         */
+        console.error("[KYC Docs] Storage read failed:", storageErr?.code, storageErr?.message);
+        res.status(503).json({
+          message: "Document storage is unavailable — this is not a missing document. Try again shortly.",
+        });
+        return;
+      }
+      if (!doc) { res.status(404).json({ message: "Document not found" }); return; }
+
       // Identity documents must never be cached by a proxy or the browser disk.
       res.setHeader("Cache-Control", "private, no-store");
-      res.sendFile(docFile);
+      res.setHeader("Content-Type", doc.contentType);
+      res.setHeader("Content-Length", String(doc.body.length));
+      // Never let a stored document be interpreted as a page in the admin's
+      // origin: an uploaded SVG or HTML masquerading as an allowed extension
+      // would otherwise run script against the admin session.
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Disposition", `inline; filename="${requestedDoc.replace(/[^A-Za-z0-9._-]/g, "_")}"`);
+      res.send(doc.body);
     } catch (e: any) {
       res.status(500).json({ message: "Failed to serve document" });
     }
@@ -6626,6 +6718,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         enabled: allawee.allaweeEnabled,
         isLive: (process.env.ALLAWEE_API_KEY ?? "").startsWith("live_"),
       },
+      {
+        provider: StorageService.providerName,
+        durable: StorageService.isDurable,
+      },
     ));
   });
 
@@ -7679,6 +7775,94 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        */
       credentials: aiConfig.credentialDiagnostics,
     });
+  });
+
+  /**
+   * GET /api/admin/diag/storage — where identity documents actually go.
+   *
+   * The counterpart to /api/admin/diag/ai-health, and it exists for the same
+   * reason: an operator who has "added the AWS variables" and still sees
+   * documents disappear has nothing to act on. `durable: false` names the
+   * variables that were looked for and which spellings were found, so a
+   * misnamed bucket variable is a one-request diagnosis rather than a day.
+   *
+   * Admin-only because it names the bucket. Presence booleans, never a value.
+   */
+  app.get("/api/admin/diag/storage", isAuthenticated, isAdminMiddleware, (_req, res) => {
+    res.json({
+      provider: StorageService.providerName,
+      durable: StorageService.isDurable,
+      /*
+       * Spelled out rather than left implicit: "local-disk" reads like a working
+       * configuration, and on Railway it is a data-loss bug.
+       */
+      warning: StorageService.isDurable
+        ? null
+        : "Documents are on the container filesystem and will be destroyed on the next deploy or restart.",
+      credentials: storageConfig.credentialDiagnostics,
+    });
+  });
+
+  /**
+   * POST /api/admin/diag/storage/self-test — prove the bucket is usable.
+   *
+   * Configuration diagnostics can only report which variables are present. They
+   * cannot tell a correct key pair from one whose IAM policy omits PutObject, or
+   * a bucket name from one that lives in another region — and every one of those
+   * looks identical from outside until a customer's document is lost. This does a
+   * real put/get/delete against a reserved `_selftest` prefix and reports which
+   * step failed.
+   *
+   * POST because it writes. Super-admin because it is an outbound side effect.
+   */
+  app.post("/api/admin/diag/storage/self-test", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+    try {
+      const result = await StorageService.selfTest();
+      res.status(result.ok ? 200 : 503).json(result);
+    } catch (e: any) {
+      res.status(500).json({ ok: false, message: e?.message ?? "Self-test failed to run" });
+    }
+  });
+
+  /**
+   * POST /api/admin/kyc/docs/backfill — copy pre-S3 documents into the bucket.
+   *
+   * The same routine as `dist/migrate_kyc_docs_to_s3.mjs`, over HTTP, because on
+   * Railway there is no convenient shell and the window in which this can still
+   * be run is bounded by how long the old volume survives.
+   *
+   * Defaults to a DRY RUN. `?apply=true` performs it. Super-admin only: it reads
+   * every KYC document and writes to object storage.
+   */
+  app.post("/api/admin/kyc/docs/backfill", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    const apply = req.query.apply === "true" || req.body?.apply === true;
+    try {
+      const { migrateKycDocsToS3 } = await import("../migrate_kyc_docs_to_s3.js");
+      const outcomes = await migrateKycDocsToS3(apply);
+      const count = (status: string) => outcomes.filter((o: any) => o.status === status).length;
+      res.json({
+        applied: apply,
+        total: outcomes.length,
+        migrated: count("migrated"),
+        alreadyMigrated: count("already-migrated"),
+        alreadyInBucket: count("already-in-bucket"),
+        /*
+         * Surfaced as its own field, not folded into a total.
+         *
+         * These are documents the database still references but whose bytes an
+         * earlier redeploy already destroyed. They are unrecoverable, and the
+         * affected customers have to be asked to re-upload — so the operator needs
+         * the list, not a count buried in a summary.
+         */
+        fileMissing: outcomes.filter((o: any) => o.status === "file-missing"),
+        failed: outcomes.filter((o: any) => o.status === "failed"),
+        note: apply
+          ? "Documents copied to the bucket and kyc_doc_path rewritten."
+          : "DRY RUN — nothing was written. Re-send with ?apply=true to perform it.",
+      });
+    } catch (e: any) {
+      res.status(400).json({ message: e?.message ?? "Backfill failed" });
+    }
   });
 
   /**

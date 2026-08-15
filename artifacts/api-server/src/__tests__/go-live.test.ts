@@ -24,7 +24,7 @@ import { describe, it, expect } from "vitest";
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 const { looksLikeSandboxUrl, providerUrlWarnings } = await import("../env");
-const { computeReadiness } = await import("../readiness");
+const { computeReadiness, computeSecurityConfig } = await import("../readiness");
 
 const NO_PROVIDERS = {
   psbWaasEnabled: false, psbVasEnabled: false, psbInboundEnabled: false,
@@ -231,5 +231,101 @@ describe("nothing needs a code edit to go live", () => {
         .split("\n").map((l) => l.split("//")[0]).join("\n");
       expect(codeOnly, `${f} must not hardcode the sandbox host`).not.toContain("102.216.128.75");
     }
+  });
+});
+
+
+/*
+ * Document durability is a go-live blocker, so it belongs in this file.
+ *
+ * The failure being guarded against is silent: uploads succeed, the row is
+ * written, the KYC queue looks healthy, and the evidence is gone by the time an
+ * admin opens it. Nothing errors, so only a readiness check catches it.
+ */
+describe("the readiness report treats document durability as a blocker", () => {
+  const flags = (over: Record<string, unknown> = {}) =>
+    ({ ...NO_PROVIDERS, documentStorageDurable: false, documentStorageProvider: "local-disk", ...over }) as any;
+
+  it("reports documentStorage as unconfigured when documents go to local disk", () => {
+    const r = computeReadiness(env({ NODE_ENV: "production" }), flags());
+    expect(r.checks.documentStorage.configured).toBe(false);
+    expect(r.missing.find((m) => m.check === "documentStorage")?.blocking).toBe(true);
+  });
+
+  it("says the documents are DESTROYED, not merely that storage is unconfigured", () => {
+    // An operator who reads "documentStorage: not configured" will deprioritise
+    // it. The consequence has to be in the sentence.
+    const r = computeReadiness(env({ NODE_ENV: "production" }), flags());
+    const entry = r.missing.find((m) => m.check === "documentStorage");
+    expect(entry?.breaks).toMatch(/DESTROYED/);
+  });
+
+  it("clears once S3 is durable, and turns on the Tier 3 feature rollup", () => {
+    const r = computeReadiness(
+      env({ NODE_ENV: "production", DATABASE_URL: "postgres://x" }),
+      flags({ documentStorageDurable: true, documentStorageProvider: "s3" }),
+    );
+    expect(r.checks.documentStorage.configured).toBe(true);
+    expect(r.features.kycTier3Review).toBe(true);
+    expect(r.documentStorage).toEqual({ provider: "s3", durable: true });
+  });
+
+  it("blames DOCUMENT_STORAGE when that is what is forcing local disk", () => {
+    const r = computeReadiness(
+      env({ NODE_ENV: "production", DOCUMENT_STORAGE: "local" }),
+      flags(),
+    );
+    const entry = r.missing.find((m) => m.check === "documentStorage");
+    expect(entry?.envVars).toEqual(["DOCUMENT_STORAGE"]);
+    expect(entry?.breaks).toMatch(/Remove that variable/);
+  });
+
+  it("never names the bucket in the unauthenticated report", () => {
+    // Not a secret the way a key is, but naming a bucket to the internet invites
+    // people to probe it. Admins get it from /api/admin/diag/storage.
+    process.env.KYC_S3_BUCKET = "pulsepay-kyc-private";
+    const r = computeReadiness(
+      env({ NODE_ENV: "production", KYC_S3_BUCKET: "pulsepay-kyc-private" }),
+      flags({ documentStorageDurable: true, documentStorageProvider: "s3" }),
+    );
+    expect(JSON.stringify(r)).not.toContain("pulsepay-kyc-private");
+    delete process.env.KYC_S3_BUCKET;
+  });
+
+  it("words the security-config warning as the data loss it is", () => {
+    const r = computeSecurityConfig(
+      env({ NODE_ENV: "production", SESSION_SECRET: "x".repeat(40) }),
+      { enabled: false, isLive: false },
+      { enabled: false, isLive: false },
+      { provider: "local-disk", durable: false },
+    );
+    expect(r.documentStorageMode).toBe("local-disk-ephemeral");
+    expect(r.warnings.join(" ")).toMatch(/NOT DURABLE/);
+    expect(r.warnings.join(" ")).toMatch(/AML/);
+    expect(r.productionSafe).toBe(false);
+  });
+
+  it("does not warn about ephemeral disk outside production, where it is expected", () => {
+    const r = computeSecurityConfig(
+      env({ NODE_ENV: "development", SESSION_SECRET: "x".repeat(40) }),
+      { enabled: false, isLive: false },
+      { enabled: false, isLive: false },
+      { provider: "local-disk", durable: false },
+    );
+    expect(r.documentStorageMode).toBe("local-disk");
+    expect(r.warnings.join(" ")).not.toMatch(/NOT DURABLE/);
+  });
+
+  it("treats S3-selected-but-unwritable as not durable either", () => {
+    // A bucket it cannot write to loses documents exactly as thoroughly as no
+    // bucket at all, so the report must not be satisfied by the provider name.
+    const r = computeSecurityConfig(
+      env({ NODE_ENV: "production", SESSION_SECRET: "x".repeat(40) }),
+      { enabled: false, isLive: false },
+      { enabled: false, isLive: false },
+      { provider: "s3", durable: false },
+    );
+    expect(r.documentStorageMode).toBe("local-disk-ephemeral");
+    expect(r.warnings.join(" ")).toMatch(/NOT DURABLE/);
   });
 });
