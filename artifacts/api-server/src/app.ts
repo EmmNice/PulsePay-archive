@@ -38,6 +38,16 @@ const httpServer = createServer(app);
 // Trust the first proxy layer (required for correct IP in rate limiters on Replit)
 app.set("trust proxy", 1);
 
+/*
+ * Stop announcing the framework.
+ *
+ * Express sends `X-Powered-By: Express` by default. It changes nothing about how
+ * hard the platform is to break into, but it hands a scanner the one fact it needs
+ * to pick a payload set, and there is no reason to volunteer it. Removing it costs
+ * nothing.
+ */
+app.disable("x-powered-by");
+
 // ── Cross-Origin Resource Sharing ─────────────────────────────────────────────
 const _hardcodedOrigins = new Set([
   "https://pulsepay.com.ng",
