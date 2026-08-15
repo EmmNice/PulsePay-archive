@@ -39,6 +39,7 @@ const VirtualCards = lazy(() => import("@/pages/VirtualCards"));
 const Vault = lazy(() => import("@/pages/Vault"));
 const FundWallet = lazy(() => import("@/pages/FundWallet"));
 const KYC = lazy(() => import("@/pages/KYC"));
+const Onboarding = lazy(() => import("@/pages/Onboarding"));
 const Settings = lazy(() => import("@/pages/Settings"));
 const Fin = lazy(() => import("@/pages/MoneyAI"));
 const TransactionDetails = lazy(() => import("@/pages/TransactionDetails"));
@@ -614,6 +615,29 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
     );
   }
 
+  /*
+   * ONBOARDING GATE.
+   *
+   * A customer who has verified their contacts but not yet given a date of birth,
+   * gender and address cannot use the product: 9PSB needs all three to open a
+   * wallet, so every money feature would fail at the provider. Send them to finish.
+   *
+   * Keyed on `onboardingStep !== "COMPLETE"` rather than on the individual fields,
+   * because that is the column the server enforces against and the two must not be
+   * able to disagree. Every user who existed before the column was added is
+   * backfilled to COMPLETE, so this cannot strand them.
+   *
+   * `undefined` is treated as complete, not incomplete: the field is absent while
+   * /api/auth/user is in flight and on any deployment where the migration has not
+   * run, and failing closed there would lock out the entire customer base rather
+   * than one new signup.
+   */
+  const onboardingStep = (user as any)?.onboardingStep;
+  const needsOnboarding = typeof onboardingStep === "string" && onboardingStep !== "COMPLETE";
+  if (needsOnboarding) {
+    return <Redirect to="/onboarding" />;
+  }
+
   return <Component />;
 }
 
@@ -731,6 +755,13 @@ function Router() {
       <Route path="/faq" component={FAQ} />
       <Route path="/contact" component={Contact} />
       <Route path="/demo" component={Demo} />
+      {/*
+        Deliberately NOT wrapped in ProtectedRoute: that guard redirects an
+        incomplete customer here, so wrapping this route in it would redirect to
+        itself. Onboarding does its own auth check via /api/onboarding/status,
+        which 401s for an anonymous caller.
+      */}
+      <Route path="/onboarding" component={Onboarding} />
       <Route path="/dashboard"><ProtectedRoute component={Dashboard} /></Route>
       <Route path="/airtime"><ProtectedRoute component={Airtime} /></Route>
       <Route path="/data"><ProtectedRoute component={DataTopup} /></Route>

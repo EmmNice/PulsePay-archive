@@ -11,6 +11,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi, MailCheck, RefreshCw, Lock, Fingerprint, CreditCard, ArrowLeftRight, ShieldCheck } from "lucide-react";
 import { Logo } from "@/components/Logo";
+import { StepRail } from "@/features/onboarding/StepRail";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
 import { toUserMessage } from "@/lib/errors";
@@ -123,14 +124,30 @@ function OtpVerificationScreen({
   email,
   firstName,
   onSuccess,
+  channel = "email",
+  maskedDestination,
+  undeliverable = false,
 }: {
   email: string;
   firstName: string;
   onSuccess: () => void;
+  /**
+   * Which contact is being proven.
+   *
+   * One screen for both, rather than a near-identical copy: signup used to email a
+   * code and text THE SAME code, so verifying by email marked the account verified
+   * and the phone was never proven at all. Two channels now means two codes and
+   * two verifications, but only one keypad.
+   */
+  channel?: "email" | "phone";
+  /** Server-supplied mask, e.g. `080•••5678`. Never the full number. */
+  maskedDestination?: string;
+  /** True when SMS has no configured provider, so no code was actually sent. */
+  undeliverable?: boolean;
 }) {
   const { toast } = useToast();
   const [otp, setOtp] = useState(["", "", "", "", "", ""]);
-  const [timeLeft, setTimeLeft] = useState(5 * 60);
+  const [timeLeft, setTimeLeft] = useState(10 * 60);
   const [isExpired, setIsExpired] = useState(false);
   const [verifyError, setVerifyError] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
@@ -186,7 +203,11 @@ function OtpVerificationScreen({
     setIsVerifying(true);
     setVerifyError("");
     try {
-      const res = await apiRequest("POST", "/api/auth/verify-otp", { email, code });
+      const res = await apiRequest(
+        "POST",
+        channel === "phone" ? "/api/auth/verify-phone" : "/api/auth/verify-otp",
+        { email, code },
+      );
       const data = await res.json();
       if (!res.ok) {
         if (data.code === "OTP_EXPIRED") {
@@ -211,14 +232,20 @@ function OtpVerificationScreen({
     if (!isExpired || isResending) return;
     setIsResending(true);
     try {
-      const res = await apiRequest("POST", "/api/auth/resend-otp", { email });
+      const res = await apiRequest("POST", "/api/auth/resend-otp", { email, channel });
       if (res.ok) {
-        setTimeLeft(5 * 60);
+        setTimeLeft(10 * 60);
         setIsExpired(false);
         setOtp(["", "", "", "", "", ""]);
         setVerifyError("");
         inputRefs.current[0]?.focus();
-        toast({ title: "Code resent", description: "A new 6-digit code has been sent to your email." });
+        toast({
+          title: "Code resent",
+          description:
+            channel === "phone"
+              ? `A new 6-digit code was sent to ${maskedDestination ?? "your phone"}.`
+              : "A new 6-digit code has been sent to your email.",
+        });
       } else {
         const d = await res.json();
         toast({ title: "Could not resend", description: toUserMessage(d, "auth"), variant: "destructive" });
@@ -231,6 +258,7 @@ function OtpVerificationScreen({
   };
 
   const maskedEmail = email.replace(/(.{2}).+(@.+)/, "$1***$2");
+  const destination = channel === "phone" ? (maskedDestination ?? "your phone") : maskedEmail;
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row">
@@ -250,18 +278,29 @@ function OtpVerificationScreen({
           >
             <div className="text-center mb-8">
               <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
-                <MailCheck className="w-8 h-8 text-primary" />
+                {channel === "phone"
+                  ? <Smartphone className="w-8 h-8 text-primary" />
+                  : <MailCheck className="w-8 h-8 text-primary" />}
               </div>
-              <h1 className="text-2xl font-display font-bold text-foreground select-none">Check your email</h1>
+              <h1 className="text-2xl font-display font-bold text-foreground select-none">
+                {channel === "phone" ? "Check your phone" : "Check your email"}
+              </h1>
               <p className="text-muted-foreground mt-2 text-sm select-none">
-                We sent a 6-digit code to <span className="font-semibold text-foreground">{maskedEmail}</span>
+                {undeliverable ? (
+                  /*
+                   * No SMS provider is configured, so no code was sent. Saying
+                   * "check your phone" here would leave the customer waiting for a
+                   * message that does not exist.
+                   */
+                  <>We could not send an SMS right now. Ask support to verify your number, or continue and add it later.</>
+                ) : (
+                  <>We sent a 6-digit code to <span className="font-semibold text-foreground">{destination}</span></>
+                )}
               </p>
             </div>
 
-            {/* Step indicator */}
-            <div className="flex items-center justify-center gap-2 mb-6">
-              <div className="w-8 h-1 rounded-full bg-primary" />
-              <div className="w-8 h-1 rounded-full bg-primary" />
+            <div className="mb-6">
+              <StepRail current="VERIFY" />
             </div>
 
             <div className="bg-card border border-border/50 rounded-2xl shadow-e1 p-6 space-y-6">
@@ -347,12 +386,12 @@ function OtpVerificationScreen({
 // ── Welcome Screen (after OTP verified) ──────────────────────────────────────
 function WelcomeScreen({ firstName }: { firstName: string }) {
   const [, navigate] = useLocation();
-  const [countdown, setCountdown] = useState(4);
+  const [countdown, setCountdown] = useState(2);
 
   useEffect(() => {
     const timer = setInterval(() => {
       setCountdown((c) => {
-        if (c <= 1) { clearInterval(timer); navigate("/"); return 0; }
+        if (c <= 1) { clearInterval(timer); navigate("/onboarding"); return 0; }
         return c - 1;
       });
     }, 1000);
@@ -426,7 +465,7 @@ function WelcomeScreen({ firstName }: { firstName: string }) {
             transition={{ delay: 1.1, duration: 0.4 }}
           >
             <Button
-              onClick={() => navigate("/")}
+              onClick={() => navigate("/onboarding")}
               className="w-full h-12 rounded-lg text-base font-semibold shadow-e2 mb-4"
             >
               Go to my Dashboard
@@ -451,9 +490,21 @@ export default function Signup() {
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [step, setStep] = useState<"form" | "otp" | "welcome">("form");
+  /**
+   * Signup covers only what happens BEFORE a session exists: the form, then one
+   * verification screen per contact channel. Steps 3 and 4 (personal details,
+   * address) are authenticated and live on /onboarding, driven by the server's
+   * recorded step so they survive a refresh or a change of device.
+   */
+  const [step, setStep] = useState<"form" | "otp" | "phone" | "welcome">("form");
   const [pendingEmail, setPendingEmail] = useState("");
   const [pendingFirstName, setPendingFirstName] = useState("");
+  /** Server-supplied phone verification state from the signup response. */
+  const [phoneState, setPhoneState] = useState<{
+    required: boolean;
+    masked: string;
+    undeliverable: boolean;
+  }>({ required: false, masked: "", undeliverable: false });
 
   const form = useForm<SignupForm>({
     resolver: zodResolver(signupSchema),
@@ -462,7 +513,15 @@ export default function Signup() {
 
   const signupMutation = useMutation({
     mutationFn: async (data: SignupForm) => {
-      const { confirmPassword: _, termsAccepted: __, ...body } = data;
+      /*
+       * `termsAccepted` is SENT now.
+       *
+       * It used to be destructured out here alongside confirmPassword, so the
+       * required checkbox was theatre: the server never learned whether the
+       * customer had agreed and no record of consent existed anywhere. The server
+       * now rejects a signup without it and records the timestamp, version and IP.
+       */
+      const { confirmPassword: _, ...body } = data;
       const res = await apiRequest("POST", "/api/auth/signup", body);
       if (!res.ok) {
         const err = await res.json();
@@ -473,6 +532,14 @@ export default function Signup() {
     onSuccess: (data) => {
       setPendingEmail(data.email);
       setPendingFirstName(data.firstName || form.getValues("firstName"));
+      setPhoneState({
+        // The server decides whether the phone step is binding — it is skipped
+        // when no SMS provider is configured, because a code that cannot be
+        // delivered would trap the customer here.
+        required: !!data.verification?.phone?.required,
+        masked: data.verification?.phone?.masked ?? "",
+        undeliverable: !!data.verification?.phone?.undeliverable,
+      });
       setStep("otp");
     },
     onError: (err: any) => {
@@ -482,6 +549,14 @@ export default function Signup() {
 
   const handleOtpSuccess = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/onboarding/status"] });
+    // Prove the phone next when it is binding; otherwise straight on.
+    setStep(phoneState.required ? "phone" : "welcome");
+  };
+
+  const handlePhoneSuccess = () => {
+    queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/onboarding/status"] });
     setStep("welcome");
   };
 
@@ -491,6 +566,19 @@ export default function Signup() {
         email={pendingEmail}
         firstName={pendingFirstName}
         onSuccess={handleOtpSuccess}
+      />
+    );
+  }
+
+  if (step === "phone") {
+    return (
+      <OtpVerificationScreen
+        email={pendingEmail}
+        firstName={pendingFirstName}
+        channel="phone"
+        maskedDestination={phoneState.masked}
+        undeliverable={phoneState.undeliverable}
+        onSuccess={handlePhoneSuccess}
       />
     );
   }
@@ -535,10 +623,8 @@ export default function Signup() {
               <p className="text-muted-foreground mt-2">Get started with PulsePay in minutes</p>
             </div>
 
-            {/* Step indicator */}
-            <div className="flex items-center gap-2 mb-6">
-              <div className="w-8 h-1 rounded-full bg-primary" />
-              <div className="w-8 h-1 rounded-full bg-border" />
+            <div className="mb-6">
+              <StepRail current="ACCOUNT" />
             </div>
 
             <div className="bg-card border border-border/50 rounded-2xl shadow-e1 p-6">
@@ -566,7 +652,7 @@ export default function Signup() {
                         <FormItem>
                           <FormLabel className="text-sm font-medium">Surname</FormLabel>
                           <FormControl>
-                            <Input data-testid="input-last-name" placeholder="Doe" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                            <Input data-testid="input-last-name" placeholder="" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
                           </FormControl>
                           <FormMessage />
                         </FormItem>
@@ -579,7 +665,7 @@ export default function Signup() {
                         <FormItem>
                           <FormLabel className="text-sm font-medium">First name</FormLabel>
                           <FormControl>
-                            <Input data-testid="input-first-name" placeholder="John" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                            <Input data-testid="input-first-name" placeholder="" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
                           </FormControl>
                           <FormMessage />
                         </FormItem>
@@ -597,7 +683,7 @@ export default function Signup() {
                           <span className="text-muted-foreground font-normal text-xs">(optional)</span>
                         </FormLabel>
                         <FormControl>
-                          <Input data-testid="input-middle-name" placeholder="James" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                          <Input data-testid="input-middle-name" placeholder="" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -614,7 +700,7 @@ export default function Signup() {
                           <Input
                             data-testid="input-email"
                             type="email"
-                            placeholder="you@example.com"
+                            placeholder=""
                             autoComplete="email"
                             autoCapitalize="none"
                             autoCorrect="off"
@@ -639,7 +725,7 @@ export default function Signup() {
                           <Input
                             data-testid="input-phone"
                             type="tel"
-                            placeholder="08012345678"
+                            placeholder=""
                             autoComplete="tel"
                             className="h-11 rounded-lg"
                             {...field}
