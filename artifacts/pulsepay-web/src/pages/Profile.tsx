@@ -127,7 +127,7 @@ export default function Profile() {
             <div className={`w-24 h-24 rounded-2xl overflow-hidden ring-4 shadow-lg ${tierCfg.ring}`}>
               {avatarSrc
                 ? <img src={avatarSrc} alt="Profile" className="w-full h-full object-cover" />
-                : <div className="w-full h-full bg-primary flex items-center justify-center text-primary-foreground font-black text-3xl">{initials}</div>
+                : <div className="w-full h-full bg-primary-fill flex items-center justify-center text-primary-foreground font-black text-3xl">{initials}</div>
               }
             </div>
             <AvatarPicker
@@ -178,7 +178,7 @@ export default function Profile() {
                   <Input value={editMiddleName} onChange={e => setEditMiddleName(e.target.value)} placeholder="Middle name (optional)" className="rounded-xl h-10 text-sm" /></div>
                 <div className="space-y-1"><Label className="text-xs">Last Name</Label>
                   <Input value={editLastName} onChange={e => setEditLastName(e.target.value)} placeholder="Last name" className="rounded-xl h-10 text-sm" /></div>
-                <button className="w-full h-12 rounded-xl bg-primary text-primary-foreground text-sm font-bold hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50"
+                <button className="w-full h-12 rounded-xl bg-primary-fill text-primary-foreground text-sm font-bold hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50"
                   disabled={updateMutation.isPending || !editFirstName.trim()}
                   onClick={() => updateMutation.mutate({ firstName: editFirstName.trim(), middleName: editMiddleName.trim(), lastName: editLastName.trim() })}>
                   {updateMutation.isPending ? "Saving..." : "Save Name"}

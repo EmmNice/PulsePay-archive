@@ -176,7 +176,7 @@ function BannerCarousel({ banners }: { banners: any[] }) {
             )}
           </div>
         ) : (
-          <div className="p-4 min-h-[80px] flex flex-col justify-center bg-primary text-primary-foreground">
+          <div className="p-4 min-h-[80px] flex flex-col justify-center bg-primary-fill text-primary-foreground">
             <p className="font-bold text-sm">{b.title}</p>
             <p className="text-xs mt-0.5 opacity-90">{b.message}</p>
             {b.ctaText && b.ctaUrl && (
@@ -373,7 +373,7 @@ export default function Dashboard() {
                 </Link>
                 <Link href="/transfer" className="flex-1">
                   <button
-                    className="w-full flex items-center justify-center gap-2 bg-primary text-primary-foreground rounded-lg px-4 py-3 text-sm font-bold transition-all active:scale-95 hover:bg-primary-hover shadow-e2"
+                    className="w-full flex items-center justify-center gap-2 bg-primary-fill text-primary-foreground rounded-lg px-4 py-3 text-sm font-bold transition-all active:scale-95 hover:bg-primary-hover shadow-e2"
                     data-testid="button-send"
                   >
                     <ArrowUpRight className="w-4 h-4" />

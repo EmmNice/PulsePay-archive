@@ -29,7 +29,7 @@ export function AvatarPicker({ currentUrl, onSelectAvatar, onSelectFile, uploadi
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="absolute -bottom-1.5 -right-1.5 w-8 h-8 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-md hover:scale-105 transition-transform border-2 border-background"
+        className="absolute -bottom-1.5 -right-1.5 w-8 h-8 rounded-full bg-primary-fill text-primary-foreground flex items-center justify-center shadow-md hover:scale-105 transition-transform border-2 border-background"
         aria-label="Change photo"
       >
         <Camera className="w-3.5 h-3.5" />

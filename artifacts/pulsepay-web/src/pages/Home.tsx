@@ -296,7 +296,7 @@ export default function Home() {
                           <p className="text-muted-foreground text-micro">Good morning</p>
                           <p className="text-white text-sm font-bold flex items-center gap-1">Tunde <Hand className="w-3 h-3 inline" /></p>
                         </div>
-                        <div className="w-8 h-8 rounded-full bg-primary flex items-center justify-center text-primary-foreground text-xs font-bold">T</div>
+                        <div className="w-8 h-8 rounded-full bg-primary-fill flex items-center justify-center text-primary-foreground text-xs font-bold">T</div>
                       </div>
                       {/* Balance card */}
                       <div className="bg-primary rounded-2xl p-4 relative overflow-hidden">
@@ -457,7 +457,7 @@ export default function Home() {
                   transition={{ duration: 0.4, delay: i * 0.12 }}
                   className="relative bg-muted rounded-2xl p-7 border border-border text-center"
                 >
-                  <div className="w-12 h-12 rounded-2xl bg-primary text-primary-foreground font-extrabold text-lg flex items-center justify-center mx-auto mb-5 shadow-lg ">
+                  <div className="w-12 h-12 rounded-2xl bg-primary-fill text-primary-foreground font-extrabold text-lg flex items-center justify-center mx-auto mb-5 shadow-lg ">
                     {String(i + 1).padStart(2, "0")}
                   </div>
                   <h3 className="text-lg font-bold mb-2 text-foreground">{s.title}</h3>

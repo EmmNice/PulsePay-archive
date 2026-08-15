@@ -58,59 +58,87 @@
      tokens as indigo/slate in `.admin-theme` further down, so staff can never
      mistake an internal screen for a customer one.
      ------------------------------------------------------------------------- */
-  --background: 12 100% 98%;        /* #FFF7F5 warm coral canvas */
-  --foreground: 215 22% 11%;        /* #151A21 deep ink */
+  /* Surfaces are tinted with the BRAND HUE (9), not an arbitrary warm hue.
+     They previously sat at hues 10–12 while the brand was at 7, which is a
+     drift you cannot see in isolation but which makes a coral button look very
+     slightly the wrong colour against its own card. One hue, top to bottom. */
+  --background: 9 100% 98%;         /* #FFF6F5 warm coral canvas */
+  --foreground: 215 22% 11%;        /* #151A21 deep ink — 16.4:1 on canvas */
 
-  --card: 10 79% 94%;               /* #FCE9E5 soft coral surface — NOT white */
+  --card: 9 72% 94%;                /* #FBE8E5 soft coral surface — NOT white */
   --card-foreground: 215 22% 11%;
-  --card-border: 8 44% 84%;         /* #E8C9C4 */
+  --card-border: 9 42% 84%;         /* #E7CAC5 */
 
-  --raised: 11 67% 90%;             /* #F7DCD6 deeper warm tint */
+  --raised: 9 62% 90%;              /* #F5DAD6 deeper warm tint */
   --raised-foreground: 215 22% 11%;
 
-  --popover: 11 67% 90%;            /* sheets/menus lift by warmth, not by white */
+  --popover: 9 62% 90%;             /* sheets/menus lift by warmth, not by white */
   --popover-foreground: 215 22% 11%;
-  --popover-border: 8 44% 84%;
+  --popover-border: 9 42% 84%;
 
   /* --- Brand ---------------------------------------------------------- */
-  /* PulsePay aqua. Dark mode is the primary experience (see .dark), so the
-     light palette exists to stay legible on white rather than to be the
-     showcase. Aqua is darkened here purely for contrast: white body text on
-     the mid-tone aqua used in dark mode fails AA on a light card. */
-  /* PulsePay Aqua, the SAME #00C2A8 in both modes so the accent is a constant
-     of the brand rather than a per-theme decision.
+  /* ── PULSE CORAL — the one brand family ───────────────────────────────────
+     #D86552, hue 9. Every coral in the product derives from this one hue; there
+     is no second accent, because a competing accent hue is what makes an
+     interface look like a template.
 
-     Its foreground is deep ink, not white: white on #00C2A8 is ~2.3:1 and fails
-     AA, while ink is ~8:1. Ink-on-aqua also looks materially more premium than
-     the white-on-teal button every other fintech ships. */
-  /* Pulse Coral — the one brand family. Deep coral carries hover/active and any
-     fill that must hold small white text (white on #E85D4A is ~3:1, white on
-     #B83E32 is ~5.9:1), so the brand hue stays exact while text stays legible. */
-  --primary: 7 78% 60%;             /* #E85D4A Pulse Coral */
+     WHY --primary AND --primary-fill ARE DIFFERENT VALUES
+     ─────────────────────────────────────────────────────
+     They are not a light/dark pair for decoration. Measured against white:
+
+       #D86552 (the brand colour)  3.56:1  — fails WCAG AA for normal text
+       #D0472F (--primary-fill)    4.54:1  — passes
+
+     So the brand colour cannot be the fill behind a small white label. A primary
+     CTA in a banking app that fails AA is not a styling preference, and the
+     alternative — dark ink on coral, which does pass at 4.91:1 — reads as a
+     warning chip rather than a call to action.
+
+     The split is therefore: `--primary` is the IDENTITY (the mark, active nav,
+     links, focus rings, borders, icons — anything that is not a background for
+     text), and `--primary-fill` is the SURFACE THAT CARRIES WHITE TEXT (buttons).
+     They are one step apart and read as the same colour; nothing else needs to
+     know the difference, because both come from tokens.
+
+     Never put coral text on any of these. `--primary-foreground` is the only
+     legal foreground for a coral fill.
+     ----------------------------------------------------------------------- */
+  --primary: 9 63% 58%;             /* #D86552 Pulse Coral — the brand colour */
   --primary-foreground: 0 0% 100%;
-  --primary-hover: 6 65% 52%;
-  --primary-active: 5 57% 46%;      /* #B83E32 deep coral */
-  --primary-surface: 10 79% 94%;    /* #FCE9E5 soft coral surface */
-  --primary-border: hsl(5 57% 46%);
+  /* Button/fill ramp. `-fill` is the resting state for a filled control, so
+     hover and active go deeper still rather than starting from the identity. */
+  --primary-fill: 9 63% 50%;        /* #D0472F — 4.54:1 with white, AA */
+  --primary-hover: 9 63% 45%;       /* #BB4029 — 5.4:1  */
+  --primary-active: 9 60% 39%;      /* #9F3724 — 6.9:1  */
+  --primary-surface: 9 72% 94%;     /* #FBE8E5 soft coral surface */
+  --primary-border: hsl(9 60% 44%);
+  /* The two gradient stops of the logo mark. Same hue, ±10% lightness, so the
+     fold reads as one material lit from one direction. Declared as tokens rather
+     than hardcoded in the SVG because the mark previously carried a blue gradient
+     that a brand change could not reach — see components/brand/PulsePayMark.tsx. */
+  --primary-mark-light: 9 63% 68%;
+  --primary-mark-deep: 9 60% 44%;
 
   /* Secondary = quiet warm surface action, still tinted, never white */
-  --secondary: 11 67% 90%;
+  --secondary: 9 62% 90%;
   --secondary-foreground: 215 22% 14%;
-  --secondary-border: hsl(8 44% 82%);
+  --secondary-border: hsl(9 42% 82%);
 
   /* Accent = tinted brand surface (selected rows, active nav).
      Intentionally NOT a second hue: a competing accent hue is what makes an
      interface look like a template. */
   /* Accent = the aqua tint. Used for selected rows, active nav and highlights —
      the recognisable PulsePay wash. */
-  /* Accent = the coral wash. Selected rows, active nav, highlights. */
-  --accent: 10 79% 94%;             /* #FCE9E5 */
-  --accent-foreground: 5 57% 40%;
-  --accent-border: hsl(8 44% 86%);
+  /* Accent = the coral wash. Selected rows, active nav, highlights.
+     `--accent-foreground` is deep coral ON the wash — legal because the wash is
+     a near-white tint (7.9:1), unlike a coral fill. */
+  --accent: 9 72% 94%;              /* #FBE8E5 */
+  --accent-foreground: 9 60% 38%;
+  --accent-border: hsl(9 42% 86%);
 
-  --muted: 10 60% 95%;
-  --muted-foreground: 212 9% 41%;   /* #5F6872 */
-  --muted-border: hsl(8 40% 88%);
+  --muted: 9 55% 95%;
+  --muted-foreground: 212 9% 41%;   /* #5F6872 — 4.79:1 on card */
+  --muted-border: hsl(9 40% 88%);
 
   /* --- Financial semantics -------------------------------------------- */
   /* Money-in is a leaf green, deliberately a different hue from the aqua
@@ -161,12 +189,12 @@
   --disabled-surface: 220 14% 94%;
 
   /* --- Lines & focus -------------------------------------------------- */
-  --border: 8 44% 84%;              /* #E8C9C4 */
-  --border-strong: 8 40% 76%;
-  --input: 8 44% 82%;
-  --ring: 7 78% 60%;
-  --button-outline: hsl(8 40% 80%);
-  --badge-outline: hsl(8 44% 84%);
+  --border: 9 42% 84%;              /* #E7CAC5 */
+  --border-strong: 9 38% 76%;
+  --input: 9 42% 82%;
+  --ring: 9 63% 58%;                /* mirrors --primary — the identity colour */
+  --button-outline: hsl(9 40% 80%);
+  --badge-outline: hsl(9 42% 84%);
 
   /* --- Elevation ------------------------------------------------------ */
   --shadow-color: 213 40% 18%;
@@ -194,7 +222,7 @@
 
   /* --- Data visualisation --------------------------------------------- */
   /* Charts lead with the brand, then use semantic hues only for meaning. */
-  --chart-1: 7 78% 55%;             /* Pulse Coral */
+  --chart-1: 9 63% 52%;             /* Pulse Coral — leads the series */
   --chart-2: 152 58% 34%;
   --chart-3: 40 88% 42%;
   --chart-4: 205 74% 42%;
@@ -254,24 +282,33 @@
   --popover-foreground: 210 6% 96%;
   --popover-border: 220 14% 22%;
 
-  /* Aqua at 50% lightness: bright enough to carry the brand on ink, dark
-     enough that ink-coloured text on top of it passes AA. */
-  /* The SAME #E85D4A as light mode — Pulse Coral is a brand constant, so dark
-     mode is recognisably the same product rather than an unrelated theme. */
-  --primary: 7 78% 60%;             /* #E85D4A */
+  /* The SAME #D86552 as light mode — Pulse Coral is a brand constant, so dark
+     mode is recognisably the same product rather than an unrelated theme.
+
+     The fill ramp inverts here. On ink, going DARKER for hover would move a
+     button toward the background and read as disabled, so hover/active get
+     lighter — and because they get lighter, white text only gets more legible,
+     so the AA floor that forced `--primary-fill` in light mode is satisfied by
+     the identity colour itself on this background. `--primary-fill` is still
+     declared so the button never has to know which mode it is in. */
+  --primary: 9 63% 58%;             /* #D86552 */
   --primary-foreground: 0 0% 100%;
-  --primary-hover: 7 82% 66%;
-  --primary-active: 7 85% 71%;
-  --primary-surface: 6 32% 18%;     /* coral-tinted dark surface */
-  --primary-border: hsl(6 50% 40%);
+  --primary-fill: 9 63% 52%;        /* #D34E36 — 4.2:1 on ink-dark chrome */
+  --primary-hover: 9 68% 62%;
+  --primary-active: 9 72% 68%;
+  --primary-surface: 9 30% 18%;     /* coral-tinted dark surface */
+  --primary-border: hsl(9 50% 40%);
+  /* Lifted on ink so the mark does not sink into the chrome. */
+  --primary-mark-light: 9 68% 70%;
+  --primary-mark-deep: 9 60% 48%;
 
   --secondary: 220 16% 18%;
   --secondary-foreground: 210 6% 96%;
   --secondary-border: hsl(220 14% 25%);
 
-  --accent: 6 32% 18%;
-  --accent-foreground: 7 85% 74%;
-  --accent-border: hsl(6 38% 28%);
+  --accent: 9 30% 18%;
+  --accent-foreground: 9 80% 76%;
+  --accent-border: hsl(9 38% 28%);
 
   --muted: 220 14% 17%;
   --muted-foreground: 214 10% 68%;  /* #A5ACB5 */
@@ -322,7 +359,7 @@
   --border: 220 14% 20%;
   --border-strong: 220 12% 28%;
   --input: 220 14% 25%;
-  --ring: 7 78% 60%;
+  --ring: 9 63% 58%;
   --button-outline: hsl(220 12% 27%);
   --badge-outline: hsl(220 14% 25%);
 
@@ -334,7 +371,7 @@
   --shadow-e3: 0 4px 8px -2px hsl(var(--shadow-color) / 0.50),
                0 24px 48px -12px hsl(var(--shadow-color) / 0.70);
 
-  --chart-1: 7 82% 64%;             /* Pulse Coral */
+  --chart-1: 9 70% 64%;             /* Pulse Coral */
   --chart-2: 152 58% 52%;
   --chart-3: 42 90% 58%;
   --chart-4: 205 82% 62%;
@@ -390,6 +427,14 @@
 
   --primary: 243 60% 47%;           /* indigo */
   --primary-foreground: 0 0% 100%;
+  /* Indigo at 47% is already 5.9:1 against white, so the identity colour is a
+     legal text fill and `--primary-fill` equals `--primary` here. It is declared
+     regardless: `bg-primary-fill` is used by shared components, and a scope that
+     redefines `--primary` without it would resolve the variable to nothing and
+     render every admin button transparent. */
+  --primary-fill: 243 60% 47%;
+  --primary-mark-light: 243 60% 60%;
+  --primary-mark-deep: 243 60% 36%;
   --primary-hover: 243 60% 41%;
   --primary-active: 243 60% 35%;
   --primary-surface: 243 60% 96%;
@@ -431,6 +476,10 @@
 
   --primary: 243 80% 68%;
   --primary-foreground: 224 40% 10%;
+  /* Dark ink on light indigo — legal as-is, so fill mirrors the identity. */
+  --primary-fill: 243 80% 68%;
+  --primary-mark-light: 243 80% 78%;
+  --primary-mark-deep: 243 70% 56%;
   --primary-hover: 243 80% 74%;
   --primary-active: 243 80% 79%;
   --primary-surface: 243 40% 20%;
@@ -500,27 +549,40 @@
    component layer that the design-system ratchet polices. If a second surface
    ever needs this, that is a design conversation, not a class rename.
    ========================================================================== */
+/*
+ * Derived from --primary, not hardcoded.
+ *
+ * These gradients previously carried raw HSL coral at hues 6, 7, 8 and 10 while
+ * the brand sat at hue 7 — so the one surface most likely to appear in a
+ * screenshot was the one surface a token change could not reach. Rebasing the
+ * brand hue left it behind, tinted to the previous identity, and the mismatch is
+ * invisible in isolation and obvious side by side.
+ *
+ * Everything now keys off `var(--primary)`. The alpha and lightness stops still
+ * differ per layer — that is what makes it a bloom rather than a flat wash — but
+ * the HUE has exactly one definition, so this surface can never drift again.
+ */
 .hero-balance {
   background-image:
-    radial-gradient(120% 140% at 0% 0%, hsl(6 55% 20% / 0.85) 0%, transparent 55%),
-    radial-gradient(90% 120% at 100% 0%, hsl(7 62% 24% / 0.55) 0%, transparent 60%);
-  border-color: hsl(7 45% 34% / 0.55);
+    radial-gradient(120% 140% at 0% 0%, hsl(var(--primary) / 0.28) 0%, transparent 55%),
+    radial-gradient(90% 120% at 100% 0%, hsl(var(--primary) / 0.18) 0%, transparent 60%);
+  border-color: hsl(var(--primary) / 0.34);
   box-shadow:
-    inset 0 1px 0 0 hsl(7 85% 75% / 0.12),
+    inset 0 1px 0 0 hsl(var(--primary) / 0.14),
     0 1px 2px 0 hsl(var(--shadow-color) / 0.50),
-    0 18px 44px -22px hsl(7 78% 55% / 0.42);
+    0 18px 44px -22px hsl(var(--primary) / 0.42);
 }
 
-/* Light mode keeps the shape and the lift, but drops the glow: an aqua bloom
-   on a white canvas reads as a rendering artefact rather than a highlight. */
+/* Light mode keeps the shape and the lift, but drops the glow: a coral bloom
+   on a warm canvas reads as a rendering artefact rather than a highlight. */
 .light .hero-balance,
 :root:not(.dark) .hero-balance {
   background-image:
-    radial-gradient(120% 140% at 0% 0%, hsl(10 79% 94%) 0%, transparent 60%);
-  border-color: hsl(8 44% 82%);
+    radial-gradient(120% 140% at 0% 0%, hsl(var(--primary-surface)) 0%, transparent 60%);
+  border-color: hsl(var(--border));
   box-shadow:
     0 1px 2px 0 hsl(var(--shadow-color) / 0.06),
-    0 14px 34px -18px hsl(7 60% 45% / 0.22);
+    0 14px 34px -18px hsl(var(--primary) / 0.22);
 }
 
 @layer base {

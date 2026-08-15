@@ -236,7 +236,7 @@ export default function MoneyAI() {
                     className={cn(
                       "px-3 py-2 rounded-2xl text-sm leading-relaxed",
                       msg.role === "user"
-                        ? "bg-primary text-primary-foreground rounded-tr-sm"
+                        ? "bg-primary-fill text-primary-foreground rounded-tr-sm"
                         : "bg-muted text-foreground rounded-tl-sm",
                     )}
                   >
@@ -292,7 +292,7 @@ export default function MoneyAI() {
             <button
               type="submit"
               disabled={!input.trim() || loading}
-              className="w-10 h-10 rounded-xl bg-primary text-primary-foreground flex items-center justify-center shrink-0 hover:opacity-90 active:scale-[0.95] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-10 h-10 rounded-xl bg-primary-fill text-primary-foreground flex items-center justify-center shrink-0 hover:opacity-90 active:scale-[0.95] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
             </button>

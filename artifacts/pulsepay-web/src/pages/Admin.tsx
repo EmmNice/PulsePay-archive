@@ -57,7 +57,7 @@ class TabErrorBoundary extends Component<{ label: string; children: ReactNode },
           <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-500 text-xl font-bold">!</div>
           <p className="font-semibold text-base">Failed to load {this.props.label}</p>
           <p className="text-sm text-muted-foreground max-w-xs">{this.state.error.message || "An unexpected error occurred in this section."}</p>
-          <button onClick={() => this.setState({ error: null })} className="mt-2 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity">Retry</button>
+          <button onClick={() => this.setState({ error: null })} className="mt-2 px-4 py-2 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity">Retry</button>
         </div>
       );
     }
@@ -118,7 +118,7 @@ function AdminProfilePanel({ user }: { user: any }) {
     <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm" data-testid="admin-profile-panel">
       {/* Header row */}
       <div className="px-5 py-4 flex items-center gap-3 border-b border-border">
-        <div className="w-10 h-10 rounded-full bg-primary flex items-center justify-center text-primary-foreground font-bold text-sm shrink-0">
+        <div className="w-10 h-10 rounded-full bg-primary-fill flex items-center justify-center text-primary-foreground font-bold text-sm shrink-0">
           {initials}
         </div>
         <div className="flex-1 min-w-0">
@@ -207,7 +207,7 @@ function GatewayInflowPanel() {
         <div className="flex gap-1.5 ml-auto">
           {[7, 30, 90].map(d => (
             <button key={d} onClick={() => { setDays(d); setTimeout(refetch, 50); }}
-              className={`px-2.5 py-1 rounded-lg text-micro font-semibold border transition-colors ${days === d ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border hover:bg-muted"}`}
+              className={`px-2.5 py-1 rounded-lg text-micro font-semibold border transition-colors ${days === d ? "bg-primary-fill text-primary-foreground border-primary" : "bg-background border-border hover:bg-muted"}`}
               data-testid={`inflow-days-${d}`}
             >{d}d</button>
           ))}
@@ -637,7 +637,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
             </div>
             <p className="font-semibold text-sm text-foreground">Tap to choose a banner image</p>
             <p className="text-xs text-muted-foreground mt-1">JPG, PNG, WebP · any size</p>
-            <span className="inline-block mt-3 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold">
+            <span className="inline-block mt-3 px-4 py-2 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold">
               Choose Image
             </span>
           </label>
@@ -1086,7 +1086,7 @@ function GuestChatPanel() {
               <div className="px-5 py-3 border-t border-border bg-muted/20">
                 {selectedThread.guestEmail ? (
                   <a href={`mailto:${selectedThread.guestEmail}?subject=Re: Your message to PulsePay`}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity">
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary-fill text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity">
                     <Mail className="w-3.5 h-3.5" /> Reply via email
                   </a>
                 ) : (
@@ -1138,7 +1138,7 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
         <div className="flex gap-1 flex-wrap">
           {categories.map(c => (
             <button key={c} onClick={() => setCategory(c)}
-              className={`px-2 py-1 rounded-lg text-micro font-semibold border transition-all ${category === c ? "bg-primary text-primary-foreground border-primary" : "border-border text-muted-foreground hover:bg-accent"}`}>
+              className={`px-2 py-1 rounded-lg text-micro font-semibold border transition-all ${category === c ? "bg-primary-fill text-primary-foreground border-primary" : "border-border text-muted-foreground hover:bg-accent"}`}>
               {c}
             </button>
           ))}
@@ -2594,7 +2594,7 @@ export default function Admin() {
                               key={tier}
                               onClick={() => kycOverrideMutation.mutate({ userId: userDetail.user.id, tier })}
                               disabled={kycOverrideMutation.isPending}
-                              className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-colors ${(userDetail.user?.kycTier ?? 0) === tier ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-muted/80 text-foreground"}`}
+                              className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-colors ${(userDetail.user?.kycTier ?? 0) === tier ? "bg-primary-fill text-primary-foreground" : "bg-muted hover:bg-muted/80 text-foreground"}`}
                               data-testid={`admin-kyc-tier-${tier}`}
                             >
                               T{tier}
@@ -2942,7 +2942,7 @@ export default function Admin() {
                     <button
                       type="submit"
                       disabled={inviteLoading || !inviteEmail}
-                      className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0"
+                      className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary-fill text-primary-foreground font-semibold text-sm hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0"
                       data-testid="button-send-invite"
                     >
                       {inviteLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
@@ -3514,14 +3514,14 @@ export default function Admin() {
                 <div className="flex gap-2">
                   <button
                     onClick={() => setNotifTarget("all")}
-                    className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border transition-all ${notifTarget === "all" ? "bg-primary text-primary-foreground border-primary" : "border-border text-muted-foreground hover:bg-muted"}`}
+                    className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border transition-all ${notifTarget === "all" ? "bg-primary-fill text-primary-foreground border-primary" : "border-border text-muted-foreground hover:bg-muted"}`}
                     data-testid="notif-target-all"
                   >
                     <Users2 className="w-4 h-4" /> All Users
                   </button>
                   <button
                     onClick={() => setNotifTarget("user")}
-                    className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border transition-all ${notifTarget === "user" ? "bg-primary text-primary-foreground border-primary" : "border-border text-muted-foreground hover:bg-muted"}`}
+                    className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border transition-all ${notifTarget === "user" ? "bg-primary-fill text-primary-foreground border-primary" : "border-border text-muted-foreground hover:bg-muted"}`}
                     data-testid="notif-target-user"
                   >
                     <UserCheck className="w-4 h-4" /> Specific User
@@ -3752,7 +3752,7 @@ export default function Admin() {
                   </div>
                   <div className="bg-card border border-border/60 rounded-2xl p-4">
                     <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Status</p>
-                    <p className={`text-2xl font-bold ${fxValue("fx_is_active") === "false" ? "text-destructive" : "text-emerald-600"}`}>
+                    <p className={`text-2xl font-bold ${fxValue("fx_is_active") === "false" ? "text-destructive" : "text-success"}`}>
                       {fxValue("fx_is_active") === "false" ? "Paused" : "Active"}
                     </p>
                     <p className="text-micro text-muted-foreground mt-0.5">
@@ -3809,7 +3809,7 @@ export default function Admin() {
                             <button
                               disabled={!dirty || cardSettingMutation.isPending || !saved}
                               onClick={() => cardSettingMutation.mutate({ key: f.key, value: fxValue(f.key) })}
-                              className="px-3 h-9 rounded-lg bg-primary text-primary-foreground text-xs font-semibold disabled:opacity-40 hover:opacity-90"
+                              className="px-3 h-9 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold disabled:opacity-40 hover:opacity-90"
                               data-testid={`fx-save-${f.key}`}
                             >
                               Save
@@ -3849,7 +3849,7 @@ export default function Admin() {
                           fxDraft.fx_is_active === (fxSetting("fx_is_active")?.value ?? "true")
                         }
                         onClick={() => cardSettingMutation.mutate({ key: "fx_is_active", value: fxValue("fx_is_active") })}
-                        className="px-3 h-9 rounded-lg bg-primary text-primary-foreground text-xs font-semibold disabled:opacity-40 hover:opacity-90"
+                        className="px-3 h-9 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold disabled:opacity-40 hover:opacity-90"
                         data-testid="fx-save-active"
                       >
                         Save
@@ -3878,8 +3878,8 @@ export default function Admin() {
                           <p className="text-sm font-bold tabular-nums">${fxConversions.totals.usdCredited.toFixed(2)}</p>
                         </div>
                         <div>
-                          <p className="text-micro font-bold text-emerald-600 uppercase">FX Revenue</p>
-                          <p className="text-sm font-bold tabular-nums text-emerald-600" data-testid="fx-total-revenue">
+                          <p className="text-micro font-bold text-success uppercase">FX Revenue</p>
+                          <p className="text-sm font-bold tabular-nums text-success" data-testid="fx-total-revenue">
                             ₦{fxConversions.totals.fxSpreadNgn.toLocaleString("en-NG")}
                           </p>
                         </div>
@@ -3922,11 +3922,11 @@ export default function Admin() {
                                   </span>
                                 )}
                               </td>
-                              <td className="px-4 py-2.5 tabular-nums text-emerald-600 whitespace-nowrap">
+                              <td className="px-4 py-2.5 tabular-nums text-success whitespace-nowrap">
                                 {c.fxSpreadNgn ? `₦${parseFloat(c.fxSpreadNgn).toLocaleString("en-NG")}` : "—"}
                               </td>
                               <td className="px-4 py-2.5">
-                                <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${c.status === "SUCCESS" ? "bg-emerald-500/10 text-emerald-600" : "bg-destructive-surface text-destructive"}`}>
+                                <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${c.status === "SUCCESS" ? "bg-success-surface text-success" : "bg-destructive-surface text-destructive"}`}>
                                   {c.status}
                                 </span>
                               </td>
@@ -3987,7 +3987,7 @@ export default function Admin() {
                 </div>
                 <button
                   onClick={() => { setShowTierForm(true); setEditingTier(null); setTierForm({ label: "", minAmount: "", maxAmount: "", standardFee: "", tokenFee: "", sortOrder: "0", isActive: true }); }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary-fill text-primary-foreground text-xs font-semibold hover:opacity-90"
                 >
                   <PlusCircle className="w-3.5 h-3.5" /> Add Tier
                 </button>
@@ -4038,7 +4038,7 @@ export default function Admin() {
                         if (editingTier) updateTierMutation.mutate({ id: editingTier.id, data: payload });
                         else createTierMutation.mutate(payload);
                       }}
-                      className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+                      className="px-4 py-2 rounded-xl bg-primary-fill text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-50"
                     >
                       {editingTier ? "Save Changes" : "Create Tier"}
                     </button>
@@ -4095,7 +4095,7 @@ export default function Admin() {
                 </div>
               </div>
               <button
-                className="mt-3 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+                className="mt-3 px-4 py-2 rounded-xl bg-primary-fill text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-50"
                 disabled={!tokenAdjustUserId || !tokenAdjustDelta || adjustTokensMutation.isPending}
                 onClick={() => adjustTokensMutation.mutate({ userId: tokenAdjustUserId, delta: parseInt(tokenAdjustDelta), reason: tokenAdjustReason })}
               >

@@ -2,17 +2,29 @@
   <title>PulsePay</title>
   <!--
     Official PulsePay symbol — geometric P.
-    Full-colour variant. Do not recolour, stretch, rotate or add effects.
-    For dark backgrounds use pulsepay-mark-white.svg.
+    Full-colour (Pulse Coral) variant. Do not recolour, stretch, rotate or add effects.
+    For dark or coral backgrounds use pulsepay-mark-white.svg.
+
+    These stops MUST match the coral ramp in src/index.css:
+      --primary-mark-light  hsl(9 63% 68%)  #E7907E
+      --primary            hsl(9 63% 58%)  #D86552
+      --primary-mark-deep   hsl(9 60% 44%)  #B44430
+
+    This file cannot reference CSS variables — it is loaded as a standalone asset
+    (favicon, og:image, email) where no stylesheet applies — so the hexes are
+    literal here on purpose. The in-app mark at
+    src/components/brand/PulsePayMark.tsx is token-driven and is the source of
+    truth; if the brand colour moves, update that file first, then re-derive these
+    three values from it.
   -->
   <defs>
     <linearGradient id="pp-l" x1="8" y1="6" x2="34" y2="58" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#2E82FF"/>
-      <stop offset="1" stop-color="#0052FF"/>
+      <stop stop-color="#E7907E"/>
+      <stop offset="1" stop-color="#D86552"/>
     </linearGradient>
     <linearGradient id="pp-r" x1="52" y1="8" x2="34" y2="56" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#0052FF"/>
-      <stop offset="1" stop-color="#0B3AC4"/>
+      <stop stop-color="#D86552"/>
+      <stop offset="1" stop-color="#B44430"/>
     </linearGradient>
   </defs>
   <path d="M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z" fill="url(#pp-r)"/>

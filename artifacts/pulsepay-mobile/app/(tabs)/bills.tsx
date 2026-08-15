@@ -19,7 +19,7 @@ const BILL_OPTIONS: BillOption[] = [
     title: 'Airtime',
     subtitle: 'Buy airtime for any network',
     route: '/airtime',
-    color: '#2563EB',
+    color: '#D86552', // Pulse Coral — brand leads the category palette
   },
   {
     icon: 'wifi',

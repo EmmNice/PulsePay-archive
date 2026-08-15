@@ -72,6 +72,16 @@ export default {
         primary: {
           DEFAULT: "hsl(var(--primary) / <alpha-value>)",
           foreground: "hsl(var(--primary-foreground) / <alpha-value>)",
+          /*
+           * The fill behind white text on a filled control.
+           *
+           * Deliberately distinct from `DEFAULT`: the brand colour itself is
+           * 3.56:1 against white and fails AA for normal text, so it may be the
+           * identity but not the background for a label. See the long note in
+           * index.css. Anything that draws a coral surface UNDER TEXT uses this;
+           * anything that draws the brand uses `DEFAULT`.
+           */
+          fill: "hsl(var(--primary-fill) / <alpha-value>)",
           hover: "hsl(var(--primary-hover) / <alpha-value>)",
           active: "hsl(var(--primary-active) / <alpha-value>)",
           surface: "hsl(var(--primary-surface) / <alpha-value>)",

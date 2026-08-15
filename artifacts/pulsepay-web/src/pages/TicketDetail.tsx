@@ -349,7 +349,7 @@ export default function TicketDetail() {
                   data-testid={`ticket-msg-${m.id}`}
                 >
                   {!mine && (
-                    <span className="mt-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
+                    <span className="mt-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-fill text-primary-foreground">
                       {m.author === "ai" ? (
                         <PulseAssistMark size={15} />
                       ) : (
@@ -361,7 +361,7 @@ export default function TicketDetail() {
                     className={[
                       "max-w-[78%] break-words rounded-2xl px-3.5 py-2.5",
                       mine
-                        ? "rounded-tr-sm bg-primary text-primary-foreground"
+                        ? "rounded-tr-sm bg-primary-fill text-primary-foreground"
                         : "rounded-tl-sm bg-muted text-foreground",
                     ].join(" ")}
                   >

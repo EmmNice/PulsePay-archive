@@ -113,7 +113,7 @@ export function ReferralCard() {
 
         <button
           onClick={handleShare}
-          className="w-full h-11 rounded-xl bg-primary text-primary-foreground text-sm font-bold hover:bg-primary-hover transition-colors"
+          className="w-full h-11 rounded-xl bg-primary-fill text-primary-foreground text-sm font-bold hover:bg-primary-hover transition-colors"
           data-testid="button-share-referral"
         >
           Share My Code

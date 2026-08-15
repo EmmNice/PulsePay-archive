@@ -1,3 +1,24 @@
-<svg width="180" height="180" viewBox="0 0 180 180" fill="none" xmlns="http://www.w3.org/2000/svg">
-<rect width="180" height="180" rx="36" fill="#FF3C00"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <title>PulsePay</title>
+  <!--
+    Favicon: the PulsePay mark, knocked out of a coral tile.
+
+    This file used to be a plain #FF3C00 rounded square with no mark on it — a
+    third brand colour, matching neither the blue logo nor the coral UI, and it
+    was not even referenced (index.html pointed at favicon.png). A tab icon is
+    the smallest and most repeated brand impression there is; a flat orange square
+    said nothing.
+
+    White-on-coral rather than the gradient mark: at 16px a two-stop gradient turns
+    to mud, and the knockout keeps the P readable against both light and dark
+    browser chrome.
+
+    Coral is #D86552 — keep in step with --primary in src/index.css.
+  -->
+  <rect width="64" height="64" rx="14" fill="#D86552"/>
+  <g transform="translate(32 32) scale(0.66) translate(-32 -32)" fill="#FFFFFF">
+    <path d="M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z"/>
+    <path d="M32 5.5 L15.5 22 A11 11 0 0 0 12 29.9 V40.6 L32 20.6 Z" opacity="0.85"/>
+    <path d="M12 47.2 L32 27.2 V43.8 L12 63.8 Z" opacity="0.85"/>
+  </g>
 </svg>

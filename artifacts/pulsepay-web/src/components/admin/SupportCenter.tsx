@@ -147,7 +147,7 @@ export function SupportCenter({ adminUserId }: { adminUserId: string }) {
             onClick={() => setFilter(f.key)}
             className={`rounded-lg px-3 py-1.5 text-sm transition-colors ${
               filter === f.key
-                ? "bg-primary font-semibold text-primary-foreground"
+                ? "bg-primary-fill font-semibold text-primary-foreground"
                 : "bg-muted text-muted-foreground hover:text-foreground"
             }`}
             data-testid={`support-filter-${f.key}`}

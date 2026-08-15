@@ -103,7 +103,7 @@ function BrandPanel() {
       </div>
 
       <div className="relative z-10">
-        <Logo />
+        <Logo tone="onPrimary" />
       </div>
 
       <div className="relative z-10 space-y-6">
@@ -263,7 +263,7 @@ export default function Login() {
         <div className="flex-1 flex flex-col bg-background">
           {/* Mobile header */}
           <header className="lg:hidden border-b border-border/40 bg-primary px-4 py-4">
-            <Logo />
+            <Logo tone="onPrimary" />
           </header>
 
           <main className="flex-1 flex items-center justify-center px-4 py-12">
@@ -359,7 +359,7 @@ export default function Login() {
         {/* Mobile branded header */}
         <header className="lg:hidden bg-primary px-4 py-4">
           <div className="flex items-center justify-between">
-            <Logo />
+            <Logo tone="onPrimary" />
             <div className="flex items-center gap-2">
               <Link href="/signup">
                 <Button size="sm" className="rounded-lg bg-primary-foreground/10 text-primary-foreground hover:bg-primary-foreground/20 border-0 font-semibold text-sm" data-testid="link-signup-nav">
