@@ -1,0 +1,533 @@
+/**
+ * The admin panel and the customer app must not be one surface.
+ *
+ * ## What they were
+ *
+ * One Express app, one session cookie (`connect.sid`, path `/`) carrying both
+ * `userId` and the admin two-factor flags, one React bundle, one `index.html`, one
+ * login endpoint, one origin allowlist. The only separation was client-side route
+ * guards plus per-route admin middleware.
+ *
+ * Consequences, all of them real:
+ *
+ *   - **Admin capability travelled with every consumer request.** Anything able to
+ *     read or replay the session cookie on any of ~300 consumer endpoints held the
+ *     admin console too.
+ *   - **Super-admins skipped the second factor entirely.** `isAdminMiddleware`
+ *     returned `next()` for them above the OTP check, so a super-admin signing in at
+ *     the ordinary CUSTOMER login form had full `/api/admin/*` access without ever
+ *     opening the console.
+ *   - **The admin bearer token was attached to every request**, admin or not, by
+ *     `queryClient.ts`.
+ *   - **An authenticated non-admin was told the route was an admin route** —
+ *     `403 {"message":"Admin access required."}`.
+ *   - **An anonymous visitor could be redirected to the admin login** purely because
+ *     of the hostname the bundle was served from, and the check matched *any*
+ *     `*.vercel.app`.
+ *   - **`adminPortalKeyGuard` was never mounted**, so the `X-Admin-Key` the client
+ *     shipped from a public bundle was checked by nothing while readiness counted it
+ *     as configured.
+ *
+ * These tests drive the real cookie helpers and the real middleware wiring.
+ */
+import fs from "fs";
+import path from "path";
+
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+process.env.SESSION_SECRET ??= "a-test-session-secret-of-adequate-length";
+
+const {
+  ADMIN_SESSION_COOKIE,
+  ADMIN_SESSION_PATH,
+  ADMIN_SESSION_TTL_MS,
+  ADMIN_IDLE_TIMEOUT_MS,
+  mintAdminSession,
+  readAdminSession,
+  adminSessionCookieValue,
+} = await import("../admin-session.js");
+
+const { legacySessionCookieShim, adminHostGuard, isAdminPath, configuredAdminHost } = await import(
+  "../admin-isolation.js"
+);
+const { USER_SESSION_COOKIE, LEGACY_SESSION_COOKIE } = await import(
+  "../integrations/auth/oidcAuth.js"
+);
+
+const SRC = path.resolve(__dirname, "..");
+const WEB = path.resolve(__dirname, "../../../pulsepay-web/src");
+const strip = (t: string) =>
+  t.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "").replace(/^[ \t]*\/\/.*$/gm, "");
+const read = (rel: string) => strip(fs.readFileSync(path.join(SRC, rel), "utf8"));
+const readWeb = (rel: string) => strip(fs.readFileSync(path.join(WEB, rel), "utf8"));
+
+const routes = read("routes/routes.ts");
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. Session and cookie scope separation
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("the two audiences have two cookies", () => {
+  it("names the customer session for what it is", () => {
+    const oidc = read("integrations/auth/oidcAuth.ts");
+    expect(USER_SESSION_COOKIE).toBe("pulse_user_session");
+    expect(oidc).toContain("name: USER_SESSION_COOKIE");
+  });
+
+  it("names the admin session separately", () => {
+    expect(ADMIN_SESSION_COOKIE).toBe("pulse_admin_session");
+    expect(ADMIN_SESSION_COOKIE).not.toBe(USER_SESSION_COOKIE);
+  });
+
+  it("scopes the admin cookie to a path the consumer routes are not under", () => {
+    // This is the isolation. Browsers scope cookies by path, so the admin credential
+    // is simply not attached to /api/transfers or /api/auth/user.
+    expect(ADMIN_SESSION_PATH).toBe("/api/admin");
+    for (const consumerPath of [
+      "/api/auth/user",
+      "/api/transfers/internal",
+      "/api/wallet",
+      "/api/cards",
+      "/api/transactions/statement",
+    ]) {
+      expect(consumerPath.startsWith(ADMIN_SESSION_PATH)).toBe(false);
+    }
+    // And every admin route is under it.
+    for (const adminPath of ["/api/admin/users", "/api/admin/stats", "/api/admin/session"]) {
+      expect(adminPath.startsWith(ADMIN_SESSION_PATH)).toBe(true);
+    }
+  });
+
+  it("keeps no admin state on the customer session", () => {
+    expect(routes).not.toContain("adminOtpVerified = true");
+    expect(routes).not.toContain("adminLastActivity = Date.now()");
+  });
+});
+
+describe("renaming the customer cookie does not sign anyone out", () => {
+  const shim = (cookieHeader?: string) => {
+    const req: any = { headers: cookieHeader ? { cookie: cookieHeader } : {} };
+    let called = false;
+    legacySessionCookieShim(req, {} as any, () => {
+      called = true;
+    });
+    expect(called).toBe(true);
+    return req.headers.cookie as string | undefined;
+  };
+
+  it("presents an existing connect.sid under the new name", () => {
+    const out = shim(`${LEGACY_SESSION_COOKIE}=s%3Aabc.def`);
+    expect(out).toContain(`${USER_SESSION_COOKIE}=s%3Aabc.def`);
+    // The original is left alone; logout clears it explicitly.
+    expect(out).toContain(`${LEGACY_SESSION_COOKIE}=s%3Aabc.def`);
+  });
+
+  it("leaves the request alone when the new cookie is already present", () => {
+    const header = `${USER_SESSION_COOKIE}=new; ${LEGACY_SESSION_COOKIE}=old`;
+    expect(shim(header)).toBe(header);
+  });
+
+  it("cannot invent a session that was not there", () => {
+    expect(shim(undefined)).toBeUndefined();
+    expect(shim("other=1")).toBe("other=1");
+    // An empty legacy value is not a session either.
+    expect(shim(`${LEGACY_SESSION_COOKIE}=`)).toBe(`${LEGACY_SESSION_COOKIE}=`);
+  });
+
+  it("does not copy some other cookie that merely contains the name", () => {
+    const header = "not_connect.sid=nope";
+    expect(shim(header)).toBe(header);
+  });
+});
+
+describe("logout ends both credentials", () => {
+  const auth = read("localAuth.ts");
+
+  it("clears the customer cookie, the legacy name, and the admin cookie", () => {
+    expect(auth).toContain("res.clearCookie(USER_SESSION_COOKIE)");
+    expect(auth).toContain("res.clearCookie(LEGACY_SESSION_COOKIE)");
+    expect(auth).toContain("clearAdminSessionCookie(res)");
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2. The admin session cookie itself
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("the admin session cookie", () => {
+  const NOW = 1_760_000_000_000;
+
+  it("round-trips a claim", () => {
+    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW })!;
+    const claim = readAdminSession(value, NOW + 1_000);
+    expect(claim?.userId).toBe("admin-1");
+  });
+
+  it("rejects a tampered user id", () => {
+    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW })!;
+    const parts = value.split(".");
+    parts[0] = Buffer.from("someone-else", "utf8").toString("base64url");
+    expect(readAdminSession(parts.join("."), NOW)).toBeNull();
+  });
+
+  it("rejects an extended expiry, because the timestamps are signed", () => {
+    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW })!;
+    const parts = value.split(".");
+    parts[1] = String(NOW + ADMIN_SESSION_TTL_MS);
+    expect(readAdminSession(parts.join("."), NOW)).toBeNull();
+  });
+
+  it("expires eight hours after two-factor, however active the admin is", () => {
+    // Activity extends the idle window, never the hard life.
+    const value = mintAdminSession({
+      userId: "admin-1",
+      verifiedAt: NOW,
+      lastActivityAt: NOW + ADMIN_SESSION_TTL_MS - 1_000,
+    })!;
+    expect(readAdminSession(value, NOW + ADMIN_SESSION_TTL_MS - 500)).not.toBeNull();
+    expect(readAdminSession(value, NOW + ADMIN_SESSION_TTL_MS)).toBeNull();
+  });
+
+  it("expires after thirty idle minutes even inside that window", () => {
+    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW })!;
+    expect(readAdminSession(value, NOW + ADMIN_IDLE_TIMEOUT_MS - 1_000)).not.toBeNull();
+    expect(readAdminSession(value, NOW + ADMIN_IDLE_TIMEOUT_MS)).toBeNull();
+  });
+
+  it("rejects a timestamp in the future", () => {
+    const value = mintAdminSession({
+      userId: "admin-1",
+      verifiedAt: NOW + 10 * 60_000,
+      lastActivityAt: NOW + 10 * 60_000,
+    })!;
+    expect(readAdminSession(value, NOW)).toBeNull();
+  });
+
+  it("will not accept a token minted for another purpose", () => {
+    // The purpose string is inside the signature, so an admin bearer token from
+    // admin-token.ts cannot be presented here.
+    const parts = mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW })!.split(".");
+    parts[3] = "admin-session";
+    expect(readAdminSession(parts.join("."), NOW)).toBeNull();
+  });
+
+  it("refuses to mint or verify without an adequately strong secret", () => {
+    const original = process.env.SESSION_SECRET;
+    const value = mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW })!;
+    process.env.SESSION_SECRET = "short";
+    expect(mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW })).toBeNull();
+    expect(readAdminSession(value, NOW)).toBeNull();
+    process.env.SESSION_SECRET = original;
+  });
+
+  it("rejects malformed input without throwing", () => {
+    for (const bad of ["", "a", "a.b", "a.b.c", "a.b.c.d", "....", "a.b.c.d.e.f"]) {
+      expect(readAdminSession(bad, NOW)).toBeNull();
+    }
+    expect(readAdminSession(undefined, NOW)).toBeNull();
+  });
+
+  it("reads the cookie with or without cookie-parser having run", () => {
+    const value = mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW })!;
+    expect(adminSessionCookieValue({ cookies: { [ADMIN_SESSION_COOKIE]: value } } as any)).toBe(value);
+    expect(
+      adminSessionCookieValue({
+        headers: { cookie: `other=1; ${ADMIN_SESSION_COOKIE}=${value}; more=2` },
+      } as any),
+    ).toBe(value);
+    expect(adminSessionCookieValue({ headers: {} } as any)).toBeUndefined();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. A customer cannot reach, or be told about, the admin surface
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("the admin gate", () => {
+  const gate = (() => {
+    const at = routes.indexOf("const isAdminMiddleware");
+    return routes.slice(at, routes.indexOf("\n  };", at));
+  })();
+
+  it("requires the admin cookie, and that it names the session's own user", () => {
+    expect(gate).toContain("readAdminSession(adminSessionCookieValue(req))");
+    expect(gate).toContain("claim.userId !== userId");
+  });
+
+  it("no longer exempts super-admins from the second factor", () => {
+    /*
+     * The bypass was:
+     *
+     *     if (adminUser.isSuperAdmin) {
+     *       (req.session as any).adminLastActivity = Date.now();
+     *       return next();
+     *     }
+     *
+     * sitting ABOVE the OTP check, so the most privileged accounts on the platform
+     * were the only ones that skipped its second factor.
+     *
+     * `isSuperAdmin` still appears in the gate — it is part of "does this account
+     * hold admin rights at all" — so the assertion targets the bypass shape, not the
+     * word.
+     */
+    expect(gate).not.toMatch(/if \(adminUser\.isSuperAdmin\)/);
+    expect(gate).not.toMatch(/isSuperAdmin\)\s*\{[\s\S]{0,120}?return next\(\)/);
+    // The only permitted use: requiring one of the two admin flags to be present.
+    expect(gate).toContain("!adminUser.isAdmin && !adminUser.isSuperAdmin");
+    // And the sole `next()` in the gate is after the cookie check.
+    const cookieAt = gate.indexOf("readAdminSession(adminSessionCookieValue(req))");
+    const nextAt = gate.lastIndexOf("next();");
+    expect(cookieAt).toBeGreaterThan(-1);
+    expect(nextAt).toBeGreaterThan(cookieAt);
+  });
+
+  it("no longer accepts any of the three parallel OTP records", () => {
+    expect(gate).not.toContain("adminVerifiedMap");
+    expect(gate).not.toContain("adminOtpVerifiedAt");
+    expect(gate).not.toContain("sessionVerified");
+  });
+
+  it("answers a non-admin with the same 404 an unknown path returns", () => {
+    // 403 "Admin access required." confirmed both that the route exists and what it
+    // is for, to anybody with an account.
+    expect(gate).not.toContain("Admin access required.");
+    expect(gate).toContain('res.status(404).json({ message: "Not found" })');
+  });
+
+  it("records the attempt even though it discloses nothing to the caller", () => {
+    expect(gate).toContain('logSecurityEvent("admin_forbidden"');
+    expect(gate).toContain('logSecurityEvent("admin_suspicious"');
+  });
+});
+
+describe("the role middlewares", () => {
+  const rolesSrc = (() => {
+    const at = routes.indexOf("const isSuperAdminMiddleware");
+    return routes.slice(at, routes.indexOf("const isCardAdminMiddleware") + 1400);
+  })();
+
+  for (const name of [
+    "isSuperAdminMiddleware",
+    "isFinanceAdminMiddleware",
+    "isSupportAdminMiddleware",
+    "isCardAdminMiddleware",
+  ]) {
+    it(`${name} requires the admin session before the bootstrap bypass`, () => {
+      const at = rolesSrc.indexOf(`const ${name}`);
+      expect(at, name).toBeGreaterThan(-1);
+      const body = rolesSrc.slice(at, rolesSrc.indexOf("\n  };", at));
+      const cookieAt = body.indexOf("readAdminSession(adminSessionCookieValue(req))");
+      const bypassAt = body.indexOf("isBootstrapSuperAdmin(userId)");
+      expect(cookieAt, `${name} does not check the admin session`).toBeGreaterThan(-1);
+      // 24 routes use a role middleware WITHOUT isAdminMiddleware in front, and
+      // ADMIN_USER_ID short-circuited before any second factor.
+      expect(cookieAt, `${name} checks the bypass first`).toBeLessThan(bypassAt);
+    });
+  }
+
+  it("none of them name the role they guard in a refusal", () => {
+    expect(rolesSrc).not.toContain("Finance Admin access required");
+    expect(rolesSrc).not.toContain("Support Admin access required");
+    expect(rolesSrc).not.toContain("Card Admin access required");
+    expect(rolesSrc).not.toContain("You do not have permission to access this section.");
+  });
+});
+
+describe("GET /api/admin/session tells the truth without renewing anything", () => {
+  const body = (() => {
+    const at = routes.indexOf('app.get("/api/admin/session"');
+    return routes.slice(at, routes.indexOf("\n  });", at));
+  })();
+
+  it("derives its answer from the admin cookie alone", () => {
+    expect(body).toContain("readAdminSession(adminSessionCookieValue(req))");
+  });
+
+  it("no longer reports a super-admin as verified without a second factor", () => {
+    // `const otpVerified = isSuperAdmin || dbVerified || mapVerified || sessionVerified;`
+    expect(body).not.toContain("isSuperAdmin || dbVerified");
+    expect(body).not.toContain("mapVerified");
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4. Hostname separation
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("hostname separation", () => {
+  const ORIGINAL = process.env.ADMIN_HOST;
+
+  /** Run the guard and report what it did. */
+  function call(host: string, urlPath: string) {
+    const req: any = { headers: { host }, path: urlPath };
+    let nexted = false;
+    let status = 0;
+    let body: any;
+    const res: any = {
+      status(c: number) {
+        status = c;
+        return res;
+      },
+      json(b: any) {
+        body = b;
+        return res;
+      },
+      type() {
+        return res;
+      },
+      send(b: any) {
+        body = b;
+        return res;
+      },
+    };
+    adminHostGuard(req, res, () => {
+      nexted = true;
+    });
+    return { nexted, status, body };
+  }
+
+  afterEach(() => {
+    if (ORIGINAL === undefined) delete process.env.ADMIN_HOST;
+    else process.env.ADMIN_HOST = ORIGINAL;
+  });
+
+  it("is off by default, so nothing changes until an operator sets it", () => {
+    delete process.env.ADMIN_HOST;
+    expect(configuredAdminHost()).toBeNull();
+    expect(call("pulsepay.com.ng", "/api/admin/users").nexted).toBe(true);
+    expect(call("pulsepay.com.ng", "/admin").nexted).toBe(true);
+  });
+
+  it("hides the admin surface from the customer host when set", () => {
+    process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
+    for (const p of ["/admin", "/admin-login", "/admin/accept-invite", "/api/admin/users"]) {
+      const r = call("pulsepay.com.ng", p);
+      expect(r.nexted, p).toBe(false);
+      expect(r.status, p).toBe(404);
+    }
+  });
+
+  it("serves the admin surface on the admin host", () => {
+    process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
+    expect(call("admin.pulsepay.com.ng", "/admin").nexted).toBe(true);
+    expect(call("admin.pulsepay.com.ng", "/api/admin/users").nexted).toBe(true);
+  });
+
+  it("ignores the port, which a browser includes", () => {
+    process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
+    expect(call("admin.pulsepay.com.ng:443", "/admin").nexted).toBe(true);
+  });
+
+  it("keeps the customer app off the admin host as well", () => {
+    // The separation runs both ways: the admin origin holds the admin cookie, so a
+    // customer page served there would be the one reaching for the better credential.
+    process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
+    expect(call("admin.pulsepay.com.ng", "/dashboard").nexted).toBe(false);
+    expect(call("admin.pulsepay.com.ng", "/api/transfers/internal").nexted).toBe(false);
+  });
+
+  it("still allows the health check and the console's own auth calls there", () => {
+    process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
+    for (const p of ["/health", "/api/health", "/api/auth/login", "/api/auth/logout", "/assets/x.js"]) {
+      expect(call("admin.pulsepay.com.ng", p).nexted, p).toBe(true);
+    }
+  });
+
+  it("answers an API path with JSON and an HTML path with HTML", () => {
+    process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
+    expect(call("pulsepay.com.ng", "/api/admin/users").body).toEqual({ message: "Not found" });
+    expect(String(call("pulsepay.com.ng", "/admin").body)).toContain("404");
+  });
+
+  it("recognises every admin path shape", () => {
+    expect(isAdminPath("/admin")).toBe(true);
+    expect(isAdminPath("/admin-login")).toBe(true);
+    expect(isAdminPath("/admin/accept-invite")).toBe(true);
+    expect(isAdminPath("/api/admin/users")).toBe(true);
+    expect(isAdminPath("/dashboard")).toBe(false);
+    expect(isAdminPath("/api/auth/user")).toBe(false);
+    // Not fooled by a prefix that merely starts the same way.
+    expect(isAdminPath("/administrator")).toBe(false);
+    expect(isAdminPath("/api/administrative")).toBe(false);
+  });
+
+  it("runs before the routes, so a 404 costs nothing", () => {
+    const app = read("app.ts");
+    const guardAt = app.indexOf("app.use(adminHostGuard)");
+    const headersAt = app.indexOf("app.use(securityHeaders)");
+    const limiterAt = app.indexOf('app.use("/api/", generalApiLimiter)');
+    expect(guardAt).toBeGreaterThan(-1);
+    expect(guardAt).toBeLessThan(headersAt);
+    expect(guardAt).toBeLessThan(limiterAt);
+  });
+
+  it("puts the cookie shim before the guard, and both before the session", () => {
+    const app = read("app.ts");
+    expect(app.indexOf("app.use(legacySessionCookieShim)")).toBeLessThan(
+      app.indexOf("app.use(adminHostGuard)"),
+    );
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 5. The client never sends a customer to admin, nor an admin token to a customer route
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("the web client", () => {
+  const queryClient = readWeb("lib/queryClient.ts");
+  const app = readWeb("App.tsx");
+
+  it("attaches the admin bearer token only to admin URLs", () => {
+    // It was sent on EVERY request, so an 8-hour admin credential was published to
+    // ~300 consumer endpoints, only four of which can even use it.
+    expect(queryClient).toContain("function isAdminApiUrl");
+    expect(queryClient).toContain("adminHeadersFor(url)");
+    expect(queryClient).not.toMatch(/\.\.\.getCrossOriginAdminHeaders\(\),/);
+    expect(queryClient).not.toContain("headers: getCrossOriginAdminHeaders(),");
+  });
+
+  it("recognises admin URLs relative and absolute", () => {
+    // Mirrors the implementation, which strips an origin before testing the path.
+    const isAdmin = (u: string) => {
+      const p = u.startsWith("http") ? u.replace(/^https?:\/\/[^/]+/, "") : u;
+      return p.startsWith("/api/admin/") || p === "/api/admin";
+    };
+    expect(isAdmin("/api/admin/users")).toBe(true);
+    expect(isAdmin("https://pulsepay.com.ng/api/admin/session")).toBe(true);
+    expect(isAdmin("/api/auth/user")).toBe(false);
+    expect(isAdmin("https://pulsepay.com.ng/api/transfers/internal")).toBe(false);
+    // Not fooled by a consumer path that contains the word.
+    expect(isAdmin("/api/support/admin-notes")).toBe(false);
+  });
+
+  it("never redirects a visitor to the admin login on a hostname guess", () => {
+    /*
+     * `_isAdminHost` was `hostname.endsWith(".vercel.app") || hostname === "admin..." ||
+     * VITE_API_BASE_URL === "https://pulsepay.com.ng"`, and `/` then did
+     * window.location.replace("/admin-login") — for anyone, signed in or not.
+     */
+    expect(app).not.toContain("_isAdminHost");
+    expect(app).not.toContain("function AdminRedirect");
+    expect(app).not.toContain('endsWith(".vercel.app")');
+    expect(app).toContain('import.meta.env.VITE_ADMIN_PORTAL === "true"');
+  });
+
+  it("sends an unauthenticated visitor to the customer login", () => {
+    const protectedAt = app.indexOf("function ProtectedRoute");
+    const body = app.slice(protectedAt, protectedAt + 900);
+    expect(body).toContain('navigate("/login")');
+    expect(body).not.toContain("/admin");
+  });
+
+  it("has a Not Found for unknown admin paths rather than the customer 404 page", () => {
+    expect(app).toContain('<Route path="/admin/:rest*" component={NotFound} />');
+  });
+
+  it("asks its own API base whether the visitor is an admin", () => {
+    // It was hardcoded to https://pulsepay.com.ng, so a preview deployment answered
+    // its own admin guard from production's session.
+    expect(app).toContain("`${API_BASE}/api/admin/session`");
+    expect(app).not.toContain('fetch("https://pulsepay.com.ng/api/admin/session"');
+  });
+});

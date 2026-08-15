@@ -83,6 +83,31 @@ function getCrossOriginAdminHeaders(): Record<string, string> {
   return headers;
 }
 
+/**
+ * Whether a URL is an admin API path, and therefore the only kind of request the
+ * admin bearer token may be attached to.
+ *
+ * `getCrossOriginAdminHeaders()` was called unconditionally by every request helper
+ * in this file, so on the admin deployment the 8-hour admin bearer token was sent to
+ * `/api/auth/user`, `/api/transfers/internal` — everything. A credential that only
+ * four admin routes can use was being published to roughly three hundred consumer
+ * endpoints, any one of which logs its headers, proxies them, or hands them to a
+ * third party on the way.
+ *
+ * Scoping it to `/api/admin/` costs nothing: those four routes are the only ones that
+ * read it.
+ */
+function isAdminApiUrl(url: string): boolean {
+  // Accept a relative path or an absolute URL against the configured API base.
+  const path = url.startsWith("http") ? url.replace(/^https?:\/\/[^/]+/, "") : url;
+  return path.startsWith("/api/admin/") || path === "/api/admin";
+}
+
+/** Admin headers, but only for admin URLs. */
+function adminHeadersFor(url: string): Record<string, string> {
+  return isAdminApiUrl(url) ? getCrossOriginAdminHeaders() : {};
+}
+
 export async function apiRequest(
   method: string,
   url: string,
@@ -93,7 +118,7 @@ export async function apiRequest(
     method,
     headers: {
       ...(data ? { "Content-Type": "application/json" } : {}),
-      ...getCrossOriginAdminHeaders(),
+      ...adminHeadersFor(url),
       ...(options?.idempotencyKey ? { "Idempotency-Key": options.idempotencyKey } : {}),
     },
     body: data ? JSON.stringify(data) : undefined,
@@ -134,9 +159,10 @@ export const getQueryFn: <T>(options: {
 }) => QueryFunction<T> =
   ({ on401: unauthorizedBehavior }) =>
   async ({ queryKey }) => {
-    const res = await fetch(`${API_BASE}${queryKey.join("/")}`, {
+    const url = queryKey.join("/");
+    const res = await fetch(`${API_BASE}${url}`, {
       credentials: "include",
-      headers: getCrossOriginAdminHeaders(),
+      headers: adminHeadersFor(url),
     });
 
     if (unauthorizedBehavior === "returnNull" && res.status === 401) {
