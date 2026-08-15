@@ -359,6 +359,17 @@ export const cardTransactions = pgTable("card_transactions", {
   /** Our margin on this conversion, in naira. */
   fxSpreadNgn: numeric("fx_spread_ngn", { precision: 14, scale: 2 }),
   createdAt: timestamp("created_at").defaultNow(),
+  /**
+   * The atomic claim for the admin reversal route.
+   *
+   * Set exactly once, inside the same transaction as the wallet credit, by a
+   * conditional UPDATE guarded on this column being NULL — so two concurrent
+   * reversal attempts for the same transaction cannot both succeed. See
+   * migrate_card_fx.ts for why this exists.
+   */
+  reversedAt: timestamp("reversed_at"),
+  /** Admin user id who performed the reversal, for the audit trail. */
+  reversedBy: text("reversed_by"),
 });
 
 // ── Card Chargeback Disputes ──────────────────────────────────────────────────

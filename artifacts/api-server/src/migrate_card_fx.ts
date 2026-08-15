@@ -32,6 +32,23 @@ export const COLUMNS: Array<{ name: string; type: string; comment: string }> = [
   { name: "fx_base_rate", type: "numeric(14,4)", comment: "Wholesale rate at the time of the conversion" },
   { name: "fx_markup_rate", type: "numeric(10,6)", comment: "Spread as a fraction at the time, e.g. 0.015000" },
   { name: "fx_spread_ngn", type: "numeric(14,2)", comment: "Platform margin on this conversion, in NGN" },
+  /*
+   * The claim marker for POST /admin/card-transactions/:id/reverse.
+   *
+   * The route used to decide whether a transaction was reversible with a plain
+   * `SELECT` and an `if (tx.type === "REVERSAL")` check, then credit the wallet
+   * and insert the REVERSAL row — with nothing atomic tying those steps together.
+   * Two admins reversing the same transaction at once, or one admin double-
+   * clicking the button, both read "not yet reversed", both credited the wallet,
+   * and both inserted a REVERSAL row: one original debit, two refunds.
+   *
+   * `reversed_at` is the claim. The route now sets it with a conditional UPDATE
+   * guarded by `reversed_at IS NULL`, inside the same transaction as the wallet
+   * credit — exactly one caller can win that UPDATE, and the loser sees zero rows
+   * affected and stops before any money moves.
+   */
+  { name: "reversed_at", type: "timestamp", comment: "Set when this transaction was reversed — the atomic claim that prevents reversing it twice" },
+  { name: "reversed_by", type: "text", comment: "Admin user id who performed the reversal" },
 ];
 
 /**
