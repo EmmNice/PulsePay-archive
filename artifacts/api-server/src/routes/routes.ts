@@ -437,8 +437,23 @@ export async function registerRoutes(
       emailProviderProblem: activeEmailProviderProblem(),
       smsConfigured,
       vapidConfigured: !!(VAPID_PUBLIC && VAPID_PRIVATE),
-      aiConfigured: AIService.configSummary().bedrock.configured
-        || AIService.configSummary().gemini.configured,
+      /*
+       * The ACTIVE provider's own view of itself.
+       *
+       * Deliberately not `bedrock.configured || gemini.configured`: that reported the
+       * assistant as ready whenever EITHER provider had credentials, so a deployment
+       * with AI_PROVIDER=bedrock, no AWS keys and a leftover Gemini key read as
+       * configured here while /api/ai/status read as unconfigured. Asking the active
+       * adapter means the two endpoints cannot disagree.
+       */
+      aiConfigured: (await AIService.health()).configured,
+      aiProvider: aiConfig.provider,
+      aiCredentialSource:
+        aiConfig.provider === "bedrock"
+          ? aiConfig.bedrock.credentialSource
+          : aiConfig.gemini.configured
+            ? "explicit-keys"
+            : "none",
     }));
   });
 
