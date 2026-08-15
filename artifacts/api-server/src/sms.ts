@@ -31,6 +31,19 @@ export function smsDeliverable(): boolean {
 }
 
 /**
+ * A phone number reduced to what is useful in a log line.
+ *
+ * Enough to match a log entry against a support ticket the customer is already
+ * quoting the number in; not enough to be a list of customer phone numbers for
+ * anyone who can read the log stream.
+ */
+function maskPhoneForLog(phone: string): string {
+  const digits = String(phone).replace(/\D/g, "");
+  if (digits.length < 6) return "•••";
+  return `${digits.slice(0, 3)}•••${digits.slice(-3)}`;
+}
+
+/**
  * What happened to a message.
  *
  * `sendSms` used to return `void`, so a caller could not tell a delivered message
@@ -55,7 +68,18 @@ export async function sendSms(phone: string, message: string): Promise<SmsResult
    */
   const apiKey = (process.env.TERMII_API_KEY ?? "").trim();
   if (!apiKey) {
-    console.log(`[SMS] TERMII_API_KEY not set — skipping SMS to ${phone}: "${message.slice(0, 50)}..."`);
+    /*
+     * The message body never goes to the log.
+     *
+     * This logged `message.slice(0, 50)`. `smsOtp()` renders "Your PulsePay
+     * verification code is: 123456. Valid for 5 mins…" — the prefix is 35
+     * characters, so the slice contained the complete six-digit code, printed next
+     * to the phone number it was issued for. And this is the branch taken whenever
+     * Termii is unconfigured, which is the state the deployment has been in.
+     *
+     * The length is enough to tell a truncated template from a missing one.
+     */
+    console.log(`[SMS] TERMII_API_KEY not set — skipping SMS to ${maskPhoneForLog(phone)} (${message.length} chars)`);
     return { ok: false, skipped: "not_configured" };
   }
 
@@ -78,8 +102,17 @@ export async function sendSms(phone: string, message: string): Promise<SmsResult
       }),
     });
     const data = await res.json() as any;
-    if (data.code === "ok" || data.message_id) {
-      console.log(`[SMS] Sent to ${normalized}: "${message.slice(0, 40)}"`);
+    /*
+     * Trust the HTTP status as well as the body.
+     *
+     * This checked only `data.code === "ok" || data.message_id`, so a non-2xx
+     * Termii response whose body happened to carry a `message_id` was reported as
+     * delivered — and `sendVerificationCode` believes this return value.
+     */
+    if (res.ok && (data.code === "ok" || data.message_id)) {
+      // Again, no message body: the happy path was logging 40 characters, which is
+      // five of the six OTP digits, for every customer who ever received one.
+      console.log(`[SMS] Sent to ${maskPhoneForLog(normalized)} (${message.length} chars)`);
       return { ok: true };
     }
     const detail = JSON.stringify(data).slice(0, 300);

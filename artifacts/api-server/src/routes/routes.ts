@@ -55,7 +55,7 @@ import { normalizeGenderLabel } from "../psb-format";
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
-import { recordProviderFailure, recentProviderFailures } from "../providerDiag";
+import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
 import * as flutterwave from "../flutterwave";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
 import {
@@ -350,91 +350,20 @@ export async function registerRoutes(
         version: process.env.npm_package_version || "1.0.0",
       });
     } catch (e: any) {
-      // DB unreachable — report degraded so Railway holds the old version
-      res.status(503).json({ status: "degraded", error: e.message });
+      /*
+       * DB unreachable — report degraded so Railway holds the old version.
+       *
+       * The reason goes to the log, not to the response. This endpoint is
+       * unauthenticated, and a Postgres connection error carries the database host,
+       * port, database name and TLS detail — which is exactly the shape of an
+       * outage that makes it easiest to read.
+       */
+      console.error("[health] database ping failed:", e?.message);
+      res.status(503).json({ status: "degraded" });
     }
   });
 
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
-
-  // TEMPORARY diagnostic — booleans only, no secrets exposed. Remove once
-  // 9PSB credential status has been confirmed on Railway.
-  app.get("/api/diag/allawee", async (_req, res) => {
-    const configured = allawee.allaweeEnabled;
-    const auth = configured
-      ? await allawee.testConnection()
-      : { ok: false, message: "not configured" };
-    res.json({ configured, authOk: auth.ok, authMessage: auth.message });
-  });
-
-  app.get("/api/diag/psb", async (_req, res) => {
-    const waasConfigured = psbWaas.psbWaasEnabled;
-    const vasConfigured = psbVas.psbVasEnabled;
-    const [waasAuth, vasAuth] = await Promise.all([
-      waasConfigured ? psbWaas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
-      vasConfigured ? psbVas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
-    ]);
-    res.json({
-      waasConfigured,
-      waasAuthOk: waasAuth.ok,
-      waasAuthMessage: waasAuth.message,
-      vasConfigured,
-      vasAuthOk: vasAuth.ok,
-      vasAuthMessage: vasAuth.message,
-      // VAS keys can authenticate while no debit account is set, in which case
-      // every airtime/data/electricity/cable vend throws. Reported as a boolean
-      // only — this endpoint is unauthenticated, so never expose the account
-      // number itself.
-      vasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
-      // A boolean alone would report a whitespace-padded or non-numeric account as
-      // "configured" and then fail at vend time with an opaque provider error.
-      // Describes the problem without ever echoing the account number, since this
-      // endpoint is unauthenticated.
-      ...(psbVas.psbVasDebitAccountIssue ? { vasDebitAccountIssue: psbVas.psbVasDebitAccountIssue } : {}),
-      billsReady:
-        vasConfigured && vasAuth.ok && psbVas.psbVasDebitAccountConfigured &&
-        !psbVas.psbVasDebitAccountIssue,
-      ...(psbVas.psbVasDebitAccountConfigured ? {} : {
-        vasDebitAccountHint:
-          "Set PSB_VAS_DEBIT_ACCOUNT (falls back to PSB_WAAS_DEBIT_ACCOUNT). " +
-          "Without it airtime, data, electricity and cable all fail at vend time.",
-      }),
-    });
-  });
-
-  /**
-   * GET /api/diag/kyc-provider - Check KYC provider (9PSB) configuration status.
-   * Returns boolean presence of each required environment variable (no secrets exposed).
-   * Useful for diagnosing why BVN verification is not responding.
-   */
-  app.get("/api/diag/kyc-provider", async (_req, res) => {
-    const envVars = {
-      PSB_WAAS_USERNAME:      !!process.env.PSB_WAAS_USERNAME,
-      PSB_WAAS_PASSWORD:      !!process.env.PSB_WAAS_PASSWORD,
-      PSB_WAAS_CLIENT_ID:     !!process.env.PSB_WAAS_CLIENT_ID,
-      PSB_WAAS_CLIENT_SECRET: !!process.env.PSB_WAAS_CLIENT_SECRET,
-      PSB_BASE_URL:           !!process.env.PSB_BASE_URL,
-    };
-    const configured = psbWaas.psbWaasEnabled;
-
-    // Attempt an auth check if configured, to report whether credentials are valid
-    let authStatus: { ok: boolean; message: string } | undefined;
-    if (configured) {
-      try {
-        authStatus = await psbWaas.testConnection();
-      } catch (e: any) {
-        authStatus = { ok: false, message: e.message };
-      }
-    }
-
-    res.json({
-      psb: {
-        configured,
-        envVars,
-        ...(authStatus ? { authOk: authStatus.ok, authMessage: authStatus.message } : {}),
-      },
-    });
-  });
 
   /**
    * GET /api/diag/readiness — which integrations are configured, and what is
@@ -1228,6 +1157,105 @@ export async function registerRoutes(
     logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Card Admin required" });
     return res.status(403).json({ message: "Card Admin access required for this action." });
   };
+
+  /*
+   * Provider configuration diagnostics — admin only now.
+   *
+   * These three were unauthenticated. Between them they told any anonymous caller
+   * which integrations were live, which were credentialed but failing, and which
+   * were not credentialed at all — and via `authMessage` they returned the
+   * provider's own error text verbatim, the one place a third party's message
+   * reached a client unscrubbed. /api/diag/kyc-provider went further and reported
+   * the presence of each individual 9PSB environment variable.
+   *
+   * They are also outbound-request amplifiers: every hit makes PulsePay
+   * authenticate against 9PSB or Allawee, so an anonymous caller could burn our
+   * provider quota and rate limits at will.
+   *
+   * The webhook ping endpoints had their `configured` flag removed for exactly
+   * this reason; this family had not been given the same treatment. Their own
+   * comment called them TEMPORARY. /api/diag/readiness stays public on purpose:
+   * booleans only, and it deliberately excludes every security-sensitive switch.
+   *
+   * Registered here rather than beside the health checks because the admin
+   * middleware is a `const` declared further down — referencing it earlier is a
+   * temporal-dead-zone error at registration time.
+   */
+  app.get("/api/diag/allawee", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    const configured = allawee.allaweeEnabled;
+    const auth = configured
+      ? await allawee.testConnection()
+      : { ok: false, message: "not configured" };
+    res.json({ configured, authOk: auth.ok, authMessage: auth.message });
+  });
+
+  app.get("/api/diag/psb", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    const waasConfigured = psbWaas.psbWaasEnabled;
+    const vasConfigured = psbVas.psbVasEnabled;
+    const [waasAuth, vasAuth] = await Promise.all([
+      waasConfigured ? psbWaas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
+      vasConfigured ? psbVas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
+    ]);
+    res.json({
+      waasConfigured,
+      waasAuthOk: waasAuth.ok,
+      waasAuthMessage: waasAuth.message,
+      vasConfigured,
+      vasAuthOk: vasAuth.ok,
+      vasAuthMessage: vasAuth.message,
+      // VAS keys can authenticate while no debit account is set, in which case
+      // every airtime/data/electricity/cable vend throws. Reported as a boolean
+      // only — never expose the account number itself, admin or not.
+      vasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
+      // A boolean alone would report a whitespace-padded or non-numeric account as
+      // "configured" and then fail at vend time with an opaque provider error.
+      // Describes the problem without ever echoing the account number.
+      ...(psbVas.psbVasDebitAccountIssue ? { vasDebitAccountIssue: psbVas.psbVasDebitAccountIssue } : {}),
+      billsReady:
+        vasConfigured && vasAuth.ok && psbVas.psbVasDebitAccountConfigured &&
+        !psbVas.psbVasDebitAccountIssue,
+      ...(psbVas.psbVasDebitAccountConfigured ? {} : {
+        vasDebitAccountHint:
+          "Set PSB_VAS_DEBIT_ACCOUNT (falls back to PSB_WAAS_DEBIT_ACCOUNT). " +
+          "Without it airtime, data, electricity and cable all fail at vend time.",
+      }),
+    });
+  });
+
+  /**
+   * GET /api/diag/kyc-provider - Check KYC provider (9PSB) configuration status.
+   * Returns boolean presence of each required environment variable.
+   * Useful for diagnosing why BVN verification is not responding.
+   */
+  app.get("/api/diag/kyc-provider", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    const envVars = {
+      PSB_WAAS_USERNAME:      !!process.env.PSB_WAAS_USERNAME,
+      PSB_WAAS_PASSWORD:      !!process.env.PSB_WAAS_PASSWORD,
+      PSB_WAAS_CLIENT_ID:     !!process.env.PSB_WAAS_CLIENT_ID,
+      PSB_WAAS_CLIENT_SECRET: !!process.env.PSB_WAAS_CLIENT_SECRET,
+      PSB_BASE_URL:           !!process.env.PSB_BASE_URL,
+    };
+    const configured = psbWaas.psbWaasEnabled;
+
+    // Attempt an auth check if configured, to report whether credentials are valid
+    let authStatus: { ok: boolean; message: string } | undefined;
+    if (configured) {
+      try {
+        authStatus = await psbWaas.testConnection();
+      } catch (e: any) {
+        authStatus = { ok: false, message: e.message };
+      }
+    }
+
+    res.json({
+      psb: {
+        configured,
+        envVars,
+        ...(authStatus ? { authOk: authStatus.ok, authMessage: authStatus.message } : {}),
+      },
+    });
+  });
+
 
   // ── Admin Session Lock ───────────────────────────────────────────────────────
   // Verify admin password to unlock an idle session (no session change — just confirms identity)
@@ -3544,15 +3572,33 @@ export async function registerRoutes(
             console.log(`[KYC Tier1] Allawee customer pre-registered: ${customer.id} for user ${userId}`);
           } catch (err: any) {
             recordProviderFailure("allawee", err?.operation ?? "POST /customers", err);
-            console.warn(`[KYC Tier1] Allawee pre-registration failed for ${userId} (will retry at Tier 2):`, err.message);
+            // Scrubbed, like the line above it. A rejected KYC call echoes the
+            // request back, so the raw message can carry the BVN, date of birth
+            // and phone number the customer just submitted. recordProviderFailure
+            // scrubs before storing; this log did not.
+            console.warn(
+              `[KYC Tier1] Allawee pre-registration failed for ${userId} (will retry at Tier 2):`,
+              scrubProviderMessage(String(err?.message ?? "")),
+            );
           }
         }
       });
 
       res.json({ success: true, message: "Identity verified. Tier 1 unlocked.", kycTier: 1 });
     } catch (e: any) {
+      /*
+       * The reason goes to the log, never to the response.
+       *
+       * This returned `e.message` verbatim. The throw sites above it are 9PSB and
+       * Allawee identity calls, and a rejected identity call routinely echoes the
+       * submitted request back in its error body — so this handed the customer's
+       * own BVN, date of birth, full name and phone number back over HTTP, in the
+       * one route on the platform where all four are present at once. Anything
+       * that logs, proxies or screenshots that response then holds identity
+       * documents.
+       */
       console.error("[KYC Tier1] Error:", e);
-      res.status(500).json({ message: e.message || "Verification failed" });
+      res.status(500).json({ message: "Verification failed. Please try again or contact support." });
     }
   });
 
@@ -3612,8 +3658,11 @@ export async function registerRoutes(
       console.log(`[KYC Address] Address saved for user ${userId} — awaiting document upload + admin review`);
       res.json({ success: true, message: "Address saved. Please upload your proof-of-address document to complete submission.", pendingUpload: true });
     } catch (e: any) {
+      // Same reasoning as the Tier 1 route: the provider error can echo the
+      // submitted address and identity fields back, so the client gets a fixed
+      // message and the detail goes to the log.
       console.error("[KYC Address] Error:", e);
-      res.status(500).json({ message: e.message || "Address verification failed" });
+      res.status(500).json({ message: "Address verification failed. Please try again or contact support." });
     }
   });
 
@@ -8495,7 +8544,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         { res.json({ sent: true }); return; }
       }
 
-      console.log(`[ADMIN 2FA DEV] OTP for ${user.email}: ${code}`);
+      /*
+       * The undeliverable path must not write the code anywhere.
+       *
+       * There used to be a `console.log("[ADMIN 2FA DEV] OTP for <email>: <code>")`
+       * here, and it ran BEFORE the production check below. So on a production
+       * deployment whose email provider was unconfigured or briefly failing, the
+       * second factor for the most privileged account on the platform was printed
+       * to the log stream next to the address it belonged to. Log access is a much
+       * wider circle than admin access, and it is not an authentication boundary.
+       *
+       * Outside production the code still comes back in the response body, which is
+       * where a developer can actually use it and where it is not retained.
+       */
       if (isProductionEnv) {
         console.error("[admin 2fa] OTP email could not be delivered — no email provider configured.");
         { res.status(503).json({ message: "Could not send your verification code. Contact your administrator." }); return; }
