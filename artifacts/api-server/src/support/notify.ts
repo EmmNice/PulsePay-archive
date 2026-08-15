@@ -162,10 +162,29 @@ async function email(ticket: NotifiableTicket, subject: string, html: string): P
  * number the SLA is measured against — see support/sla.ts — so the promise and the
  * measurement cannot drift.
  */
+/**
+ * Subjects that are internal routing labels rather than a customer's description.
+ *
+ * The acknowledgement quotes the subject straight back — `We're looking into "..."`
+ * — which is right when the subject is what the customer wrote, and wrong when it is
+ * something the system generated for its own purposes. A customer once received
+ * `We're looking into "Escalated from Fin"`: meaningless to them, and it put an
+ * internal component name in their inbox.
+ *
+ * The real fix is that callers must not set internal subjects, and the escalation
+ * path no longer does. This is the second layer: if one slips through, the email
+ * degrades to a generic sentence rather than quoting it.
+ */
+const INTERNAL_SUBJECT_PATTERN = /^(?:escalated|forwarded|auto|system|internal|assistant)\b/i;
+
 export async function notifyTicketCreated(ticket: NotifiableTicket): Promise<void> {
   const target = slaFor(ticket.priority);
   const title = "We've received your report";
-  const line = `We're looking into "${ticket.subject}" and aim to reply ${target.label}.`;
+  const subject = (ticket.subject ?? "").trim();
+  const line =
+    subject && !INTERNAL_SUBJECT_PATTERN.test(subject)
+      ? `We're looking into "${subject}" and aim to reply ${target.label}.`
+      : `We're looking into your report and aim to reply ${target.label}.`;
 
   await inApp(ticket, title, `${line} Reference ${ticket.reference}.`);
   await email(

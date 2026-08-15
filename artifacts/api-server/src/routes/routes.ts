@@ -9076,22 +9076,42 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let escalatedTo: string | null = null;
       if (result.escalate) {
         try {
+          /*
+           * The subject is the CUSTOMER'S words, not our routing label.
+           *
+           * The subject used to be a fixed internal routing label naming the
+           * assistant, and the acknowledgement email quotes the subject back
+           * verbatim — `We're looking into "..."`. A customer therefore received an
+           * email quoting that label: it said nothing about their own problem and
+           * put an internal component name in their inbox. It also leaked the
+           * assistant's name into customer correspondence, which the
+           * confidentiality rule exists to prevent.
+           *
+           * Their own first line is both meaningful to them and more useful to the
+           * agent than a fixed string. The assistant's involvement belongs in the
+           * description, which only agents read.
+           */
+          const firstLine = String(message).trim().replace(/\s+/g, " ");
+          const derivedSubject =
+            firstLine.length > 70 ? `${firstLine.slice(0, 70).trimEnd()}…` : firstLine;
+
           const ticket = await TicketService.create(
             {
               userId,
-              // "app" — it originates inside the product. Fin's involvement is
-              // recorded on the conversation link and in the description, not as a
-              // new source value the agent console does not know how to render.
+              // "app" — it originates inside the product. The assistant's
+              // involvement is recorded on the conversation link and in the
+              // description, not as a new source value the agent console does not
+              // know how to render.
               source: "app",
               category: "other",
-              issueType: "question",
-              subject: "Escalated from Fin",
+              issueType: "other",
+              subject: derivedSubject || "Account review request",
               description:
-                `The customer raised this with Fin, which judged it needs a review.\n\n` +
+                `Raised with the in-app assistant, which judged it needs a human review.\n\n` +
                 `Customer said: ${String(message).slice(0, 1500)}\n\n` +
-                `Fin replied: ${result.reply.slice(0, 1500)}`,
+                `Assistant replied: ${result.reply.slice(0, 1500)}`,
             },
-            { type: "customer", name: "Fin escalation" },
+            { type: "customer", name: "Assistant escalation" },
           );
           if (ticket?.reference) {
             escalatedTo = ticket.reference;
