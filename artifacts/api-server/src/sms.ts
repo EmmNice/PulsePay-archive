@@ -1,3 +1,4 @@
+import { recordProviderFailure } from "./providerDiag.js";
 /**
  * PulsePay SMS Service — Termii (Nigerian telecom-grade SMS)
  * Docs: https://developers.termii.com
@@ -17,12 +18,45 @@ const TERMII_API_KEY = process.env.TERMII_API_KEY;
  * never receives their OTP.
  */
 export const smsConfigured = !!TERMII_API_KEY;
+
+/**
+ * Whether SMS can be delivered RIGHT NOW, read at call time.
+ *
+ * `smsConfigured` above is evaluated at import, so it cannot change without a
+ * restart and cannot be exercised by a test that sets the variable. Callers that
+ * make a decision on it need the live value.
+ */
+export function smsDeliverable(): boolean {
+  return !!(process.env.TERMII_API_KEY ?? "").trim();
+}
+
+/**
+ * What happened to a message.
+ *
+ * `sendSms` used to return `void`, so a caller could not tell a delivered message
+ * from a skipped or failed one — the exact shape of the bug that let signup answer
+ * "check your email" when nothing had been sent. Now that phone verification is
+ * mandatory, a silent SMS failure would strand a customer permanently, so the
+ * outcome has to be reportable.
+ */
+export interface SmsResult {
+  ok: boolean;
+  skipped?: "not_configured";
+  error?: string;
+}
 const SMS_SENDER_ID = process.env.SMS_SENDER_ID || "PulsePay";
 
-export async function sendSms(phone: string, message: string): Promise<void> {
-  if (!TERMII_API_KEY) {
+export async function sendSms(phone: string, message: string): Promise<SmsResult> {
+  /*
+   * Never throws, by design — the same contract as sendEmail. Around thirty
+   * callers treat SMS as fire-and-forget alerting, and an alert failure must not
+   * roll back the payment it was describing. Callers that CARE must inspect the
+   * returned result; `sendVerificationCode` does.
+   */
+  const apiKey = (process.env.TERMII_API_KEY ?? "").trim();
+  if (!apiKey) {
     console.log(`[SMS] TERMII_API_KEY not set — skipping SMS to ${phone}: "${message.slice(0, 50)}..."`);
-    return;
+    return { ok: false, skipped: "not_configured" };
   }
 
   // Normalize Nigerian phone number → 234XXXXXXXXXX
@@ -40,17 +74,22 @@ export async function sendSms(phone: string, message: string): Promise<void> {
         sms: message,
         type: "plain",
         channel: "generic",
-        api_key: TERMII_API_KEY,
+        api_key: apiKey,
       }),
     });
     const data = await res.json() as any;
     if (data.code === "ok" || data.message_id) {
       console.log(`[SMS] Sent to ${normalized}: "${message.slice(0, 40)}"`);
-    } else {
-      console.error(`[SMS] Termii error: ${JSON.stringify(data)}`);
+      return { ok: true };
     }
-  } catch (err) {
+    const detail = JSON.stringify(data).slice(0, 300);
+    console.error(`[SMS] Termii error: ${detail}`);
+    recordProviderFailure("sms", "sendSms", { message: `Termii rejected the message: ${detail}` });
+    return { ok: false, error: detail };
+  } catch (err: any) {
     console.error("[SMS] Failed to send:", err);
+    recordProviderFailure("sms", "sendSms", err);
+    return { ok: false, error: err?.message ?? "unknown SMS transport error" };
   }
 }
 

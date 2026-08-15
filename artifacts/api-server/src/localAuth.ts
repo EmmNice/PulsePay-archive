@@ -343,7 +343,7 @@ export function registerLocalAuthRoutes(app: Express) {
                *
                * Null the moment TERMII_API_KEY is set.
                */
-              sandboxCode: sandboxPhoneCode(),
+              sandboxCode: phoneIssue?.sandboxCode ?? sandboxPhoneCode(),
             },
           },
         });
