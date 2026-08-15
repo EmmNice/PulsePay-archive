@@ -38,7 +38,10 @@ import {
   getOrCreateActiveConversation,
   historyForModel,
   linkConversationToTicket,
+  listConversations,
   loadActiveConversation,
+  loadConversationById,
+  reopenConversation,
   startNewConversation,
   titleIfUnset,
 } from "../ai/finConversation.js";
@@ -8974,6 +8977,72 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /**
+   * GET /api/ai/fin/conversations — the customer's conversation history.
+   *
+   * Ownership is enforced in the query, not checked after the fact. A list endpoint
+   * that fetches broadly and filters in application code is one careless refactor
+   * away from leaking, and this is somebody's financial conversation history.
+   */
+  app.get("/api/ai/fin/conversations", isAuthenticated, async (req: any, res) => {
+    try {
+      res.json({ conversations: await listConversations(getUserId(req)) });
+    } catch (e: any) {
+      console.error("[Fin] Could not list conversations:", e?.message);
+      res.json({ conversations: [], unavailable: true });
+    }
+  });
+
+  /**
+   * GET /api/ai/fin/conversation/:id — one earlier conversation.
+   *
+   * 404 when the id belongs to another customer, deliberately not 403: confirming
+   * that a conversation exists but is not yours hands over information the caller
+   * did not have.
+   */
+  app.get("/api/ai/fin/conversation/:id", isAuthenticated, async (req: any, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ message: "Invalid conversation id" });
+      return;
+    }
+    try {
+      const conversation = await loadConversationById(getUserId(req), id);
+      if (!conversation) {
+        res.status(404).json({ message: "Conversation not found" });
+        return;
+      }
+      res.json(conversation);
+    } catch (e: any) {
+      res.status(500).json({ message: e?.message || "Could not load that conversation" });
+    }
+  });
+
+  /**
+   * POST /api/ai/fin/conversation/:id/open — resume an earlier conversation.
+   *
+   * Makes it the active thread so the next message continues it, rather than
+   * copying it into a new one. Same 404-not-403 reasoning as above.
+   */
+  app.post("/api/ai/fin/conversation/:id/open", isAuthenticated, async (req: any, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ message: "Invalid conversation id" });
+      return;
+    }
+    try {
+      const userId = getUserId(req);
+      const reopened = await reopenConversation(userId, id);
+      if (!reopened) {
+        res.status(404).json({ message: "Conversation not found" });
+        return;
+      }
+      res.json(await loadConversationById(userId, id));
+    } catch (e: any) {
+      res.status(500).json({ message: e?.message || "Could not open that conversation" });
+    }
+  });
+
+  /**
    * POST /api/ai/fin/conversation/new — start a fresh thread.
    *
    * Closes the current one rather than deleting it. A customer who escalates
@@ -9049,8 +9118,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const existing = await loadActiveConversation(userId);
       const priorTurns = existing ? historyForModel(existing.turns) : [];
 
-      await appendTurn(conversationId, { role: "user", text: String(message).slice(0, 4000) });
-      await titleIfUnset(conversationId, String(message));
+      await appendTurn(userId, conversationId, { role: "user", text: String(message).slice(0, 4000) });
+      await titleIfUnset(userId, conversationId, String(message));
 
       const result = await AIService.analyzeFinancialData({
         message: String(message),
@@ -9058,7 +9127,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         history: priorTurns,
       });
 
-      await appendTurn(conversationId, {
+      await appendTurn(userId, conversationId, {
         role: "assistant",
         text: result.reply,
         degraded: result.degraded,
