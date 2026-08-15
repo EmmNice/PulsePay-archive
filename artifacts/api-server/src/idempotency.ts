@@ -193,6 +193,28 @@ export function creditNoteTag(args: {
   return `${args.provider}_ref:${args.reference}`;
 }
 
+/**
+ * Was this failure the credit-marker unique index refusing a second credit?
+ *
+ * If so the payment was already credited, which is success for the caller — the
+ * same reasoning as `isDuplicateRefund` in bills.ts. Walks the `cause` chain
+ * because drivers and ORMs wrap the original error.
+ *
+ * Checking the SQLSTATE rather than the message text: message wording is not a
+ * stable interface, and mistaking a real failure for "already done" would silently
+ * lose a customer's money.
+ */
+export function isDuplicateCreditMarker(err: unknown): boolean {
+  let e: any = err;
+  for (let depth = 0; depth < 5 && e != null; depth++) {
+    if (e.code === "23505") return true; // unique_violation
+    if (typeof e.constraint === "string" && e.constraint.includes("uniq_transactions_credit_marker")) return true;
+    if (typeof e.message === "string" && /uniq_transactions_credit_marker/i.test(e.message)) return true;
+    e = e.cause;
+  }
+  return false;
+}
+
 export const IDEMPOTENCY_CONFLICT = {
   code: "REQUEST_IN_PROGRESS",
   message:

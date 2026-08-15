@@ -1,5 +1,5 @@
 import { db } from "./db";
-import { runningBalance } from "./money";
+import { runningBalance, toKobo, subKobo, koboToNumber } from "./money";
 import { assertSpendWithinLimits } from "./limits";
 import { quoteVaultBreak, penaltyNote } from "./vault/policy";
 import {
@@ -285,9 +285,18 @@ export class DatabaseStorage implements IStorage {
         }
         throw new Error("Wallet not found");
       }
-      // updated.balance is the post-credit (AFTER) balance; derive the BEFORE snapshot.
-      const balanceAfter = parseFloat(updated.balance);
-      const balanceBefore = balanceAfter - amount;
+      /*
+       * `updated.balance` is the post-credit balance; derive the BEFORE snapshot
+       * in integer kobo, not floating point.
+       *
+       * `balanceAfter - amount` in JS floats can produce a "before" that does not
+       * reconcile against the previous row's "after" by a kobo, which is exactly
+       * the discrepancy a statement is supposed to make impossible to have.
+       * debitWallet was fixed for this and carries a comment saying so; this,
+       * its mirror image, was not.
+       */
+      const balanceAfterKobo = toKobo(updated.balance);
+      const balanceBeforeKobo = subKobo(balanceAfterKobo, toKobo(amount.toFixed(2)));
       const [record] = await tx.insert(transactions).values({
         fromWalletId: null,
         toWalletId: walletId,
@@ -297,8 +306,8 @@ export class DatabaseStorage implements IStorage {
         status: "completed",
         note,
         gatewayTransactionReference: opts?.gatewayReference ?? null,
-        availableBalanceBefore: balanceBefore.toFixed(2),
-        availableBalanceAfter: balanceAfter.toFixed(2),
+        availableBalanceBefore: koboToNumber(balanceBeforeKobo).toFixed(2),
+        availableBalanceAfter: koboToNumber(balanceAfterKobo).toFixed(2),
       }).returning();
       return { wallet: updated, transaction: record };
     });

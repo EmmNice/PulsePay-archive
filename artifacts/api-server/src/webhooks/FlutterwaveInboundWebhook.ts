@@ -20,8 +20,19 @@ import type {
 export class FlutterwaveInboundWebhook implements InboundWebhookProvider {
   readonly name = "flutterwave";
 
+  /*
+   * Both secrets, not just the API key.
+   *
+   * This returned `flw.flutterwaveEnabled`, which is derived from FLW_SECRET_KEY —
+   * but `authenticate()` needs FLW_SECRET_HASH. With the key set and the hash unset
+   * the route reported itself enabled and then answered 401 to every genuine
+   * delivery, so inbound settlements were silently dropped and the only trace was
+   * webhook_signature_fail noise that reads like an attack. Reporting "not
+   * configured" is the difference between a 503 an operator can act on and a hole
+   * nobody notices.
+   */
   get enabled(): boolean {
-    return flw.flutterwaveEnabled;
+    return flw.flutterwaveEnabled && !!(process.env.FLW_SECRET_HASH ?? "").trim();
   }
 
   authenticate(ctx: InboundWebhookContext): boolean {

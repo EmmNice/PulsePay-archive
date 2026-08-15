@@ -46,9 +46,17 @@ import type { InboundConfirmation, InboundWebhookProvider, NormalizedInboundEven
 // comes from ../limits so it cannot drift from what the rest of the system
 // enforces (this copy still had Tier 3 as MAX_SAFE_INTEGER, i.e. uncapped).
 
-/** Exact amount comparison in integer minor units. Never float equality. */
+/**
+ * Exact amount comparison in integer minor units. Never float equality.
+ *
+ * One-sided-missing counts as a mismatch. It used to return `false` — "no
+ * difference" — which meant the one case worth shouting about, a provider that
+ * confirmed a transfer without telling us its value, produced silence. Both sides
+ * absent is genuinely nothing to compare.
+ */
 function amountsDiffer(a: string | undefined, b: string | undefined): boolean {
-  if (!a || !b) return false;
+  if (!a && !b) return false;
+  if (!a || !b) return true;
   try {
     return toKobo(a) !== toKobo(b);
   } catch {
@@ -294,18 +302,45 @@ export async function handleInboundWebhook(
           return;
         }
 
-        // ── 6. Zero-trust amount: provider's number wins ───────────────────
-        const authoritativeAmount = confirmation.amount ?? evt.amount;
+        /*
+         * ── 6. Zero-trust amount: only the PROVIDER's number may be credited ──
+         *
+         * This was `confirmation.amount ?? evt.amount`, and the `??` was the whole
+         * problem. The file header promises "the provider-stated amount wins over
+         * the webhook-stated amount", but the fallback meant the webhook's amount
+         * won whenever the provider's confirmation did not carry one — which is
+         * precisely the case where we know least.
+         *
+         * That mattered because 9PSB's `confirm()` derived `confirmed` from the
+         * response ENVELOPE alone and pulled the amount out of three optional keys.
+         * A success envelope with an empty `data`, or with the amount under a key
+         * we do not read, produced `confirmed: true` and `amount: undefined` — and
+         * then this line credited a number that came from the request body. 9PSB's
+         * webhook auth is Basic Auth with a credential we choose, so anyone holding
+         * it could have named the amount.
+         *
+         * `amountsDiffer` also hid it: it returned false when either side was
+         * missing, so no mismatch warning fired on exactly this path.
+         *
+         * There is no fallback now. An inflow we cannot independently price is
+         * recorded as failed and left for reconciliation, which is recoverable.
+         * Crediting an attacker-chosen amount is not.
+         */
+        const authoritativeAmount = confirmation.amount;
         if (!authoritativeAmount) {
-          console.error(`${tag} No amount available for ${evt.providerRef} — NOT credited.`);
-          await markLog("failed", "missing_amount");
-          await markQueue("failed", "missing amount");
+          console.error(
+            `${tag} Provider confirmed ${evt.providerRef} but returned no amount — NOT credited. ` +
+              `The webhook said ₦${evt.amount ?? "nothing"}; that is not authority to credit. ` +
+              `Manual reconciliation required.`,
+          );
+          await markLog("failed", "no_confirmed_amount");
+          await markQueue("failed", "provider confirmed without an amount");
           return;
         }
         if (amountsDiffer(confirmation.amount, evt.amount)) {
           console.warn(
             `${tag} ⚠ AMOUNT MISMATCH ref=${evt.providerRef} ` +
-              `webhook=₦${evt.amount} confirmed=₦${confirmation.amount} — crediting CONFIRMED amount.`,
+              `webhook=₦${evt.amount ?? "none"} confirmed=₦${confirmation.amount} — crediting CONFIRMED amount.`,
           );
         }
 

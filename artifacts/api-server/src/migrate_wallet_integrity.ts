@@ -72,6 +72,56 @@ export const CONSTRAINTS: IntegrityConstraint[] = [
   },
 ];
 
+/**
+ * The credit marker must be unique, or a wallet can be credited twice.
+ *
+ * Three separate code paths can credit a card funding: the Flutterwave webhook,
+ * the browser redirect callback, and `POST /api/wallet/fund-card/verify`. All three
+ * derive the same marker from `creditNoteTag()` and all three checked it with
+ *
+ *     SELECT id FROM transactions WHERE note = <marker> LIMIT 1
+ *
+ * followed by an INSERT. Under READ COMMITTED that is not exclusion: two paths
+ * running together both read "not credited" and both credit. The wallet row lock
+ * each one takes serialises the *writes*, but both had already decided.
+ *
+ * Unifying the marker string (done earlier) fixed the mismatch between paths. It
+ * did not make the check atomic. A unique index does: the second INSERT raises
+ * 23505 and the caller treats that as "already credited", which is the same
+ * technique `uniq_bill_refund_ref` already uses for bill refunds.
+ *
+ * Partial, because `note` is a free-text narration on ordinary transactions —
+ * "Paid Netflix subscription" legitimately repeats. Only the machine-generated
+ * `<kind>_ref:<reference>` markers are constrained.
+ */
+export const CREDIT_MARKER_INDEX = {
+  name: "uniq_transactions_credit_marker",
+  table: "transactions",
+  column: "note",
+  predicate: "note LIKE '%\\_ref:%'",
+};
+
+export function createCreditMarkerIndexSql(): string {
+  return `
+    CREATE UNIQUE INDEX IF NOT EXISTS ${CREDIT_MARKER_INDEX.name}
+      ON ${CREDIT_MARKER_INDEX.table} (${CREDIT_MARKER_INDEX.column})
+      WHERE ${CREDIT_MARKER_INDEX.predicate};
+  `;
+}
+
+/** Rows that would collide, so a pre-existing double credit is reported not hidden. */
+export function duplicateMarkerCountSql(): string {
+  return `
+    SELECT count(*)::int AS n FROM (
+      SELECT ${CREDIT_MARKER_INDEX.column}
+        FROM ${CREDIT_MARKER_INDEX.table}
+       WHERE ${CREDIT_MARKER_INDEX.predicate}
+       GROUP BY ${CREDIT_MARKER_INDEX.column}
+      HAVING count(*) > 1
+    ) dupes
+  `;
+}
+
 /** `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, skipped if already present. */
 export function addConstraintSql(c: IntegrityConstraint): string {
   return `
@@ -112,6 +162,30 @@ export async function runWalletIntegrityMigration(): Promise<void> {
 
     await pool.query(addConstraintSql(c));
   }
+
+  /*
+   * The unique credit marker. Unlike the CHECK constraints above there is no
+   * NOT VALID equivalent for an index — it either builds or it does not — so a
+   * pre-existing duplicate would make this throw. Report it and carry on: the
+   * application code is correct without the index, and a deploy should not fail
+   * because of a historical double credit that needs a human anyway.
+   */
+  try {
+    const { rows } = await pool.query(duplicateMarkerCountSql());
+    const dupes = Number(rows[0]?.n ?? 0);
+    if (dupes > 0) {
+      console.error(
+        `[WalletIntegrity] CRITICAL: ${dupes} credit marker(s) appear on more than one transaction. ` +
+          `That is a wallet credited twice for one payment. The unique index cannot be created until ` +
+          `these are reconciled — investigate before trusting balances.`,
+      );
+    } else {
+      await pool.query(createCreditMarkerIndexSql());
+    }
+  } catch (e: any) {
+    console.error(`[WalletIntegrity] Credit-marker index not created: ${e?.message}`);
+  }
+
   console.log(
     `[WalletIntegrity] ${CONSTRAINTS.length} money-column constraint(s) in place (balance/amount must be real, non-negative numbers).`,
   );
