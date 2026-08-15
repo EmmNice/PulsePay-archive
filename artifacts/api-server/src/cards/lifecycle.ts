@@ -17,7 +17,10 @@
  *    no alert, no retry, and nothing to reconcile from.
  *  - `POST /cards/:id/pin/verify` froze the card after three wrong PIN attempts
  *    with NO Allawee call at all. The customer was told their card was frozen; the
- *    card was still spendable by whoever was guessing the PIN.
+ *    card was still spendable by whoever was guessing the PIN. (Half-fixed for a
+ *    while: the route's guard clause called this module, but the branch that
+ *    actually reached the third wrong PIN still wrote `status: 'frozen'` directly,
+ *    so an attacker who stopped there left the card live at the issuer.)
  *  - Nothing recorded who asked, what was sent, or what came back.
  *
  * Everything now goes through `transition()`.
@@ -72,6 +75,15 @@ import {
   type PendingCardStatus,
   type SettledCardStatus,
 } from "./status";
+
+/**
+ * Wrong card PINs allowed before the card is frozen — at the issuer, not just here.
+ *
+ * Lived as the bare literal `3` in four places in one route handler, which is how
+ * the freeze on the third attempt came to take a different code path from the
+ * refusal on the fourth.
+ */
+export const CARD_PIN_ATTEMPT_LIMIT = 3;
 
 export type LifecycleAction = "FREEZE" | "UNFREEZE" | "TERMINATE";
 export type ActorType = "CUSTOMER" | "ADMIN" | "FRAUD_ENGINE" | "SYSTEM" | "ISSUER_WEBHOOK";

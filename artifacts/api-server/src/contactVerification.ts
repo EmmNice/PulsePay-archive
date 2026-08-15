@@ -12,7 +12,7 @@
  */
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { contactVerifications, users } from "@workspace/db";
 import { db } from "./db.js";
 import { sendEmail, otpEmailHtml } from "./email.js";
@@ -368,10 +368,15 @@ export async function verifyCode(opts: {
      * Count the attempt in SQL rather than writing `attempts + 1` from a value
      * read a moment ago: concurrent guesses would otherwise each read the same
      * count and overwrite each other, and the limit would never be reached.
+     *
+     * This comment was here while the code below still did exactly what it warns
+     * against — `attempts: record.attempts + 1`, from the row read at the top of
+     * the function, with a bcrypt comparison in between. `attempts + 1` now
+     * really is evaluated by Postgres.
      */
     const [updated] = await db
       .update(contactVerifications)
-      .set({ attempts: record.attempts + 1 })
+      .set({ attempts: sql`${contactVerifications.attempts} + 1` })
       .where(eq(contactVerifications.id, record.id))
       .returning({ attempts: contactVerifications.attempts });
     const attemptsLeft = Math.max(0, MAX_ATTEMPTS - (updated?.attempts ?? record.attempts + 1));
