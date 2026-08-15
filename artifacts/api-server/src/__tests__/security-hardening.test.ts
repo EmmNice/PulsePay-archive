@@ -129,7 +129,7 @@ describe("every money-out endpoint is behind the PIN gate", () => {
     // Airtime, data, electricity and cable called storage.debitWallet with only
     // requireNoLockout — no PIN check of any kind. A stolen session could drain a
     // wallet through airtime top-ups.
-    const billRoutes = routes.match(/requireNoLockout, requirePinForDebit\(getUserId\)/g) ?? [];
+    const billRoutes = routes.match(/requireNoLockout, financialLimiter, requirePinForDebit\(getUserId\)/g) ?? [];
     expect(billRoutes.length).toBe(4);
   });
 
@@ -137,6 +137,30 @@ describe("every money-out endpoint is behind the PIN gate", () => {
     const fundLine = routes.split("\n").find((l) => l.includes('app.post("/api/cards/:cardId/fund"'));
     expect(fundLine).toBeTruthy();
     expect(fundLine).toContain("requirePinForDebit(getUserId)");
+  });
+
+  it("rate-limits every route that spends transfer-PIN attempts", () => {
+    /*
+     * The limiter has to run BEFORE the PIN gate. It was mounted after it on all
+     * five debit routes — `requirePinForDebit(getUserId), financialLimiter` — so
+     * wrong-PIN attempts on those routes were never counted against the
+     * ten-per-minute budget, leaving only the blanket 120/minute-per-IP general
+     * limiter. POST /api/cards/:cardId/pin/set spends attempts too (it requires the
+     * transfer PIN to authorise a card PIN change) and had no limiter at all.
+     */
+    expect(routes).not.toContain("requirePinForDebit(getUserId), financialLimiter");
+
+    for (const line of routes.split("\n")) {
+      if (!line.includes("app.")) continue;
+      const spendsAttempts =
+        line.includes("requirePinForDebit(getUserId)") ||
+        line.includes('app.post("/api/cards/:cardId/pin/set"');
+      if (!spendsAttempts) continue;
+      expect(line, line.trim().slice(0, 120)).toContain("financialLimiter");
+      const limiterAt = line.indexOf("financialLimiter");
+      const gateAt = line.indexOf("requirePinForDebit(getUserId)");
+      if (gateAt > -1) expect(limiterAt).toBeLessThan(gateAt);
+    }
   });
 
   it("uses the shared gate on both transfer routes rather than inlining it again", () => {
