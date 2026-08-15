@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
@@ -249,33 +249,41 @@ export default function Transfer() {
     return () => clearTimeout(t);
   }, [accountNumber, selectedBank]);
 
-  const internalTransferMutation = useMutation({
-    mutationFn: async (data: any) => {
-      const res = await apiRequest("POST", "/api/transfers/internal", data, {
-        idempotencyKey: paymentKeyRef.current ?? undefined,
-      });
-      return res.json();
-    },
-    onSuccess: (data: any) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
-      const receipt = data.receipt;
-      setReceiptData({
-        status: "success",
-        type: "internal",
-        amount: parseFloat(String(internalAmount).replace(/,/g, "")),
-        fee: 0,
-        reference: receipt?.reference ?? `PP-INT-${Date.now()}`,
-        timestamp: receipt?.timestamp ?? new Date().toISOString(),
-        recipientName: resolvedUser?.accountName || "Recipient",
-        recipientBank: "PulsePay Wallet",
-        narration: internalNote || undefined,
-        onDone: () => { resetForm(); navigate("/dashboard"); },
-        onSendAgain: () => { resetForm(); },
-      });
-      setStep("result");
-    },
-    onError: (e: any) => {
+  /**
+   * Whether money-out is currently paused for this customer, and why.
+   *
+   * Read from the user record rather than discovered by being refused. Two independent
+   * states can cause it — the PIN restriction and the credential-change cool-off — and
+   * the PIN one is reported first because it is the stricter of the two.
+   */
+  const moneyOutBlock = (() => {
+    const restrictedUntil = (user as any)?.transfersRestrictedUntil as string | null | undefined;
+    if (restrictedUntil && new Date(restrictedUntil).getTime() > Date.now()) {
+      const hours = Math.max(1, Math.ceil((new Date(restrictedUntil).getTime() - Date.now()) / 3_600_000));
+      return {
+        title: "Money out is paused",
+        message:
+          `After several incorrect PIN attempts, outgoing payments are paused for about ${hours} more ` +
+          `hour${hours === 1 ? "" : "s"}. You can still receive money and view your history.`,
+      };
+    }
+    const hold = (user as any)?.transferHold as { message?: string } | null | undefined;
+    if (hold?.message) {
+      return { title: "Transfers paused", message: hold.message };
+    }
+    return null;
+  })();
+
+  /**
+   * One error handler for both transfer mutations.
+   *
+   * These were two byte-identical ladders, one per mutation. Every code added since has
+   * had to be added twice, and the codes below make five more — which is five more
+   * chances for the internal and external flows to start disagreeing about what a
+   * refusal means. The behaviour is unchanged; it is declared once.
+   */
+  const handleTransferError = useCallback(
+    (e: any) => {
       if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") {
         setShowDuplicateModal(true);
         setStep("review");
@@ -313,9 +321,78 @@ export default function Transfer() {
         setStep("review");
         return;
       }
+
+      /*
+       * The session has been idle too long to authorise a payment. Send the customer
+       * back to the PIN step rather than reporting a failure: re-entering the PIN is
+       * exactly what the server is asking for, and the retry then succeeds.
+       */
+      if (e instanceof ApiError && e.code === "STEP_UP_REQUIRED") {
+        setPinError("You have been away for a few minutes. Confirm your PIN to continue.");
+        setPinAttemptsLeft(null);
+        setStep("pin");
+        return;
+      }
+
+      /*
+       * Categorical refusals: a PIN restriction, a cool-off hold after a credential
+       * change, or a velocity cap. None of them is fixable by editing the amount, so
+       * the customer is returned to the review step with the server's explanation —
+       * which already says what is paused, for how long, and what still works.
+       */
+      if (
+        e instanceof ApiError &&
+        (e.code === "TRANSFERS_RESTRICTED" ||
+          e.code === "TRANSFER_HOLD_ACTIVE" ||
+          e.code?.startsWith("VELOCITY_"))
+      ) {
+        setStep("review");
+        toast({
+          title:
+            e.code === "TRANSFER_HOLD_ACTIVE"
+              ? "Transfers paused"
+              : e.code === "TRANSFERS_RESTRICTED"
+                ? "Money out is paused"
+                : "Too many payments",
+          description: toUserMessage(e, "transfer"),
+          variant: "destructive",
+        });
+        return;
+      }
+
       setStep("review");
       toast({ title: "Transfer failed", description: toUserMessage(e, "transfer"), variant: "destructive" });
     },
+    [toast],
+  );
+
+  const internalTransferMutation = useMutation({
+    mutationFn: async (data: any) => {
+      const res = await apiRequest("POST", "/api/transfers/internal", data, {
+        idempotencyKey: paymentKeyRef.current ?? undefined,
+      });
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
+      const receipt = data.receipt;
+      setReceiptData({
+        status: "success",
+        type: "internal",
+        amount: parseFloat(String(internalAmount).replace(/,/g, "")),
+        fee: 0,
+        reference: receipt?.reference ?? `PP-INT-${Date.now()}`,
+        timestamp: receipt?.timestamp ?? new Date().toISOString(),
+        recipientName: resolvedUser?.accountName || "Recipient",
+        recipientBank: "PulsePay Wallet",
+        narration: internalNote || undefined,
+        onDone: () => { resetForm(); navigate("/dashboard"); },
+        onSendAgain: () => { resetForm(); },
+      });
+      setStep("result");
+    },
+    onError: handleTransferError,
   });
 
   const externalTransferMutation = useMutation({
@@ -346,47 +423,7 @@ export default function Transfer() {
       });
       setStep("result");
     },
-    onError: (e: any) => {
-      if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") {
-        setShowDuplicateModal(true);
-        setStep("review");
-        return;
-      }
-      // The first submission is still in flight. Sending again is exactly what
-      // must not happen, so the customer is held on the processing view rather
-      // than handed back a button to press.
-      if (e instanceof ApiError && e.code === "REQUEST_IN_PROGRESS") {
-        toast({
-          title: "Still processing",
-          description: "This transfer is already going through. Check your transaction history in a moment.",
-        });
-        setStep("review");
-        return;
-      }
-      // The provider outcome is unknown, so the money may have moved. Offering a
-      // retry here is how a customer gets debited twice.
-      if (e instanceof ApiError && e.code === "PAYMENT_OUTCOME_UNCONFIRMED") {
-        toast({
-          title: "Awaiting confirmation",
-          description: toUserMessage(e, "transfer"),
-          variant: "destructive",
-        });
-        setStep("review");
-        return;
-      }
-      if (e instanceof ApiError && e.code === "WRONG_PIN") {
-        setPinError(e.message);
-        setPinAttemptsLeft((e as any).data?.attemptsLeft ?? null);
-        setStep("pin");
-        return;
-      }
-      if (e instanceof ApiError && e.code === "ACCOUNT_LOCKED") {
-        setStep("review");
-        return;
-      }
-      setStep("review");
-      toast({ title: "Transfer failed", description: toUserMessage(e, "transfer"), variant: "destructive" });
-    },
+    onError: handleTransferError,
   });
 
   function resetForm() {
@@ -514,6 +551,25 @@ export default function Transfer() {
             <ChevronLeft className="w-4 h-4" />
             Back
           </button>
+        )}
+
+        {/*
+          Tell the customer BEFORE they fill in a transfer.
+          
+          Without this the only way to discover a PIN restriction or a cool-off hold is
+          to choose a recipient, type an amount, confirm, enter a PIN and then be
+          refused — which reads as a broken app rather than a security measure. Both
+          states arrive on GET /api/auth/user.
+        */}
+        {step === "type" && moneyOutBlock && (
+          <div
+            className="mb-5 p-4 rounded-lg bg-warning-surface border border-warning/30"
+            role="status"
+            data-testid="banner-transfer-restricted"
+          >
+            <p className="text-sm font-semibold text-warning mb-1">{moneyOutBlock.title}</p>
+            <p className="text-xs text-warning/80">{moneyOutBlock.message}</p>
+          </div>
         )}
 
         {/* STEP: TYPE SELECTION */}

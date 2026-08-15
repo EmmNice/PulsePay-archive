@@ -3,26 +3,35 @@
  *
  * ## The gap this closes
  *
- * `processRecurringPayments()` reads every due subscription with a plain
- * SELECT, outside any lock, then opens one transaction per subscription that
- * locks the WALLET before debiting it. The wallet lock correctly serialises two
- * overlapping runs of the cron against each other — but serialising them is not
- * the same as making the second one a no-op. Every decision inside the old
- * transaction (the amount, the next payment date) was computed from the `sub`
- * object captured by the outer SELECT, before either transaction started. The
- * second transaction would simply wait for the first to commit, then charge
- * again, because nothing it read depended on whether the first run had already
- * advanced the date.
+ * The original biller read every due subscription with a plain SELECT, outside any
+ * lock, then opened one transaction per subscription that locked the WALLET before
+ * debiting it. The wallet lock correctly serialised two overlapping runs against
+ * each other — but serialising them is not the same as making the second one a
+ * no-op. Every decision inside the old transaction (the amount, the next payment
+ * date) was computed from the `sub` object captured by the outer SELECT, before
+ * either transaction started. The second transaction would simply wait for the
+ * first to commit, then charge again, because nothing it read depended on whether
+ * the first run had already advanced the date.
  *
- * This cannot be triggered by a customer — it is a cron, not an endpoint — but
- * it is a real double-charge risk: a slow run overlapping the next hourly
- * interval, or, once this process is ever run as more than one instance (on the
- * table for the mobile launch), two instances processing the same cycle.
+ * This cannot be triggered by a customer — it is a cron, not an endpoint — but it
+ * is a real double-charge risk: a slow run overlapping the next interval, or two
+ * instances processing the same cycle.
  *
- * The fix locks the SUBSCRIPTION row first and re-reads it from inside the
- * lock before deciding anything. The second transaction then blocks on the
- * subscription lock until the first commits, sees the already-advanced
- * `nextPaymentDate`, and returns without charging.
+ * ## What protects it now
+ *
+ * Two independent things, and the tests here care about both:
+ *
+ *   1. The claim. `billSubscription` locks the subscription row with FOR UPDATE
+ *      SKIP LOCKED and re-asserts that it is still due from inside that lock.
+ *   2. The unique index. A successful charge writes a CHARGED row into
+ *      `subscription_billing_attempts`, and a partial unique index on
+ *      `(subscription_id, cycle_key) WHERE outcome = 'CHARGED'` makes a second one
+ *      impossible. Because that insert shares the transaction with the debit, a
+ *      duplicate charge cannot commit even if the claim were somehow defeated.
+ *
+ * The second is why this suite creates the index: a fixture without it would pass
+ * on the strength of the claim alone and would stop testing the guarantee that is
+ * meant to hold when the claim does not.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
@@ -79,8 +88,33 @@ beforeAll(async () => {
       frequency text NOT NULL DEFAULT 'monthly',
       next_payment_date timestamp NOT NULL,
       is_active boolean NOT NULL DEFAULT true,
-      created_at timestamp DEFAULT now()
+      created_at timestamp DEFAULT now(),
+      status text NOT NULL DEFAULT 'ACTIVE',
+      retry_count integer NOT NULL DEFAULT 0,
+      next_retry_at timestamp,
+      last_attempt_at timestamp,
+      last_charged_at timestamp,
+      last_failure_reason text,
+      current_cycle_key text,
+      updated_at timestamp DEFAULT now()
     );
+    CREATE TABLE subscription_billing_attempts (
+      id serial PRIMARY KEY,
+      subscription_id integer NOT NULL,
+      wallet_id integer NOT NULL,
+      cycle_key text NOT NULL,
+      attempt_number integer NOT NULL,
+      outcome text NOT NULL,
+      amount numeric(12,2) NOT NULL,
+      balance_at_attempt numeric(12,2),
+      transaction_id integer,
+      detail text,
+      created_at timestamp NOT NULL DEFAULT now()
+    );
+    -- The real guarantee, created exactly as migrate_subscription_dunning does.
+    CREATE UNIQUE INDEX subscription_billing_attempts_charged_cycle_idx
+      ON subscription_billing_attempts (subscription_id, cycle_key)
+      WHERE outcome = 'CHARGED';
   `);
 });
 
@@ -97,6 +131,7 @@ function yesterday(): Date {
 
 beforeEach(async () => {
   await client.exec(`
+    DELETE FROM subscription_billing_attempts;
     DELETE FROM transactions; DELETE FROM subscriptions;
     DELETE FROM wallets; DELETE FROM users;
     INSERT INTO users (id) VALUES ('${USER}');
@@ -134,10 +169,17 @@ async function subscriptionRow(): Promise<any> {
   return r.rows[0];
 }
 
+async function attempts(): Promise<any[]> {
+  const r: any = await client.query(
+    `SELECT * FROM subscription_billing_attempts WHERE subscription_id = ${subId} ORDER BY id`,
+  );
+  return r.rows;
+}
+
 describe("the double-charge this closes", () => {
   it("bills a due subscription exactly once when two cron runs overlap", async () => {
-    // Simulates a slow run still in flight when the next hourly interval fires —
-    // both call processRecurringPayments() before either has committed.
+    // Simulates a slow run still in flight when the next interval fires — both
+    // call the biller before either has committed.
     await Promise.all([storage.processRecurringPayments(), storage.processRecurringPayments()]);
 
     expect(await debitCount()).toBe(1);
@@ -148,6 +190,10 @@ describe("the double-charge this closes", () => {
     const expectedNext = yesterday();
     expectedNext.setMonth(expectedNext.getMonth() + 1);
     expect(new Date(row.next_payment_date).getUTCMonth()).toBe(expectedNext.getUTCMonth());
+
+    // And exactly one CHARGED attempt exists for that cycle.
+    const charged = (await attempts()).filter((a) => a.outcome === "CHARGED");
+    expect(charged).toHaveLength(1);
   });
 
   it("a normal single run bills once and advances the date", async () => {
@@ -163,14 +209,25 @@ describe("the double-charge this closes", () => {
     expect(await debitCount()).toBe(1);
   });
 
-  it("does not advance the date or charge anything on insufficient balance", async () => {
+  it("charges nothing and does not advance the cycle on insufficient balance", async () => {
     await client.query(`UPDATE wallets SET balance = '10.00' WHERE id = ${walletId}`);
     await storage.processRecurringPayments();
+
     expect(await debitCount()).toBe(0);
     const row = await subscriptionRow();
-    // Still due — an underfunded wallet is retried on the next hourly run
-    // within the same day, not pushed to next cycle.
+    /*
+     * The cycle is NOT advanced. A customer who could not pay this month must not
+     * be silently skipped to next month — they owe this cycle, and the dunning
+     * ladder is what decides when to try it again.
+     */
     expect(new Date(row.next_payment_date).getTime()).toBeLessThanOrEqual(Date.now());
+    // What IS new: the failure is recorded rather than being a silent `return`.
+    expect(row.status).toBe("PAST_DUE");
+    expect(row.retry_count).toBe(1);
+    expect(row.next_retry_at).not.toBeNull();
+    const rows = await attempts();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].outcome).toBe("INSUFFICIENT_FUNDS");
   });
 
   it("an inactive subscription is never billed", async () => {
@@ -198,13 +255,18 @@ describe("the double-charge this closes", () => {
       `INSERT INTO subscriptions (wallet_id, name, amount, frequency, next_payment_date, is_active)
          VALUES (${otherWalletId}, 'Gym', '1000.00', 'monthly', '${yesterday().toISOString()}', true)`,
     );
-    // The first subscription's wallet does not exist as far as the join needs —
-    // simulate a broken reference by pointing it at a wallet id that was deleted.
+    // Point the first subscription at a wallet that does not exist.
     await client.query(`UPDATE subscriptions SET wallet_id = 999999 WHERE id = ${subId}`);
 
     await storage.processRecurringPayments();
 
     const otherBalance: any = await client.query(`SELECT balance FROM wallets WHERE id = ${otherWalletId}`);
     expect(parseFloat(otherBalance.rows[0].balance)).toBe(parseFloat(WALLET_BALANCE) - 1000);
+
+    // The broken one is suspended rather than retried for ever against a wallet
+    // that cannot exist.
+    const broken = await subscriptionRow();
+    expect(broken.status).toBe("SUSPENDED");
+    expect(broken.is_active).toBe(false);
   });
 });

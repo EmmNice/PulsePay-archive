@@ -43,6 +43,21 @@ export const transactions = pgTable("transactions", {
 });
 
 // ── Subscriptions ─────────────────────────────────────────────────────────────
+/*
+ * A standing instruction to debit a wallet on a cycle.
+ *
+ * The billing columns below exist because `nextPaymentDate` was previously the
+ * only piece of state the biller had. That made three things impossible:
+ *
+ *   • Distinguishing "not due yet" from "due, tried, and the wallet was empty".
+ *     An underfunded subscription was retried on every hourly pass, silently and
+ *     for ever, with nothing recorded and nothing told to the customer.
+ *   • Knowing whether a cycle had already been charged, other than by inferring
+ *     it from the date having moved. A crash between the debit and the date
+ *     advance would have re-charged the customer.
+ *   • Giving up. There was no terminal state, so a subscription against a wallet
+ *     that would never be funded stayed in the due set indefinitely.
+ */
 export const subscriptions = pgTable("subscriptions", {
   id: serial("id").primaryKey(),
   walletId: integer("wallet_id").notNull().references(() => wallets.id),
@@ -52,7 +67,79 @@ export const subscriptions = pgTable("subscriptions", {
   nextPaymentDate: timestamp("next_payment_date").notNull(),
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
+
+  /**
+   * Lifecycle state, independent of `isActive`.
+   *
+   * ACTIVE      — billing normally.
+   * PAST_DUE    — a charge failed for want of funds; retries are scheduled.
+   * SUSPENDED   — retries exhausted. Billing stops; the customer can resume it.
+   * CANCELLED   — ended by the customer.
+   *
+   * `isActive` is kept in step (false for SUSPENDED and CANCELLED) because
+   * existing queries and the cancel route read it, and a second source of truth
+   * that could disagree with this one would be worse than the duplication.
+   */
+  status: text("status").default("ACTIVE").notNull(),
+  /** Consecutive failed charges for the CURRENT cycle. Reset on success. */
+  retryCount: integer("retry_count").default(0).notNull(),
+  /** When the next dunning attempt becomes eligible. Null when not in dunning. */
+  nextRetryAt: timestamp("next_retry_at"),
+  /** Last time any charge was attempted, successful or not. */
+  lastAttemptAt: timestamp("last_attempt_at"),
+  /** Last time a charge succeeded. */
+  lastChargedAt: timestamp("last_charged_at"),
+  /** Machine-readable reason the last attempt failed, for support and metrics. */
+  lastFailureReason: text("last_failure_reason"),
+  /**
+   * The cycle currently being billed, as `YYYY-MM-DD` of its due date.
+   *
+   * This is the idempotency token. A successful charge writes one
+   * `subscription_billing_attempts` row with outcome CHARGED for this key, and a
+   * partial unique index makes a second one impossible — so a cycle cannot be
+   * charged twice even if the date advance is lost to a crash.
+   */
+  currentCycleKey: text("current_cycle_key"),
+  updatedAt: timestamp("updated_at").defaultNow(),
 });
+
+/**
+ * Every automated billing attempt, successful or not — append-only.
+ *
+ * The ledger records money that moved. This records the decision to try, which is
+ * the thing support and finance actually need when a customer asks why their
+ * subscription lapsed: an empty `transactions` table for a cycle is
+ * indistinguishable from a biller that never ran.
+ *
+ * `transactionId` links a CHARGED row to the ledger entry it produced, so the two
+ * views reconcile without inference.
+ */
+export const subscriptionBillingAttempts = pgTable(
+  "subscription_billing_attempts",
+  {
+    id: serial("id").primaryKey(),
+    subscriptionId: integer("subscription_id").notNull(),
+    walletId: integer("wallet_id").notNull(),
+    /** `YYYY-MM-DD` of the cycle's due date — see subscriptions.currentCycleKey. */
+    cycleKey: text("cycle_key").notNull(),
+    /** 1 for the first try of this cycle, incrementing for each dunning retry. */
+    attemptNumber: integer("attempt_number").notNull(),
+    /** CHARGED | INSUFFICIENT_FUNDS | ABANDONED | ERROR | INVALID_AMOUNT */
+    outcome: text("outcome").notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    /** Wallet balance observed under lock at the moment of the attempt. */
+    balanceAtAttempt: numeric("balance_at_attempt", { precision: 12, scale: 2 }),
+    /** Set only when outcome is CHARGED. */
+    transactionId: integer("transaction_id"),
+    /** Operator-facing detail. Never customer copy. */
+    detail: text("detail"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("subscription_billing_attempts_sub_idx").on(table.subscriptionId, table.createdAt),
+    index("subscription_billing_attempts_outcome_idx").on(table.outcome, table.createdAt),
+  ],
+);
 
 // ── Durable identity verification sessions ──────────────────────────────────
 // One recoverable BVN verification state per user. Sensitive identity inputs are
@@ -955,6 +1042,7 @@ export type TemporaryInvite = typeof temporaryInvites.$inferSelect;
 export type Wallet = typeof wallets.$inferSelect;
 export type Transaction = typeof transactions.$inferSelect;
 export type Subscription = typeof subscriptions.$inferSelect;
+export type SubscriptionBillingAttempt = typeof subscriptionBillingAttempts.$inferSelect;
 export type VirtualAccount = typeof virtualAccounts.$inferSelect;
 export type BankTransfer = typeof bankTransfers.$inferSelect;
 export type VirtualCard = typeof virtualCards.$inferSelect;

@@ -9,7 +9,8 @@
     "start": "node --enable-source-maps ./dist/index.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "verify:bundle": "node ./build.mjs && node ./verify-bundle.mjs"
+    "verify:bundle": "node ./build.mjs && node ./verify-bundle.mjs",
+    "verify:migrations": "node ./build.mjs && node ./verify-migrations.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1109.0",

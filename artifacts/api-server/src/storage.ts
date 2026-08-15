@@ -2,6 +2,7 @@ import { db } from "./db";
 import { runningBalance, toKobo, subKobo, koboToNumber } from "./money";
 import { assertSpendWithinLimits } from "./limits";
 import { quoteVaultBreak, penaltyNote } from "./vault/policy";
+import { processSubscriptionQueue } from "./subscriptions/engine";
 import {
   supportTickets,
   wallets,
@@ -416,104 +417,21 @@ export class DatabaseStorage implements IStorage {
     return rows.length > 0;
   }
 
+  /**
+   * Run the recurring biller.
+   *
+   * The implementation moved to `subscriptions/engine.ts`, which adds the three
+   * things this method could not express: a claim so that concurrent instances do
+   * not both work the same row, a dunning ladder so an underfunded wallet is
+   * retried on a schedule and then given up on rather than retried silently for
+   * ever, and an append-only attempt record so a cycle that was tried and failed
+   * is distinguishable from a biller that never ran.
+   *
+   * Kept as a method because `IStorage` declares it and callers use it; it is a
+   * delegation, not a second implementation.
+   */
   async processRecurringPayments(): Promise<void> {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const activeSubs = await db.select().from(subscriptions).where(and(eq(subscriptions.isActive, true), lte(subscriptions.nextPaymentDate, today)));
-    for (const sub of activeSubs) {
-      try {
-        await db.transaction(async (tx) => {
-          /*
-           * Lock the SUBSCRIPTION row first, then re-read it from inside the
-           * lock, before deciding anything.
-           *
-           * `activeSubs` above is read with a plain SELECT, outside any lock. Two
-           * overlapping runs of this cron — a slow run still going when the next
-           * hourly interval fires, or, once this process is ever scaled to more
-           * than one instance, two instances running the same interval — would
-           * both see the same subscription as due in that outer query.
-           *
-           * The wallet lock further down already serialises the two transactions
-           * against each other, but serialising is not the same as making the
-           * second one a no-op: without re-reading the subscription from inside
-           * a lock, the second transaction would simply wait for the first to
-           * commit and then debit again, because every decision it makes — the
-           * amount, the next date — was computed from the stale `sub` object
-           * captured before either transaction started.
-           *
-           * `FOR UPDATE` here makes the second transaction block until the first
-           * commits its advanced `nextPaymentDate`, and the fresh SELECT
-           * afterwards sees that advance. `lte` against `today` is re-evaluated
-           * on the fresh row, so the second transaction correctly finds the
-           * subscription no longer due and returns without charging again.
-           *
-           * This does NOT change the existing insufficient-balance behaviour:
-           * that path still returns before the date is advanced, so an
-           * underfunded wallet is retried on the next hourly run within the
-           * same day, exactly as before.
-           */
-          const [fresh] = await tx
-            .select()
-            .from(subscriptions)
-            .where(eq(subscriptions.id, sub.id))
-            .for("update");
-          if (!fresh || !fresh.isActive) return;
-          if (new Date(fresh.nextPaymentDate) > today) return; // Already billed by a concurrent run.
-
-          // Lock wallet row — serialises this debit against every other writer.
-          await tx.execute(sql`SELECT id FROM wallets WHERE id = ${fresh.walletId} FOR UPDATE`);
-          const [wallet] = await tx.select().from(wallets).where(eq(wallets.id, fresh.walletId)).limit(1);
-          if (!wallet) return;
-          const amount = parseFloat(fresh.amount);
-          /*
-           * Refuse to bill a stored amount that is not a positive number.
-           *
-           * The create route accepted any string as an amount, so a negative or
-           * NaN value could be persisted on the subscription row — and this loop
-           * would then reapply it on every cycle, forever, turning one bad request
-           * into a standing credit. The route is fixed and the column now has a
-           * CHECK constraint, but this is the code that would repeat the damage,
-           * so it refuses rather than trusts what it reads.
-           */
-          if (!Number.isFinite(amount) || amount <= 0) {
-            console.error(
-              `[RecurringPayments] Subscription ${fresh.id} has a non-positive amount (${fresh.amount}) — deactivating instead of charging`,
-            );
-            await tx.update(subscriptions).set({ isActive: false }).where(eq(subscriptions.id, fresh.id));
-            return;
-          }
-          const balance = parseFloat(wallet.balance);
-          if (balance < amount) return; // Skip — insufficient balance; will retry next cycle
-          // Advance next payment date
-          const nextDate = new Date(fresh.nextPaymentDate);
-          if (fresh.frequency === "weekly") nextDate.setDate(nextDate.getDate() + 7);
-          else if (fresh.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
-          else if (fresh.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
-          // All three writes in the same atomic transaction — none can partially succeed
-          // Sufficiency guard in the WHERE clause, as everywhere else. The JS
-          // comparison above gives the clean "skip and retry" path; this is what
-          // actually binds.
-          const [subWallet] = await tx.update(wallets)
-            .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
-            .where(and(
-              eq(wallets.id, fresh.walletId),
-              sql`${wallets.balance} >= ${amount.toFixed(2)}::numeric`,
-            ))
-            .returning();
-          if (!subWallet) return; // Lost the balance between the read and the write.
-          await tx.insert(transactions).values({
-            fromWalletId: fresh.walletId, toWalletId: null,
-            amount: fresh.amount, type: "subscription", status: "completed",
-            note: `Paid ${fresh.name} subscription`,
-            // Module 5B: running-balance snapshot for statement reconciliation.
-            ...runningBalance(subWallet.balance, fresh.amount, "DEBIT"),
-          });
-          await tx.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, fresh.id));
-        });
-      } catch (err: any) {
-        console.error(`[RecurringPayments] Failed for subscription ${sub.id}:`, err?.stack ?? err?.message);
-      }
-    }
+    await processSubscriptionQueue();
   }
 
   // ── Virtual Accounts ───────────────────────────────────────────────────────

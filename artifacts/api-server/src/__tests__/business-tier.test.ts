@@ -60,7 +60,14 @@ beforeAll(async () => {
       kyc_tier integer NOT NULL DEFAULT 0,
       account_type text NOT NULL DEFAULT 'INDIVIDUAL',
       risk_rating text NOT NULL DEFAULT 'LOW',
-      reactivation_limit_until timestamp
+      reactivation_limit_until timestamp,
+      -- Money-out restrictions, all read by assertSpendWithinLimits inside the
+      -- debit transaction. Present here so the fixture matches the columns the
+      -- production check actually selects.
+      account_locked_until timestamp,
+      is_manually_locked boolean NOT NULL DEFAULT false,
+      transfer_hold_until timestamp,
+      transfer_hold_reason text
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY,

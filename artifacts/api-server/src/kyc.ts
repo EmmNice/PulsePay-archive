@@ -24,10 +24,14 @@ import { isProduction } from "./env";
 import {
   CBN_REACTIVATION_DAILY_LIMIT,
   evaluateSpend,
+  measureVelocity,
   normalizeTier,
+  rolling1hStart,
+  rolling24hStart,
   sumDailySpend,
   type KycTier,
 } from "./limits";
+import { logSecurityEvent } from "./securityTelemetry";
 
 // ── KYC Tier Configuration ────────────────────────────────────────────────────
 // The tier table lives in ./limits, which is the single source of truth for
@@ -148,7 +152,16 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
     if (!userId) return next();
 
     const [userRow] = await db
-      .select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified, reactivationLimitUntil: users.reactivationLimitUntil })
+      .select({
+        kycTier: users.kycTier,
+        bvnVerified: users.bvnVerified,
+        accountType: users.accountType,
+        reactivationLimitUntil: users.reactivationLimitUntil,
+        accountLockedUntil: users.accountLockedUntil,
+        isManuallyLocked: users.isManuallyLocked,
+        transferHoldUntil: users.transferHoldUntil,
+        transferHoldReason: users.transferHoldReason,
+      })
       .from(users)
       .where(eq(users.id, userId));
 
@@ -162,6 +175,38 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
         code: "KYC_REQUIRED",
         requiredTier: 1,
         message: "Verify your identity with your BVN to start transacting. It only takes a minute.",
+      });
+      return;
+    }
+
+    /*
+     * Categorical restrictions are checked BEFORE the amount is parsed.
+     *
+     * A PIN restriction and a cool-off hold refuse the request whatever the
+     * amount, so they must not sit behind the `amount <= 0 → next()` escape below.
+     * That early return exists because some routes have a server-resolved price
+     * and no client amount — and a route like that must still honour a hold.
+     */
+    const restriction = evaluateSpend({
+      tier: normalizeTier(userRow?.kycTier),
+      accountType: userRow?.accountType ?? null,
+      // Zero amount: exercises only the categorical branches, never a ceiling.
+      amount: 0,
+      spent: 0,
+      transfersRestrictedUntil: userRow?.accountLockedUntil ?? null,
+      isManuallyLocked: userRow?.isManuallyLocked ?? null,
+      transferHoldUntil: userRow?.transferHoldUntil ?? null,
+      transferHoldReason: userRow?.transferHoldReason ?? null,
+    });
+    if (restriction) {
+      await logSecurityEvent(
+        restriction.code === "TRANSFER_HOLD_ACTIVE" ? "transfer_hold_enforced" : "velocity_limit_enforced",
+        { userId, details: `${restriction.code} refused a money-out request`, endpoint: req.originalUrl },
+      ).catch(() => {});
+      res.status(403).json({
+        code: restriction.code,
+        message: restriction.message,
+        ...(restriction.retryAt ? { retryAt: restriction.retryAt.toISOString() } : {}),
       });
       return;
     }
@@ -181,15 +226,28 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
     // the old `fromWalletId`-only sum charged every P2P transfer twice to the
     // sender and never once to the recipient.
     const spent = await sumDailySpend(db, walletRow.id);
+    // Velocity uses the same scope as spend, over two windows.
+    const hourly = await measureVelocity(db, walletRow.id, rolling1hStart());
+    const daily = await measureVelocity(db, walletRow.id, rolling24hStart());
 
     const rejection = evaluateSpend({
       tier: normalizeTier(userRow?.kycTier),
+      accountType: userRow?.accountType ?? null,
       amount,
       spent,
       reactivationLimitUntil: userRow?.reactivationLimitUntil ?? null,
+      hourly,
+      dailyCount: daily.count,
     });
 
     if (rejection) {
+      if (rejection.code.startsWith("VELOCITY_")) {
+        await logSecurityEvent("velocity_limit_enforced", {
+          userId,
+          details: `${rejection.code}: ${hourly.count} payments/₦${hourly.amount} in the last hour`,
+          endpoint: req.originalUrl,
+        }).catch(() => {});
+      }
       res.status(400).json({
         code: rejection.code,
         limit: rejection.limit,

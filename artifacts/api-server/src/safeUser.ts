@@ -76,6 +76,34 @@ export const SECRET_USER_FIELDS = [
   "resetToken",
   "resetPasswordToken",
   "resetTokenExpiresAt",
+  /*
+   * Reference face artifact.
+   *
+   * The most sensitive column added to this table. It is a photograph of the
+   * customer's face, held because a third party attested it matches their identity
+   * record — it is biometric data, and the only code with any business reading it
+   * is FacialVerificationService, which decrypts it in memory for one comparison.
+   * The object key goes too: it names a durable location, and a key that reaches a
+   * browser is a key that can end up in a log, a screenshot or a bug report.
+   */
+  "faceTemplateEncrypted",
+  "faceTemplateObjectKey",
+  /*
+   * Device recognition hashes.
+   *
+   * Disclosing the set of hashes an account already trusts is handing an attacker
+   * the answer to the step-up check: the hash is computed from values the client
+   * controls or can imitate, so knowing the target value is most of the work of
+   * reproducing it. Same reasoning as boundDeviceId above, which is already denied.
+   */
+  "knownDeviceHashes",
+  "lastDeviceHash",
+  /*
+   * Facial-check budget counter, denied for exactly the reason passwordAttempts and
+   * pinAttempts are: it tells whoever holds the session how many attempts remain.
+   * The verification endpoint returns the count for the attempt it just spent.
+   */
+  "facialVerificationAttempts",
 ] as const;
 
 /**
@@ -119,5 +147,13 @@ export function toSafeUser<T extends Record<string, any>>(user: T): Record<strin
   safe.bvnOnFile = !!user.bvnEncrypted;
   // Symmetry with bvnOnFile: the UI needs to know a NIN is held without seeing it.
   safe.ninOnFile = !!user.ninEncrypted;
+  /*
+   * Whether a reference face is held, without the image.
+   *
+   * The Security Centre needs this to say whether face verification is available as
+   * a recovery method, which is the difference between offering a customer a way
+   * back into a locked account and offering them a dead end.
+   */
+  safe.faceOnFile = !!user.faceTemplateEncrypted;
   return safe;
 }
