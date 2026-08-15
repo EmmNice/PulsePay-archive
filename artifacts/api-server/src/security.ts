@@ -57,6 +57,36 @@ export const authLimiter = rateLimit({
   },
 });
 
+/**
+ * Account-resolution guard — 20 lookups / 5 minutes per authenticated user.
+ *
+ * Applies to `/api/users/by-account` and `/api/transfers/resolve-account`: both
+ * take an account number and hand back the holder's name (and, on the older
+ * route, historically their email — see the fix in the same change that added
+ * this limiter). A legitimate transfer resolves one account, occasionally
+ * retyped; the blanket 120/minute general limiter was never tuned for a
+ * PII-disclosing lookup specifically, and left an attacker with a list of
+ * account numbers from elsewhere free to resolve names against all of them at
+ * up to 120 attempts per minute per IP with no additional friction.
+ *
+ * Keyed per authenticated user, not per IP — both routes already require a
+ * session, and a per-IP key would let an attacker spread the same scrape
+ * across several accounts (or several NAT'd customers behind one IP) to reset
+ * the window.
+ */
+export const accountLookupLimiter = rateLimit({
+  store: sharedRateLimitStore("account-lookup"),
+  windowMs: 5 * 60_000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.session?.userId ?? req.localUser?.id ?? "unauthenticated",
+  message: {
+    message: "Too many account lookups. Please wait a few minutes before trying again.",
+  },
+});
+
 // ── Duplicate Transaction Prevention ─────────────────────────────────────────
 //
 // REMOVED 2026-08-12. Three helpers lived here — checkDuplicateUtilityTx,

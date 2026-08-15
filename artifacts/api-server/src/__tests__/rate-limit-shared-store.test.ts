@@ -150,7 +150,7 @@ describe("failure mode", () => {
 });
 
 describe("every limiter uses it", () => {
-  it("is wired into all eight limiters", () => {
+  it("is wired into all nine limiters", () => {
     const fs = require("fs") as typeof import("fs");
     const path = require("path") as typeof import("path");
     const src = fs.readFileSync(path.resolve(__dirname, "../security.ts"), "utf8");
@@ -159,6 +159,7 @@ describe("every limiter uses it", () => {
       "generalApiLimiter",
       "financialLimiter",
       "authLimiter",
+      "accountLookupLimiter",
       "otpLimiter",
       "registrationLimiter",
       "publicSupportLimiter",
@@ -179,8 +180,12 @@ describe("every limiter uses it", () => {
     const path = require("path") as typeof import("path");
     const src = fs.readFileSync(path.resolve(__dirname, "../security.ts"), "utf8");
     const prefixes = [...src.matchAll(/sharedRateLimitStore\("([^"]+)"\)/g)].map((m) => m[1]);
-    expect(prefixes.length).toBe(8);
-    expect(new Set(prefixes).size).toBe(8);
+    // 9 since accountLookupLimiter ("account-lookup") joined the others — see
+    // its docblock in security.ts for why the blanket general limiter was not
+    // tight enough for a lookup that discloses a customer's name (and, before
+    // the same fix, their email) for a given account number.
+    expect(prefixes.length).toBe(9);
+    expect(new Set(prefixes).size).toBe(9);
   });
 });
 
