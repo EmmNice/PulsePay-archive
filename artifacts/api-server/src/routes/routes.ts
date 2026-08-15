@@ -57,6 +57,7 @@ import { checkAndProcessMilestone } from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
+import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushSubscriptions, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import { adminClearDeviceBinding } from "../device-auth";
@@ -8486,6 +8487,36 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) {
       res.status(500).json({ ok: false, message: e?.message ?? "Self-test failed to run" });
     }
+  });
+
+  /**
+   * GET /api/admin/diag/rate-limits — is rate limiting actually in force?
+   *
+   * The same gap the storage and email self-tests close. A limiter that has quietly
+   * stopped limiting is indistinguishable from a working one unless you can see its
+   * counters, which is how the per-process MemoryStore survived: every limiter read
+   * as a correct strict rule, and eight requests against a limit of five returned
+   * `201 201 201 201 429 201 201 201`.
+   *
+   * Two different faults produce that symptom, and only the keys tell them apart:
+   *   • a counter that is not shared between instances — the same key appears with
+   *     a count lower than the number of requests sent;
+   *   • an unstable client key — a new key per request, each with one hit.
+   */
+  app.get("/api/admin/diag/rate-limits", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    const snapshot = await rateLimitCounterSnapshot();
+    res.json({
+      ...snapshot,
+      // What THIS request resolved to, so the key derivation is checkable directly.
+      callerSeenAs: {
+        reqIp: req.ip ?? null,
+        forwardedFor: req.headers["x-forwarded-for"] ?? null,
+        trustProxy: req.app?.get?.("trust proxy") ?? null,
+      },
+      note:
+        "A key whose hits are lower than the number of requests you sent means the counter is not shared. " +
+        "A new key per request means the client key is not stable.",
+    });
   });
 
   /**

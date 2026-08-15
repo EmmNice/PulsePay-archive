@@ -52,6 +52,7 @@
 import type { Store, Options, ClientRateLimitInfo } from "express-rate-limit";
 
 import { pool } from "./db.js";
+import { recordProviderFailure } from "./providerDiag.js";
 
 const TABLE = "rate_limit_hits";
 
@@ -160,8 +161,18 @@ export class PostgresRateLimitStore implements Store {
       if (!row) return { totalHits: 1, resetTime: new Date(Date.now() + this.windowMs) };
       return { totalHits: Number(row.hits), resetTime: new Date(row.reset_at) };
     } catch (err: any) {
-      // Fail OPEN — see the failure-mode note in the module docblock.
+      /*
+       * Fail OPEN — see the failure-mode note in the module docblock — but never
+       * silently.
+       *
+       * A rate limiter that has quietly stopped limiting looks identical from the
+       * outside to one that is working, which is precisely how the per-process
+       * MemoryStore went unnoticed. Recording the reason where an admin can read it
+       * over HTTP is what makes "are the limits actually in force?" answerable
+       * without shell access.
+       */
       console.error("[RateLimit] Shared counter unavailable, allowing request:", err?.message);
+      recordProviderFailure("rate-limit", `increment:${this.prefix}`, err);
       return { totalHits: 1, resetTime: new Date(Date.now() + this.windowMs) };
     }
   }
@@ -204,6 +215,43 @@ export class PostgresRateLimitStore implements Store {
     } catch {
       /* best effort */
     }
+  }
+}
+
+/**
+ * What the shared counter currently holds, for the admin diagnostic.
+ *
+ * Exists because "is the rate limiting working?" could not be answered from
+ * outside. Two very different faults produce the same symptom of requests getting
+ * through — the counter not being shared between instances, and the client key not
+ * being stable — and telling them apart requires seeing the keys. A key that
+ * appears once per request means the key is unstable; a key whose count is lower
+ * than the number of requests sent means the store is not shared.
+ *
+ * Returns keys, not request contents. An IP is already visible to the admin in
+ * `security_events`, so this exposes nothing new to an authenticated admin.
+ */
+export async function rateLimitCounterSnapshot(limit = 40): Promise<{
+  tableExists: boolean;
+  rows: { key: string; hits: number; resetAt: string }[];
+  error?: string;
+}> {
+  try {
+    await ensureSchema();
+    const { rows } = await pool.query<{ key: string; hits: number; reset_at: Date }>(
+      `SELECT key, hits, reset_at FROM ${TABLE} ORDER BY hits DESC, reset_at DESC LIMIT $1`,
+      [limit],
+    );
+    return {
+      tableExists: true,
+      rows: rows.map((r) => ({
+        key: r.key,
+        hits: Number(r.hits),
+        resetAt: new Date(r.reset_at).toISOString(),
+      })),
+    };
+  } catch (err: any) {
+    return { tableExists: false, rows: [], error: err?.message ?? "unknown" };
   }
 }
 
