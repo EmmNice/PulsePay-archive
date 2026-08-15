@@ -13,6 +13,13 @@ interface Message {
   role: "user" | "assistant";
   text: string;
   ts: number;
+  /**
+   * True when the reply came from the degradation path — the model was
+   * unreachable and the figures were computed by PulsePay directly. The customer
+   * should be able to tell that apart from a normal answer, and previously the
+   * server sent this flag and the UI ignored it.
+   */
+  degraded?: boolean;
 }
 
 interface MoneySummaryData {
@@ -24,13 +31,34 @@ interface MoneySummaryData {
   periodComparison: { changePercent: number; direction: string };
 }
 
+/*
+ * Openers, grouped by what they ask of the data.
+ *
+ * Two of the previous five ("this week", "last month") asked for exactly what the
+ * prompt could not answer, because Fin had no clock and only a rolling 30-day
+ * window. Both are now genuinely answerable — the periods are pre-computed in
+ * Lagos time and the window reaches back through all of last month — so they stay,
+ * and the rest are chosen to be answerable from the same context.
+ */
 const SUGGESTED_PROMPTS = [
   "How much did I spend this week?",
-  "What are my top spending categories?",
   "Am I spending more than last month?",
-  "Show my income vs expenses",
-  "Any unusual spending?",
+  "What are my top spending categories?",
+  "Where is my money actually going?",
+  "What was my largest transaction?",
+  "How can I save more next month?",
 ];
+
+/** Follow-ups offered once a conversation is under way. */
+const FOLLOW_UP_PROMPTS = [
+  "Break that down by category",
+  "How does that compare to last month?",
+  "What should I cut first?",
+];
+
+function timeOfDay(ts: number): string {
+  return new Date(ts).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit" });
+}
 
 export default function MoneyAI() {
   const { user } = useAuth();
@@ -45,6 +73,7 @@ export default function MoneyAI() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -61,19 +90,51 @@ export default function MoneyAI() {
     setLoading(true);
 
     try {
-      const res = await apiRequest("POST", "/api/ai/money-chat", { message: text.trim() });
+      /*
+       * Send the conversation so far.
+       *
+       * The server has always accepted `history` and replays the last six turns to
+       * the model, but this client never sent it — so every question was answered
+       * with no memory of the one before it, and a follow-up like "and last month?"
+       * had nothing to refer back to. The turns are sent as-is; the server
+       * sanitises roles and redacts each one before it reaches the model.
+       */
+      const priorTurns = messages.slice(-8).map((m) => ({ role: m.role, text: m.text }));
+      const res = await apiRequest("POST", "/api/ai/money-chat", {
+        message: text.trim(),
+        history: priorTurns,
+      });
       const data = await res.json();
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", text: data.reply ?? "Sorry, I couldn't respond right now.", ts: Date.now() },
+        {
+          role: "assistant",
+          text: data.reply ?? "Sorry, I couldn't respond right now.",
+          ts: Date.now(),
+          // Surfaced in the bubble: the server distinguishes "the model was
+          // unreachable, here are your real figures" from a normal answer, and the
+          // customer should be able to tell which one they are reading.
+          degraded: Boolean(data.degraded),
+        },
       ]);
     } catch {
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", text: "I'm having trouble connecting. Please try again.", ts: Date.now() },
+        { role: "assistant", text: "I'm having trouble connecting. Please try again.", ts: Date.now(), degraded: true },
       ]);
     } finally {
       setLoading(false);
+    }
+  };
+
+  /** Copy one of Fin's answers. Figures are the thing people want to keep. */
+  const copyReply = async (text: string, index: number) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIndex(index);
+      window.setTimeout(() => setCopiedIndex((c) => (c === index ? null : c)), 1600);
+    } catch {
+      /* clipboard blocked — nothing useful to say about it */
     }
   };
 
@@ -203,14 +264,21 @@ export default function MoneyAI() {
               </div>
 
               {/* Suggested prompts */}
-              <div className="flex flex-wrap gap-2 justify-center mt-2 max-w-sm">
+              {/*
+                * Openers as full-width rows rather than a wrapped pill cloud.
+                * On a phone a 6-item wrap becomes an unreadable block; rows are
+                * scannable, have a real touch target, and read as suggestions
+                * rather than as tags.
+                */}
+              <div className="w-full max-w-sm space-y-2 mt-1">
                 {SUGGESTED_PROMPTS.map((prompt) => (
                   <button
                     key={prompt}
                     onClick={() => sendMessage(prompt)}
-                    className="px-3 py-1.5 rounded-xl bg-muted text-xs text-foreground font-medium hover:bg-muted/80 active:scale-[0.97] transition-all border border-border/50"
+                    className="w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-card border border-border/60 text-left text-sm font-medium text-foreground hover:border-primary/40 hover:bg-primary-surface/40 active:scale-[0.99] transition-all"
                   >
-                    {prompt}
+                    <span>{prompt}</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   </button>
                 ))}
               </div>
@@ -223,7 +291,7 @@ export default function MoneyAI() {
                 <div
                   key={i}
                   className={cn(
-                    "flex gap-2 max-w-[88%]",
+                    "flex gap-2 max-w-[90%] animate-in fade-in slide-in-from-bottom-1 duration-300",
                     msg.role === "user" ? "ml-auto flex-row-reverse" : "",
                   )}
                 >
@@ -232,29 +300,70 @@ export default function MoneyAI() {
                       <FinMark className="w-3.5 h-3.5 text-primary" />
                     </div>
                   )}
-                  <div
-                    className={cn(
-                      "px-3 py-2 rounded-2xl text-sm leading-relaxed",
-                      msg.role === "user"
-                        ? "bg-primary-fill text-primary-foreground rounded-tr-sm"
-                        : "bg-muted text-foreground rounded-tl-sm",
-                    )}
-                  >
-                    {renderText(msg.text)}
+                  <div className={cn("min-w-0", msg.role === "user" ? "items-end" : "")}>
+                    <div
+                      className={cn(
+                        "px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed shadow-sm",
+                        msg.role === "user"
+                          ? "bg-primary-fill text-primary-foreground rounded-tr-sm"
+                          : "bg-card text-foreground rounded-tl-sm border border-border/60",
+                      )}
+                    >
+                      {renderText(msg.text)}
+                    </div>
+                    {/*
+                      * A footer line per message: the time, and — for Fin's own
+                      * replies — a copy action and an honest marker when the answer
+                      * came from the degradation path rather than the model.
+                      */}
+                    <div
+                      className={cn(
+                        "mt-1 flex items-center gap-2 px-1",
+                        msg.role === "user" ? "justify-end" : "justify-start",
+                      )}
+                    >
+                      <span className="text-micro text-muted-foreground/70">{timeOfDay(msg.ts)}</span>
+                      {msg.role === "assistant" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => copyReply(msg.text, i)}
+                            className="text-micro text-muted-foreground/70 hover:text-foreground transition-colors"
+                            aria-label="Copy Fin's reply"
+                          >
+                            {copiedIndex === i ? "Copied" : "Copy"}
+                          </button>
+                          {msg.degraded && (
+                            <span className="text-micro text-warning">
+                              figures from your records — model unavailable
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
 
-              {/* Typing indicator with bouncing dots */}
+              {/*
+                * Thinking state.
+                *
+                * Named rather than three anonymous dots: Fin takes a few seconds
+                * because it is reading the customer's ledger, and saying so is the
+                * difference between a considered answer and an app that has hung.
+                */}
               {loading && (
-                <div className="flex gap-2">
+                <div className="flex gap-2 animate-in fade-in duration-200">
                   <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
-                    <FinMark className="w-3.5 h-3.5 text-primary" />
+                    <FinMark className="w-3.5 h-3.5 text-primary animate-pulse" />
                   </div>
-                  <div className="bg-muted rounded-2xl rounded-tl-sm px-4 py-3 flex items-center gap-1.5">
-                    <span className="w-2 h-2 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:0ms]" />
-                    <span className="w-2 h-2 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:150ms]" />
-                    <span className="w-2 h-2 bg-muted-foreground/60 rounded-full animate-bounce [animation-delay:300ms]" />
+                  <div className="bg-card border border-border/60 rounded-2xl rounded-tl-sm px-3.5 py-2.5 flex items-center gap-2">
+                    <span className="flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 bg-primary/70 rounded-full animate-bounce [animation-delay:0ms]" />
+                      <span className="w-1.5 h-1.5 bg-primary/70 rounded-full animate-bounce [animation-delay:150ms]" />
+                      <span className="w-1.5 h-1.5 bg-primary/70 rounded-full animate-bounce [animation-delay:300ms]" />
+                    </span>
+                    <span className="text-xs text-muted-foreground">Reading your transactions…</span>
                   </div>
                 </div>
               )}
@@ -267,7 +376,7 @@ export default function MoneyAI() {
         <div className="shrink-0 px-4 py-3 border-t border-border/50">
           {!showWelcome && (
             <div className="flex flex-wrap gap-1.5 mb-2">
-              {SUGGESTED_PROMPTS.slice(0, 3).map((prompt) => (
+              {FOLLOW_UP_PROMPTS.map((prompt) => (
                 <button
                   key={prompt}
                   onClick={() => sendMessage(prompt)}

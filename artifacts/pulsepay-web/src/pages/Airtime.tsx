@@ -12,6 +12,7 @@ import { UnifiedReceipt, type UnifiedReceiptProps } from "@/components/UnifiedRe
 import { useLocation } from "wouter";
 import { Loader2, ChevronLeft, ArrowRight } from "lucide-react";
 import { toUserMessage } from "@/lib/errors";
+import { NetworkLogo } from "@/components/brand/NetworkLogo";
 
 const NETWORKS = [
   { id: "MTN", label: "MTN", color: "#FFC003", bg: "#FFF8DC" },
@@ -209,9 +210,8 @@ export default function Airtime() {
                   className="flex flex-col items-center gap-2 p-5 rounded-2xl border-2 border-border/50 bg-card hover:border-primary/40 hover:shadow-md transition-all active:scale-95"
                   style={{ borderColor: selectedNetwork === n.id ? n.color : undefined }}
                 >
-                  <div className="w-12 h-12 rounded-full flex items-center justify-center" style={{ backgroundColor: n.bg }}>
-                    <span className="text-sm font-black" style={{ color: n.color }}>{n.label[0]}</span>
-                  </div>
+                  {/* The carrier's own mark, not its initial. See NetworkLogo.tsx. */}
+                  <NetworkLogo network={n.id} className="w-12 h-12 rounded-full" />
                   <span className="text-sm font-bold text-foreground">{n.label}</span>
                 </button>
               ))}
@@ -230,7 +230,8 @@ export default function Airtime() {
             {/* Network badge */}
             <div className="flex items-center gap-2">
               {NETWORKS.filter(n => n.id === selectedNetwork).map(n => (
-                <span key={n.id} className="px-3 py-1 rounded-full text-xs font-bold" style={{ backgroundColor: n.bg, color: n.color }}>
+                <span key={n.id} className="inline-flex items-center gap-1.5 pl-1 pr-3 py-1 rounded-full text-xs font-bold" style={{ backgroundColor: n.bg, color: n.color }}>
+                  <NetworkLogo network={n.id} className="w-5 h-5 rounded-full" />
                   {n.label}
                 </span>
               ))}

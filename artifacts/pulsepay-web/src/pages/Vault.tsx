@@ -190,11 +190,8 @@ export default function Vault() {
     const penaltyRateLabel = quote?.penaltyRateLabel ?? "";
 
     return (
-      <Layout>
+      <Layout title="Withdraw Funds" onBack={() => setView({ screen: "card", vault: v })}>
         <div className="max-w-md mx-auto">
-          <button onClick={() => setView({ screen: "card", vault: v })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
           <h2 className="text-xl font-bold mb-1">Withdraw Funds</h2>
           <p className="text-sm text-muted-foreground mb-6">{v.name}</p>
 
@@ -269,11 +266,8 @@ export default function Vault() {
     const insufficient = depositParsed > 0 && depositParsed > walletBalance;
 
     return (
-      <Layout>
+      <Layout title="Add to Vault" onBack={() => setView({ screen: "card", vault: v })}>
         <div className="max-w-md mx-auto">
-          <button onClick={() => setView({ screen: "card", vault: v })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
           <h2 className="text-xl font-bold mb-1">Add to Vault</h2>
           <p className="text-sm text-muted-foreground mb-6">{v.name}</p>
 
@@ -351,11 +345,8 @@ export default function Vault() {
     const { label, color } = statusLabel(v);
 
     return (
-      <Layout>
+      <Layout title="Vault" onBack={() => setView({ screen: "home" })}>
         <div className="max-w-md mx-auto">
-          <button onClick={() => setView({ screen: "home" })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> All Vaults
-          </button>
 
           {/* Clean vault card */}
           <div className="rounded-2xl border border-border/60 bg-card shadow-sm overflow-hidden mb-5" data-testid={`vault-detail-${v.id}`}>

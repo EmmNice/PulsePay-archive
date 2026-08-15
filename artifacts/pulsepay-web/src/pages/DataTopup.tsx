@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
@@ -12,6 +12,7 @@ import { UnifiedReceipt, type UnifiedReceiptProps } from "@/components/UnifiedRe
 import { useLocation } from "wouter";
 import { Loader2, ChevronLeft, ArrowRight } from "lucide-react";
 import { toUserMessage } from "@/lib/errors";
+import { NetworkLogo } from "@/components/brand/NetworkLogo";
 
 const NETWORKS = [
   { id: "MTN", label: "MTN", color: "#FFC003", bg: "#FFF8DC" },
@@ -34,32 +35,41 @@ function detectNetwork(phone: string): string | null {
   return null;
 }
 
-const DATA_PLANS: Record<string, { id: string; label: string; size: string; validity: string; price: number }[]> = {
-  MTN: [
-    { id: "mtn-1", label: "1GB", size: "1GB", validity: "1 Day", price: 350 },
-    { id: "mtn-2", label: "2GB", size: "2GB", validity: "2 Days", price: 600 },
-    { id: "mtn-3", label: "5GB", size: "5GB", validity: "30 Days", price: 1500 },
-    { id: "mtn-4", label: "10GB", size: "10GB", validity: "30 Days", price: 2500 },
-    { id: "mtn-5", label: "20GB", size: "20GB", validity: "30 Days", price: 4500 },
-  ],
-  Glo: [
-    { id: "glo-1", label: "1.25GB", size: "1.25GB", validity: "30 Days", price: 500 },
-    { id: "glo-2", label: "3GB", size: "3GB", validity: "30 Days", price: 1000 },
-    { id: "glo-3", label: "7.5GB", size: "7.5GB", validity: "30 Days", price: 2500 },
-    { id: "glo-4", label: "15GB", size: "15GB", validity: "30 Days", price: 4000 },
-  ],
-  Airtel: [
-    { id: "at-1", label: "1GB", size: "1GB", validity: "2 Days", price: 350 },
-    { id: "at-2", label: "2GB", size: "2GB", validity: "30 Days", price: 1000 },
-    { id: "at-3", label: "5GB", size: "5GB", validity: "30 Days", price: 2000 },
-    { id: "at-4", label: "10GB", size: "10GB", validity: "30 Days", price: 3500 },
-  ],
-  "9mobile": [
-    { id: "9m-1", label: "1GB", size: "1GB", validity: "30 Days", price: 500 },
-    { id: "9m-2", label: "2.5GB", size: "2.5GB", validity: "30 Days", price: 1000 },
-    { id: "9m-3", label: "11GB", size: "11GB", validity: "30 Days", price: 3000 },
-  ],
-};
+/**
+ * The catalogue comes from the provider, per phone number.
+ *
+ * A hardcoded DATA_PLANS constant used to live here: five MTN bundles at prices
+ * that were stale, with locally-invented ids ("mtn-3") that meant nothing to 9PSB
+ * and so could never have completed a purchase. The mobile app carried a different
+ * hardcoded list again, with different ids and different prices.
+ *
+ * 9PSB keys its catalogue on the MSISDN because it derives the network from it, so
+ * the plans shown are the plans this number can genuinely buy — and the price the
+ * customer is charged is re-derived server-side from the same catalogue.
+ */
+interface LivePlan {
+  planId: string;
+  size: string;
+  validity: string;
+  price: number;
+  cadence: "daily" | "weekly" | "monthly" | "extended";
+  label: string;
+}
+
+interface PlanCatalogue {
+  available: boolean;
+  reason?: string;
+  network: string | null;
+  plans: LivePlan[];
+}
+
+/** Order and labels for the daily / weekly / monthly grouping. */
+const CADENCE_SECTIONS: { key: LivePlan["cadence"]; label: string; hint: string }[] = [
+  { key: "daily", label: "Daily", hint: "Up to 3 days" },
+  { key: "weekly", label: "Weekly", hint: "Up to 10 days" },
+  { key: "monthly", label: "Monthly", hint: "About a month" },
+  { key: "extended", label: "Extended", hint: "Longer plans" },
+];
 
 type DataStep = "network" | "details" | "review" | "processing" | "result";
 
@@ -84,12 +94,34 @@ export default function DataTopup() {
   const [validationError, setValidationError] = useState("");
 
   const balance = parseFloat(wallet?.balance ?? "0");
-  const plans = DATA_PLANS[selectedNetwork] || [];
-  const chosenPlan = plans.find(p => p.id === selectedPlan);
+
+  /*
+   * Only ask once the number is plausibly complete. Nigerian MSISDNs are 11
+   * digits; querying on every keystroke would hammer the provider and show a
+   * catalogue for the wrong network halfway through typing.
+   */
+  const digits = phoneNumber.replace(/\D/g, "");
+  const phoneReady = digits.length >= 11;
+
+  const { data: catalogue, isLoading: plansLoading } = useQuery<PlanCatalogue>({
+    queryKey: [`/api/data/plans?phone=${digits}`],
+    enabled: phoneReady,
+    staleTime: 15 * 60 * 1000,
+  });
+
+  const plans = catalogue?.available ? catalogue.plans : [];
+  const chosenPlan = plans.find((p: LivePlan) => p.planId === selectedPlan);
   const insufficient = chosenPlan ? chosenPlan.price > balance : false;
+
+  const sections = CADENCE_SECTIONS
+    .map(section => ({ ...section, items: plans.filter((p: LivePlan) => p.cadence === section.key) }))
+    .filter(section => section.items.length > 0);
 
   const mutation = useMutation({
     mutationFn: async () => {
+      // No `amount`: the server reads the price from the provider's catalogue for
+      // this number. Sending it was the pricing hole, and the field being required
+      // while this caller omitted it is what broke every web data purchase.
       const res = await apiRequest("POST", "/api/data/topup", {
         network: selectedNetwork,
         phoneNumber,
@@ -108,7 +140,7 @@ export default function DataTopup() {
         timestamp: new Date().toISOString(),
         network: selectedNetwork,
         phoneNumber: phoneNumber,
-        dataPlan: chosenPlan ? `${chosenPlan.size} - ${chosenPlan.validity}` : undefined,
+        dataPlan: chosenPlan ? `${chosenPlan.size} · ${chosenPlan.validity}` : undefined,
         onDone: () => { resetForm(); navigate("/dashboard"); },
         onSendAgain: () => { resetForm(); },
       });
@@ -128,7 +160,7 @@ export default function DataTopup() {
         timestamp: new Date().toISOString(),
         network: selectedNetwork,
         phoneNumber: phoneNumber,
-        dataPlan: chosenPlan ? `${chosenPlan.size} - ${chosenPlan.validity}` : undefined,
+        dataPlan: chosenPlan ? `${chosenPlan.size} · ${chosenPlan.validity}` : undefined,
         onDone: () => { resetForm(); navigate("/dashboard"); },
         onSendAgain: () => { setStep("review"); setReceiptData(null); },
       });
@@ -229,9 +261,8 @@ export default function DataTopup() {
                   onClick={() => { setSelectedNetwork(n.id); setSelectedPlan(""); setStep("details"); }}
                   className="flex flex-col items-center gap-2 p-5 rounded-2xl border-2 border-border/50 bg-card hover:border-primary/40 hover:shadow-md transition-all active:scale-95"
                 >
-                  <div className="w-12 h-12 rounded-full flex items-center justify-center" style={{ backgroundColor: n.bg }}>
-                    <span className="text-sm font-black" style={{ color: n.color }}>{n.label[0]}</span>
-                  </div>
+                  {/* The carrier's own mark, not its initial. See NetworkLogo.tsx. */}
+                  <NetworkLogo network={n.id} className="w-12 h-12 rounded-full" />
                   <span className="text-sm font-bold text-foreground">{n.label}</span>
                 </button>
               ))}
@@ -250,7 +281,8 @@ export default function DataTopup() {
             {/* Network badge */}
             <div className="flex items-center gap-2">
               {NETWORKS.filter(n => n.id === selectedNetwork).map(n => (
-                <span key={n.id} className="px-3 py-1 rounded-full text-xs font-bold" style={{ backgroundColor: n.bg, color: n.color }}>
+                <span key={n.id} className="inline-flex items-center gap-1.5 pl-1 pr-3 py-1 rounded-full text-xs font-bold" style={{ backgroundColor: n.bg, color: n.color }}>
+                  <NetworkLogo network={n.id} className="w-5 h-5 rounded-full" />
                   {n.label}
                 </span>
               ))}
@@ -276,27 +308,100 @@ export default function DataTopup() {
               />
             </div>
 
-            {/* Data plans grid */}
+            {/*
+              * Plans, grouped by how long they last.
+              *
+              * A flat grid of every bundle a network sells is unusable — MTN alone
+              * returns dozens. Daily / Weekly / Monthly is how a customer actually
+              * decides, and the grouping is derived from the provider's own validity
+              * string rather than invented here.
+              */}
             <div>
-              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mb-3">Choose Plan</p>
-              <div className="grid grid-cols-2 gap-2.5">
-                {plans.map(plan => (
-                  <button
-                    key={plan.id}
-                    type="button"
-                    onClick={() => setSelectedPlan(plan.id)}
-                    className={`p-3.5 rounded-2xl border-2 text-left transition-all active:scale-95 ${
-                      selectedPlan === plan.id ? "border-primary bg-primary/5 shadow-md" : "border-border/50 bg-card hover:border-primary/30"
-                    }`}
-                  >
-                    <p className="text-base font-black text-foreground">{plan.size}</p>
-                    <p className="text-micro text-muted-foreground mt-0.5">{plan.validity}</p>
-                    <p className={`text-sm font-bold mt-2 ${selectedPlan === plan.id ? "text-primary" : "text-foreground"}`}>
-                      ₦{plan.price.toLocaleString()}
-                    </p>
-                  </button>
-                ))}
+              <div className="flex items-baseline justify-between mb-3">
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest">
+                  Choose Plan
+                </p>
+                {catalogue?.network && (
+                  <span className="text-micro text-muted-foreground">
+                    {catalogue.network} · live prices
+                  </span>
+                )}
               </div>
+
+              {!phoneReady && (
+                <div className="rounded-2xl border border-dashed border-border/70 bg-muted/20 p-5 text-center">
+                  <p className="text-sm text-muted-foreground">
+                    Enter the full phone number to see the plans available on that line.
+                  </p>
+                </div>
+              )}
+
+              {phoneReady && plansLoading && (
+                <div className="grid grid-cols-2 gap-2.5">
+                  {/* Skeletons sized like the real tiles, so the grid does not jump. */}
+                  {[0, 1, 2, 3].map(i => (
+                    <div key={i} className="p-3.5 rounded-2xl border-2 border-border/40 bg-card">
+                      <div className="h-5 w-16 rounded bg-muted animate-pulse" />
+                      <div className="h-3 w-12 rounded bg-muted animate-pulse mt-2" />
+                      <div className="h-4 w-14 rounded bg-muted animate-pulse mt-3" />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/*
+                * Honest unavailability.
+                *
+                * When the provider catalogue cannot be reached, this says so instead
+                * of falling back to a stale hardcoded list. Showing prices we cannot
+                * honour is how a customer gets debited for a bundle that never
+                * arrives.
+                */}
+              {phoneReady && !plansLoading && !catalogue?.available && (
+                <div className="rounded-2xl border border-warning/40 bg-warning/5 p-4">
+                  <p className="text-sm font-semibold text-foreground">Data plans unavailable</p>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    {catalogue?.reason ?? "We could not load data bundles just now. Please try again shortly."}
+                  </p>
+                </div>
+              )}
+
+              {phoneReady && !plansLoading && catalogue?.available && (
+                <div className="space-y-4">
+                  {sections.map(section => (
+                    <div key={section.key}>
+                      <div className="flex items-baseline gap-2 mb-2">
+                        <p className="text-sm font-bold text-foreground">{section.label}</p>
+                        <span className="text-micro text-muted-foreground">{section.hint}</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {section.items.map((plan: LivePlan) => (
+                          <button
+                            key={plan.planId}
+                            type="button"
+                            onClick={() => setSelectedPlan(plan.planId)}
+                            className={`min-h-[44px] p-3.5 rounded-2xl border-2 text-left transition-all active:scale-95 ${
+                              selectedPlan === plan.planId
+                                ? "border-primary bg-primary/5 shadow-md"
+                                : "border-border/50 bg-card hover:border-primary/30"
+                            }`}
+                          >
+                            <p className="text-base font-black text-foreground">{plan.size}</p>
+                            <p className="text-micro text-muted-foreground mt-0.5">{plan.validity}</p>
+                            <p
+                              className={`text-sm font-bold mt-2 ${
+                                selectedPlan === plan.planId ? "text-primary" : "text-foreground"
+                              }`}
+                            >
+                              ₦{plan.price.toLocaleString()}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Summary */}

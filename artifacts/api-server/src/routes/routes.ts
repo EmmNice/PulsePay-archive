@@ -31,6 +31,8 @@ import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext } from "../ai/finContext";
+import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
+import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
 import { registerSupportRoutes } from "../support/routes";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
@@ -769,11 +771,53 @@ export async function registerRoutes(
     }
   });
 
+  /**
+   * GET /api/data/plans?phone= — the bundles this number can actually buy.
+   *
+   * The catalogue used to be a constant inside the React page: five MTN bundles at
+   * prices that were stale, with locally-invented ids like "mtn-3" that meant
+   * nothing to 9PSB. The mobile app carried a different hardcoded list again. 9PSB
+   * has always exposed the real catalogue and the wrapper for it sat unused.
+   *
+   * Keyed by phone number because 9PSB infers the network from the MSISDN — which
+   * also means the plans returned are the plans that number can genuinely buy.
+   */
+  app.get("/api/data/plans", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const phone = String(req.query.phone ?? "").replace(/\D/g, "");
+    if (phone.length < 10) {
+      res.status(400).json({ available: false, reason: "Enter a valid phone number to see data plans.", plans: [] });
+      return;
+    }
+    const catalogue = await getDataPlanCatalogue(phone);
+    // 200 even when unavailable: "we could not load the catalogue" is a normal
+    // state for the client to render, not a request error.
+    res.json(catalogue);
+  });
+
   app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", paymentFingerprint), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, requirePinForDebit(getUserId), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
-      const amount = parseFloat(input.amount);
+
+      /*
+       * The PRICE comes from the provider's catalogue, not from the request.
+       *
+       * This was `parseFloat(input.amount)` — the plan and the amount were two
+       * independent client-supplied values with nothing tying them together, so a
+       * caller could select the 20GB bundle and name their own price. The only
+       * thing standing between that and a mispriced debit was whether 9PSB happened
+       * to reject the mismatch.
+       *
+       * `resolveDataPlan` also validates that the plan is offered for this number
+       * at all, which the old flow could not do: its plan ids were invented in the
+       * browser and would never have resolved at the provider.
+       */
+      const resolved = await resolveDataPlan(input.phoneNumber, input.planId);
+      if ("error" in resolved) {
+        res.status(422).json({ code: "DATA_PLAN_UNAVAILABLE", message: resolved.error });
+        return;
+      }
+      const amount = resolved.plan.price;
       // Data margin, same model as airtime. Defaults to 0% so behaviour is
       // unchanged until an admin sets bank_controls.data_commission_percent.
       const dataCommissionPct = await getControlNumber("data_commission_percent");
@@ -784,7 +828,7 @@ export async function registerRoutes(
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
         dataChargeAmount,
-        `Data bundle (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
+        `Data bundle (${input.network} ${resolved.plan.size} · ${resolved.plan.validity}) for ${input.phoneNumber}`,
         "data",
         { enforceLimitsForUserId: userId },
       );
@@ -8899,7 +8943,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   const aiChatLimiter = rateLimit({ windowMs: 60 * 1000, max: 15, message: { reply: "Too many requests. Please wait a moment." } });
 
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
-    // Declared out here so the degradation path below can answer from the
     try {
       const { message, history } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
@@ -8908,12 +8951,28 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
       if (!wallet) { res.status(404).json({ reply: "Wallet not found." }); return; }
 
-      // Fetch recent transactions (last 30 days). Scoped via the same
-      // walletStatementScope() predicate storage.getTransactions() uses —
-      // a raw `from = w OR to = w` filter double-counts internal transfers,
-      // since both legs of the double-entry carry both wallet ids.
-      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-      const recentTxs = await db.select().from(transactions).where(and(storage.walletStatementScope(wallet.id), gte(transactions.createdAt, thirtyDaysAgo))).orderBy(desc(transactions.createdAt)).limit(100);
+      /*
+       * The window has to cover the questions the product actually asks.
+       *
+       * This was 30 days, which made "am I spending more than last month?" —
+       * offered as a suggested prompt in the UI — unanswerable, because a full
+       * previous calendar month is never inside a rolling 30-day window. Anchored
+       * to the start of the PREVIOUS Lagos month instead, so both this month and
+       * last month are always complete, and widened to 400 rows to match.
+       *
+       * Scoped via the same walletStatementScope() predicate
+       * storage.getTransactions() uses — a raw `from = w OR to = w` filter
+       * double-counts internal transfers, since both legs of the double-entry
+       * carry both wallet ids.
+       */
+      const now = new Date();
+      const windowStart = startOfPreviousLagosMonth(now);
+      const recentTxs = await db
+        .select()
+        .from(transactions)
+        .where(and(storage.walletStatementScope(wallet.id), gte(transactions.createdAt, windowStart)))
+        .orderBy(desc(transactions.createdAt))
+        .limit(400);
 
       /*
        * The route's job is to decide WHICH of the customer's records Fin may see.
@@ -8923,8 +8982,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const context = buildFinancialContext({
         balance: wallet.balance,
         currency: "NGN",
-        periodLabel: "Last 30 days",
+        periodLabel: `${lagosMonthName(windowStart)} to date`,
         transactions: recentTxs,
+        // More rows listed individually now that the window is wider: the model
+        // needs enough detail to explain a category, not just total it.
+        recentLimit: 40,
+        now,
       });
 
       const result = await AIService.analyzeFinancialData({

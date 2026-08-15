@@ -1013,16 +1013,6 @@ export default function VirtualCards() {
       <Layout>
         <div className="max-w-md mx-auto space-y-5">
           {/* Header */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => { setView({ screen: "detail", card }); setSettingsOpen(false); }}
-              className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-              data-testid="button-back-from-merchants"
-            >
-              <ChevronRight className="w-4 h-4 rotate-180" /> Card Settings
-            </button>
-          </div>
-
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-xl font-bold">Connected Subscriptions</h2>
@@ -1184,11 +1174,8 @@ export default function VirtualCards() {
     const card = view.card;
     const isUsd = card.currency === "USD";
     return (
-      <Layout>
+      <Layout title="Fund Card" onBack={() => setView({ screen: "detail", card })}>
         <div className="max-w-md mx-auto">
-          <button onClick={() => setView({ screen: "detail", card })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
           <h2 className="text-xl font-bold mb-1">Fund Card</h2>
           <p className="text-sm text-muted-foreground mb-6">{card.maskedNumber}</p>
           <div className="space-y-4">
@@ -1352,11 +1339,8 @@ export default function VirtualCards() {
     const isUsd = card.currency === "USD";
     const maxStr = isUsd ? `$${parseFloat(card.balance).toFixed(2)}` : `₦${parseFloat(card.balance).toLocaleString()}`;
     return (
-      <Layout>
+      <Layout title="Withdraw to Wallet" onBack={() => setView({ screen: "detail", card })}>
         <div className="max-w-md mx-auto">
-          <button onClick={() => setView({ screen: "detail", card })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
           <h2 className="text-xl font-bold mb-1">Withdraw to Wallet</h2>
           <p className="text-sm text-muted-foreground mb-6">Available: {maxStr}</p>
           <div className="space-y-4">
@@ -1422,11 +1406,8 @@ export default function VirtualCards() {
     const setActive = cardPinStep === "confirm" ? setCardPinConfirm : setCardPinValue;
 
     return (
-      <Layout>
+      <Layout title="Card PIN" onBack={() => setView({ screen: "detail", card })}>
         <div className="max-w-sm mx-auto">
-          <button onClick={() => setView({ screen: "detail", card })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-8">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
 
           {cardPinStep === "success" ? (
             <div className="flex flex-col items-center gap-5 py-8">
@@ -1527,11 +1508,8 @@ export default function VirtualCards() {
     };
 
     return (
-      <Layout>
+      <Layout title="Card Settings" onBack={() => setView({ screen: "detail", card })}>
         <div className="max-w-sm mx-auto">
-          <button onClick={() => setView({ screen: "detail", card })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
 
           <div className="mb-6">
             <h2 className="text-xl font-bold">Card Controls</h2>
@@ -1653,13 +1631,25 @@ export default function VirtualCards() {
       ? `$${parseFloat(card.balance).toFixed(2)}`
       : `₦${parseFloat(card.balance).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
 
+    /*
+     * One back button, wired to the view state.
+     *
+     * The detail view is component state, not a route, so the header's default
+     * `history.back()` left the Cards page altogether — which is why a second
+     * "All Cards" link sat directly beneath it. Two back controls a few pixels
+     * apart, doing different things. The header arrow now returns to the card
+     * list, and the duplicate is gone.
+     */
     return (
-      <Layout>
+      <Layout
+        title="Cards"
+        onBack={() => {
+          setView({ screen: "list" });
+          setRevealedCard(null);
+          setShowDetails(false);
+        }}
+      >
         <div className="max-w-md mx-auto space-y-5">
-          <button onClick={() => { setView({ screen: "list" }); setRevealedCard(null); setShowDetails(false); }} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-            <ChevronRight className="w-4 h-4 rotate-180" /> All Cards
-          </button>
-
           {/* Card visual */}
           <CardVisual card={card} showDetails={showDetails} revealedCard={revealedCard} />
 
@@ -2038,11 +2028,8 @@ export default function VirtualCards() {
   /* ── CREATE CARD SCREEN ── */
   if (view.screen === "create") {
     return (
-      <Layout>
+      <Layout title="New Card" onBack={() => setView({ screen: "list" })}>
         <div className="max-w-md mx-auto space-y-5">
-          <button onClick={() => setView({ screen: "list" })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
           <div>
             <h2 className="text-xl font-bold">Create Virtual Card</h2>
             <p className="text-sm text-muted-foreground mt-1">Choose your card currency type.</p>
