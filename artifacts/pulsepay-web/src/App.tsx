@@ -520,8 +520,16 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
      * map. That route had no authentication at all, which made it an oracle for
      * "is this id an admin" against any id — so the parameter is gone.
      */
+    /*
+     * The admin session probe.
+     *
+     * The URL was hardcoded to https://pulsepay.com.ng, so a staging or preview
+     * deployment asked PRODUCTION whether the visitor was an admin — and answered its
+     * own guard from another environment's session. It now uses the same API base as
+     * every other request in the app.
+     */
     const adminToken = sessionStorage.getItem("adminToken") || "";
-    fetch("https://pulsepay.com.ng/api/admin/session", {
+    fetch(`${API_BASE}/api/admin/session`, {
       credentials: "include",
       headers: adminToken ? { "X-Admin-Token": adminToken } : {},
     })
@@ -654,20 +662,41 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
   return <Component />;
 }
 
-// Detect if this is an admin-only deployment (Vercel / non-Railway)
-// On Railway (pulsepay.com.ng), the full app runs normally.
-// On Vercel admin portal, / should redirect to /admin-login.
-const _hostname = typeof window !== "undefined" ? window.location.hostname : "";
-const _isAdminHost =
-  _hostname.endsWith(".vercel.app") ||
-  _hostname === "admin.pulsepay.com.ng" ||
-  import.meta.env.VITE_API_BASE_URL === "https://pulsepay.com.ng";
-
-function AdminRedirect() {
-  // Redirect root to admin-login on the admin portal deployment
-  window.location.replace("/admin-login");
-  return null;
-}
+/**
+ * Is this build being served as the dedicated admin portal?
+ *
+ * ## What this used to be, and why it was wrong
+ *
+ * ```
+ * const _isAdminHost =
+ *   _hostname.endsWith(".vercel.app") ||
+ *   _hostname === "admin.pulsepay.com.ng" ||
+ *   import.meta.env.VITE_API_BASE_URL === "https://pulsepay.com.ng";
+ * ```
+ *
+ * and `/` rendered a component that did `window.location.replace("/admin-login")`.
+ *
+ * Three problems:
+ *
+ *   1. **It never consulted auth state.** An anonymous visitor — a customer, a
+ *      search crawler, anyone — landing on `/` was sent to the ADMIN LOGIN form.
+ *      A customer app must send an unauthenticated visitor to the customer login,
+ *      and must never advertise the admin console to someone who has no business
+ *      knowing it exists.
+ *
+ *   2. **`.endsWith(".vercel.app")` matched any Vercel deployment**, including
+ *      preview builds and anyone else's, so the behaviour depended on where the
+ *      bundle happened to be hosted rather than on a decision we made.
+ *
+ *   3. **The third clause is a build-time variable about the API base**, which has
+ *      nothing to do with whether this deployment is the admin portal. A consumer
+ *      build that set `VITE_API_BASE_URL` turned its own landing page into an
+ *      admin-login redirect.
+ *
+ * It is now a single explicit opt-in: `VITE_ADMIN_PORTAL=true`, set on the admin
+ * deployment and nowhere else. A hostname is not a configuration decision.
+ */
+const IS_ADMIN_PORTAL_BUILD = import.meta.env.VITE_ADMIN_PORTAL === "true";
 
 /**
  * Public marketing/auth routes have no dark-mode styling of their own — they
@@ -755,7 +784,16 @@ function Router() {
     <div key={location} className="animate-in fade-in slide-in-from-bottom-1 duration-300 ease-out">
     <Suspense fallback={<RouteFallback />}>
     <Switch>
-      <Route path="/" component={_isAdminHost ? AdminRedirect : Home} />
+      {/*
+        * On the admin portal build, `/` shows the admin sign-in page directly.
+        *
+        * It used to `window.location.replace("/admin-login")` regardless of who was
+        * asking — so an anonymous customer landing on the root of that deployment was
+        * redirected to the admin login form. Rendering the component instead of
+        * redirecting means there is no redirect for an attacker to observe, and on
+        * every OTHER build `/` is the customer landing page, unchanged.
+        */}
+      <Route path="/" component={IS_ADMIN_PORTAL_BUILD ? AdminLogin : Home} />
       <Route path="/login" component={Login} />
       <Route path="/signup" component={Signup} />
       <Route path="/forgot-password" component={ForgotPassword} />
@@ -817,6 +855,15 @@ function Router() {
       <Route path="/more"><Redirect to="/services" /></Route>
       <Route path="/security-center"><ProtectedRoute component={SecurityCenter} /></Route>
       <Route path="/notifications"><ProtectedRoute component={NotificationsPage} /></Route>
+      {/*
+        * Anything else under /admin is Not Found, explicitly.
+        *
+        * There was no /admin/* catch-all, so an unknown admin path fell through to the
+        * consumer NotFound page — which renders the customer app's chrome and
+        * navigation. A stranger poking at /admin/users got a branded customer page,
+        * which both looks like a bug and confirms the app is one surface.
+        */}
+      <Route path="/admin/:rest*" component={NotFound} />
       <Route component={NotFound} />
     </Switch>
     </Suspense>

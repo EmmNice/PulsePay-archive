@@ -7,12 +7,21 @@ const ADMIN_API = typeof window !== "undefined" && window.location.hostname !== 
   ? "https://pulsepay.com.ng"
   : "";
 
-// Read admin key from env (injected at build time by Vite)
-const ADMIN_KEY = (import.meta as any).env?.VITE_ADMIN_KEY ?? "";
-
+/*
+ * `X-Admin-Key` / `VITE_ADMIN_KEY` is gone.
+ *
+ * It looked like a shared-secret gate on the admin surface and was not one: the
+ * server middleware that reads that header, `adminPortalKeyGuard`, is imported in
+ * app.ts and never mounted — `/api/diag/readiness` says so in as many words
+ * ("ADMIN_PORTAL_KEY is set but has NO effect"). So the header was shipped inside a
+ * public JavaScript bundle, where anybody could read it, and checked by nothing.
+ *
+ * A secret embedded in a client bundle is not a secret, and a control that does not
+ * run is worse than no control because it is counted as one. Hostname separation
+ * (ADMIN_HOST, server-side) and the admin session cookie are the real boundaries.
+ */
 async function adminFetch(method: string, path: string, body?: object) {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (ADMIN_KEY) headers["X-Admin-Key"] = ADMIN_KEY;
   return fetch(`${ADMIN_API}${path}`, {
     method,
     headers,

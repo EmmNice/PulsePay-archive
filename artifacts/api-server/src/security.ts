@@ -351,6 +351,8 @@ export function inactivityCheck(req: Request, res: Response, next: NextFunction)
 
   if (last && now - last > USER_INACTIVITY_MS) {
     req.session.destroy(() => {
+      // Both names: the customer session was renamed from connect.sid.
+      res.clearCookie("pulse_user_session");
       res.clearCookie("connect.sid");
     });
     res.status(401).json({ message: "Session expired due to inactivity.", code: "SESSION_IDLE_EXPIRED" });
@@ -520,41 +522,27 @@ export const adminOtpLimiter = rateLimit({
   message: { message: "Too many OTP attempts. Please wait 10 minutes." },
 });
 
-/**
- * LAYER 3 — Admin portal secret key middleware.
- * Every request to /admin or /api/admin/* must carry the correct
- * X-Admin-Key header. Without it the server returns 404 — NOT 403.
- * This is the honeypot technique: attackers see "not found" and assume
- * the admin portal doesn't exist at this path, so they stop probing.
+/*
+ * LAYER 3 — REMOVED: adminPortalKeyGuard / ADMIN_PORTAL_KEY.
  *
- * Set ADMIN_PORTAL_KEY in Railway environment variables to a strong random string.
- * Example: openssl rand -hex 32
- * If not set in prod, the middleware is skipped (dev mode stays open).
+ * It required an `X-Admin-Key` header on /admin and /api/admin/*, answering 404
+ * without it — the honeypot idea, and a good one. It was imported in app.ts and
+ * NEVER MOUNTED, which /api/diag/readiness reported in as many words:
+ * "ADMIN_PORTAL_KEY is set but has NO effect — adminPortalKeyGuard is never mounted."
+ *
+ * The client shipped the header anyway, from `VITE_ADMIN_KEY`, baked into a public
+ * JavaScript bundle. So the arrangement was: a secret anyone could read, checked by
+ * nothing, while the readiness endpoint counted it as configured.
+ *
+ * The two controls that replace it both actually run:
+ *   - `adminHostGuard` (admin-isolation.ts) — serves the admin surface only on
+ *     ADMIN_HOST, and returns 404 for it everywhere else.
+ *   - the `pulse_admin_session` cookie — required by every admin route, scoped to
+ *     Path=/api/admin so no consumer route ever receives it.
+ *
+ * The 404-rather-than-403 reasoning this guard was written for now lives in
+ * isAdminMiddleware, where it applies to every admin route.
  */
-const ADMIN_PORTAL_KEY = process.env.ADMIN_PORTAL_KEY ?? "";
-
-export function adminPortalKeyGuard(req: Request, res: Response, next: NextFunction): void {
-  /*
-   * `isProductionEnv`, for the same reason as buildCsp() above.
-   *
-   * This read the raw `process.env.NODE_ENV`, and the live deployment has run with
-   * that set to "production " — with a trailing space. Under that value this guard
-   * returned `next()` unconditionally, so the whole layer was off in production
-   * while reading as on. That is the second place the untrimmed comparison
-   * silently disabled a control.
-   */
-  if (!isProductionEnv || !ADMIN_PORTAL_KEY) {
-    return next();
-  }
-  const provided = req.headers["x-admin-key"] as string | undefined;
-  // Constant-time, like every other secret comparison in this file: `===` on a
-  // shared secret returns as soon as it finds a differing byte.
-  if (provided && timingSafeStringEqual(provided, ADMIN_PORTAL_KEY)) {
-    return next();
-  }
-  // Return 404 — not 401/403. Attacker sees "not found" and gives up.
-  res.status(404).json({ message: "Not found" });
-}
 
 /**
  * LAYER 4 — Admin IP suspicious activity tracker.

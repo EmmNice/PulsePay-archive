@@ -9,6 +9,18 @@ import session from "express-session";
 import type { Express, RequestHandler } from "express";
 import memoize from "memoizee";
 import connectPg from "connect-pg-simple";
+
+/**
+ * The customer session cookie.
+ *
+ * Named `pulse_user_session` so that it is obvious from a request which audience a
+ * credential belongs to. The admin capability is a separate cookie —
+ * `pulse_admin_session`, scoped to /api/admin — so the two never travel together.
+ */
+export const USER_SESSION_COOKIE = "pulse_user_session";
+
+/** The cookie name this used to be, kept only for the one-deploy migration shim. */
+export const LEGACY_SESSION_COOKIE = "connect.sid";
 import { authStorage } from "./storage";
 import { pool } from "../../db";
 
@@ -92,6 +104,21 @@ export function getSession() {
   // breaking the cross-origin admin portal. See env.ts.
   const isProduction = isProductionEnv;
   return session({
+    /*
+     * The CUSTOMER session, named for what it is.
+     *
+     * It was the express-session default, `connect.sid`, and it carried both
+     * `userId` and the admin two-factor flags — one cookie for both audiences, which
+     * is why admin capability travelled with every consumer request. The admin
+     * capability now lives in `pulse_admin_session` (see admin-session.ts), scoped to
+     * `Path=/api/admin`, and this one is the customer session and nothing else.
+     *
+     * Renaming it would normally sign every customer out. `legacySessionCookieShim`
+     * in app.ts presents an existing `connect.sid` under the new name for one
+     * request, so live sessions carry over and the next response re-issues them
+     * correctly. Nobody is logged out by this deploy.
+     */
+    name: USER_SESSION_COOKIE,
     secret: resolveSessionSecret(),
     store: sessionStore,
     resave: false,          // don't write to DB on every request — only when session changes

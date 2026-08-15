@@ -477,6 +477,8 @@ export interface SecurityConfigReport {
   nodeEnv: string;
   testModeEnabled: boolean;
   adminPortalKeySet: boolean;
+  /** Whether the admin panel is restricted to its own hostname. */
+  adminHostConfigured: boolean;
   adminResetSecretSet: boolean;
   sessionSecretSet: boolean;
   kycEncryptionKeySet: boolean;
@@ -538,17 +540,24 @@ export function computeSecurityConfig(
       "Acceptable for sandbox testing; remove it before taking real customer money.",
     );
   }
-  // adminPortalKeyGuard is imported in app.ts but never mounted, so ADMIN_PORTAL_KEY
-  // has no effect whether or not it is set. Say so plainly rather than implying
-  // protection that does not exist — a security control everyone believes is on is
-  // worse than a known gap. It also cannot work as written for a browser SPA: the
-  // key would have to ship inside the JS bundle, where it is public by definition.
+  // adminPortalKeyGuard and its ADMIN_PORTAL_KEY are now DELETED rather than
+  // described as ineffective — a control that does not run should not be in the tree
+  // at all. Hostname separation (ADMIN_HOST) and the pulse_admin_session cookie
+  // replace it, and both actually execute.
   if (env.ADMIN_PORTAL_KEY) {
     warnings.push(
-      "ADMIN_PORTAL_KEY is set but has NO effect — adminPortalKeyGuard is never mounted. " +
-      "It also cannot secure a browser-based admin portal, since the key would ship in the " +
-      "client bundle. Admin routes are protected by session + OTP + admin flags instead. " +
-      "Safe to delete this variable.",
+      "ADMIN_PORTAL_KEY is set but is no longer read by anything — adminPortalKeyGuard has " +
+      "been removed. Set ADMIN_HOST to restrict the admin panel to its own hostname, and " +
+      "delete this variable."
+    );
+  }
+  // Hostname separation is opt-in, so its absence is worth reporting: without it the
+  // admin panel is served from the same host as the customer app.
+  if (!(env.ADMIN_HOST ?? "").trim()) {
+    warnings.push(
+      "ADMIN_HOST is unset — /admin, /admin-login and /api/admin/* are served from the same " +
+      "host as the customer app. Set it (e.g. admin.pulsepay.com.ng) so the customer origin " +
+      "returns 404 for the admin surface."
     );
   }
   if (!sessionSecret) {
@@ -615,6 +624,7 @@ export function computeSecurityConfig(
     nodeEnv: env.NODE_ENV ?? "(unset)",
     testModeEnabled: testMode,
     adminPortalKeySet: !!env.ADMIN_PORTAL_KEY,
+    adminHostConfigured: !!(env.ADMIN_HOST ?? "").trim(),
     adminResetSecretSet: !!resetSecret,
     sessionSecretSet: !!sessionSecret,
     kycEncryptionKeySet: !!kycKey,
