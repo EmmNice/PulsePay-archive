@@ -3,7 +3,9 @@ import { and, eq, notInArray, sql } from "drizzle-orm";
 
 import { AIService } from "../ai/index.js";
 import { db } from "../db.js";
-import { supportTickets, users } from "@workspace/db";
+import { supportTicketAttachments, supportTickets, users } from "@workspace/db";
+import { activeEmailProviderName, inboundEmailEnabled } from "../email/send.js";
+import { activeEmailProvider } from "../email/registry.js";
 import { TicketService, type Actor } from "./TicketService.js";
 import { normaliseTicketReference } from "./reference.js";
 import {
@@ -536,8 +538,100 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         : { name: ticket.contactName, email: ticket.contactEmail, phone: ticket.contactPhone },
       messages,
       timeline: events,
+      attachments: await db
+        .select()
+        .from(supportTicketAttachments)
+        .where(eq(supportTicketAttachments.ticketId, ticket.id)),
+      /*
+       * DIAGNOSTIC ONLY.
+       *
+       * Deliberately a sibling of the case rather than a field on it, and named
+       * `diagnostics` so it reads as such. The agent workflow must not depend on
+       * knowing the courier: a case that arrived by email is handled exactly like one
+       * opened in the app, and no screen should make the provider a decision the
+       * agent has to think about. This exists so that "the customer says they never
+       * got our reply" is answerable without shell access.
+       */
+      diagnostics: {
+        emailProvider: activeEmailProviderName(),
+        inboundEmailEnabled: inboundEmailEnabled(),
+        /** Which courier carried each email on this case, if any did. */
+        messageChannels: messages.reduce<Record<string, number>>((acc, m: any) => {
+          const key = m.channel === "email" ? `email:${m.emailProvider ?? "unknown"}` : "app";
+          acc[key] = (acc[key] ?? 0) + 1;
+          return acc;
+        }, {}),
+      },
     });
   });
+
+  /**
+   * Fetch one inbound attachment, on demand, through the provider adapter.
+   *
+   * The bytes are not stored by PulsePay — see migrate_support_email.ts for why —
+   * so this proxies a fresh, short-lived provider URL. Admin-only: an inbound
+   * attachment is unverified content from an anonymous sender, and is not something
+   * to expose on a public URL.
+   */
+  app.get(
+    "/api/admin/support/attachments/:id",
+    isAuthenticated,
+    isAdminMiddleware,
+    async (req: any, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ message: "Invalid attachment id" });
+        return;
+      }
+      const [row] = await db
+        .select()
+        .from(supportTicketAttachments)
+        .where(eq(supportTicketAttachments.id, id))
+        .limit(1);
+      if (!row) {
+        res.status(404).json({ message: "Attachment not found" });
+        return;
+      }
+      if (!row.providerEmailId || !row.providerAttachmentId) {
+        res.status(409).json({ message: "This attachment has no provider reference to fetch." });
+        return;
+      }
+
+      /*
+       * Fetched through the CURRENTLY ACTIVE provider, and only when it is the one
+       * that carried the file. After a provider switch, old attachments are no longer
+       * retrievable — the previous provider holds the bytes and we deliberately never
+       * copied them. Saying so plainly beats a generic failure, and beats pretending
+       * a different vendor can serve another vendor's storage.
+       */
+      const provider = activeEmailProvider();
+      if (!provider || (row.emailProvider && row.emailProvider !== provider.name)) {
+        res.status(409).json({
+          message: `This file was received via "${row.emailProvider ?? "unknown"}", which is no longer the active email provider. It cannot be retrieved.`,
+        });
+        return;
+      }
+
+      const file = await provider.fetchInboundAttachment({
+        providerEmailId: row.providerEmailId,
+        providerAttachmentId: row.providerAttachmentId,
+      });
+      if (!file) {
+        res.status(502).json({ message: "The email provider could not supply this file." });
+        return;
+      }
+
+      res.setHeader("Content-Type", file.contentType ?? row.contentType ?? "application/octet-stream");
+      // Always an attachment, never inline: this is unverified content from an
+      // anonymous sender and must not be rendered in the admin origin.
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${row.filename.replace(/["\\\r\n]/g, "_")}"`,
+      );
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.send(file.content);
+    },
+  );
 
   /** Agent reply, or an internal note that the customer never sees. */
   app.post("/api/admin/support/tickets/:reference/messages", isAuthenticated, isAdminMiddleware, async (req: any, res) => {

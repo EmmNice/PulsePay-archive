@@ -384,14 +384,27 @@ async function checkCriticalEventsInLast24h(): Promise<AuditFinding> {
   });
 }
 
-async function checkResendApiKey(): Promise<AuditFinding> {
-  return runCheck("RESEND_API_KEY set for email alerts", "low", "config", async () => {
-    const passed = !!process.env.RESEND_API_KEY;
+/**
+ * Can we deliver email at all?
+ *
+ * Provider-agnostic. This used to assert RESEND_API_KEY specifically, which meant
+ * a correctly-configured deployment on a different provider would fail its own
+ * security audit — and the audit would tell the operator to set a credential for a
+ * vendor they had deliberately stopped using.
+ */
+async function checkEmailDeliverable(): Promise<AuditFinding> {
+  return runCheck("Email provider configured for alerts", "low", "config", async () => {
+    const { emailDeliverable, activeEmailProviderName } = await import("./email/send");
+    const { activeEmailProviderProblem } = await import("./email/registry");
+    const problem = activeEmailProviderProblem();
+    const passed = emailDeliverable();
     return {
       passed,
-      details: passed
-        ? "RESEND_API_KEY is configured — email notifications are enabled."
-        : "RESEND_API_KEY not set — security alert emails will not be delivered.",
+      details: problem
+        ? problem
+        : passed
+          ? `Email provider "${activeEmailProviderName()}" is configured — notifications are enabled.`
+          : `Email provider "${activeEmailProviderName()}" has no credentials — security alert emails will not be delivered.`,
     };
   });
 }
@@ -452,7 +465,7 @@ export async function runAuditSuite(): Promise<AuditReport> {
     checkWebhookSignatureVerification(),
     checkAdminEmailSet(),
     checkKycEncryptionKey(),
-    checkResendApiKey(),
+    checkEmailDeliverable(),
     checkRateLimiterConfiguration(),
 
     // Transaction

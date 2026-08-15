@@ -18,6 +18,7 @@ import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 import { runFlatPricingMigration } from "./migrate_flat_pricing";
 import { runSupportTicketMigration } from "./migrate_support_tickets";
+import { runSupportEmailMigration } from "./migrate_support_email";
 import { runIdempotencyMigration } from "./migrate_idempotency";
 import { runFraudMigration } from "./migrate_fraud";
 
@@ -282,6 +283,25 @@ app.use("/api/", generalApiLimiter);
     }
   } catch (e) {
     logger.error({ err: e }, "Support ticket migration FAILED — the support queue may be missing historical cases");
+  }
+  /*
+   * Email channel on the support cases. Must run AFTER the support tables exist.
+   *
+   * Not fatal. Email is a channel into support, not the ledger: booting without it
+   * costs the ability to open a case by email, which is strictly better than
+   * refusing to serve wallets and transfers over it. The inbound route reports
+   * itself unconfigured rather than half-working.
+   */
+  try {
+    const email = await runSupportEmailMigration();
+    if (email.columnsAdded.length || email.attachmentsTableCreated) {
+      logger.info({ ...email }, "Support email channel schema applied");
+    }
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Support email migration FAILED — inbound email cannot be threaded onto cases",
+    );
   }
   /*
    * Payment idempotency. FATAL on failure, unlike the migrations above.

@@ -62,6 +62,12 @@ interface AIConfigShape {
   readonly provider: AIProviderName;
   readonly fallbackProvider: AIProviderName | null;
   readonly requestTimeoutMs: number;
+  readonly credentialDiagnostics: {
+    present: Record<string, boolean>;
+    resolved: { region: string; credentialSource: string; configured: boolean };
+    missing: string[];
+    hint: string | null;
+  };
   readonly bedrock: {
     readonly region: string;
     readonly accessKeyId: string | undefined;
@@ -116,14 +122,31 @@ export const aiConfig: AIConfigShape = {
     get region(): string {
       return env("AI_BEDROCK_REGION") ?? env("AWS_REGION") ?? "us-east-1";
     },
+    /**
+     * Credentials, accepting a prefixed alias as well as the standard AWS names.
+     *
+     * `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` are the names the AWS SDK's own
+     * default chain uses and remain the primary spelling. The `AI_BEDROCK_`-prefixed
+     * aliases exist because:
+     *
+     *   - it matches the convention already established by AI_BEDROCK_REGION, so a
+     *     reader who set that one expects the others to work the same way; and
+     *   - some hosts reserve or inject their own `AWS_*` variables, and a platform
+     *     that overwrites AWS_ACCESS_KEY_ID leaves no way to configure Bedrock at
+     *     all without an alias.
+     *
+     * This is not a fallback that hides a problem: whichever name is set, the
+     * credential source is reported by `credentialSource`, and
+     * `credentialDiagnostics` names exactly which variables were found.
+     */
     get accessKeyId(): string | undefined {
-      return env("AWS_ACCESS_KEY_ID");
+      return env("AWS_ACCESS_KEY_ID") ?? env("AI_BEDROCK_ACCESS_KEY_ID");
     },
     get secretAccessKey(): string | undefined {
-      return env("AWS_SECRET_ACCESS_KEY");
+      return env("AWS_SECRET_ACCESS_KEY") ?? env("AI_BEDROCK_SECRET_ACCESS_KEY");
     },
     get sessionToken(): string | undefined {
-      return env("AWS_SESSION_TOKEN");
+      return env("AWS_SESSION_TOKEN") ?? env("AI_BEDROCK_SESSION_TOKEN");
     },
     /**
      * Explicit keys are optional on purpose.
@@ -152,6 +175,80 @@ export const aiConfig: AIConfigShape = {
       if (aiConfig.bedrock.accessKeyId && aiConfig.bedrock.secretAccessKey) return "explicit-keys";
       return aiConfig.bedrock.configured ? "ambient-role" : "none";
     },
+  },
+
+  /**
+   * WHICH variables are present — names and booleans only, never values.
+   *
+   * This exists because `configured: false` on its own is undiagnosable. A
+   * deployment that has "connected AWS" but still reports the assistant as
+   * unconfigured gives the operator nothing to act on: they cannot tell whether the
+   * key is missing, misspelled, set on the wrong service, or being stripped by the
+   * platform. Enumerating the candidate names answers it in one request.
+   *
+   * Safe to expose to an authenticated admin: presence of a variable is not its
+   * value, and the corresponding secret is never read here.
+   */
+  get credentialDiagnostics(): {
+    present: Record<string, boolean>;
+    resolved: { region: string; credentialSource: string; configured: boolean };
+    missing: string[];
+    hint: string | null;
+  } {
+    const names = [
+      "AWS_ACCESS_KEY_ID",
+      "AWS_SECRET_ACCESS_KEY",
+      "AI_BEDROCK_ACCESS_KEY_ID",
+      "AI_BEDROCK_SECRET_ACCESS_KEY",
+      "AWS_SESSION_TOKEN",
+      "AI_BEDROCK_REGION",
+      "AWS_REGION",
+      "AI_PROVIDER",
+      "AWS_BEDROCK_MODEL_ID",
+      "GENERAL_AI_MODEL",
+      "FIN_AI_MODEL",
+      "BEDROCK_GENERAL_AI_MODEL",
+      "BEDROCK_FIN_AI_MODEL",
+      "GEMINI_API_KEY",
+      // Ambient-role indicators. Their presence means credentials come from the
+      // host and explicit keys are not required.
+      "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+      "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+      "AWS_WEB_IDENTITY_TOKEN_FILE",
+      "AWS_PROFILE",
+    ];
+    const present: Record<string, boolean> = {};
+    for (const n of names) present[n] = env(n) !== undefined;
+
+    const hasKeyId = present.AWS_ACCESS_KEY_ID || present.AI_BEDROCK_ACCESS_KEY_ID;
+    const hasSecret = present.AWS_SECRET_ACCESS_KEY || present.AI_BEDROCK_SECRET_ACCESS_KEY;
+
+    const missing: string[] = [];
+    if (!hasKeyId) missing.push("AWS_ACCESS_KEY_ID (or AI_BEDROCK_ACCESS_KEY_ID)");
+    if (!hasSecret) missing.push("AWS_SECRET_ACCESS_KEY (or AI_BEDROCK_SECRET_ACCESS_KEY)");
+
+    let hint: string | null = null;
+    if (aiConfig.bedrock.configured) {
+      hint = null;
+    } else if (hasKeyId && !hasSecret) {
+      hint = "An access key id is set but the secret access key is not. Both are required.";
+    } else if (!hasKeyId && hasSecret) {
+      hint = "A secret access key is set but the access key id is not. Both are required.";
+    } else {
+      hint =
+        "No Bedrock credentials are visible to the server process. Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY on the API service (not only on the project), then redeploy so the process restarts with them.";
+    }
+
+    return {
+      present,
+      resolved: {
+        region: aiConfig.bedrock.region,
+        credentialSource: aiConfig.bedrock.credentialSource,
+        configured: aiConfig.bedrock.configured,
+      },
+      missing,
+      hint,
+    };
   },
 
   gemini: {

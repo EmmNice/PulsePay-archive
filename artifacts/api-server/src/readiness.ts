@@ -5,7 +5,9 @@
  * ─────────────────────────────────────────────────────────────────────────────
  * Several missing environment variables fail SILENTLY:
  *   - no TERMII_API_KEY   → sendSms() returns early; OTPs never send, no error
- *   - no RESEND_API_KEY   → sendEmail() returns early; same
+ *   - no email credentials for the provider EMAIL_PROVIDER names → sendEmail()
+ *     returns early; same. Reported by capability, not by vendor, so this stays
+ *     true after a provider switch.
  *   - no VAPID keys       → ephemeral keys per boot; push subs die every deploy
  *   - no PSB_VAS_DEBIT_ACCOUNT → VAS keys authenticate fine, then every airtime/
  *     data/electricity/cable vend throws at purchase time
@@ -32,9 +34,11 @@ export type ReadinessCheck =
   | "flutterwave"
   | "flutterwaveWebhookSecret"
   | "email"
+  | "inboundEmail"
   | "sms"
   | "pushNotifications"
-  | "kycEncryption";
+  | "kycEncryption"
+  | "aiAssistant";
 
 export interface CheckImpact {
   envVars: string[];
@@ -85,9 +89,28 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     breaks: "Flutterwave webhooks are rejected, so card funding never settles.",
     blocking: true,
   },
+  /*
+   * Email is reported by capability, not by vendor.
+   *
+   * `envVars` names the variable the CURRENTLY CONFIGURED provider needs, chosen at
+   * request time — see computeReadiness. Hardcoding RESEND_API_KEY here meant the
+   * readiness report would keep demanding a Resend key after a provider switch, and
+   * would report a correctly-configured deployment as broken.
+   */
   email: {
-    envVars: ["RESEND_API_KEY"],
-    breaks: "All email is silently skipped.",
+    envVars: ["EMAIL_PROVIDER", "RESEND_API_KEY"],
+    breaks: "All email is silently skipped — no OTPs, no support acknowledgements, no alerts.",
+    blocking: false,
+  },
+  inboundEmail: {
+    envVars: ["RESEND_WEBHOOK_SECRET"],
+    breaks:
+      "Customers cannot open or reply to a support case by email — inbound mail is rejected unverified.",
+    blocking: false,
+  },
+  aiAssistant: {
+    envVars: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AI_BEDROCK_REGION"],
+    breaks: "PulseAssist answers nothing; every AI reply falls back to the generic unavailable message.",
     blocking: false,
   },
   sms: {
@@ -119,8 +142,16 @@ export interface ProviderFlags {
   allaweeEnabled: boolean;
   flutterwaveEnabled: boolean;
   emailConfigured: boolean;
+  /** Inbound email: a provider that supports receiving AND a signing secret. */
+  inboundEmailConfigured: boolean;
+  /** Name of the active email provider, or null when misconfigured. Diagnostic. */
+  emailProvider: string | null;
+  /** Why the configured email provider could not be resolved, if it could not. */
+  emailProviderProblem: string | null;
   smsConfigured: boolean;
   vapidConfigured: boolean;
+  /** The AI provider reports itself configured (credentials resolvable). */
+  aiConfigured: boolean;
 }
 
 export interface ReadinessReport {
@@ -138,6 +169,13 @@ export interface ReadinessReport {
   };
   /** Provider base URLs that look like sandbox hosts or use plaintext http. */
   providerUrlWarnings: string[];
+  /** Which email provider is active and what it can do. Diagnostic only. */
+  email: {
+    provider: string | null;
+    outbound: boolean;
+    inbound: boolean;
+    problem: string | null;
+  };
   /** Which build is actually serving — see the note in computeReadiness(). */
   deployment: { commit: string; branch: string; startedAt: string; uptimeSeconds: number };
   features: Record<string, boolean>;
@@ -158,9 +196,11 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     flutterwave: flags.flutterwaveEnabled,
     flutterwaveWebhookSecret: !!env.FLW_SECRET_HASH,
     email: flags.emailConfigured,
+    inboundEmail: flags.inboundEmailConfigured,
     sms: flags.smsConfigured,
     pushNotifications: flags.vapidConfigured,
     kycEncryption: !!env.KYC_ENCRYPTION_KEY,
+    aiAssistant: flags.aiConfigured,
   };
 
   const checks = Object.fromEntries(
@@ -169,10 +209,38 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
 
   const missing = (Object.keys(configured) as ReadinessCheck[])
     .filter((k) => !configured[k])
-    .map((k) => ({ check: k, ...READINESS_IMPACT[k] }));
+    .map((k) => {
+      const impact = READINESS_IMPACT[k];
+      /*
+       * Name the variable the ACTIVE provider actually needs.
+       *
+       * Telling an operator who has set EMAIL_PROVIDER=pulseassist to go and set
+       * RESEND_API_KEY is worse than saying nothing — it sends them to fix the
+       * wrong thing. When the configured provider cannot be resolved at all, the
+       * problem is the provider name, so that is what gets reported.
+       */
+      if (k === "email" && flags.emailProviderProblem) {
+        return { check: k, ...impact, envVars: ["EMAIL_PROVIDER"], breaks: flags.emailProviderProblem };
+      }
+      return { check: k, ...impact };
+    });
 
   return {
     ready: missing.length === 0,
+
+    /**
+     * Which courier is carrying email, and whether inbound is safe to accept.
+     *
+     * Diagnostic only. Nothing in the support system branches on this — it exists
+     * so that "why did no acknowledgement go out" is answerable in one request
+     * without shell access.
+     */
+    email: {
+      provider: flags.emailProvider,
+      outbound: flags.emailConfigured,
+      inbound: flags.inboundEmailConfigured,
+      problem: flags.emailProviderProblem,
+    },
     // Surfaced because NODE_ENV drives cookie flags (SameSite/Secure), HSTS and
     // logging, and Railway does not set it automatically — a wrong value here is
     // a real misconfiguration that is otherwise invisible from outside.
