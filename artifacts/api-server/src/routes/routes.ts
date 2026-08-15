@@ -805,7 +805,17 @@ export async function registerRoutes(
     res.json(catalogue);
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", paymentFingerprint), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, requirePinForDebit(getUserId), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data"), async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", paymentFingerprint), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, requirePinForDebit(getUserId), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data", async (req: any) => {
+    // Same catalogue lookup the handler makes for pricing, so the fraud engine
+    // scores the actual charge rather than a client-supplied figure that has had
+    // no bearing on the price since the pricing fix above. Read-only and cached
+    // (see dataPlans.ts), so resolving it twice costs nothing beyond the handler's
+    // own lookup a moment later.
+    const body = req.body ?? {};
+    if (typeof body.phoneNumber !== "string" || typeof body.planId !== "string") return NaN;
+    const resolved = await resolveDataPlan(body.phoneNumber, body.planId);
+    return "error" in resolved ? NaN : resolved.plan.price;
+  }), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);

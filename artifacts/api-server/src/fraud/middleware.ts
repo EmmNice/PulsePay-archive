@@ -51,21 +51,42 @@ function readAmount(body: any): number {
  * `action` labels the route so an investigator can tell an airtime purchase from
  * a bank transfer without reverse-engineering the amount.
  *
- * FAILS OPEN, on purpose and unlike the limit check. A fraud score is a heuristic;
- * a database hiccup in the scoring path must not take payments down for every
- * customer. The limit and balance checks still fail closed, so an engine outage
- * cannot let money move that the customer did not have or was not allowed to send.
- * The failure is logged as a security event so an outage is visible rather than
- * silently permissive.
+ * `resolveAmount` overrides how the amount is read from the request. Most routes
+ * pass a client-stated figure straight through to the debit, so the default
+ * (`readAmount`, reading `body.amount`/`body.amountNgn`) is correct for them. Data
+ * bundles are the exception: the price is looked up from the provider's catalogue
+ * server-side (see the comment in dataPlans.ts on why the client's stated amount
+ * is never trusted for pricing), so the request body carries no reliable amount at
+ * all — sometimes none, sometimes one the client made up. Scoring against
+ * `readAmount` there either sees nothing (web, which never sends the field, so
+ * fraud scoring silently no-ops on every data purchase) or a figure the caller
+ * fabricated to keep their velocity/amount signals looking small while actually
+ * buying the most expensive bundle on the network (mobile, which still sends the
+ * now-ignored field). A route with priced-server-side goods supplies its own
+ * resolver so the engine scores what will actually be charged.
  */
-export function enforceFraudControls(action: string) {
+export function enforceFraudControls(
+  action: string,
+  resolveAmount: (req: any) => Promise<number> | number = (req: any) => readAmount(req?.body),
+) {
   return async (req: any, res: any, next: any): Promise<void> => {
     let assessment: Assessment | null = null;
     try {
       const userId: string = req.localUser?.id ?? req.user?.claims?.sub ?? req.user?.id ?? "";
       if (!userId) return next();
 
-      const amount = readAmount(req.body);
+      let amount: number;
+      try {
+        amount = await resolveAmount(req);
+      } catch (resolveErr: any) {
+        // The amount could not be determined ahead of the handler (e.g. the
+        // catalogue lookup failed). That is the handler's failure to report, not
+        // the fraud engine's — proceed unscored rather than surface a confusing
+        // error from the wrong layer. The handler will fail its own lookup and
+        // respond appropriately.
+        console.error(`[Fraud] Could not resolve amount for ${action} (proceeding unscored):`, resolveErr?.message);
+        return next();
+      }
       if (!Number.isFinite(amount) || amount <= 0) return next();
 
       const context = await gatherContext({
