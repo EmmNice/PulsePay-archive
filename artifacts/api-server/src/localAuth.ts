@@ -1092,10 +1092,8 @@ export function registerLocalAuthRoutes(app: Express) {
       await db.insert(passwordResetTokens).values({ userId: user.id, token, expiresAt, used: false });
 
       // APP_URL must be set in production (e.g. https://pulsepay.com.ng).
-      // Falls back to the dev-environment domain when one is configured, then localhost.
-      const baseUrl = process.env.APP_URL
-        ?? (process.env.REPLIT_DEV_DOMAIN ? `https://${process.env.REPLIT_DEV_DOMAIN}` : null)
-        ?? `http://localhost:5000`;
+      // Falls back to localhost so a local run still produces a usable link.
+      const baseUrl = process.env.APP_URL ?? `http://localhost:5000`;
       const resetLink = `${baseUrl}/reset-password?token=${rawToken}`;
 
       /*
