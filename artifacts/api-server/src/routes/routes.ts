@@ -1,6 +1,6 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { randomBytes, timingSafeEqual, randomInt } from "crypto";
+import { createHash, randomBytes, timingSafeEqual, randomInt } from "crypto";
 import path from "path";
 import fs from "fs";
 import { storage } from "../storage";
@@ -107,6 +107,7 @@ import {
   readIdempotencyKey,
   paymentFingerprint,
   creditNoteTag,
+  isDuplicateCreditMarker,
   countIndeterminateKeys,
 } from "../idempotency";
 import rateLimit from "express-rate-limit";
@@ -4252,13 +4253,34 @@ export async function registerRoutes(
        */
       const dedupeSubject =
         data?.customerId ?? data?.id ?? data?.cardId ?? data?.card_id ?? data?.card?.id ?? "unknown";
+      /*
+       * Fall back to a hash of the exact signed body when the payload carries no
+       * reference of its own.
+       *
+       * The dedupe was `if (event && !isMoneyEvent && dedupeRef)` — so a payload
+       * with no reference, transaction id, event id or timestamp skipped replay
+       * protection entirely. Allawee's signature covers only the body, with no
+       * nonce and no timestamp, which means a captured signed body is valid
+       * forever. Those two facts together made an unreferenced
+       * `customer.kyc.approved` replayable indefinitely: restore a Tier 2 that
+       * compliance had revoked, or reactivate a card frozen for fraud, by
+       * re-sending a request recorded once.
+       *
+       * The body hash is exactly the right key here: the signature is over the
+       * body, so two deliveries an attacker cannot distinguish are two deliveries
+       * we cannot distinguish either — and replaying requires byte-identical
+       * content, which this catches. A genuine repeat event from Allawee always
+       * differs somewhere (a timestamp, a status), so this does not suppress real
+       * ones.
+       */
       const dedupeRef =
         data?.reference ?? data?.transactionId ?? data?.transaction_id ?? data?.eventId ??
-        data?.timestamp ?? data?.updatedAt ?? data?.createdAt ?? null;
+        data?.timestamp ?? data?.updatedAt ?? data?.createdAt ??
+        `body:${createHash("sha256").update((req.rawBody as Buffer) ?? Buffer.from("")).digest("hex").slice(0, 32)}`;
       const isMoneyEvent =
         event === "card.transaction.created" || event === "card.transaction.approved" ||
         event === "card.debit" || event === "transaction.debit";
-      if (event && !isMoneyEvent && dedupeRef) {
+      if (event && !isMoneyEvent) {
         const stateEventKey = `${event}:${dedupeSubject}:${dedupeRef}`;
         try {
           await db.execute(sql`
@@ -4283,8 +4305,57 @@ export async function registerRoutes(
         const [user] = await db.select().from(users).where(eq(users.allaweeCustomerId, customerId));
         if (!user) { res.json({ ok: true }); return; }
 
+        /*
+         * Ask Allawee before raising a tier.
+         *
+         * This granted Tier 2 on the strength of the signature alone — the only
+         * privileged write in the whole webhook surface with no server-to-server
+         * re-confirmation. Every money event goes through
+         * handleInboundWebhook's mandatory `confirm()` step for exactly this
+         * reason, and a KYC tier is not a smaller decision than a credit: Tier 2
+         * lifts the balance cap and unlocks USD card issuance.
+         *
+         * A signature proves the body was authored by someone holding the shared
+         * key. It does not prove the customer passed verification, and it cannot
+         * prove the body is not one we have seen before. So we ask the source of
+         * truth, and grant only what it reports.
+         *
+         * If Allawee is unreachable we refuse to grant and let Allawee retry —
+         * failing closed on a privilege escalation is the cheap direction, because
+         * the customer is either approved (and the retry lands) or they are not.
+         */
+        let allaweeConfirmedApproved = false;
+        let allaweeConfirmationNote = "";
+        try {
+          const remote = await allawee.getCustomer(String(customerId));
+          const remoteStatus = String(
+            (remote as any)?.status ?? (remote as any)?.kycStatus ?? (remote as any)?.verificationStatus ?? "",
+          ).toUpperCase();
+          allaweeConfirmedApproved = remoteStatus === "APPROVED" || remoteStatus === "VERIFIED" || remoteStatus === "ACTIVE";
+          allaweeConfirmationNote = remoteStatus || "no status field";
+        } catch (err: any) {
+          allaweeConfirmationNote = `unreachable: ${scrubProviderMessage(String(err?.message ?? ""))}`;
+        }
+
+        if (!allaweeConfirmedApproved) {
+          console.warn(
+            `[Allawee Webhook] kyc.approved for customer ${customerId} NOT confirmed by Allawee ` +
+              `(${allaweeConfirmationNote}) — tier unchanged.`,
+          );
+          logSecurityEvent("kyc_bypass_attempt", {
+            userId: user.id,
+            ipAddress: getClientIp(req),
+            endpoint: "/api/webhooks/allawee",
+            severity: "high",
+            details: `customer.kyc.approved could not be confirmed with Allawee (${allaweeConfirmationNote}) — Tier 2 refused`,
+          }).catch(() => {});
+          { res.json({ ok: true, confirmed: false }); return; }
+        }
+
         await db.update(users).set({
-          kycTier: 2,
+          // GREATEST, so a webhook can never demote a customer who has already
+          // reached Tier 3 through the admin review workflow.
+          kycTier: sql`GREATEST(${users.kycTier}, 2)`,
           allaweeStatus: "APPROVED",
           kycRejectionReason: null,
           updatedAt: new Date(),
@@ -6609,35 +6680,49 @@ export async function registerRoutes(
       const amountNgn = verified.amount;
       const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference: ref });
 
-      // Idempotency: atomically check + credit to prevent double-credit on replayed callbacks
+      /*
+       * Same credit as the webhook and the verify route: capped, fee-netted, and
+       * exactly-once on the unique marker.
+       *
+       * This path had drifted from the other two. It wrote `balance + amount`
+       * directly with no KYC balance cap, it did not deduct the inbound funding fee
+       * (so funding via the browser redirect was free while funding via the webhook
+       * was not), and its idempotency was the same non-atomic
+       * `SELECT ... WHERE note = <marker>` read.
+       */
       const wallet = await getOrCreateWallet(userId);
-      const result = await db.transaction(async (tx) => {
-        const existing = await tx.select({ id: transactions.id }).from(transactions)
-          .where(eq(transactions.note, noteTag)).limit(1);
-        if (existing.length) return { duplicate: true } as const;
+      const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
+      const inboundFee = await computeInboundFee(amountNgn);
+      const netCredit = koboToNumber(subKobo(toKobo(amountNgn), toKobo(inboundFee)));
 
-        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
-        const [updated] = await tx
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} + ${amountNgn.toFixed(2)}::numeric` })
-          .where(eq(wallets.id, wallet.id))
-          .returning();
-        if (!updated) throw new Error("Wallet not found");
-        await tx.insert(transactions).values({
-          fromWalletId: null, toWalletId: wallet.id,
-          amount: amountNgn.toFixed(2), type: "card_funding", status: "completed", note: noteTag,
-          ...runningBalance(updated.balance, amountNgn.toFixed(2), "CREDIT"),
+      try {
+        await storage.creditWallet(wallet.id, netCredit, noteTag, "card_funding", {
+          gatewayReference: ref,
+          capLimit: balanceCapFor(capUser?.kycTier),
         });
-        return { duplicate: false } as const;
-      });
-
-      if (result.duplicate) {
-        // Already credited — redirect to success so the user isn't confused
-        return res.redirect("/add-funds?success=card&amount=" + amountNgn);
+        storage.createNotification({ userId, title: "Wallet Funded ✓", body: `₦${netCredit.toLocaleString("en-NG")} added to your wallet via card payment.`, type: "success" }).catch(() => {});
+      } catch (err: any) {
+        if (isDuplicateCreditMarker(err)) {
+          // Another path got there first. That is the correct outcome, not an error.
+          console.log(`[Flutterwave callback] ${ref} already credited via another path`);
+        } else if (err?.message === "CAP_EXCEEDED") {
+          console.error(`[Flutterwave callback] ⛔ CAP BREACH ref=${ref} user=${userId} — NOT credited, manual reconciliation required.`);
+          return res.redirect("/add-funds?error=kyc_balance_cap");
+        } else {
+          throw err;
+        }
       }
 
-      storage.createNotification({ userId, title: "Wallet Funded ✓", body: `₦${amountNgn.toLocaleString("en-NG")} added to your wallet via card payment.`, type: "success" }).catch(() => {});
-      res.redirect("/add-funds?success=card&amount=" + amountNgn);
+      /*
+       * No amount in the redirect.
+       *
+       * This is an unauthenticated URL and the beneficiary comes from the provider's
+       * verified metadata, not from the query string — so a caller who learned
+       * somebody else's reference could not steal the money, but the redirect told
+       * them how much that person had just funded. The client reads the balance from
+       * the API, where there is a session behind the answer.
+       */
+      res.redirect("/add-funds?success=card");
     } catch (e: any) {
       console.error("[Flutterwave callback]", e);
       res.redirect("/add-funds?error=server_error");
@@ -11482,36 +11567,56 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) { res.status(400).json({ message: "Invalid amount" }); return; }
 
-      // Atomic idempotency check + credit to prevent race conditions
+      /*
+       * Credit through storage.creditWallet, like every other inbound path.
+       *
+       * The hand-rolled transaction this replaces had two defects.
+       *
+       * It called itself an "atomic idempotency check + credit", but a
+       * `SELECT ... WHERE note = <marker>` followed by an INSERT is not exclusion
+       * under READ COMMITTED. Three paths can credit one card funding — this route,
+       * the browser redirect callback, and the Flutterwave webhook — and all three
+       * used that same read. The wallet row lock serialised their writes; it did not
+       * stop both from having already decided "not yet credited". The marker now has
+       * a unique index behind it (see migrate_wallet_integrity.ts) and a collision
+       * means the money is already in, which is success.
+       *
+       * More seriously, it wrote `balance + amount` with a bare
+       * `WHERE id = <wallet>` and no KYC balance cap. Every other credit path
+       * enforces one — creditWallet folds it into the same locked UPDATE, the
+       * webhook resolves it with balanceCapFor and hard-fails on CAP_EXCEEDED, the
+       * internal transfer applies the recipient's. So a Tier 0 wallet capped at
+       * ₦20,000 could be filled to ₦1,000,000 per funding through this route, and
+       * the money was then spendable through paths that check the size of each
+       * payment but never where the balance came from.
+       */
       const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference });
       const wallet = await getOrCreateWallet(userId);
+      const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
+      const capLimit = balanceCapFor(capUser?.kycTier);
 
-      const result = await db.transaction(async (tx) => {
-        const existing = await tx.select({ id: transactions.id }).from(transactions)
-          .where(eq(transactions.note, noteTag)).limit(1);
-        if (existing.length) return { duplicate: true } as const;
-
-        // Lock wallet row and credit atomically
-        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
-        const [updated] = await tx
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} + ${creditAmount.toFixed(2)}::numeric` })
-          .where(eq(wallets.id, wallet.id))
-          .returning();
-        if (!updated) throw new Error("Wallet not found");
-        const [txRecord] = await tx.insert(transactions).values({
-          fromWalletId: null,
-          toWalletId: wallet.id,
-          amount: creditAmount.toFixed(2),
-          type: "card_funding",
-          status: "completed",
-          note: noteTag,
-          ...runningBalance(updated.balance, creditAmount.toFixed(2), "CREDIT"),
-        }).returning();
-        return { duplicate: false, transaction: txRecord, wallet: updated } as const;
-      });
-
-      if (result.duplicate) { res.status(409).json({ message: "This payment has already been credited." }); return; }
+      let result: { transaction?: { id: number }; wallet: { balance: string } };
+      try {
+        const credited = await storage.creditWallet(
+          wallet.id,
+          creditAmount,
+          noteTag,
+          "card_funding",
+          { gatewayReference: String(reference), capLimit },
+        );
+        result = { transaction: credited.transaction, wallet: credited.wallet };
+      } catch (err: any) {
+        if (isDuplicateCreditMarker(err)) {
+          { res.status(409).json({ message: "This payment has already been credited." }); return; }
+        }
+        if (err?.message === "CAP_EXCEEDED") {
+          { res.status(400).json({
+            code: "KYC_BALANCE_CAP_EXCEEDED",
+            message: `This would take your balance past the ₦${(capLimit ?? 0).toLocaleString("en-NG")} limit for your verification tier. Complete the next KYC tier to raise it.`,
+          }); return; }
+        }
+        throw err;
+      }
 
       // Email notification
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));

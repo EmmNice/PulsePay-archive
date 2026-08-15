@@ -262,13 +262,63 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
     const status = String(res?.status ?? "").toUpperCase();
     const code = String(res?.responseCode ?? (res as any)?.data?.responseCode ?? "");
     const d: any = (res as any)?.data ?? {};
+    const envelopeOk = code === "00" || status === "SUCCESS";
 
-    const confirmed = code === "00" || status === "SUCCESS";
+    const amount = str(d.amount) ?? str(d.amountpaid) ?? str(d.transactionAmount);
+
+    /*
+     * An envelope is not a confirmation.
+     *
+     * `confirmed` used to be `code === "00" || status === "SUCCESS"` and nothing
+     * else — so a success envelope carrying an empty `data`, or describing some
+     * other transfer entirely, confirmed the credit. Nothing required the response
+     * to be ABOUT the event we are crediting. Flutterwave's provider does require
+     * that (it refuses a body pairing one transaction's id with another's tx_ref);
+     * this one did not.
+     *
+     * Two additions, both fail-closed:
+     *
+     *   1. The response must actually price the transfer. Without an amount there
+     *      is nothing to credit — and the generic handler used to fall back to the
+     *      webhook body's figure at that point, which is how a caller holding the
+     *      Basic Auth credential could name their own amount.
+     *
+     *   2. Where 9PSB echoes a session id or destination account, it must match the
+     *      one we asked about. When it echoes neither we cannot cross-check, so the
+     *      amount requirement above is what carries the weight.
+     */
+    const echoedSession =
+      str(d.sessionId) ?? str(d.sessionID) ?? str(d.nipsessionid) ??
+      str(d.transactionref) ?? str(d.externalreference) ?? str(d.externalReference);
+    const echoedAccount =
+      str(d.accountNumber) ?? str(d.accountnumber) ?? str(d.accountnumbser);
+
+    if (echoedSession && evt.providerRef && echoedSession !== evt.providerRef) {
+      return {
+        confirmed: false,
+        message: `requery describes session ${echoedSession}, not ${evt.providerRef}`,
+        raw: res,
+      };
+    }
+    if (echoedAccount && evt.accountNumber && echoedAccount !== evt.accountNumber) {
+      return {
+        confirmed: false,
+        message: `requery describes account ${echoedAccount}, not ${evt.accountNumber}`,
+        raw: res,
+      };
+    }
+    if (envelopeOk && !amount) {
+      return {
+        confirmed: false,
+        message: "requery returned a success envelope with no amount — cannot price this inflow",
+        raw: res,
+      };
+    }
 
     return {
-      confirmed,
-      // Prefer a provider-stated amount so we credit THEIR number, not the webhook's.
-      amount: str(d.amount) ?? str(d.amountpaid) ?? str(d.transactionAmount),
+      confirmed: envelopeOk,
+      // The provider's number. The generic handler credits only this.
+      amount,
       message: res?.message,
       raw: res,
     };
