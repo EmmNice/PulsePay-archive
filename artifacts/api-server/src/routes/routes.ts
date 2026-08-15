@@ -195,6 +195,7 @@ import * as cardFees from "../cards/fees";
 // The single authority on the NGN/USD rate. Nothing else in this file may read
 // `card_settings.fx_*` or write a rate literal — there were four such readers.
 import * as cardFx from "../cards/fx";
+import { reverseCardTransaction } from "../cards/reversal";
 import * as cardWithdrawal from "../cards/withdrawal";
 import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus } from "../onboarding";
 import { enforceFraudControls } from "../fraud/middleware";
@@ -7069,53 +7070,34 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (!reason) { res.status(400).json({ message: "Reversal reason is required." }); return; }
       const adminId = getUserId(req);
 
-      const [tx] = await db.select().from(cardTransactions).where(eq(cardTransactions.id, parseInt(id)));
-      if (!tx) { res.status(404).json({ message: "Card transaction not found." }); return; }
-      if (tx.type === "REVERSAL") { res.status(400).json({ message: "This transaction is already a reversal." }); return; }
-
-      // Only reverse DEBIT transactions
-      if (tx.type !== "DEBIT" && tx.type !== "FEE") { res.status(400).json({ message: "Only DEBIT or FEE transactions can be reversed." }); return; }
-
       /*
-       * Reverse at the rate the ORIGINAL transaction happened at, falling back to
-       * the current wholesale rate for rows written before the rate was recorded.
-       *
-       * This line used to be `parseFloat(tx.amount) * 1650` — a hardcoded rate,
-       * with a comment conceding it should pull live FX. It meant an operator who
-       * updated the rate in the admin panel changed funding, withdrawal and fees
-       * but not reversals, which kept using 1650 indefinitely. Worse than being
-       * stale: reversing a conversion at today's rate hands back a different
-       * amount of naira than the customer paid, so a reversal was a small
-       * unintended FX trade in whichever direction the rate had moved.
+       * The claim, the FX rate lookup, the wallet credit and the new REVERSAL
+       * row all happen inside cards/reversal.ts. See its module docblock for the
+       * bug this replaced: two admins reversing the same transaction at once, or
+       * one double-click, could both credit the wallet for one original debit.
        */
-      const historicalRate = tx.fxBaseRate ? parseFloat(tx.fxBaseRate) : null;
-      const reversalRate = historicalRate ?? (await cardFx.getFxConfig(db)).baseRate;
-      const amountNgn = tx.currency === "USD"
-        ? parseFloat((parseFloat(tx.amount) * reversalRate).toFixed(2))
-        : parseFloat(tx.amount);
+      const result = await reverseCardTransaction({ txId: parseInt(id), adminId, reason });
+      if (!result.ok) {
+        switch (result.failure.code) {
+          case "NOT_FOUND":
+            res.status(404).json({ message: "Card transaction not found." });
+            return;
+          case "ALREADY_REVERSAL":
+            res.status(400).json({ message: "This transaction is already a reversal." });
+            return;
+          case "NOT_REVERSIBLE":
+            res.status(400).json({ message: "Only DEBIT or FEE transactions can be reversed." });
+            return;
+          case "ALREADY_REVERSED":
+            res.status(409).json({ message: "This transaction has already been reversed." });
+            return;
+        }
+      }
 
-      // Credit back to user's wallet
-      const wallet = await getOrCreateWallet(tx.userId);
-      await storage.creditWallet(wallet.id, amountNgn, `Manual reversal: ${reason}`, "reversal");
+      await auditLog(req, "CARD_REVERSAL", "card_transaction", id, { amountNgn: result.amountNgn, reason, adminId });
+      await logCardAdminView(req, result.userId, `manual reversal of card tx #${id}: ${reason}`);
 
-      // Record the reversal as a new card transaction entry
-      await db.insert(cardTransactions).values({
-        cardId: tx.cardId,
-        userId: tx.userId,
-        amount: tx.amount,
-        currency: tx.currency,
-        type: "REVERSAL",
-        status: "SUCCESS",
-        description: `Reversal of tx #${tx.id}: ${reason}`,
-        providerRef: tx.providerRef,
-      });
-
-      // Reversal recorded in card_transactions and wallet credit above — no global bell notification
-
-      await auditLog(req, "CARD_REVERSAL", "card_transaction", id, { originalTx: tx.id, amountNgn, reason, adminId });
-      await logCardAdminView(req, tx.userId, `manual reversal of card tx #${id}: ${reason}`);
-
-      res.json({ success: true, amountNgn, message: `₦${amountNgn.toLocaleString("en-NG")} credited to user wallet.` });
+      res.json({ success: true, amountNgn: result.amountNgn, message: `₦${result.amountNgn.toLocaleString("en-NG")} credited to user wallet.` });
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: e.message });
