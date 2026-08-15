@@ -1,4 +1,5 @@
 import { recordProviderFailure } from "../providerDiag.js";
+import { polishFinReply } from "./finPolish.js";
 import { AIProviderFactory } from "./AIProviderFactory.js";
 import { aiConfig } from "./config/AIConfig.js";
 import {
@@ -235,8 +236,24 @@ export const AIService = {
       const escalate = /\[ESCALATE\]\s*$/i.test(response.text.trim());
       const cleaned = response.text.replace(/\[ESCALATE\]\s*$/i, "").trim();
 
+      /*
+       * Deterministic cleanup.
+       *
+       * Two habits survived three rounds of explicit instruction in live testing —
+       * closing with "Is there anything else I can help with?" and self-correcting
+       * mid-reply. A prompt is a request; for a rule that must hold every time, code
+       * is the only thing that holds it. See finPolish.ts for what it will and will
+       * not touch.
+       */
+      const { text: polished, report } = polishFinReply(cleaned);
+      if (report.selfCorrected || report.bulletCount > 5) {
+        console.warn(
+          `[Fin] reply broke the voice standard — selfCorrected=${report.selfCorrected} bullets=${report.bulletCount}`,
+        );
+      }
+
       return {
-        reply: cleaned,
+        reply: polished,
         escalate,
         degraded: false,
         provider: response.provider,
