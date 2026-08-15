@@ -101,7 +101,12 @@ describe("habits that cannot be safely rewritten are measured, not repaired", ()
 
   it("reports a clean reply as clean", () => {
     const { report } = polishFinReply("Your available balance is **₦500.00**.");
-    expect(report).toEqual({ strippedTrailingOffer: false, selfCorrected: false, bulletCount: 0 });
+    expect(report).toEqual({
+      strippedTrailingOffer: false,
+      strippedEmoji: false,
+      selfCorrected: false,
+      bulletCount: 0,
+    });
   });
 });
 

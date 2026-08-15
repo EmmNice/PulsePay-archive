@@ -12,9 +12,16 @@
  *   2. Self-correcting mid-reply — "Let me be precise —" followed by a second
  *      attempt at the same figures.
  *
+ * A third joined them. `## FORMATTING` has said "no emoji" since the voice standard
+ * was written, and asked "ok", the deployed assistant replied with a single thumbs-up
+ * and nothing else. A pictograph from a financial assistant is precisely the generic-
+ * chatbot register the product is not meant to have, and the formatting note is the
+ * LAST section of the prompt — the one a model short of attention drops first.
+ *
  * A prompt is a request. For a rule that must hold every time, code is the only
- * thing that holds it. So the trailing offer is REMOVED here, deterministically,
- * and the reply is measured for the habits that cannot be safely rewritten.
+ * thing that holds it. So the trailing offer and any emoji are REMOVED here,
+ * deterministically, and the reply is measured for the habits that cannot be safely
+ * rewritten.
  *
  * ## What this deliberately does NOT do
  *
@@ -64,9 +71,46 @@ export function stripTrailingOffer(reply: string): { text: string; stripped: boo
   return { text: head, stripped: true };
 }
 
+/**
+ * Everything pictographic, plus the joiners and selectors that compose them.
+ *
+ * `Extended_Pictographic` is the property that actually covers emoji, including the
+ * ones outside the obvious blocks — ⚠, ✂, ☎ and the rest of the legacy dingbats that
+ * render in colour on a phone. Deliberately narrower than "symbols": the arrow in
+ * "Services → Support" and the middot in a history preview are punctuation Fin is
+ * meant to use, and neither is Extended_Pictographic.
+ */
+const EMOJI = /[\p{Extended_Pictographic}\u{FE0F}\u{FE0E}\u{200D}\u{20E3}]|[\u{1F3FB}-\u{1F3FF}]/gu;
+
+/**
+ * What Fin says when removing the emoji leaves nothing.
+ *
+ * Only reachable when the entire reply was pictographic — which is exactly the case
+ * observed: "ok" answered with a lone thumbs-up. Two words, because that is what the
+ * voice standard asks for on an acknowledgement, and because returning an empty string
+ * would render as a blank bubble the customer cannot interpret.
+ *
+ * Not a fabrication: it states nothing about the customer's money, and the turn it
+ * replaces conveyed no information either.
+ */
+const BARE_ACKNOWLEDGEMENT = "Understood.";
+
+/** Remove every emoji, and supply a plain acknowledgement if that empties the reply. */
+export function stripEmoji(reply: string): { text: string; stripped: boolean } {
+  if (!EMOJI.test(reply)) return { text: reply, stripped: false };
+  // Collapse the whitespace the removal leaves behind, e.g. "Done ✅ — all set".
+  const cleaned = reply
+    .replace(EMOJI, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+$/gm, "")
+    .trim();
+  return { text: cleaned || BARE_ACKNOWLEDGEMENT, stripped: true };
+}
+
 /** Habits worth recording when they survive the prompt. */
 export interface PolishReport {
   strippedTrailingOffer: boolean;
+  strippedEmoji: boolean;
   selfCorrected: boolean;
   bulletCount: number;
 }
@@ -81,12 +125,19 @@ export interface PolishReport {
  */
 export function polishFinReply(reply: string): { text: string; report: PolishReport } {
   const lower = reply.toLowerCase();
-  const { text, stripped } = stripTrailingOffer(reply);
+  /*
+   * Emoji first. A reply ending "...anything else? 🙂" would otherwise leave the
+   * emoji as the final "sentence", and the trailing-offer matcher would not
+   * recognise the offer in front of it.
+   */
+  const withoutEmoji = stripEmoji(reply);
+  const { text, stripped } = stripTrailingOffer(withoutEmoji.text);
 
   return {
-    text: text.trimEnd(),
+    text: text.trimEnd() || BARE_ACKNOWLEDGEMENT,
     report: {
       strippedTrailingOffer: stripped,
+      strippedEmoji: withoutEmoji.stripped,
       selfCorrected: BANNED_SELF_CORRECTION.some((p) => lower.includes(p)),
       bulletCount: (reply.match(/^\s*-\s/gm) ?? []).length,
     },
