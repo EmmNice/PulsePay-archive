@@ -430,31 +430,68 @@ export class DatabaseStorage implements IStorage {
     for (const sub of activeSubs) {
       try {
         await db.transaction(async (tx) => {
-          // Lock wallet row — prevents concurrent cron runs from double-charging
-          await tx.execute(sql`SELECT id FROM wallets WHERE id = ${sub.walletId} FOR UPDATE`);
-          const [wallet] = await tx.select().from(wallets).where(eq(wallets.id, sub.walletId)).limit(1);
+          /*
+           * Lock the SUBSCRIPTION row first, then re-read it from inside the
+           * lock, before deciding anything.
+           *
+           * `activeSubs` above is read with a plain SELECT, outside any lock. Two
+           * overlapping runs of this cron — a slow run still going when the next
+           * hourly interval fires, or, once this process is ever scaled to more
+           * than one instance, two instances running the same interval — would
+           * both see the same subscription as due in that outer query.
+           *
+           * The wallet lock further down already serialises the two transactions
+           * against each other, but serialising is not the same as making the
+           * second one a no-op: without re-reading the subscription from inside
+           * a lock, the second transaction would simply wait for the first to
+           * commit and then debit again, because every decision it makes — the
+           * amount, the next date — was computed from the stale `sub` object
+           * captured before either transaction started.
+           *
+           * `FOR UPDATE` here makes the second transaction block until the first
+           * commits its advanced `nextPaymentDate`, and the fresh SELECT
+           * afterwards sees that advance. `lte` against `today` is re-evaluated
+           * on the fresh row, so the second transaction correctly finds the
+           * subscription no longer due and returns without charging again.
+           *
+           * This does NOT change the existing insufficient-balance behaviour:
+           * that path still returns before the date is advanced, so an
+           * underfunded wallet is retried on the next hourly run within the
+           * same day, exactly as before.
+           */
+          const [fresh] = await tx
+            .select()
+            .from(subscriptions)
+            .where(eq(subscriptions.id, sub.id))
+            .for("update");
+          if (!fresh || !fresh.isActive) return;
+          if (new Date(fresh.nextPaymentDate) > today) return; // Already billed by a concurrent run.
+
+          // Lock wallet row — serialises this debit against every other writer.
+          await tx.execute(sql`SELECT id FROM wallets WHERE id = ${fresh.walletId} FOR UPDATE`);
+          const [wallet] = await tx.select().from(wallets).where(eq(wallets.id, fresh.walletId)).limit(1);
           if (!wallet) return;
-          const amount = parseFloat(sub.amount);
+          const amount = parseFloat(fresh.amount);
           const balance = parseFloat(wallet.balance);
           if (balance < amount) return; // Skip — insufficient balance; will retry next cycle
           // Advance next payment date
-          const nextDate = new Date(sub.nextPaymentDate);
-          if (sub.frequency === "weekly") nextDate.setDate(nextDate.getDate() + 7);
-          else if (sub.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
-          else if (sub.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
+          const nextDate = new Date(fresh.nextPaymentDate);
+          if (fresh.frequency === "weekly") nextDate.setDate(nextDate.getDate() + 7);
+          else if (fresh.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
+          else if (fresh.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
           // All three writes in the same atomic transaction — none can partially succeed
           const [subWallet] = await tx.update(wallets)
             .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
-            .where(eq(wallets.id, sub.walletId))
+            .where(eq(wallets.id, fresh.walletId))
             .returning();
           await tx.insert(transactions).values({
-            fromWalletId: sub.walletId, toWalletId: null,
-            amount: sub.amount, type: "subscription", status: "completed",
-            note: `Paid ${sub.name} subscription`,
+            fromWalletId: fresh.walletId, toWalletId: null,
+            amount: fresh.amount, type: "subscription", status: "completed",
+            note: `Paid ${fresh.name} subscription`,
             // Module 5B: running-balance snapshot for statement reconciliation.
-            ...runningBalance(subWallet.balance, sub.amount, "DEBIT"),
+            ...runningBalance(subWallet.balance, fresh.amount, "DEBIT"),
           });
-          await tx.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, sub.id));
+          await tx.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, fresh.id));
         });
       } catch (err: any) {
         console.error(`[RecurringPayments] Failed for subscription ${sub.id}:`, err?.stack ?? err?.message);
