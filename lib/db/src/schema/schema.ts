@@ -967,7 +967,13 @@ export type InsertSubscription = z.infer<typeof insertSubscriptionSchema>;
 export type InsertSupportMessage = z.infer<typeof insertSupportMessageSchema>;
 export type InsertVault = z.infer<typeof insertVaultSchema>;
 
-// ── OTP Verifications (email verification on signup) ─────────────────────────
+/**
+ * LEGACY email-OTP storage. Superseded by `contactVerifications` below.
+ *
+ * Retained only so signups that were mid-flight when that table shipped can still
+ * complete: `/api/auth/verify-otp` reads the new table first and falls back to
+ * this one. Nothing writes here any more. Safe to drop once no rows remain.
+ */
 export const otpVerifications = pgTable(
   "otp_verifications",
   {
@@ -978,6 +984,48 @@ export const otpVerifications = pgTable(
     expiresAt: timestamp("expires_at").notNull(),
   },
   (t) => [index("idx_otp_verifications_email").on(t.email)]
+);
+
+/**
+ * Contact-verification codes for email and phone.
+ *
+ * ## What was wrong with `otp_verifications`
+ *
+ * - **Codes were stored in plain text.** A database read — a backup, a support
+ *   query, an injection — handed over live credentials for any pending account.
+ * - **No attempt counter.** A wrong code returned 400 and left the row intact, so
+ *   a code could be guessed indefinitely within its 5-minute life. The only brake
+ *   was a 10-request/15-min limit scoped to the IP, not to the account.
+ * - **Keyed by email string, not user id**, so it could not express a phone code
+ *   at all, and could not be joined or cascaded.
+ *
+ * The pattern here is the one already used for the CBN device-reactivation OTP on
+ * `users` (bcrypt hash + an attempts column) — applied properly and per channel.
+ */
+export const contactVerifications = pgTable(
+  "contact_verifications",
+  {
+    id: serial("id").primaryKey(),
+    userId: varchar("user_id").notNull(),
+    /** EMAIL | PHONE — one live code per channel per user. */
+    channel: varchar("channel").notNull(),
+    /**
+     * The address the code went to, kept so the UI can say "sent to 08•••1234"
+     * and so a code is invalidated if the customer corrects a typo'd number.
+     */
+    destination: varchar("destination").notNull(),
+    /** bcrypt hash. The plaintext code exists only in the email/SMS. */
+    codeHash: varchar("code_hash").notNull(),
+    attempts: integer("attempts").default(0).notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    /** Set when the code is successfully used. A consumed code cannot be replayed. */
+    consumedAt: timestamp("consumed_at"),
+    createdAt: timestamp("created_at").defaultNow(),
+  },
+  (t) => [
+    index("idx_contact_verifications_user_channel").on(t.userId, t.channel),
+    index("idx_contact_verifications_expires").on(t.expiresAt),
+  ]
 );
 
 // ── Admin Audit Log ──────────────────────────────────────────────────────────

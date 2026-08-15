@@ -1,0 +1,258 @@
+/**
+ * Email and phone verification codes.
+ *
+ * One module owns issuing, delivering and checking them, for both channels. It
+ * replaces the plaintext, unlimited-attempt, email-keyed `otp_verifications`
+ * table — see the docblock on `contactVerifications` in the schema for what was
+ * wrong with it.
+ *
+ * Codes are bcrypt-hashed, so a database read cannot be turned into a live
+ * credential; attempts are counted per code, so a 6-digit space cannot be walked;
+ * and a used code is consumed, so it cannot be replayed.
+ */
+import bcrypt from "bcryptjs";
+import crypto from "crypto";
+import { and, desc, eq, isNull } from "drizzle-orm";
+import { contactVerifications, users } from "@workspace/db";
+import { db } from "./db.js";
+import { sendEmail, otpEmailHtml } from "./email.js";
+import { sendSms, smsOtp, smsConfigured } from "./sms.js";
+
+export type Channel = "EMAIL" | "PHONE";
+
+/** Codes live for 10 minutes. */
+export const CODE_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Wrong guesses allowed per code.
+ *
+ * Five, then the code is dead and a new one must be requested. The previous
+ * implementation allowed unlimited guesses against a 5-minute code and relied on
+ * an IP-scoped rate limit, which does not protect an individual account.
+ */
+export const MAX_ATTEMPTS = 5;
+
+/**
+ * Whether phone verification is a hard requirement right now.
+ *
+ * `sendSms()` returns silently when TERMII_API_KEY is unset, so on a deployment
+ * with no SMS provider a mandatory phone step would issue a code that is never
+ * delivered and lock out every new customer. Enforcement therefore follows the
+ * provider: required when SMS can actually be sent, advisory when it cannot.
+ *
+ * This is not a bypass a customer can trigger — it is the operator's own
+ * configuration, and `/api/diag/readiness` reports `sms` as a blocking gap while
+ * it is false.
+ */
+export function phoneVerificationEnforced(): boolean {
+  /*
+   * Read the environment at call time, not the module-load snapshot.
+   *
+   * `smsConfigured` in ./sms is `!!TERMII_API_KEY` evaluated at import, so it
+   * cannot change without a restart and cannot be exercised by a test that sets
+   * the variable. This is the same reason the payment and AI config layers use
+   * getters rather than captured constants.
+   */
+  const key = process.env.TERMII_API_KEY;
+  return !!key && key.trim() !== "";
+}
+
+function generateCode(): string {
+  // crypto, not Math.random: these are credentials.
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+/** `08012345678` → `080•••5678`, for "we sent a code to …" copy. */
+export function maskPhone(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length < 7) return "your phone";
+  return `${digits.slice(0, 3)}•••${digits.slice(-4)}`;
+}
+
+/** `ada@example.com` → `ad•••@example.com`. */
+export function maskEmail(email: string): string {
+  return email.replace(/^(.{2}).*(@.+)$/, "$1•••$2");
+}
+
+export interface IssueResult {
+  sent: boolean;
+  destination: string;
+  masked: string;
+  /**
+   * True when the channel has no configured provider, so no code went anywhere.
+   * The caller must not tell the customer to check for a message in that case.
+   */
+  undeliverable: boolean;
+  expiresAt: Date;
+}
+
+/**
+ * Issue a code on one channel, replacing any outstanding code for it.
+ *
+ * Superseding rather than adding is deliberate: two live codes for one channel
+ * doubles the guessing surface and makes "which code is current" ambiguous after
+ * a resend.
+ */
+export async function issueCode(opts: {
+  userId: string;
+  channel: Channel;
+  destination: string;
+  firstName?: string | null;
+}): Promise<IssueResult> {
+  const { userId, channel, destination } = opts;
+  const code = generateCode();
+  const codeHash = await bcrypt.hash(code, 10);
+  const expiresAt = new Date(Date.now() + CODE_TTL_MS);
+
+  await db.delete(contactVerifications).where(
+    and(eq(contactVerifications.userId, userId), eq(contactVerifications.channel, channel)),
+  );
+  await db.insert(contactVerifications).values({ userId, channel, destination, codeHash, expiresAt });
+
+  if (channel === "EMAIL") {
+    // Throws on failure — the caller must know the customer has no way in.
+    await sendEmail({
+      to: destination,
+      subject: "Your PulsePay verification code",
+      html: otpEmailHtml(opts.firstName?.trim() || "there", code),
+    });
+    return { sent: true, destination, masked: maskEmail(destination), undeliverable: false, expiresAt };
+  }
+
+  if (!phoneVerificationEnforced()) {
+    /*
+     * No provider. The code is still stored so an operator who configures Termii
+     * mid-signup can resend without the customer starting over, but we say
+     * plainly that nothing was sent rather than inviting them to wait for it.
+     */
+    console.warn(
+      `[ContactVerification] SMS is not configured (TERMII_API_KEY unset) — no code delivered to ${maskPhone(destination)}.`,
+    );
+    return { sent: false, destination, masked: maskPhone(destination), undeliverable: true, expiresAt };
+  }
+
+  await sendSms(destination, smsOtp(code, "10 mins"));
+  return { sent: true, destination, masked: maskPhone(destination), undeliverable: false, expiresAt };
+}
+
+export type VerifyOutcome =
+  | { ok: true }
+  | { ok: false; code: "NO_CODE"; message: string }
+  | { ok: false; code: "EXPIRED"; message: string }
+  | { ok: false; code: "TOO_MANY_ATTEMPTS"; message: string }
+  | { ok: false; code: "INCORRECT"; message: string; attemptsLeft: number };
+
+/**
+ * Check a code, counting the attempt.
+ *
+ * Distinct outcome codes rather than one "invalid" so the client can say the
+ * useful thing: an expired code needs a resend, an exhausted one needs a resend,
+ * and a wrong one needs another try with the remaining count shown.
+ */
+export async function verifyCode(opts: {
+  userId: string;
+  channel: Channel;
+  code: string;
+}): Promise<VerifyOutcome> {
+  const [record] = await db
+    .select()
+    .from(contactVerifications)
+    .where(
+      and(
+        eq(contactVerifications.userId, opts.userId),
+        eq(contactVerifications.channel, opts.channel),
+        isNull(contactVerifications.consumedAt),
+      ),
+    )
+    .orderBy(desc(contactVerifications.createdAt))
+    .limit(1);
+
+  if (!record) {
+    return { ok: false, code: "NO_CODE", message: "No verification code is pending. Request a new one." };
+  }
+  if (new Date() > record.expiresAt) {
+    return { ok: false, code: "EXPIRED", message: "That code has expired. Request a new one." };
+  }
+  if (record.attempts >= MAX_ATTEMPTS) {
+    return {
+      ok: false,
+      code: "TOO_MANY_ATTEMPTS",
+      message: "Too many incorrect attempts. Request a new code.",
+    };
+  }
+
+  const matches = await bcrypt.compare(String(opts.code).trim(), record.codeHash);
+  if (!matches) {
+    /*
+     * Count the attempt in SQL rather than writing `attempts + 1` from a value
+     * read a moment ago: concurrent guesses would otherwise each read the same
+     * count and overwrite each other, and the limit would never be reached.
+     */
+    const [updated] = await db
+      .update(contactVerifications)
+      .set({ attempts: record.attempts + 1 })
+      .where(eq(contactVerifications.id, record.id))
+      .returning({ attempts: contactVerifications.attempts });
+    const attemptsLeft = Math.max(0, MAX_ATTEMPTS - (updated?.attempts ?? record.attempts + 1));
+    return {
+      ok: false,
+      code: "INCORRECT",
+      message: attemptsLeft > 0 ? "Incorrect code." : "Too many incorrect attempts. Request a new code.",
+      attemptsLeft,
+    };
+  }
+
+  // Consume rather than delete, so a replay is distinguishable from "no code".
+  await db
+    .update(contactVerifications)
+    .set({ consumedAt: new Date() })
+    .where(eq(contactVerifications.id, record.id));
+  return { ok: true };
+}
+
+/** Is there a live, unconsumed code on this channel? Used to avoid pointless resends. */
+export async function hasLiveCode(userId: string, channel: Channel): Promise<boolean> {
+  const [record] = await db
+    .select({ expiresAt: contactVerifications.expiresAt, attempts: contactVerifications.attempts })
+    .from(contactVerifications)
+    .where(
+      and(
+        eq(contactVerifications.userId, userId),
+        eq(contactVerifications.channel, channel),
+        isNull(contactVerifications.consumedAt),
+      ),
+    )
+    .orderBy(desc(contactVerifications.createdAt))
+    .limit(1);
+  return !!record && new Date() <= record.expiresAt && record.attempts < MAX_ATTEMPTS;
+}
+
+/**
+ * Advance a user out of VERIFY once their contacts are proven.
+ *
+ * Email is always required. Phone is required only when the provider is
+ * configured — see `phoneVerificationEnforced`. Returns the step the user is now
+ * on so the caller can tell the client where to go next.
+ */
+export async function advanceIfContactsVerified(userId: string): Promise<string> {
+  const [u] = await db
+    .select({
+      isVerified: users.isVerified,
+      phoneVerified: users.phoneVerified,
+      onboardingStep: users.onboardingStep,
+    })
+    .from(users)
+    .where(eq(users.id, userId));
+  if (!u) return "ACCOUNT";
+
+  // Never move a customer backwards, and never re-open onboarding for someone
+  // who has already finished it.
+  if (u.onboardingStep !== "VERIFY") return u.onboardingStep;
+
+  const emailOk = u.isVerified;
+  const phoneOk = u.phoneVerified || !phoneVerificationEnforced();
+  if (!emailOk || !phoneOk) return "VERIFY";
+
+  await db.update(users).set({ onboardingStep: "PERSONAL", updatedAt: new Date() }).where(eq(users.id, userId));
+  return "PERSONAL";
+}

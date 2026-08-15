@@ -52,10 +52,48 @@ export const users = pgTable("users", {
   // boundary; sourced authoritatively from the BVN/NIN record that 9PSB returns
   // on identity verification, with a customer-supplied value only as fallback.
   gender: varchar("gender"),             // "male" | "female"
+  /**
+   * Where `dateOfBirth` came from: "SELF" (typed at onboarding) or "BVN"
+   * (returned by the identity provider).
+   *
+   * Onboarding asks the customer for a date of birth before they verify a BVN,
+   * because 9PSB needs one to open the wallet and the customer is the only source
+   * available at that point. But the bank's record is authoritative: if a
+   * customer mistypes their year, a self-entered value silently overwriting the
+   * verified one would break the BVN match on every subsequent provider call and
+   * be invisible to everyone.
+   *
+   * So the rule this column enforces is one-directional: a BVN-sourced date
+   * always overwrites a self-entered one, and a self-entered one never overwrites
+   * a BVN-sourced one.
+   */
+  dateOfBirthSource: varchar("date_of_birth_source"), // null | SELF | BVN
   // §3 sends placeOfBirth alongside gender. Optional for the customer, but kept
   // so a value obtained once is not re-requested on a provisioning retry.
   placeOfBirth: varchar("place_of_birth"),
+  /**
+   * The composed single-line address, which is what 9PSB `open_wallet` takes and
+   * what `provisionPsbWallet` reads.
+   *
+   * DERIVED, not authoritative — built from the structured columns below by
+   * `formatNigerianAddress()`. It used to be the only address storage, written by
+   * `POST /api/kyc/address` as `` `${address}, ${city}, ${state}` ``, which meant
+   * the parts could never be read back, validated, or shown in a form the
+   * customer could correct.
+   */
   address: text("address"),
+  /**
+   * Structured residential address, collected during onboarding.
+   *
+   * Nigeria is assumed; there is deliberately no country column. `state` and
+   * `lga` are validated against @workspace/nigeria server-side — an LGA that
+   * exists but belongs to a different state is exactly what a dependent dropdown
+   * produces when the state is changed after the LGA is picked.
+   */
+  streetAddress: text("street_address"),
+  city: varchar("city"),
+  state: varchar("state"),
+  lga: varchar("lga"),
   // Encrypted PII (AES-256-GCM — see server/kyc.ts encryptPii/decryptPii)
   bvnEncrypted: text("bvn_encrypted"),   // encrypted BVN — NEVER log plain text
   ninEncrypted: text("nin_encrypted"),   // encrypted NIN — NEVER log plain text
@@ -167,6 +205,52 @@ export const users = pgTable("users", {
   allowNameEdit: boolean("allow_name_edit").default(false).notNull(),
   // Email OTP verification — must be true before the account can be used
   isVerified: boolean("is_verified").default(false).notNull(),
+  /** When email verification completed. `isVerified` remains the boolean gate. */
+  emailVerifiedAt: timestamp("email_verified_at"),
+  /**
+   * Whether the customer proved possession of their phone number.
+   *
+   * This did not exist, and neither did the flow. Signup sent the SAME email OTP
+   * over SMS as a courtesy, so verifying by email marked the account verified and
+   * the phone was never proven at all — a typo'd number sailed through, and every
+   * SMS alert and every OTP afterwards went to a stranger.
+   *
+   * Enforcement is conditional on the SMS provider being configured: `sendSms()`
+   * returns silently without TERMII_API_KEY, so hard-requiring this on a
+   * deployment with no key would lock out every new customer. See
+   * `phoneVerificationEnforced()` in localAuth.
+   */
+  phoneVerified: boolean("phone_verified").default(false).notNull(),
+  phoneVerifiedAt: timestamp("phone_verified_at"),
+  /**
+   * How far through onboarding this customer is.
+   *
+   * ACCOUNT → VERIFY → PERSONAL → ADDRESS → COMPLETE
+   *
+   * Registration no longer ends at "account created": 9PSB needs a date of birth,
+   * a gender and an address to open a wallet, and collecting them later meant
+   * account generation failed at the moment the customer first wanted to use the
+   * product. They are now required to reach the dashboard.
+   *
+   * COMPLETE is the gate the rest of the app checks. Every user who existed
+   * before this column was added is backfilled to COMPLETE — they were never
+   * asked for these details and must not be dragged back through onboarding. That
+   * also means COMPLETE does NOT imply `phoneVerified`, which is why the two are
+   * separate columns.
+   */
+  onboardingStep: varchar("onboarding_step").default("ACCOUNT").notNull(),
+  /**
+   * Terms & Privacy consent — the timestamp, the version, and the IP it came from.
+   *
+   * The signup form has always had a required checkbox, and the client
+   * destructured `termsAccepted` out of the request body before sending it. So
+   * consent was collected, shown to the customer as required, and then discarded:
+   * no record existed that any customer had ever agreed to anything, which is not
+   * a defensible position for a regulated payment service.
+   */
+  termsAcceptedAt: timestamp("terms_accepted_at"),
+  termsVersion: varchar("terms_version"),
+  termsAcceptedIp: varchar("terms_accepted_ip"),
   // Compliance risk profile
   riskRating: text("risk_rating").default("LOW").notNull(),            // LOW | MEDIUM | HIGH | BLOCKED
   failedVerificationCount: integer("failed_verification_count").default(0).notNull(),

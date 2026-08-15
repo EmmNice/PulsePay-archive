@@ -20,6 +20,8 @@ export type SecurityEventType =
   | "login_unverified"
   | "signup_otp_sent"
   | "signup_verified"
+  | "phone_verified"
+  | "onboarding_step_completed"
   | "unauthorized_access"
   | "forbidden_access"
   | "webhook_signature_fail"
@@ -91,6 +93,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   login_unverified: "low",
   signup_otp_sent: "low",
   signup_verified: "low",
+  phone_verified: "low",
+  onboarding_step_completed: "low",
   unauthorized_access: "medium",
   forbidden_access: "medium",
   webhook_signature_fail: "high",

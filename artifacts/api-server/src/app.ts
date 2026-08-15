@@ -16,6 +16,7 @@ import { runMigrations } from "./migrate_security";
 import { runCardPciMigration } from "./migrate_card_pci";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runCardFxMigrations } from "./migrate_card_fx";
+import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 import { runFlatPricingMigration } from "./migrate_flat_pricing";
 import { runSupportTicketMigration } from "./migrate_support_tickets";
@@ -277,6 +278,20 @@ app.use("/api/", generalApiLimiter);
     await runCardFxMigrations();
   } catch (e) {
     logger.error({ err: e }, "Card FX migration FAILED — conversions will not record the rate they used");
+  }
+  /*
+   * Staged onboarding columns + contact_verifications, and the backfill that puts
+   * every pre-existing customer at COMPLETE.
+   *
+   * A failure here is worse than most: without the backfill, existing verified
+   * customers default to onboarding_step='ACCOUNT' and get sent back through
+   * registration. Logged loudly, and the onboarding endpoints treat a missing
+   * column as "not migrated" rather than "not onboarded".
+   */
+  try {
+    await runOnboardingMigrations();
+  } catch (e) {
+    logger.error({ err: e }, "Onboarding migration FAILED — existing users may be routed back into onboarding");
   }
   /*
    * Unified support cases. Creates the three ticket tables and carries the four
