@@ -81,6 +81,13 @@ export const THRESHOLDS = {
   /** Repeated payments within this fraction below a round threshold. */
   structuringNearMissRatio: 0.9,
   structuringRepeats: 3,
+  /**
+   * How close to a threshold counts as "hugging the line" for the near-miss
+   * clustering rule below. 0.85 means within the top 15% of the gate.
+   */
+  nearThresholdRatio: 0.85,
+  /** This many simultaneous near-misses is itself a signal. */
+  nearThresholdSignalCount: 3,
 } as const;
 
 export type RuleCode =
@@ -94,7 +101,8 @@ export type RuleCode =
   | "DORMANT_REACTIVATION"
   | "RISK_RATING_HIGH"
   | "RECENT_PIN_FAILURES"
-  | "DEVICE_RECENTLY_CHANGED";
+  | "DEVICE_RECENTLY_CHANGED"
+  | "NEAR_THRESHOLD_CLUSTER";
 
 export type Decision = "ALLOW" | "REVIEW" | "BLOCK";
 
@@ -292,6 +300,64 @@ const RULES: Rule[] = [
           evidence: { until: c.reactivationLimitUntil.toISOString() },
         }
       : null,
+
+  /*
+   * Every rule above this line is a hard gate: nothing is scored until a value
+   * crosses its own line, and nothing is scored for HOW CLOSE it came. That is
+   * correct for each rule in isolation — "4 debits in 30 minutes" is ordinary,
+   * and a rule that scored it partially would flag most customers most days.
+   *
+   * The gap it leaves: a payment that sits at, say, 90% of every gate at once —
+   * 4 debits (velocity floor 5), ₦199,999 in the window (floor ₦200,000), to a
+   * brand-new destination for ₦99,999 (floor ₦100,000), from a 2-day-old account
+   * (floor 3 days) — passes every single rule and scores exactly 0, despite being
+   * maximally suspicious on every axis simultaneously. That is not a hole in any
+   * one rule; it is a consequence of scoring each one independently, and it is
+   * the shape of deliberate evasion by someone who has learned, or guessed,
+   * where the lines are.
+   *
+   * This rule does not lower any existing threshold — doing that would raise the
+   * false-positive rate for ordinary customers, which is the opposite of what a
+   * containment control is for. It adds one more signal: how many of the
+   * independent gates above were hugging their own line at once. Three or more,
+   * simultaneously, is itself the signal — a customer who is not evading
+   * anything has no reason for their velocity, their amount and their
+   * beneficiary history to all sit at 90% of a limit on the same request.
+   */
+  (c) => {
+    const r = THRESHOLDS.nearThresholdRatio;
+    let nearMisses = 0;
+    if (c.recentDebitCount >= Math.floor(THRESHOLDS.velocityCount * r)) nearMisses++;
+    if (c.recentDebitTotal + c.amount >= THRESHOLDS.velocityAmount * r) nearMisses++;
+    if (
+      c.averageDebit > 0 &&
+      c.amount >= THRESHOLDS.amountAnomalyFloor &&
+      c.amount / c.averageDebit >= THRESHOLDS.amountAnomalyMultiple * r
+    ) {
+      nearMisses++;
+    }
+    if (c.accountAgeDays <= THRESHOLDS.newAccountDays && c.amount >= THRESHOLDS.newAccountAmount * r) {
+      nearMisses++;
+    }
+    if (
+      c.counterparty &&
+      !c.isKnownCounterparty &&
+      c.amount >= THRESHOLDS.newBeneficiaryAmount * r
+    ) {
+      nearMisses++;
+    }
+    if (c.recentDistinctCounterparties >= Math.floor(THRESHOLDS.fanoutDistinctCounterparties * r)) {
+      nearMisses++;
+    }
+    return nearMisses >= THRESHOLDS.nearThresholdSignalCount
+      ? {
+          code: "NEAR_THRESHOLD_CLUSTER",
+          weight: 30,
+          reason: `${nearMisses} independent risk signals each sitting near their own threshold at once`,
+          evidence: { nearMisses, threshold: THRESHOLDS.nearThresholdSignalCount },
+        }
+      : null;
+  },
 ];
 
 /** Score and decide. Pure — no I/O, so thresholds are directly testable. */
