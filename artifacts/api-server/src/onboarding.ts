@@ -119,11 +119,26 @@ export function buildOnboardingStatus(user: any): OnboardingStatus {
   const emailVerified = !!user.isVerified;
   const phoneVerified = !!user.phoneVerified;
 
+  /*
+   * What is REQUIRED to progress — not merely what is absent.
+   *
+   * A customer who predates staged onboarding is COMPLETE by backfill and will
+   * genuinely have no date of birth or address on file. Listing those as
+   * "missing" is factually true and operationally wrong: nothing is required of
+   * them, and a client that renders this list would nag a customer who finished
+   * onboarding years ago about steps that no longer apply to them.
+   *
+   * The raw facts are still available on `personal` and `address` below for
+   * anything that needs them — the account-generation path, for instance, which
+   * does require an address and refuses with its own message.
+   */
   const missing: string[] = [];
-  if (!emailVerified) missing.push("Verify your email address");
-  if (phoneRequired && !phoneVerified) missing.push("Verify your phone number");
-  if (!user.dateOfBirth || !user.gender) missing.push("Add your date of birth and gender");
-  if (!user.streetAddress || !user.state || !user.lga) missing.push("Add your residential address");
+  if (!onboardingComplete(step)) {
+    if (!emailVerified) missing.push("Verify your email address");
+    if (phoneRequired && !phoneVerified) missing.push("Verify your phone number");
+    if (!user.dateOfBirth || !user.gender) missing.push("Add your date of birth and gender");
+    if (!user.streetAddress || !user.state || !user.lga) missing.push("Add your residential address");
+  }
 
   const provisioned = !!user.walletAccountReference;
   const kycTier = user.kycTier ?? 0;

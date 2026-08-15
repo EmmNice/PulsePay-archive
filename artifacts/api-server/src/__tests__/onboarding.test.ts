@@ -184,6 +184,23 @@ describe("buildOnboardingStatus — what the customer is told to do next", () =>
     expect(s.account.nextAction).toBe("COMPLETE_ONBOARDING");
   });
 
+  it("asks nothing of a grandfathered customer who predates these steps", () => {
+    /*
+     * Existing customers are backfilled to COMPLETE and genuinely have no date of
+     * birth or address on file. Listing those as missing is factually true and
+     * operationally wrong — a client rendering the list would nag someone who
+     * finished onboarding long before these steps existed.
+     */
+    const s = buildOnboardingStatus(
+      user({ onboardingStep: "COMPLETE", isVerified: true, dateOfBirth: null, gender: null, streetAddress: null }),
+    );
+    expect(s.complete).toBe(true);
+    expect(s.missing).toEqual([]);
+    // The underlying facts are still reported, for anything that needs them.
+    expect(s.personal.dateOfBirth).toBeNull();
+    expect(s.address.street).toBeNull();
+  });
+
   it("reports nothing outstanding for a fully onboarded customer", () => {
     const s = buildOnboardingStatus(
       user({
