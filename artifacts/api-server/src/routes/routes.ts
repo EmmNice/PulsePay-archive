@@ -24,7 +24,7 @@ import { api } from "../shared-routes";
 import { z } from "zod/v4";
 import { setupAuth } from "../integrations/auth";
 import { insertSupportMessageSchema } from "@workspace/db";
-import { registerLocalAuthRoutes } from "../localAuth";
+import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
 import { checkPinForDebit, requirePinForDebit } from "../pinGate";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
@@ -2040,8 +2040,33 @@ export async function registerRoutes(
         }
       }
 
-      // All users can always update their phone number
-      if (typeof phone === "string") updateData.phone = phone.trim();
+      /*
+       * Phone: normalise it the same way signup does, and drop verification if it
+       * actually changed.
+       *
+       * This used to take `phone.trim()` verbatim and never touch `phoneVerified`.
+       * Signup already resets `phoneVerified` on a changed number (see
+       * `normalizeNgPhone` / `phoneChanged` above in this file); this was the one
+       * other place a phone number could change, and it left the flag exactly as
+       * it was — so a customer (or an attacker who had taken over the session)
+       * could point the account at a different number while every phone-gated
+       * check kept trusting the OLD proof. `smsLoginAlert` sends to whatever
+       * `user.phone` currently holds regardless of that flag, so a stale
+       * `phoneVerified: true` after an unverified change is not cosmetic: it is
+       * the same security property signup enforces, silently dropped here.
+       */
+      if (typeof phone === "string" && phone.trim()) {
+        const normalizedPhone = normalizeNgPhone(phone);
+        if (!normalizedPhone) {
+          res.status(400).json({ message: "Enter a valid Nigerian phone number." });
+          return;
+        }
+        if (normalizedPhone !== currentUser.phone) {
+          updateData.phone = normalizedPhone;
+          updateData.phoneVerified = false;
+          updateData.phoneVerifiedAt = null;
+        }
+      }
 
       if (Object.keys(updateData).length === 0) {
         { res.status(400).json({ message: "No valid fields to update" }); return; }
