@@ -120,6 +120,13 @@ import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guar
 import { runAuditSuite } from "../audit-suite";
 import { issueStatement, renderStatementPdf } from "../statements";
 import { verifyStatement } from "../statement-verification";
+import {
+  adminSessionCookieValue,
+  clearAdminSessionCookie,
+  readAdminSession,
+  setAdminSessionCookie,
+  touchAdminSessionCookie,
+} from "../admin-session";
 import { lagosMonthRange } from "../statement-format";
 import { financialPosition } from "../adminFinance";
 import {
@@ -1141,65 +1148,132 @@ export async function registerRoutes(
     }
   }
 
+  /**
+   * The admin boundary. Requires BOTH cookies, naming the same person.
+   *
+   * ## What changed and why
+   *
+   * This used to read admin two-factor state off the SAME session as the customer's
+   * — one `connect.sid` at path `/`, carrying `userId` alongside `adminOtpVerified`
+   * and `adminLastActivity`. Admin capability therefore travelled with every
+   * consumer request on the platform, and "an administrator is signed in" was a
+   * field on the same object as "a customer is signed in".
+   *
+   * The capability now lives in `pulse_admin_session`, scoped to `Path=/api/admin`,
+   * so the browser does not attach it to any consumer route. Identity still comes
+   * from the user session. Both are required, and they must agree:
+   *
+   *   - stealing the consumer session alone gives no admin access;
+   *   - the admin cookie alone gives none either;
+   *   - a consumer logout destroys the user session, so admin access dies with it;
+   *   - and a consumer endpoint never sees the admin credential at all.
+   *
+   * ## Two other holes closed here
+   *
+   * **Super-admins skipped two-factor entirely.** There was an early
+   * `if (adminUser.isSuperAdmin) return next();` above the OTP check, so a
+   * super-admin who signed in at the ordinary CUSTOMER login form had full
+   * `/api/admin/*` access without ever visiting the admin console. The most
+   * privileged accounts on the platform were the only ones exempt from its second
+   * factor. They now need the admin session like everyone else.
+   *
+   * **A non-admin was told the route was an admin route.** The reply was
+   * `403 {"message":"Admin access required."}`, which confirms both that the
+   * endpoint exists and what it is for. It is now the same `404` an unknown path
+   * returns, so probing tells an attacker nothing. `security.ts` has carried a
+   * docblock arguing for exactly this since the honeypot guard was written; that
+   * guard was never mounted.
+   */
   const isAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    /*
+     * One reply for every refusal: the same 404 an unknown endpoint gets.
+     *
+     * Distinguishing "not logged in" from "not an admin" from "2FA required" told an
+     * unauthenticated prober the shape of the admin surface. The console knows which
+     * of those applies because it also calls /api/admin/session, which answers
+     * honestly to a caller who has already proven they are an admin.
+     */
+    const deny = () => res.status(404).json({ message: "Not found" });
 
-    // DB lookup — single source of truth for admin/super-admin status
+    const userId = getUserId(req);
+    if (!userId) return deny();
+
+    // DB lookup — single source of truth for admin/super-admin status.
     let adminUser: any = null;
     try {
       const rows = await db.select().from(users).where(eq(users.id, userId));
       adminUser = rows[0] ?? null;
     } catch (_) {}
-    if (!adminUser) return res.status(401).json({ message: "Unauthorized" });
+    if (!adminUser) return deny();
     if (!adminUser.isAdmin && !adminUser.isSuperAdmin) {
-      return res.status(403).json({ message: "Admin access required." });
+      logSecurityEvent("admin_forbidden", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        severity: "high",
+        details: "Non-admin account attempted an admin route",
+      }).catch(() => {});
+      return deny();
     }
 
-    // Super-admins are fully trusted — no OTP required
-    if (adminUser.isSuperAdmin) {
-      (req.session as any).adminLastActivity = Date.now();
-      return next();
+    /*
+     * The admin session cookie is the second factor, for everyone.
+     *
+     * `adminOtpVerifiedAt` in the database, the in-memory `adminVerifiedMap` and the
+     * session flag were three parallel sources of the same truth, any one of which
+     * sufficed — so the strictest of them was decorative. The cookie replaces all
+     * three: it is minted only by /api/admin/otp/verify, it carries its own signed
+     * expiry and idle stamp, and it cannot be reached from a consumer route.
+     */
+    const claim = readAdminSession(adminSessionCookieValue(req));
+    if (!claim || claim.userId !== userId) {
+      logSecurityEvent("admin_suspicious", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        severity: "medium",
+        details: claim
+          ? `Admin session cookie names ${claim.userId} but the session belongs to ${userId}`
+          : "Admin route reached without a valid admin session — two-factor not completed, expired, or idle",
+      }).catch(() => {});
+      // A code the console can act on, but no confirmation that this is an admin
+      // route: the caller has already proven they hold an admin ACCOUNT to get here.
+      return res.status(401).json({
+        code: "ADMIN_2FA_REQUIRED",
+        message: "Sign in through the admin console to continue.",
+      });
     }
 
-    // Regular admins: 3-layer OTP verification
-    // 1. DB adminOtpVerifiedAt (survives restarts)
-    // 2. In-memory map (survives session drops within same process)
-    // 3. Session flag (legacy/backward-compat)
-    const dbVerifiedAt: Date | null = (adminUser as any).adminOtpVerifiedAt ?? null;
-    const dbVerified = dbVerifiedAt
-      ? (Date.now() - new Date(dbVerifiedAt).getTime()) < 8 * 60 * 60 * 1000
-      : false;
-    const mapExpiry = adminVerifiedMap.get(userId) ?? 0;
-    const mapVerified = Date.now() < mapExpiry;
-    const sessionVerified = !!(req.session as any).adminOtpVerified;
-
-    if (!dbVerified && !mapVerified && !sessionVerified) {
-      return res.status(401).json({ message: "2FA verification required. Please log in via the admin console.", code: "ADMIN_2FA_REQUIRED" });
-    }
-
-    // Session timeout: 30 min of inactivity
-    const lastActivity = (req.session as any).adminLastActivity as number | undefined;
-    if (lastActivity && Date.now() - lastActivity > ADMIN_SESSION_TIMEOUT_MS) {
-      (req.session as any).adminOtpVerified = false;
-      delete (req.session as any).adminLastActivity;
-      return res.status(401).json({ message: "Admin session expired. Please log in again.", code: "ADMIN_SESSION_EXPIRED" });
-    }
-    (req.session as any).adminLastActivity = Date.now();
-
-    const userRecord = await storage.getUserById(userId);
-    if (!userRecord?.isAdmin) return res.status(403).json({ message: "Forbidden" });
+    // Real activity, so the idle window moves. A status poll must not do this — see
+    // the comment on GET /api/admin/session.
+    touchAdminSessionCookie(res, claim);
     next();
   };
 
   const isSuperAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    if (!userId) return res.status(404).json({ message: "Not found" });
+    /*
+     * The admin session is required here too.
+     *
+     * `isBootstrapSuperAdmin` short-circuited BEFORE any second-factor check, and
+     * 24 routes use a role middleware without isAdminMiddleware in front of it — so
+     * the ADMIN_USER_ID identity reached them on a plain customer-login session.
+     * The env var is still the strongest credential in the system; it should not
+     * also be the one that skips two-factor.
+     */
+    const roleClaim = readAdminSession(adminSessionCookieValue(req));
+    if (!roleClaim || roleClaim.userId !== userId) {
+      return res.status(401).json({
+        code: "ADMIN_2FA_REQUIRED",
+        message: "Sign in through the admin console to continue.",
+      });
+    }
     if (isBootstrapSuperAdmin(userId)) return next();
     const userRecord = await storage.getUserById(userId);
     if (!userRecord?.isSuperAdmin) {
       logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Non-super-admin attempted super-admin route" });
-      return res.status(403).json({ message: "You do not have permission to access this section." });
+      return res.status(404).json({ message: "Not found" });
     }
     next();
   };
@@ -1207,34 +1281,82 @@ export async function registerRoutes(
   // Finance Admin: super-admin OR isFinanceAdmin — allowed on revenue, balance-adjustment, reconciliation routes
   const isFinanceAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    if (!userId) return res.status(404).json({ message: "Not found" });
+    /*
+     * The admin session is required here too.
+     *
+     * `isBootstrapSuperAdmin` short-circuited BEFORE any second-factor check, and
+     * 24 routes use a role middleware without isAdminMiddleware in front of it — so
+     * the ADMIN_USER_ID identity reached them on a plain customer-login session.
+     * The env var is still the strongest credential in the system; it should not
+     * also be the one that skips two-factor.
+     */
+    const roleClaim = readAdminSession(adminSessionCookieValue(req));
+    if (!roleClaim || roleClaim.userId !== userId) {
+      return res.status(401).json({
+        code: "ADMIN_2FA_REQUIRED",
+        message: "Sign in through the admin console to continue.",
+      });
+    }
     if (isBootstrapSuperAdmin(userId)) return next();
     const userRecord = await storage.getUserById(userId);
     if (userRecord?.isSuperAdmin || userRecord?.isFinanceAdmin) return next();
     logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Finance Admin required" });
-    return res.status(403).json({ message: "Finance Admin access required for this action." });
+    return res.status(404).json({ message: "Not found" });
   };
 
   // Support Admin: super-admin OR isAdmin OR isSupportAdmin — allowed on support/chat routes
   const isSupportAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    if (!userId) return res.status(404).json({ message: "Not found" });
+    /*
+     * The admin session is required here too.
+     *
+     * `isBootstrapSuperAdmin` short-circuited BEFORE any second-factor check, and
+     * 24 routes use a role middleware without isAdminMiddleware in front of it — so
+     * the ADMIN_USER_ID identity reached them on a plain customer-login session.
+     * The env var is still the strongest credential in the system; it should not
+     * also be the one that skips two-factor.
+     */
+    const roleClaim = readAdminSession(adminSessionCookieValue(req));
+    if (!roleClaim || roleClaim.userId !== userId) {
+      return res.status(401).json({
+        code: "ADMIN_2FA_REQUIRED",
+        message: "Sign in through the admin console to continue.",
+      });
+    }
     if (isBootstrapSuperAdmin(userId)) return next();
     const userRecord = await storage.getUserById(userId);
     if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isSupportAdmin) return next();
     logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Support Admin required" });
-    return res.status(403).json({ message: "Support Admin access required for this action." });
+    return res.status(404).json({ message: "Not found" });
   };
 
   // Card Admin: super-admin OR isAdmin OR isCardAdmin — allowed on card management + card support routes
   const isCardAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    if (!userId) return res.status(404).json({ message: "Not found" });
+    /*
+     * The admin session is required here too.
+     *
+     * `isBootstrapSuperAdmin` short-circuited BEFORE any second-factor check, and
+     * 24 routes use a role middleware without isAdminMiddleware in front of it — so
+     * the ADMIN_USER_ID identity reached them on a plain customer-login session.
+     * The env var is still the strongest credential in the system; it should not
+     * also be the one that skips two-factor.
+     */
+    const roleClaim = readAdminSession(adminSessionCookieValue(req));
+    if (!roleClaim || roleClaim.userId !== userId) {
+      return res.status(401).json({
+        code: "ADMIN_2FA_REQUIRED",
+        message: "Sign in through the admin console to continue.",
+      });
+    }
     if (isBootstrapSuperAdmin(userId)) return next();
     const userRecord = await storage.getUserById(userId);
     if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isCardAdmin) return next();
     logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Card Admin required" });
-    return res.status(403).json({ message: "Card Admin access required for this action." });
+    return res.status(404).json({ message: "Not found" });
   };
 
   /*
@@ -8834,18 +8956,38 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // across the redirect to /admin because the cross-origin session cookie
       // update races with the frontend navigation.
       adminOtpStore.delete(userId);
-      // THREE-LAYER verification storage for maximum reliability:
-      // 1. DB column — survives restarts, new containers, session loss (PRIMARY)
-      // 2. In-memory map — fast lookup within same process instance
-      // 3. Session flag — backward compat
+      /*
+       * The completed second factor becomes a cookie of its own.
+       *
+       * There used to be three parallel records of this one fact — the
+       * `adminOtpVerifiedAt` column, an in-memory `adminVerifiedMap`, and an
+       * `adminOtpVerified` flag on the CUSTOMER's session — and `isAdminMiddleware`
+       * accepted any one of them. Three sources meant the strictest was decorative,
+       * and the session flag put admin capability on a cookie that every consumer
+       * endpoint receives.
+       *
+       * `pulse_admin_session` replaces all three. It is scoped to `Path=/api/admin`,
+       * so the browser never attaches it to a consumer route, and it carries its own
+       * signed expiry and idle stamp so neither can be extended by the client.
+       *
+       * The DB column is still written, because the admin list in the console shows
+       * when each administrator last completed two-factor — but it is no longer
+       * ACCEPTED as proof of anything.
+       */
       const otpVerifiedAt = new Date();
       await db.update(users)
         .set({ adminOtpVerifiedAt: otpVerifiedAt } as any)
         .where(eq(users.id, userId));
-      adminVerifiedMap.set(userId, Date.now() + 8 * 60 * 60 * 1000);
-      (req.session as any).adminOtpVerified = true;
-      (req.session as any).adminLastActivity = Date.now();
-      req.session.save(() => {});
+
+      if (!setAdminSessionCookie(res, userId)) {
+        // No adequately strong SESSION_SECRET: the cookie cannot be signed, so admin
+        // access is unavailable rather than grantable without a second factor.
+        console.error("[admin 2fa] SESSION_SECRET is missing or too weak to sign the admin session");
+        { res.status(503).json({
+          code: "ADMIN_SESSION_UNAVAILABLE",
+          message: "The admin console is unavailable. Contact your administrator.",
+        }); return; }
+      }
       // Issue a signed bearer token for cross-origin admin calls (Safari/iOS
       // block the third-party session cookie). Null when SESSION_SECRET is
       // missing or too weak to sign with — in that case cross-origin admin
@@ -8888,14 +9030,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // 1. DB: adminOtpVerifiedAt within last 8 hours (survives restarts)
       // 2. In-memory map (fast, same process)
       // 3. Session flag (backward compat)
-      const dbVerifiedAt: Date | null = (fullUser as any)?.adminOtpVerifiedAt ?? null;
-      const dbVerified = dbVerifiedAt
-        ? (Date.now() - new Date(dbVerifiedAt).getTime()) < 8 * 60 * 60 * 1000
-        : false;
-      const mapExpiry = adminVerifiedMap.get(userId) ?? 0;
-      const mapVerified = Date.now() < mapExpiry;
-      const sessionVerified = !!(req.session as any).adminOtpVerified;
-      const otpVerified = isSuperAdmin || dbVerified || mapVerified || sessionVerified;
+      /*
+       * One source of truth: the admin session cookie.
+       *
+       * This read four — the DB column, an in-memory map, a session flag, and
+       * `isSuperAdmin` on its own — and OR'd them together, so a super-admin was
+       * reported as two-factor-verified having never completed it, and the console
+       * therefore rendered for them straight off a customer login.
+       */
+      const adminClaim = readAdminSession(adminSessionCookieValue(req));
+      const otpVerified = !!adminClaim && adminClaim.userId === userId;
 
       /*
        * Report the session state. Do not renew it.

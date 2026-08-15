@@ -18,6 +18,8 @@ import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } 
 import { authLimiter, registrationLimiter } from "./security";
 import { issueAdminChallengeToken } from "./admin-token";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
+import { LEGACY_SESSION_COOKIE, USER_SESSION_COOKIE } from "./integrations/auth/oidcAuth";
+import { clearAdminSessionCookie } from "./admin-session";
 import { toSafeUser } from "./safeUser";
 import { testModeAllowed, isProduction } from "./env";
 import {
@@ -1456,7 +1458,18 @@ export function registerLocalAuthRoutes(app: Express) {
       try { await db.delete(activeSessions).where(eq(activeSessions.sessionToken, sessionToken)); } catch (_) {}
     }
     req.session.destroy(() => {
-      res.clearCookie("connect.sid");
+      /*
+       * Clear both cookies, and the legacy name.
+       *
+       * A customer logout must also end any admin capability in that browser: the
+       * two are separate credentials now, and leaving the admin cookie behind after
+       * "sign out" would be exactly the kind of surprise this separation exists to
+       * remove. The legacy name is cleared too so a browser holding a pre-rename
+       * cookie is not left with a stale one it keeps sending.
+       */
+      res.clearCookie(USER_SESSION_COOKIE);
+      res.clearCookie(LEGACY_SESSION_COOKIE);
+      clearAdminSessionCookie(res);
       res.json({ success: true });
     });
   });

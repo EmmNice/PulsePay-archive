@@ -101,24 +101,17 @@ describe("the admin idle timeout is reachable", () => {
     expect(body).not.toContain("adminVerifiedMap.set(");
   });
 
-  it("only isAdminMiddleware records admin activity", () => {
-    // Two writes, both inside isAdminMiddleware (the super-admin short-circuit and
-    // the regular path), plus the one in /api/admin/otp/verify that starts the
-    // session. Anything else re-arms the timeout from a route that is not work.
-    const writes = routes.match(/adminLastActivity = Date\.now\(\)/g) ?? [];
-    expect(writes.length).toBe(3);
-    const otpVerifyAt = routes.indexOf('app.post("/api/admin/otp/verify"');
-    const middlewareEnd = routes.indexOf("const isSuperAdminMiddleware");
-    let searchFrom = 0;
-    const positions: number[] = [];
-    for (const _ of writes) {
-      const at = routes.indexOf("adminLastActivity = Date.now()", searchFrom);
-      positions.push(at);
-      searchFrom = at + 1;
-    }
-    // Two before the middleware definitions end, one inside otp/verify.
-    expect(positions.filter((p) => p < middlewareEnd).length).toBe(2);
-    expect(positions.filter((p) => p > otpVerifyAt).length).toBe(1);
+  it("keeps no admin activity on the customer session at all", () => {
+    /*
+     * `adminLastActivity` and `adminOtpVerified` were fields on the SAME session as
+     * the customer's, which is why admin capability travelled with every consumer
+     * request. Both are gone. The idle stamp now lives inside the signed
+     * pulse_admin_session cookie — scoped to Path=/api/admin, so a consumer route
+     * never receives it, and signed, so the client cannot extend it.
+     */
+    expect(routes).not.toContain("adminLastActivity = Date.now()");
+    expect(routes).not.toContain("adminOtpVerified = true");
+    expect(routes).toContain("touchAdminSessionCookie(res, claim)");
   });
 });
 

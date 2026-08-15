@@ -9,7 +9,6 @@ import { serveStatic } from "./static";
 import {
   generalApiLimiter,
   securityHeaders,
-  adminPortalKeyGuard,
 } from "./security";
 import { runMigrations } from "./migrate_security";
 import { runCardPciMigration } from "./migrate_card_pci";
@@ -24,6 +23,7 @@ import { runIdempotencyMigration } from "./migrate_idempotency";
 import { runFraudMigration } from "./migrate_fraud";
 import { runWalletIntegrityMigration } from "./migrate_wallet_integrity";
 import { runStatementVerificationMigration } from "./migrate_statement_verification";
+import { adminHostBootMessage, adminHostGuard, legacySessionCookieShim } from "./admin-isolation";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -247,6 +247,7 @@ if (nodeEnvHasWhitespace) {
  * HSTS and the CSP all take their development branch. Production is now inferred
  * from the platform's own markers — say so, so it is not a silent inference.
  */
+console.log(adminHostBootMessage());
 if (productionInferredFromPlatform) {
   console.warn(
     `[env] NODE_ENV is ${JSON.stringify(RAW_NODE_ENV || "(unset)")} but this is a hosted ` +
@@ -325,6 +326,16 @@ app.use(
 );
 
 // Defensive HTTP headers
+/*
+ * Admin/customer isolation, before anything else reads the request.
+ *
+ * The shim first, so the session middleware downstream sees a renamed cookie under
+ * its new name; then the host guard, so an admin path on the customer host is a 404
+ * before any route, limiter or session lookup has considered it.
+ */
+app.use(legacySessionCookieShim);
+app.use(adminHostGuard);
+
 app.use(securityHeaders);
 
 // General API rate limit

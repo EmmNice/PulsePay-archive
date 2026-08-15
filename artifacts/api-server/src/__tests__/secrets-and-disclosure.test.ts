@@ -108,12 +108,27 @@ describe("the production CSP is actually the production CSP", () => {
     expect(security).not.toMatch(/process\.env\.NODE_ENV\s*[!=]==/);
   });
 
-  it("compares the admin portal key in constant time", () => {
-    const at = security.indexOf("export function adminPortalKeyGuard");
-    const body = security.slice(at, security.indexOf("\n}", at));
-    expect(body).toContain("timingSafeStringEqual(provided, ADMIN_PORTAL_KEY)");
-    expect(body).not.toContain("provided === ADMIN_PORTAL_KEY");
-    expect(body).toContain("!isProductionEnv");
+  it("no longer ships an admin portal key guard that never ran", () => {
+    /*
+     * adminPortalKeyGuard is DELETED. It was imported in app.ts and never mounted, so
+     * the X-Admin-Key header the client shipped from VITE_ADMIN_KEY — inside a public
+     * JavaScript bundle — was checked by nothing, while /api/diag/readiness counted it
+     * as configured. A control nobody runs is worse than a known gap, because it gets
+     * counted as protection.
+     *
+     * Its replacements both execute: adminHostGuard (admin-isolation.ts), and the
+     * pulse_admin_session cookie that every admin route requires.
+     */
+    expect(security).not.toContain("export function adminPortalKeyGuard");
+    expect(read("app.ts")).not.toContain("adminPortalKeyGuard");
+    // And the client no longer ships a "secret" in its bundle. Comments stripped,
+    // so the explanation naming the removed variable does not match.
+    const web = fs
+      .readFileSync(path.resolve(__dirname, "../../../pulsepay-web/src/pages/AdminLogin.tsx"), "utf8")
+      .replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "")
+      .replace(/^[ \t]*\/\/.*$/gm, "");
+    expect(web).not.toContain("env?.VITE_ADMIN_KEY");
+    expect(web).not.toContain('headers["X-Admin-Key"]');
   });
 });
 
