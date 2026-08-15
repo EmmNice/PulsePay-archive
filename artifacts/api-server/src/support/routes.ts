@@ -20,6 +20,7 @@ import {
 import { findCategory, findIssue, SUPPORT_CATEGORIES } from "./taxonomy.js";
 import { customerSlaMessage, evaluateSla, isTicketPriority, slaFor, TICKET_PRIORITIES } from "./sla.js";
 import { findResolutionOutcome, listResolutionOutcomes } from "./resolution.js";
+import { publicSupportLimiter } from "../security";
 
 /**
  * Support case routes: customer, public and admin.
@@ -156,7 +157,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    * it cannot see. This produces a real case in the same queue, marked as coming
    * from the public site.
    */
-  app.post("/api/support/contact", async (req, res) => {
+  app.post("/api/support/contact", publicSupportLimiter, async (req, res) => {
     try {
       const { name, email, phone, category, issueType, subject, message, reference } = req.body ?? {};
       if (!name?.trim() || !email?.trim() || !message?.trim()) {
@@ -165,6 +166,30 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       }
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(email).trim())) {
         res.status(400).json({ message: "Enter a valid email address" });
+        return;
+      }
+
+      /*
+       * Bound every field an anonymous caller controls.
+       *
+       * There were no length limits here. The only ceiling was the global 12 MB
+       * JSON body limit, so one unauthenticated request could store megabytes, and
+       * the values are rendered in the agent console and quoted into notification
+       * email. Rejecting is better than silently truncating: a customer whose
+       * message was cut in half would not know the agent is reading a fragment.
+       */
+      const tooLong = ([
+        ["name", name, 120],
+        ["email", email, 254],
+        ["phone", phone, 32],
+        ["subject", subject, 200],
+        ["message", message, 5000],
+        ["reference", reference, 120],
+      ] as const).find(([, value, max]) => typeof value === "string" && value.trim().length > max);
+      if (tooLong) {
+        res.status(400).json({
+          message: `Your ${tooLong[0]} is too long — please keep it under ${tooLong[2]} characters.`,
+        });
         return;
       }
 
