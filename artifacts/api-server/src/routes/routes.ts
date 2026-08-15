@@ -69,7 +69,7 @@ import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPrici
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { checkAndProcessMilestone } from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
-import { toKobo, koboToNumber, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
+import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushSubscriptions, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications } from "@workspace/db";
@@ -703,7 +703,7 @@ export async function registerRoutes(
         ).catch(() => {});
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
-      if (u?.email) {
+      if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
           subject: `⚡ Airtime Top-up of ${formatAmount(discountedAmount)} Successful`,
@@ -816,7 +816,7 @@ export async function registerRoutes(
         ).catch(() => {});
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
-      if (u?.email) {
+      if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
           subject: `📶 Data Purchase of ${formatAmount(dataChargeAmount)} Successful`,
@@ -847,7 +847,10 @@ export async function registerRoutes(
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
       // with the bill in a single debit so a partial charge is impossible.
       const elecConvFee = await computeUtilityConvenienceFee();
-      const elecTotal = parseFloat((amount + elecConvFee).toFixed(2));
+      // Integer kobo, like the airtime/data commission above it: `amount + fee`
+      // in floats then .toFixed(2) can land a kobo away from the two figures we
+      // record separately on the revenue row and the refund amount.
+      const elecTotal = koboToNumber(addKobo(toKobo(amount), toKobo(elecConvFee)));
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, elecTotal, desc, "electricity", { enforceLimitsForUserId: userId });
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
@@ -915,7 +918,17 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, requireKycVerified, checkPermission("canUseWallet"), async (req: any, res) => {
+  /*
+   * A subscription payment is a wallet debit that pays a merchant, so it belongs
+   * behind the same guards as the bill routes.
+   *
+   * It had none of them: no rate limit, no lockout check, no KYC/compliance limit
+   * and no fraud scoring — while still writing a `subscription` row that CONSUMED
+   * the daily allowance those other routes are measured against. It was both the
+   * least protected debit and the cheapest one to hammer, which is how the
+   * negative-amount hole in it went unnoticed.
+   */
+  app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, requireKycVerified, checkPermission("canUseWallet"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.subscription"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
@@ -1584,7 +1597,10 @@ export async function registerRoutes(
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
       // with the bill in a single debit so a partial charge is impossible.
       const cableConvFee = await computeUtilityConvenienceFee();
-      const cableTotal = parseFloat((amount + cableConvFee).toFixed(2));
+      // Integer kobo, like the airtime/data commission above it: `amount + fee`
+      // in floats then .toFixed(2) can land a kobo away from the two figures we
+      // record separately on the revenue row and the refund amount.
+      const cableTotal = koboToNumber(addKobo(toKobo(amount), toKobo(cableConvFee)));
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, cableTotal, desc, "cable", { enforceLimitsForUserId: userId });
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
@@ -1606,7 +1622,7 @@ export async function registerRoutes(
         await storage.recordRevenue("vas_convenience_fee", cableConvFee, String(transaction.id), `Cable convenience fee (₦${cableConvFee}) included; base ₦${amount} for user ${userId}`);
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
-      if (u?.email) {
+      if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
           subject: `📺 Cable TV Payment of ${formatAmount(amount)} Successful`,
@@ -5332,7 +5348,10 @@ export async function registerRoutes(
         const feeResult = await applyTransferFee(userId, parsed, tx);
         TRANSFER_FEE = feeResult.fee;
         feeType = feeResult.feeType;
-        total = parsed + TRANSFER_FEE;
+        // Kobo, not floats: `bank_transfers.amount` stores parsed.toFixed(2) and
+        // `fee` stores TRANSFER_FEE.toFixed(2), while the debit and the ledger row
+        // use this total — three independent roundings of one transaction.
+        total = koboToNumber(addKobo(toKobo(parsed), toKobo(TRANSFER_FEE)));
 
         // Debit wallet (amount + fee)
         const [updated] = await tx
@@ -6591,10 +6610,23 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
-      // Accept either amountUsd (USD cards) or amountNgn (NGN cards) or generic amount
+      /*
+       * Accept amountUsd (USD cards), amountNgn (NGN cards) or a bare amount —
+       * but remember WHICH, and let withdrawFromCard refuse a mismatch.
+       *
+       * The amount is debited against the card's balance in the card's own
+       * currency, so `{ "amountNgn": 50 }` against a USD card used to take fifty
+       * DOLLARS and credit the wallet about ₦82,000. The field name silently
+       * chose the unit, and nothing checked it against the card.
+       */
       const rawAmount = req.body.amountUsd ?? req.body.amountNgn ?? req.body.amount;
+      const declaredCurrency =
+        req.body.amountUsd !== undefined ? ("USD" as const)
+        : req.body.amountNgn !== undefined ? ("NGN" as const)
+        : undefined;
       if (!rawAmount || parseFloat(rawAmount) <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const amount = parseFloat(rawAmount);
+      if (!Number.isFinite(amount)) { res.status(400).json({ message: "Valid amount required" }); return; }
 
       /*
        * The card debit, the issuer call and the wallet credit all happen inside
@@ -6604,7 +6636,7 @@ export async function registerRoutes(
        * concurrent withdrawals against one card both succeed at crediting the
        * wallet while only one could actually debit the card.
        */
-      const result = await cardWithdrawal.withdrawFromCard({ userId, cardId, amount });
+      const result = await cardWithdrawal.withdrawFromCard({ userId, cardId, amount, declaredCurrency });
       if (!result.ok) {
         switch (result.failure.code) {
           case "CARD_NOT_FOUND":
@@ -6612,6 +6644,13 @@ export async function registerRoutes(
             return;
           case "CARD_TERMINATED":
             res.status(400).json({ message: "Card is terminated" });
+            return;
+          case "CURRENCY_MISMATCH":
+            res.status(400).json({
+              code: "CURRENCY_MISMATCH",
+              message: result.failure.message,
+              cardCurrency: result.failure.cardCurrency,
+            });
             return;
           case "INSUFFICIENT_CARD_BALANCE":
             res.status(400).json({ message: "Insufficient card balance" });
@@ -7453,7 +7492,9 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/vault/:id/deposit", isAuthenticated, idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, async (req: any, res) => {
+  // Rate-limited like the other debits. It moves money out of the wallet, and was
+  // reachable at the blanket 120/minute-per-IP rate.
+  app.post("/api/vault/:id/deposit", isAuthenticated, idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);

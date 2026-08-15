@@ -27,7 +27,10 @@ import { db } from "../db";
 import { creditNoteTag } from "../idempotency";
 import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue, bankTransfers } from "@workspace/db";
 import { storage } from "../storage";
+// `flutterwave.toKobo` is a thin wrapper over `money.toKobo` that rethrows as a
+// FlutterwaveError, so mixing them is safe — same conversion, same rounding.
 import { toKobo } from "../flutterwave";
+import { subKobo, koboToNumber } from "../money";
 import { computeInboundFee } from "../fees";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { balanceCapFor } from "../limits";
@@ -403,7 +406,10 @@ export async function handleInboundWebhook(
 
         // Module 1: inbound funding fee (0 unless an admin enables it).
         const inboundFee = await computeInboundFee(amount);
-        const netCredit = parseFloat((amount - inboundFee).toFixed(2));
+        // Integer kobo. `(amount - fee).toFixed(2)` in floats can land a kobo away
+        // from the figure the fee was recorded as, so the credit and the revenue row
+        // would not reconcile against the gross.
+        const netCredit = koboToNumber(subKobo(toKobo(amount), toKobo(inboundFee)));
 
         // ── 7. Credit once, under lock, with the KYC cap enforced ──────────
         const [capUser] = await db

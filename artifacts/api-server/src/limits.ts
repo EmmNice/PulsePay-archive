@@ -164,6 +164,26 @@ export const PLATFORM_FEE_TYPES = [
 ] as const;
 
 /**
+ * Movements between two balances the same customer already owns.
+ *
+ * A daily transaction limit is a promise about how much money the customer may
+ * MOVE — out, to somebody else. Putting naira into their own vault does not move
+ * it anywhere: it is still theirs, still on PulsePay, and comes straight back out
+ * when they withdraw.
+ *
+ * `vault_deposit` was counted as spend and never checked against the limit, which
+ * is the worst of both: saving quietly shrank the headroom available for real
+ * payments, while the deposit itself could be any size. Excluding it settles the
+ * inconsistency in the direction that is actually correct, and can only widen a
+ * customer's allowance — it cannot cause a refusal that did not happen before.
+ *
+ * `card_funding` is deliberately NOT here. Money on a card is spendable at any
+ * merchant in the world without passing through PulsePay again, so it leaves our
+ * view and must count.
+ */
+export const INTERNAL_MOVEMENT_TYPES = ["vault_deposit"] as const;
+
+/**
  * Rows that count against a wallet's daily SPEND.
  *
  * An internal PulsePay→PulsePay transfer is written as a double entry where
@@ -179,7 +199,7 @@ export function dailySpendScope(walletId: number, since: Date) {
   return and(
     eq(transactions.fromWalletId, walletId),
     ne(transactions.type, "transfer_in"),
-    notInArray(transactions.type, [...PLATFORM_FEE_TYPES]),
+    notInArray(transactions.type, [...PLATFORM_FEE_TYPES, ...INTERNAL_MOVEMENT_TYPES]),
     eq(transactions.status, "completed"),
     gte(transactions.createdAt, since),
   );
