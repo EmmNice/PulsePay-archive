@@ -914,7 +914,7 @@ export function registerLocalAuthRoutes(app: Express) {
       await db.insert(passwordResetTokens).values({ userId: user.id, token, expiresAt, used: false });
 
       // APP_URL must be set in production (e.g. https://pulsepay.com.ng).
-      // Falls back to the Replit dev domain when running inside Replit, then localhost.
+      // Falls back to the dev-environment domain when one is configured, then localhost.
       const baseUrl = process.env.APP_URL
         ?? (process.env.REPLIT_DEV_DOMAIN ? `https://${process.env.REPLIT_DEV_DOMAIN}` : null)
         ?? `http://localhost:5000`;
@@ -1339,7 +1339,7 @@ export function registerLocalAuthRoutes(app: Express) {
   });
 }
 
-// Middleware: works for BOTH Replit OAuth and local session
+// Middleware: works for BOTH the configured OIDC provider and local session
 export const isLocalAuthenticated = async (req: any, res: any, next: any) => {
   // Local session auth
   if (req.session?.userId) {
