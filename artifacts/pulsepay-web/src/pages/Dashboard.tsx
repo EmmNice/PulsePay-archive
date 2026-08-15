@@ -3,6 +3,7 @@ import { API_BASE } from "@/lib/queryClient";
 import { Layout } from "@/components/Layout";
 import { TransactionReceipt } from "@/components/TransactionReceipt";
 import { Link, useLocation } from "wouter";
+import { AccountState } from "@/features/onboarding/AccountState";
 import {
   Smartphone,
   Wifi,
@@ -343,22 +344,14 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {/* Bank account chip */}
-              {virtualAccount ? (
-                <button
-                  onClick={copyAccount}
-                  className="inline-flex items-center gap-1.5 bg-foreground/10 hover:bg-foreground/15 border border-foreground/20 rounded-lg px-3 py-1.5 text-xs text-foreground/70 font-mono transition-colors mb-5"
-                  data-testid="button-copy-account"
-                  aria-label={`Copy account number ${accountNumber}`}
-                >
-                  <span aria-hidden="true">{bankName} | {accountNumber}</span>
-                  {copied
-                    ? <Check className="w-3 h-3 text-success ml-0.5" aria-hidden="true" />
-                    : <Copy className="w-2.5 h-2.5 opacity-60 ml-0.5" aria-hidden="true" />}
-                </button>
-              ) : (
-                <div className="mb-5" />
-              )}
+              {/*
+                Account number, or an explanation and a way forward.
+                This was `{virtualAccount ? <chip/> : <div className="mb-5" />}` —
+                an empty spacer. A customer with no account was told nothing at
+                all, and the query threw away the 404 body that already carried
+                the reason.
+              */}
+              <AccountState />
 
               {/* Action buttons */}
               <div className="flex gap-3">

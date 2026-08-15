@@ -530,12 +530,12 @@ export default function KYC() {
           <div className="space-y-4">
             <div className="space-y-1.5">
               <Label className="text-xs font-medium">Street Address</Label>
-              <Input placeholder="e.g. 12 Marina Street" value={address} onChange={(e) => setAddress(e.target.value)} className="h-11" data-testid="input-address" />
+              <Input placeholder="" value={address} onChange={(e) => setAddress(e.target.value)} className="h-11" data-testid="input-address" />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label className="text-xs font-medium">City</Label>
-                <Input placeholder="e.g. Lagos" value={city} onChange={(e) => setCity(e.target.value)} className="h-11" data-testid="input-city" />
+                <Input placeholder="" value={city} onChange={(e) => setCity(e.target.value)} className="h-11" data-testid="input-city" />
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-medium">State</Label>
@@ -610,10 +610,21 @@ export default function KYC() {
     <Layout>
       <div className="max-w-md mx-auto select-none">
 
+        {/*
+          The heading answers "why am I here", which the previous copy ("Tap to
+          view verification milestones") did not. A customer arrives from Generate
+          Account, so the first line names that goal.
+        */}
         <div className="space-y-1 mb-6">
-          <h1 className="text-2xl font-bold tracking-tight">Identity Verification</h1>
+          <h1 className="text-2xl font-bold tracking-tight">
+            {kycTier >= 3 ? "Verification complete" : "Complete your verification"}
+          </h1>
           <p className="text-muted-foreground text-sm">
-            {kycTier >= 3 ? "Verification complete — all milestones achieved." : "Tap to view verification milestones."}
+            {kycTier >= 3
+              ? "Every milestone is verified. Your account has the highest limits."
+              : kycTier >= 1
+                ? "Your account is verified. Complete the remaining steps to raise your limits."
+                : "To generate your PulsePay account, we need to verify your identity."}
           </p>
         </div>
 
