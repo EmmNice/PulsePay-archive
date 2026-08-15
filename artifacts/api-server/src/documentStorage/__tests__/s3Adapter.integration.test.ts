@@ -196,14 +196,46 @@ describe("S3Adapter against a real S3 wire protocol", () => {
     expect(recentProviderFailures()).toHaveLength(0);
   });
 
-  it("reports a rejected key pair as ACCESS_DENIED with something to act on", async () => {
-    forceError = { status: 403, code: "InvalidAccessKeyId" };
+  /*
+   * These four used to collapse into one message about IAM policy, which pointed a
+   * real diagnosis at the wrong thing: the live failure was a mismatched key pair
+   * and the advice was to edit a policy that was already correct.
+   */
+  it("blames the key pair, not IAM, when the signature does not match", async () => {
+    forceError = { status: 403, code: "SignatureDoesNotMatch" };
     const err = await new S3Adapter()
       .put({ key: "k.jpg", body: Buffer.from("x"), contentType: "image/jpeg" })
       .catch((e) => e);
     expect(err).toBeInstanceOf(StorageError);
     expect(err.code).toBe("ACCESS_DENIED");
+    expect(err.message).toMatch(/do not belong to the same key pair/);
+    expect(err.message).not.toMatch(/s3:PutObject/);
+  });
+
+  it("blames IAM, not the key pair, on a genuine AccessDenied", async () => {
+    forceError = { status: 403, code: "AccessDenied" };
+    const err = await new S3Adapter()
+      .put({ key: "k.jpg", body: Buffer.from("x"), contentType: "image/jpeg" })
+      .catch((e) => e);
+    expect(err.message).toMatch(/permissions problem, not a key problem/);
     expect(err.message).toMatch(/s3:PutObject/);
+  });
+
+  it("says the key is unknown or from another account on InvalidAccessKeyId", async () => {
+    forceError = { status: 403, code: "InvalidAccessKeyId" };
+    const err = await new S3Adapter()
+      .put({ key: "k.jpg", body: Buffer.from("x"), contentType: "image/jpeg" })
+      .catch((e) => e);
+    expect(err.message).toMatch(/different AWS account/);
+  });
+
+  it("names the resolved credential scheme, so a wrong pair is traceable", async () => {
+    forceError = { status: 403, code: "SignatureDoesNotMatch" };
+    const err = await new S3Adapter()
+      .put({ key: "k.jpg", body: Buffer.from("x"), contentType: "image/jpeg" })
+      .catch((e) => e);
+    // The fixture sets AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY.
+    expect(err.message).toMatch(/AWS_\* \(standard\)/);
   });
 
   it("names the region when the bucket is somewhere else", async () => {
