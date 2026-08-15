@@ -148,6 +148,35 @@ export const otpLimiter = rateLimit({
   message: { message: "Too many OTP requests. Please wait 10 minutes before trying again." },
 });
 
+/**
+ * Public complaint guard — 5 submissions per hour per IP.
+ *
+ * `POST /api/support/contact` is deliberately unauthenticated: a visitor who
+ * cannot log in still needs to reach a human. But it had no rate limit at all, and
+ * every call creates a real ticket in the same queue an agent works AND sends
+ * notification mail. Ten requests in a row all returned 201 on the live
+ * deployment.
+ *
+ * That is three things at once: a way to bury genuine customer complaints under
+ * noise, unbounded attacker-controlled rows in the database, and an
+ * email-amplification vector aimed at the platform's own support inbox — which is
+ * also the address that receives critical security alerts.
+ *
+ * Five an hour is more than any real person needs and low enough that flooding
+ * requires a botnet rather than a shell loop.
+ */
+export const publicSupportLimiter = rateLimit({
+  windowMs: 60 * 60_000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message:
+      "You have submitted several messages already. Our team will respond to the ones we have — " +
+      "please wait before sending another.",
+  },
+});
+
 /** Registration guard — 5 new accounts per hour per IP */
 export const registrationLimiter = rateLimit({
   windowMs: 60 * 60_000,
