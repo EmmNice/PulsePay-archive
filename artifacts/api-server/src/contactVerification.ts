@@ -16,7 +16,8 @@ import { and, desc, eq, isNull } from "drizzle-orm";
 import { contactVerifications, users } from "@workspace/db";
 import { db } from "./db.js";
 import { sendEmail, otpEmailHtml } from "./email.js";
-import { sendSms, smsOtp, smsConfigured } from "./sms.js";
+import { sendSms, smsOtp } from "./sms.js";
+import { recordProviderFailure } from "./providerDiag.js";
 
 export type Channel = "EMAIL" | "PHONE";
 
@@ -110,13 +111,41 @@ export async function issueCode(opts: {
   await db.insert(contactVerifications).values({ userId, channel, destination, codeHash, expiresAt });
 
   if (channel === "EMAIL") {
-    // Throws on failure — the caller must know the customer has no way in.
-    await sendEmail({
+    /*
+     * `sendEmail` NEVER THROWS — it returns `{ ok: false, error }`.
+     *
+     * This code originally did `await sendEmail(...)` and then reported
+     * `sent: true` unconditionally, on the assumption that a failure would throw.
+     * It does not: the contract is documented at the top of email/send.ts, because
+     * ~30 call sites treat mail as fire-and-forget and several run inside database
+     * transactions that must not roll back because a mail host was slow.
+     *
+     * The result was the worst possible shape for a verification code: signup
+     * returned 201 and told the customer to check their inbox, no email had been
+     * sent, and nothing anywhere recorded that. The account was created and could
+     * never be verified.
+     */
+    const result = await sendEmail({
       to: destination,
       subject: "Your PulsePay verification code",
       html: otpEmailHtml(opts.firstName?.trim() || "there", code),
     });
-    return { sent: true, destination, masked: maskEmail(destination), undeliverable: false, expiresAt };
+    if (!result.ok) {
+      recordProviderFailure("email", "sendVerificationCode", {
+        message: result.error ?? result.skipped ?? "email provider reported failure",
+        code: result.skipped,
+      });
+      console.error(
+        `[ContactVerification] verification email to ${maskEmail(destination)} FAILED: ${result.error ?? result.skipped}`,
+      );
+    }
+    return {
+      sent: result.ok,
+      destination,
+      masked: maskEmail(destination),
+      undeliverable: !result.ok,
+      expiresAt,
+    };
   }
 
   if (!phoneVerificationEnforced()) {

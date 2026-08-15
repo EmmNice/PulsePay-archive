@@ -270,12 +270,27 @@ export function registerLocalAuthRoutes(app: Express) {
        * number sailed through, and every SMS alert and OTP afterwards went to a
        * stranger.
        */
-      let emailIssue;
-      try {
-        emailIssue = await issueCode({ userId, channel: "EMAIL", destination: normalEmail, firstName });
-      } catch (emailErr) {
-        console.error("[Signup] verification email failed:", emailErr);
-        { res.status(500).json({ message: "Could not send verification email. Please try again." }); return; }
+      /*
+       * If the verification email did not send, the signup has FAILED.
+       *
+       * `sendEmail` never throws, so a try/catch here catches nothing — the result
+       * has to be inspected. Reporting 201 with no email delivered leaves the
+       * customer holding an account they can never verify and no way to tell why,
+       * which is exactly what happened.
+       *
+       * The user row is left in place deliberately: signup is resumable, so a
+       * retry once mail is working picks up the same record rather than colliding
+       * with it.
+       */
+      const emailIssue = await issueCode({ userId, channel: "EMAIL", destination: normalEmail, firstName });
+      if (!emailIssue.sent) {
+        res.status(502).json({
+          code: "VERIFICATION_EMAIL_FAILED",
+          message:
+            "We could not send your verification email just now. Please try again in a moment — " +
+            "your details have been saved.",
+        });
+        return;
       }
       // A failure to text must not fail the signup — email is the primary channel.
       const phoneIssue = await issueCode({ userId, channel: "PHONE", destination: normalPhone, firstName })
