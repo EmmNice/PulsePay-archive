@@ -30,6 +30,12 @@ const TOUCHED = [
   "AWS_SECRET_ACCESS_KEY",
   "KYC_S3_ACCESS_KEY_ID",
   "KYC_S3_SECRET_ACCESS_KEY",
+  "S3_ACCESS_KEY_ID",
+  "S3_SECRET_ACCESS_KEY",
+  "S3_SESSION_TOKEN",
+  "KYC_S3_KMS_KEY_ID",
+  "S3_SSE",
+  "KYC_S3_FORCE_PATH_STYLE",
   "AWS_ACCESS_KEY",
   "AWS_SECRET_KEY",
   "AWS_SESSION_TOKEN",
@@ -206,14 +212,99 @@ describe("storageConfig.provider", () => {
   });
 });
 
+describe("credentials are resolved as a matched pair, not field by field", () => {
+  it("does NOT marry an S3 key id to an AWS secret — the live AccessDenied", () => {
+    /*
+     * The exact environment from the live deployment. Resolving each field with
+     * its own ?? chain took S3_ACCESS_KEY_ID (found third in the id chain) and
+     * AWS_SECRET_ACCESS_KEY (found first in the secret chain) — two halves of two
+     * different key pairs. Every request came back AccessDenied while diagnostics
+     * reported configured: true with nothing missing.
+     */
+    process.env.S3_BUCKET = "pulsepay-private-documents-prod";
+    process.env.S3_ACCESS_KEY_ID = "s3-key-id";
+    process.env.S3_SECRET_ACCESS_KEY = "s3-secret";
+    process.env.AWS_SECRET_ACCESS_KEY = "bedrock-secret";
+    process.env.AWS_ACCESS_KEY = "bedrock-key-id";
+
+    expect(storageConfig.s3.accessKeyId).toBe("s3-key-id");
+    expect(storageConfig.s3.secretAccessKey).toBe("s3-secret");
+    expect(storageConfig.s3.credentialScheme).toBe("S3_*");
+  });
+
+  it("prefers the most specific scheme over a general one meant for another service", () => {
+    process.env.S3_BUCKET = "b";
+    process.env.KYC_S3_ACCESS_KEY_ID = "kyc-id";
+    process.env.KYC_S3_SECRET_ACCESS_KEY = "kyc-secret";
+    process.env.AWS_ACCESS_KEY_ID = "general-id";
+    process.env.AWS_SECRET_ACCESS_KEY = "general-secret";
+    expect(storageConfig.s3.accessKeyId).toBe("kyc-id");
+    expect(storageConfig.s3.secretAccessKey).toBe("kyc-secret");
+  });
+
+  it("treats an incomplete scheme as no scheme rather than half-using it", () => {
+    process.env.S3_BUCKET = "b";
+    process.env.S3_ACCESS_KEY_ID = "s3-id-only";
+    process.env.AWS_ACCESS_KEY_ID = "aws-id";
+    process.env.AWS_SECRET_ACCESS_KEY = "aws-secret";
+    // S3_* is incomplete, so the complete AWS_* pair is used — both halves of it.
+    expect(storageConfig.s3.accessKeyId).toBe("aws-id");
+    expect(storageConfig.s3.secretAccessKey).toBe("aws-secret");
+    expect(storageConfig.s3.credentialScheme).toBe("AWS_* (standard)");
+  });
+
+  it("still accepts the legacy id spelling paired with the standard secret", () => {
+    process.env.S3_BUCKET = "b";
+    process.env.AWS_ACCESS_KEY = "legacy-id";
+    process.env.AWS_SECRET_ACCESS_KEY = "standard-secret";
+    expect(storageConfig.s3.credentialScheme).toBe("AWS_* (legacy id)");
+    expect(storageConfig.s3.configured).toBe(true);
+  });
+
+  it("is unconfigured when no scheme is complete, even with several halves set", () => {
+    process.env.S3_BUCKET = "b";
+    process.env.S3_ACCESS_KEY_ID = "id";
+    process.env.KYC_S3_SECRET_ACCESS_KEY = "secret";
+    // An id from one scheme and a secret from another is not a credential.
+    expect(storageConfig.s3.configured).toBe(false);
+    expect(storageConfig.s3.credentialScheme).toBeNull();
+  });
+
+  it("flags two competing key pairs even when the pairing happens to work", () => {
+    process.env.S3_BUCKET = "b";
+    process.env.S3_ACCESS_KEY_ID = "s3-id";
+    process.env.S3_SECRET_ACCESS_KEY = "s3-secret";
+    process.env.AWS_ACCESS_KEY = "other-id";
+    process.env.AWS_SECRET_ACCESS_KEY = "other-secret";
+    const diag = storageConfig.credentialDiagnostics;
+    expect(diag.mismatchedPairs).toHaveLength(1);
+    expect(diag.mismatchedPairs[0]).toMatch(/S3_ACCESS_KEY_ID/);
+    expect(diag.mismatchedPairs[0]).toMatch(/AccessDenied/);
+    // and this outranks the legacy-spelling hint, because it actually breaks things
+    expect(diag.hint).toMatch(/more than one credential naming scheme/i);
+  });
+
+  it("says nothing about mismatches when exactly one scheme is set", () => {
+    configureS3();
+    expect(storageConfig.credentialDiagnostics.mismatchedPairs).toEqual([]);
+  });
+});
+
 describe("storageConfig.credentialDiagnostics", () => {
   it("never returns a credential value, only whether the name is present", () => {
-    configureS3();
-    const diag = storageConfig.credentialDiagnostics;
-    const serialised = JSON.stringify(diag);
-    expect(serialised).not.toContain("AKIAEXAMPLE");
-    expect(serialised).not.toContain("secret");
-    expect(diag.present.AWS_ACCESS_KEY_ID).toBe(true);
+    /*
+     * Distinctive sentinels rather than the word "secret": variable NAMES contain
+     * "secret", and the diagnostics legitimately print names. Asserting on the
+     * substring "secret" made this test pass for the wrong reason and then fail
+     * the moment a hint mentioned "secrets:".
+     */
+    process.env.KYC_S3_BUCKET = "pulsepay-kyc";
+    process.env.AWS_ACCESS_KEY_ID = "AKIA-SENTINEL-ID-9Z";
+    process.env.AWS_SECRET_ACCESS_KEY = "SENTINEL-SECRET-VALUE-7Q";
+    const serialised = JSON.stringify(storageConfig.credentialDiagnostics);
+    expect(serialised).not.toContain("AKIA-SENTINEL-ID-9Z");
+    expect(serialised).not.toContain("SENTINEL-SECRET-VALUE-7Q");
+    expect(storageConfig.credentialDiagnostics.present.AWS_ACCESS_KEY_ID).toBe(true);
   });
 
   it("names the near-miss spelling that actually broke the live deployment", () => {

@@ -20,6 +20,40 @@ function env(name: string): string | undefined {
 }
 
 /**
+ * Accepted credential naming schemes, in precedence order.
+ *
+ * Each entry is a COMPLETE pair. A scheme only matches when both halves are
+ * present, which is what stops an id from one scheme being married to a secret
+ * from another — see the note on `accessKeyId`.
+ *
+ * Most specific first: a deployment that has bothered to set `KYC_S3_*` means it,
+ * and should not be overridden by a general `AWS_*` pair that exists for Bedrock.
+ * The legacy `AWS_ACCESS_KEY` / `AWS_SECRET_KEY` spellings come last but are still
+ * accepted, because they are what people type from memory and the alternative is a
+ * feature that is silently dead.
+ */
+const CREDENTIAL_SCHEMES: Array<{ scheme: string; id: string; secret: string }> = [
+  { scheme: "KYC_S3_*", id: "KYC_S3_ACCESS_KEY_ID", secret: "KYC_S3_SECRET_ACCESS_KEY" },
+  { scheme: "S3_*", id: "S3_ACCESS_KEY_ID", secret: "S3_SECRET_ACCESS_KEY" },
+  { scheme: "AWS_* (standard)", id: "AWS_ACCESS_KEY_ID", secret: "AWS_SECRET_ACCESS_KEY" },
+  // Mixed legacy/standard spellings. These are genuinely one pair in practice:
+  // someone typed AWS_ACCESS_KEY for the id and the correct name for the secret.
+  { scheme: "AWS_* (legacy id)", id: "AWS_ACCESS_KEY", secret: "AWS_SECRET_ACCESS_KEY" },
+  { scheme: "AWS_* (legacy)", id: "AWS_ACCESS_KEY", secret: "AWS_SECRET_KEY" },
+];
+
+function resolveCredentialPair():
+  | { accessKeyId: string; secretAccessKey: string; scheme: string }
+  | undefined {
+  for (const { scheme, id, secret } of CREDENTIAL_SCHEMES) {
+    const accessKeyId = env(id);
+    const secretAccessKey = env(secret);
+    if (accessKeyId && secretAccessKey) return { accessKeyId, secretAccessKey, scheme };
+  }
+  return undefined;
+}
+
+/**
  * The key prefix all identity documents live under.
  *
  * Fixed rather than configurable: it is the thing an S3 lifecycle rule and an
@@ -39,6 +73,7 @@ interface StorageConfigShape {
     readonly forcePathStyle: boolean;
     readonly accessKeyId: string | undefined;
     readonly secretAccessKey: string | undefined;
+    readonly credentialScheme: string | null;
     readonly sessionToken: string | undefined;
     readonly serverSideEncryption: string | undefined;
     readonly kmsKeyId: string | undefined;
@@ -53,10 +88,13 @@ interface StorageConfigShape {
       region: string;
       endpoint: string | null;
       credentialSource: string;
+      credentialScheme: string | null;
       configured: boolean;
     };
     missing: string[];
     legacyNames: string[];
+    /** Halves of a key pair found under different naming schemes. */
+    mismatchedPairs: string[];
     hint: string | null;
   };
 }
@@ -155,30 +193,32 @@ export const storageConfig: StorageConfigShape = {
       return !!storageConfig.s3.endpoint;
     },
     /**
-     * Credentials, accepting prefixed aliases and the legacy AWS spellings.
+     * Credentials, resolved as a MATCHED PAIR rather than field by field.
      *
-     * The precedence and the legacy names mirror ai/config/AIConfig exactly, and
-     * for the same reason: the live deployment had `AWS_SECRET_ACCESS_KEY` set
-     * correctly next to `AWS_ACCESS_KEY` (missing the `_ID`), so the pair never
-     * completed and the feature reported itself unconfigured with no indication
-     * why. Two modules resolving AWS credentials by different rules would be a
-     * worse trap than one lenient rule applied consistently.
+     * This is the important part, and the first version of it was wrong.
+     *
+     * Resolving `accessKeyId` and `secretAccessKey` independently — each with its
+     * own `??` chain — lets the two halves come from different naming schemes. On
+     * the live deployment that produced exactly that: `S3_ACCESS_KEY_ID` (an S3
+     * key) was paired with `AWS_SECRET_ACCESS_KEY` (the Bedrock secret), because
+     * the id chain found the S3 name and the secret chain found the AWS one. Two
+     * halves of two different key pairs cannot produce a valid signature, so
+     * every request came back AccessDenied while the configuration diagnostics
+     * reported `configured: true` with nothing missing.
+     *
+     * A key id and a secret are a single credential. They are resolved together,
+     * first complete scheme wins, and `credentialScheme` reports which one was
+     * used so a wrong pair is visible rather than inferred.
      */
     get accessKeyId(): string | undefined {
-      return (
-        env("AWS_ACCESS_KEY_ID") ??
-        env("KYC_S3_ACCESS_KEY_ID") ??
-        env("S3_ACCESS_KEY_ID") ??
-        env("AWS_ACCESS_KEY")
-      );
+      return resolveCredentialPair()?.accessKeyId;
     },
     get secretAccessKey(): string | undefined {
-      return (
-        env("AWS_SECRET_ACCESS_KEY") ??
-        env("KYC_S3_SECRET_ACCESS_KEY") ??
-        env("S3_SECRET_ACCESS_KEY") ??
-        env("AWS_SECRET_KEY")
-      );
+      return resolveCredentialPair()?.secretAccessKey;
+    },
+    /** Which naming scheme supplied the credential pair. Diagnostic. */
+    get credentialScheme(): string | null {
+      return resolveCredentialPair()?.scheme ?? null;
     },
     get sessionToken(): string | undefined {
       return env("AWS_SESSION_TOKEN") ?? env("S3_SESSION_TOKEN");
@@ -280,13 +320,46 @@ export const storageConfig: StorageConfigShape = {
     for (const n of names) present[n] = env(n) !== undefined;
 
     const hasBucket = !!storageConfig.s3.bucket;
-    const hasKeyId = !!storageConfig.s3.accessKeyId;
-    const hasSecret = !!storageConfig.s3.secretAccessKey;
+    const pair = resolveCredentialPair();
+    const hasKeyId = !!pair;
+    const hasSecret = !!pair;
 
     const missing: string[] = [];
     if (!hasBucket) missing.push("KYC_S3_BUCKET (or S3_BUCKET / AWS_S3_BUCKET)");
-    if (!hasKeyId) missing.push("AWS_ACCESS_KEY_ID (or KYC_S3_ACCESS_KEY_ID)");
-    if (!hasSecret) missing.push("AWS_SECRET_ACCESS_KEY (or KYC_S3_SECRET_ACCESS_KEY)");
+    if (!pair) {
+      // Name the halves that ARE present, so "no complete pair" is actionable.
+      const idNames = CREDENTIAL_SCHEMES.filter((s) => present[s.id]).map((s) => s.id);
+      const secretNames = CREDENTIAL_SCHEMES.filter((s) => present[s.secret]).map((s) => s.secret);
+      if (!idNames.length) missing.push("AWS_ACCESS_KEY_ID (or KYC_S3_ACCESS_KEY_ID / S3_ACCESS_KEY_ID)");
+      if (!secretNames.length) {
+        missing.push("AWS_SECRET_ACCESS_KEY (or KYC_S3_SECRET_ACCESS_KEY / S3_SECRET_ACCESS_KEY)");
+      }
+    }
+
+    /**
+     * Halves of a key pair sitting under DIFFERENT naming schemes.
+     *
+     * Reported even when a complete pair was found, because this is the failure
+     * that looks most like success: the live deployment had `S3_ACCESS_KEY_ID`
+     * alongside `AWS_SECRET_ACCESS_KEY` and `S3_SECRET_ACCESS_KEY`, every variable
+     * present, nothing missing, `configured: true` — and every request rejected,
+     * because the first version of this resolver married the S3 id to the AWS
+     * secret. Two ids and two secrets in scope is worth flagging whether or not
+     * the pairing happened to work out.
+     */
+    const mismatchedPairs: string[] = [];
+    const schemesWithId = CREDENTIAL_SCHEMES.filter((s) => present[s.id]);
+    const schemesWithSecret = CREDENTIAL_SCHEMES.filter((s) => present[s.secret]);
+    const distinctIdNames = [...new Set(schemesWithId.map((s) => s.id))];
+    const distinctSecretNames = [...new Set(schemesWithSecret.map((s) => s.secret))];
+    if (distinctIdNames.length > 1 || distinctSecretNames.length > 1) {
+      mismatchedPairs.push(
+        `More than one credential naming scheme is set (ids: ${distinctIdNames.join(", ") || "none"}; ` +
+          `secrets: ${distinctSecretNames.join(", ") || "none"}). ` +
+          `Using the ${pair?.scheme ?? "(none)"} pair. If these are different key pairs, ` +
+          "delete the ones that do not belong to the S3 user — a mixed pair fails as AccessDenied.",
+      );
+    }
 
     /**
      * Names that are ALMOST right.
@@ -318,7 +391,11 @@ export const storageConfig: StorageConfigShape = {
      * delete a variable they never set.
      */
     let hint: string | null = null;
-    if (legacyNames.length) {
+    if (mismatchedPairs.length) {
+      // Ranked above the legacy-spelling hint: a mixed pair breaks every request,
+      // whereas a legacy spelling is accepted and merely untidy.
+      hint = mismatchedPairs.join(" ");
+    } else if (legacyNames.length) {
       hint =
         `${legacyNames.join("; ")}. Accepted for compatibility, but rename for the ` +
         "AWS SDK's own credential chain to work too.";
@@ -353,10 +430,12 @@ export const storageConfig: StorageConfigShape = {
         region: storageConfig.s3.region,
         endpoint: storageConfig.s3.endpoint ?? null,
         credentialSource: storageConfig.s3.credentialSource,
+        credentialScheme: storageConfig.s3.credentialScheme,
         configured: storageConfig.s3.configured,
       },
       missing,
       legacyNames,
+      mismatchedPairs,
       hint,
     };
   },

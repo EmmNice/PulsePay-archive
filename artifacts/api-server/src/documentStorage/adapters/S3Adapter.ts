@@ -3,6 +3,7 @@ import { StorageError } from "../types/IStorageProvider.js";
 import { storageConfig } from "../config/StorageConfig.js";
 import { recordProviderFailure } from "../../providerDiag.js";
 
+
 /**
  * S3 (and S3-compatible) document storage.
  *
@@ -130,16 +131,51 @@ function classify(err: unknown, operation: "putObject" | "getObject" | "headObje
       err,
     );
   }
-  if (
-    name === "AccessDenied" ||
-    name === "InvalidAccessKeyId" ||
-    name === "SignatureDoesNotMatch" ||
-    name === "CredentialsProviderError" ||
-    status === 403
-  ) {
+  /*
+   * Three different causes, three different fixes.
+   *
+   * The first version of this mapped AccessDenied, InvalidAccessKeyId,
+   * SignatureDoesNotMatch and any 403 onto one sentence about IAM policy. That
+   * sent a real diagnosis in the wrong direction: the live failure was
+   * SignatureDoesNotMatch caused by a key id and secret coming from two different
+   * naming schemes, and the message told the operator to go and edit an IAM policy
+   * that was fine. Name the provider's own code and say what it actually means.
+   */
+  const scheme = storageConfig.s3.credentialScheme ?? "(none)";
+  if (name === "SignatureDoesNotMatch") {
     return new StorageError(
-      `S3 rejected the credentials or denied ${operation} on "${bucket}". ` +
-        "Check the key pair and that its IAM policy grants s3:PutObject and s3:GetObject on this bucket.",
+      `S3 rejected the request signature (SignatureDoesNotMatch) on "${bucket}". ` +
+        `The access key id and secret do not belong to the same key pair — they were resolved ` +
+        `from the ${scheme} naming scheme. Check GET /api/admin/diag/storage for competing ` +
+        "credential variables, and delete the ones that are not the S3 user's.",
+      "ACCESS_DENIED",
+      err,
+    );
+  }
+  if (name === "InvalidAccessKeyId") {
+    return new StorageError(
+      `S3 does not recognise the access key id (InvalidAccessKeyId), resolved from the ` +
+        `${scheme} naming scheme. The key has been deleted, or belongs to a different AWS account ` +
+        `than bucket "${bucket}".`,
+      "ACCESS_DENIED",
+      err,
+    );
+  }
+  if (name === "CredentialsProviderError") {
+    return new StorageError(
+      "No S3 credentials could be resolved at all. Set a complete key pair " +
+        "(AWS_ACCESS_KEY_ID with AWS_SECRET_ACCESS_KEY, or the KYC_S3_/S3_ prefixed equivalents) — " +
+        "half a pair is not a credential.",
+      "ACCESS_DENIED",
+      err,
+    );
+  }
+  if (name === "AccessDenied" || status === 403) {
+    return new StorageError(
+      `S3 authenticated the request but denied ${operation} on "${bucket}" (AccessDenied). ` +
+        "The credentials are valid, so this is a permissions problem, not a key problem: grant " +
+        "s3:PutObject and s3:GetObject on this bucket to the IAM user. If the bucket policy " +
+        "requires aws:kms encryption, also set KYC_S3_SSE=aws:kms with KYC_S3_KMS_KEY_ID.",
       "ACCESS_DENIED",
       err,
     );
