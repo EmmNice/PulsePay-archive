@@ -119,6 +119,74 @@ function saveSession(req: any): Promise<"ok" | "error" | "timeout"> {
 }
 
 /**
+ * Issue a fresh session id, keeping the same timeout semantics as saveSession().
+ *
+ * Used when a session changes privilege level — a session id that existed before
+ * the caller proved who they were must not be carried forward as an
+ * authenticated one.
+ */
+function regenerateSession(req: any): Promise<"ok" | "error" | "timeout"> {
+  return new Promise((resolve) => {
+    if (typeof req.session?.regenerate !== "function") {
+      resolve("ok");
+      return;
+    }
+    const timer = setTimeout(() => {
+      console.error("[session] regenerate timed out after 5 s");
+      resolve("timeout");
+    }, 5_000);
+    req.session.regenerate((err: any) => {
+      clearTimeout(timer);
+      if (err) {
+        console.error("[session] regenerate error:", err.message);
+        resolve("error");
+      } else {
+        resolve("ok");
+      }
+    });
+  });
+}
+
+/**
+ * How long a customer has to enter the emailed device-verification code after
+ * their password was accepted.
+ *
+ * Longer than the five-minute life of the code itself, so the customer always
+ * sees "that code has expired, log in again" rather than a bare 401.
+ */
+export const REACTIVATION_CHALLENGE_TTL_MS = 15 * 60 * 1000;
+
+/** What the session says about a device-verification attempt in progress. */
+export type PendingReactivation = { userId: string; startedAt: number };
+
+/**
+ * Which account, if any, the caller has earned the right to reactivate.
+ *
+ * The only writer of `session.pendingReactivation` is the branch of
+ * /api/auth/login that has just accepted a password, so a subject here means
+ * "this caller proved the first factor for this account". Anything else — no
+ * marker, a malformed marker, a marker older than the window — is not a subject,
+ * and /api/auth/reactivate must refuse.
+ */
+export function resolveReactivationSubject(
+  session: { pendingReactivation?: unknown } | undefined | null,
+  now: number = Date.now(),
+): { userId: string } | { userId: null; reason: "absent" | "expired" } {
+  const pending = (session as any)?.pendingReactivation as Partial<PendingReactivation> | undefined;
+  const userId = typeof pending?.userId === "string" ? pending.userId.trim() : "";
+  const startedAt = Number(pending?.startedAt);
+
+  if (!userId || !Number.isFinite(startedAt) || startedAt <= 0) {
+    return { userId: null, reason: "absent" };
+  }
+  // A marker dated in the future is a clock skew or a tampered store, not proof.
+  if (startedAt > now || now - startedAt >= REACTIVATION_CHALLENGE_TTL_MS) {
+    return { userId: null, reason: "expired" };
+  }
+  return { userId };
+}
+
+/**
  * Six-digit OTP from a cryptographically secure source.
  *
  * Math.random() is a fast PRNG, not a CSPRNG — its internal state can be recovered
@@ -758,6 +826,35 @@ export function registerLocalAuthRoutes(app: Express) {
 
       if (accountState === "PENDING_REACTIVATION" || isNewDevice) {
         await initiateReactivation(user.id, user.email!, user.firstName || "there");
+
+        /*
+         * Record server-side WHO just passed the password check.
+         *
+         * /api/auth/reactivate used to read the account to reactivate straight
+         * out of its own request body. A user id is an identifier, not a secret:
+         * this very response hands it to the caller, and it appears elsewhere in
+         * the API. So the device-verification step could be completed by anyone
+         * who knew a customer's id and the six digits, having never presented the
+         * password — two-factor authentication whose first factor was optional.
+         *
+         * Concretely: someone with read access to a customer's mailbox and
+         * nothing else could take the account over the moment a code was sent,
+         * bind it to their own device, and evict the real owner (the handler ends
+         * every other session by design). The five-attempt cap did not help,
+         * because each fresh code resets the counter.
+         *
+         * The pending subject now lives in the session and only this branch —
+         * reached only after a correct password — writes it.
+         */
+        req.session.pendingReactivation = { userId: user.id, startedAt: Date.now() };
+        const challengeSaved = await saveSession(req);
+        if (challengeSaved !== "ok") {
+          res.status(503).json({
+            message: "Verification service temporarily unavailable. Please try again in a moment.",
+          });
+          return;
+        }
+
         logSecurityEvent("unauthorized_access", {
           userId: user.id,
           ipAddress: getClientIp(req),
@@ -1025,12 +1122,60 @@ export function registerLocalAuthRoutes(app: Express) {
   });
 
   // ── CBN: Device Reactivation (enhanced MFA) ──────────────────────────────────
-  // Called after REQUIRES_REACTIVATION — verifies OTP, binds new device, sets 24h limit
+  // Called after REQUIRES_REACTIVATION — verifies OTP, binds new device, sets 24h limit.
+  //
+  // The account being reactivated is read from the session that the password step
+  // wrote, NEVER from the request body. See the REQUIRES_REACTIVATION branch of
+  // /api/auth/login for why.
   app.post("/api/auth/reactivate", authLimiter, async (req: any, res) => {
     try {
-      const { userId, otp, deviceId } = req.body;
-      if (!userId || !otp || !deviceId) {
-        { res.status(400).json({ message: "userId, otp, and deviceId are required" }); return; }
+      const { otp, deviceId } = req.body ?? {};
+
+      const subject = resolveReactivationSubject(req.session);
+
+      // No password step, or it went stale → refuse, and say so in the audit log.
+      // A request landing here with a body user id and no session is somebody
+      // aiming the flow at an account they do not have the password for.
+      if (!subject.userId) {
+        if (req.session) delete req.session.pendingReactivation;
+        logSecurityEvent("unauthorized_access", {
+          userId: typeof req.body?.userId === "string" ? req.body.userId : undefined,
+          ipAddress: getClientIp(req),
+          severity: "high",
+          details:
+            (subject as { reason: string }).reason === "expired"
+              ? "Device reactivation attempted after the password step expired"
+              : "Device reactivation attempted with no completed password step",
+          endpoint: "/api/auth/reactivate",
+        }).catch(() => {});
+        {
+          res.status(401).json({
+            code: "REACTIVATION_NOT_STARTED",
+            message:
+              "Please sign in with your email and password again to receive a new verification code.",
+          });
+          return;
+        }
+      }
+
+      const userId = subject.userId;
+
+      // Existing clients still send the user id they were given. It is not trusted
+      // as identity, but if it disagrees with the session something is wrong and
+      // we would rather fail than reactivate the wrong account.
+      if (typeof req.body?.userId === "string" && req.body.userId !== userId) {
+        logSecurityEvent("unauthorized_access", {
+          userId,
+          ipAddress: getClientIp(req),
+          severity: "high",
+          details: `Device reactivation body targeted ${req.body.userId} but the session belongs to ${userId}`,
+          endpoint: "/api/auth/reactivate",
+        }).catch(() => {});
+        { res.status(401).json({ code: "REACTIVATION_NOT_STARTED", message: "Please sign in again to receive a new verification code." }); return; }
+      }
+
+      if (!otp || !deviceId) {
+        { res.status(400).json({ message: "otp and deviceId are required" }); return; }
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -1047,6 +1192,16 @@ export function registerLocalAuthRoutes(app: Express) {
           endpoint: "/api/auth/reactivate",
         }).catch(() => {});
         { res.status(400).json({ code: "INVALID_OTP", message: "Verification code is invalid or has expired. Please try logging in again to receive a new code." }); return; }
+      }
+
+      // New session id for the newly authenticated session. The session that
+      // carried the pending marker existed before the second factor was proven,
+      // so it must not simply be promoted — that is session fixation, and it
+      // matters more here than elsewhere because this route deliberately writes
+      // to a session belonging to a caller who is not yet logged in.
+      const regenerated = await regenerateSession(req);
+      if (regenerated !== "ok") {
+        { res.status(503).json({ message: "Verification service temporarily unavailable. Please try again in a moment." }); return; }
       }
 
       // Create session for the reactivated user

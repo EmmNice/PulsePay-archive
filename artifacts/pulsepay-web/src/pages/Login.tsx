@@ -247,6 +247,22 @@ export default function Login() {
     },
     onError: (err: any) => {
       const code = (err as any).code;
+      if (code === "REACTIVATION_NOT_STARTED") {
+        // The server no longer identifies the account from the request body — it
+        // uses the session written when the password was accepted. If that has
+        // gone (expired, or the browser dropped the cookie), the only way on is
+        // to sign in again, so return to the password form rather than leaving
+        // the customer retyping a code that can never work.
+        setReactivation(null);
+        setOtpValue("");
+        setOtpError("");
+        toast({
+          title: "Please sign in again",
+          description: err.message || "Your verification session expired. Sign in to get a new code.",
+          variant: "destructive",
+        });
+        return;
+      }
       if (code === "INVALID_OTP") {
         setOtpError("Invalid or expired code. Please try again.");
       } else {

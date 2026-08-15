@@ -42,7 +42,11 @@ interface AuthContextType {
   signup: (data: SignupData) => Promise<void>;
   /** Backend: POST /api/auth/verify-otp with { email, code } */
   verifyOtp: (email: string, code: string) => Promise<void>;
-  /** Backend: POST /api/auth/reactivate with { userId, otp, deviceId } */
+  /**
+   * Backend: POST /api/auth/reactivate with { otp, deviceId }.
+   * The account comes from the session the password step created, so `userId` is
+   * sent only so the server can refuse a mismatch.
+   */
   reactivate: (userId: string, otp: string) => Promise<void>;
   logout: () => Promise<void>;
   biometricUnlock: () => Promise<boolean>;
@@ -165,8 +169,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   /**
    * Backend: POST /api/auth/reactivate
-   * Body: { userId, otp, deviceId }
-   * (NOT email/password)
+   * Body: { otp, deviceId } — plus the userId login handed us, which the server
+   * checks against its own session rather than trusting.
+   *
+   * This depends on the session cookie login stored (see lib/api.ts): the server
+   * will not reactivate an account on the strength of an id in a request body.
    */
   const reactivate = useCallback(async (userId: string, otp: string) => {
     const deviceId = await getOrCreateDeviceId();
