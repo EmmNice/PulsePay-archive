@@ -22,6 +22,7 @@ import { runSupportTicketMigration } from "./migrate_support_tickets";
 import { runSupportEmailMigration } from "./migrate_support_email";
 import { runIdempotencyMigration } from "./migrate_idempotency";
 import { runFraudMigration } from "./migrate_fraud";
+import { runWalletIntegrityMigration } from "./migrate_wallet_integrity";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -330,6 +331,19 @@ app.use("/api/", generalApiLimiter);
     await runOnboardingMigrations();
   } catch (e) {
     logger.error({ err: e }, "Onboarding migration FAILED — existing users may be routed back into onboarding");
+  }
+  /*
+   * CHECK constraints on the columns that hold money.
+   *
+   * The backstop for the negative/NaN subscription amount: the application code is
+   * fixed, and this makes the database refuse the shape regardless. Logged rather
+   * than fatal — the app is safe without it because the route validates too — but
+   * a failure here means the last line of defence is missing and should be chased.
+   */
+  try {
+    await runWalletIntegrityMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Wallet integrity constraints FAILED — money columns are unguarded at the database level");
   }
   /*
    * Unified support cases. Creates the three ticket tables and carries the four
