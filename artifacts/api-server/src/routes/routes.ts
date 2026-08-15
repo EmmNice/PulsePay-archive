@@ -1246,7 +1246,17 @@ export async function registerRoutes(
     try {
       const { email, role } = req.body;
       if (!email || !role) { res.status(400).json({ message: "Email and role are required" }); return; }
-      if (!["admin", "super_admin", "finance_admin", "support_admin"].includes(role)) { res.status(400).json({ message: "Invalid role" }); return; }
+      /*
+       * "card_admin" was missing here. The admin panel's own invite dropdown
+       * (Admin.tsx) has offered "Card Admin" as a choice since it was added,
+       * and `accept-invite` below already knows how to grant it
+       * (`isCardAdminRole`) — but this was the only place a card_admin invite
+       * could be CREATED, and it rejected the role outright. Any admin who
+       * selected "Card Admin" in the panel got a 400 "Invalid role" and no
+       * way to onboard a card-support teammate through the invite flow at
+       * all.
+       */
+      if (!["admin", "super_admin", "finance_admin", "support_admin", "card_admin"].includes(role)) { res.status(400).json({ message: "Invalid role" }); return; }
       const invitedBy = getUserId(req);
       const inviterRecord = await storage.getUserById(invitedBy);
       const inviterName = `${inviterRecord?.firstName || ""} ${inviterRecord?.lastName || ""}`.trim() || "The Admin Team";
