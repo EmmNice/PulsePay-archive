@@ -329,6 +329,13 @@ describe("AIService.analyzeFinancialData", () => {
   });
 
   it("keeps only the last few history turns", async () => {
+    /*
+     * The bound grew from 6 to 12 when Fin conversations began persisting across
+     * sessions. Six was too short once a thread survived a refresh: a follow-up
+     * like "and last month?" several exchanges later had nothing to bind to. Still
+     * bounded, because the financial context block is already substantial and an
+     * unbounded thread would push it out of the window.
+     */
     const stub = new StubProvider();
     process.env.AI_PROVIDER = "bedrock";
     AIProviderFactory.override("bedrock", stub);
@@ -339,8 +346,8 @@ describe("AIService.analyzeFinancialData", () => {
       history: Array.from({ length: 20 }, (_, i) => ({ role: "user" as const, text: `turn ${i}` })),
     });
 
-    // 6 history turns plus the new message.
-    expect(stub.lastRequest!.messages.length).toBe(7);
+    // 12 history turns plus the new message.
+    expect(stub.lastRequest!.messages.length).toBe(13);
     expect(stub.lastRequest!.messages.at(-1)!.text).toBe("and now?");
   });
 });

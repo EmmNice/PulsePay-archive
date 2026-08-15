@@ -208,9 +208,10 @@ export interface ProviderFlags {
  * hypothetical environment rather than only the live one.
  */
 function sandboxPhoneOtpIsActive(env: NodeJS.ProcessEnv): boolean {
-  if ((env.TERMII_API_KEY ?? "").trim()) return false;
-  const code = (env.SANDBOX_PHONE_OTP ?? "").trim();
-  return /^\d{4,6}$/.test(code);
+  // Active whenever there is no SMS provider: the code defaults rather than
+  // requiring configuration, because phone verification is mandatory and a
+  // deployment with neither could not open an account at all.
+  return !(env.TERMII_API_KEY ?? "").trim();
 }
 
 export interface ReadinessReport {
@@ -411,8 +412,17 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       testModeWalletFunding: isTestModeAllowed(env),
       testModeRequestedButRefused: isTestModeRefused(env),
       sandboxPhoneOtpActive: sandboxPhoneOtpIsActive(env),
-      anyActive:
-        env.ALLOW_MOCK_CARDS === "true" || isTestModeAllowed(env) || sandboxPhoneOtpIsActive(env),
+      /*
+       * Deliberately EXCLUDES the sandbox phone code.
+       *
+       * `anyActive` means "financial data is being fabricated" — mock cards, wallet
+       * funding without a real payment. The sandbox phone code fabricates no money;
+       * it is a verification bypass, which is a different category of risk with a
+       * different remedy. Folding it in here would make `anyActive` true on a
+       * deployment where nothing about the money is fake, and the flag would stop
+       * meaning anything. It is reported on its own field above instead.
+       */
+      anyActive: env.ALLOW_MOCK_CARDS === "true" || isTestModeAllowed(env),
     },
 
     /*

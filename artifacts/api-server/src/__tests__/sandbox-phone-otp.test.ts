@@ -47,11 +47,18 @@ describe("phone verification is unconditional", () => {
 });
 
 describe("sandbox phone code — activation", () => {
-  it("is inactive with no configuration at all", () => {
+  it("defaults to 1234 when there is no SMS provider", () => {
     delete process.env.TERMII_API_KEY;
     delete process.env.SANDBOX_PHONE_OTP;
-    // No default. A forgotten variable must not open a bypass.
-    expect(sandboxPhoneCode()).toBeNull();
+    /*
+     * Requiring explicit configuration looked safer and was wrong: phone
+     * verification is mandatory, so a deployment with neither a provider nor a
+     * code cannot open a single account — the failure lands on the customer at
+     * the one step they cannot work around. The default grants no capability a
+     * correctly-configured deployment has, because without a provider a phone
+     * cannot be verified by any means.
+     */
+    expect(sandboxPhoneCode()).toBe("1234");
   });
 
   it("is active only when explicitly set", () => {
@@ -76,14 +83,13 @@ describe("sandbox phone code — activation", () => {
     expect(sandboxPhoneCode()).toBe("1234");
   });
 
-  it("refuses a value that is not a short numeric code", () => {
+  it("falls back to the default rather than disabling verification on a bad value", () => {
     delete process.env.TERMII_API_KEY;
-    for (const bad of ["", "   ", "abcd", "12", "1234567", "12a4", "1234 ", "0x12"]) {
+    for (const bad of ["", "   ", "abcd", "12", "1234567", "12a4", "0x12"]) {
       process.env.SANDBOX_PHONE_OTP = bad;
-      const got = sandboxPhoneCode();
-      // "1234 " trims to a valid code — that one is expected to pass.
-      if (bad.trim() === "1234") expect(got).toBe("1234");
-      else expect(got, `${JSON.stringify(bad)} should not be accepted`).toBeNull();
+      // Returning null here would make the mandatory step un-completable, which
+      // is a worse outcome than using the documented default.
+      expect(sandboxPhoneCode(), `${JSON.stringify(bad)} should fall back`).toBe("1234");
     }
   });
 
@@ -102,7 +108,13 @@ describe("sandbox phone code — visibility", () => {
     const r = report({ SANDBOX_PHONE_OTP: "1234", TERMII_API_KEY: undefined });
     // A bypass nobody can see from outside is one nobody remembers to remove.
     expect(r.fabricatedDataSwitches.sandboxPhoneOtpActive).toBe(true);
-    expect(r.fabricatedDataSwitches.anyActive).toBe(true);
+    /*
+     * But NOT folded into `anyActive`, which means "financial data is being
+     * fabricated". No money is fake here — this is a verification bypass, a
+     * different category with a different remedy, and conflating them would make
+     * `anyActive` true on a deployment where nothing about the money is invented.
+     */
+    expect(r.fabricatedDataSwitches.anyActive).toBe(false);
   });
 
   it("stops being reported once Termii is configured", () => {
@@ -110,9 +122,10 @@ describe("sandbox phone code — visibility", () => {
     expect(r.fabricatedDataSwitches.sandboxPhoneOtpActive).toBe(false);
   });
 
-  it("is not reported when it was never configured", () => {
+  it("is reported active whenever no SMS provider exists, configured or not", () => {
     const r = report({ SANDBOX_PHONE_OTP: undefined, TERMII_API_KEY: undefined });
-    expect(r.fabricatedDataSwitches.sandboxPhoneOtpActive).toBe(false);
+    // It defaults, so it is on — and readiness must say so.
+    expect(r.fabricatedDataSwitches.sandboxPhoneOtpActive).toBe(true);
   });
 });
 

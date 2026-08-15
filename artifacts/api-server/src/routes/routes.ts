@@ -33,6 +33,16 @@ import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext } from "../ai/finContext";
 import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
 import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
+import {
+  appendTurn,
+  getOrCreateActiveConversation,
+  historyForModel,
+  linkConversationToTicket,
+  loadActiveConversation,
+  startNewConversation,
+  titleIfUnset,
+} from "../ai/finConversation.js";
+import { TicketService } from "../support/TicketService.js";
 import { registerSupportRoutes } from "../support/routes";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
@@ -8942,6 +8952,43 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // ── Fin — financial intelligence chat ────────────────────────────────────
   const aiChatLimiter = rateLimit({ windowMs: 60 * 1000, max: 15, message: { reply: "Too many requests. Please wait a moment." } });
 
+  /**
+   * GET /api/ai/fin/conversation — the customer's saved thread.
+   *
+   * Fin conversations used to live in React state and nowhere else: leaving the
+   * screen, refreshing, or opening the app on another device wiped them. This
+   * restores the thread the customer left.
+   */
+  app.get("/api/ai/fin/conversation", isAuthenticated, async (req: any, res) => {
+    try {
+      const conversation = await loadActiveConversation(getUserId(req));
+      res.json(
+        conversation ?? { id: null, title: null, turns: [], escalatedTicketReference: null },
+      );
+    } catch (e: any) {
+      console.error("[Fin] Could not load the conversation:", e?.message);
+      // An empty thread is the safe answer: the customer can still ask something,
+      // and a 500 would make Fin look broken when only the history is unavailable.
+      res.json({ id: null, title: null, turns: [], escalatedTicketReference: null, unavailable: true });
+    }
+  });
+
+  /**
+   * POST /api/ai/fin/conversation/new — start a fresh thread.
+   *
+   * Closes the current one rather than deleting it. A customer who escalates
+   * tomorrow may need what they said today, and "I have moved on from this thread"
+   * is not the same instruction as "destroy this".
+   */
+  app.post("/api/ai/fin/conversation/new", isAuthenticated, async (req: any, res) => {
+    try {
+      await startNewConversation(getUserId(req));
+      res.json({ success: true, turns: [] });
+    } catch (e: any) {
+      res.status(500).json({ message: e?.message || "Could not start a new conversation" });
+    }
+  });
+
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
     try {
       const { message, history } = req.body;
@@ -8990,18 +9037,73 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         now,
       });
 
+      /*
+       * History comes from the SERVER's record of the conversation, not the client.
+       *
+       * The thread used to live only in React state, so it vanished on refresh and
+       * was never sent back — Fin answered every question with no memory of the one
+       * before it. Reading it here also means a client cannot fabricate a history to
+       * steer the answer, and the same thread is available on another device.
+       */
+      const conversationId = await getOrCreateActiveConversation(userId);
+      const existing = await loadActiveConversation(userId);
+      const priorTurns = existing ? historyForModel(existing.turns) : [];
+
+      await appendTurn(conversationId, { role: "user", text: String(message).slice(0, 4000) });
+      await titleIfUnset(conversationId, String(message));
+
       const result = await AIService.analyzeFinancialData({
         message: String(message),
         context,
-        history: Array.isArray(history)
-          ? history
-              .filter((h: any) => typeof h?.text === "string" && h.text.trim())
-              .map((h: any) => ({
-                role: h.role === "assistant" ? ("assistant" as const) : ("user" as const),
-                text: String(h.text),
-              }))
-          : undefined,
+        history: priorTurns,
       });
+
+      await appendTurn(conversationId, {
+        role: "assistant",
+        text: result.reply,
+        degraded: result.degraded,
+      });
+
+      /*
+       * Escalation.
+       *
+       * Fin judged the matter needs a person — fraud, missing money, a compromised
+       * account. The conversation is LINKED to a support case rather than becoming
+       * one: a ticket carries an SLA and an assignee, and turning every Fin thread
+       * into a case would bury the agent queue. Linking means the agent can read
+       * what the customer already told Fin instead of asking again.
+       */
+      let escalatedTo: string | null = null;
+      if (result.escalate) {
+        try {
+          const ticket = await TicketService.create(
+            {
+              userId,
+              // "app" — it originates inside the product. Fin's involvement is
+              // recorded on the conversation link and in the description, not as a
+              // new source value the agent console does not know how to render.
+              source: "app",
+              category: "other",
+              issueType: "question",
+              subject: "Escalated from Fin",
+              description:
+                `The customer raised this with Fin, which judged it needs a review.\n\n` +
+                `Customer said: ${String(message).slice(0, 1500)}\n\n` +
+                `Fin replied: ${result.reply.slice(0, 1500)}`,
+            },
+            { type: "customer", name: "Fin escalation" },
+          );
+          if (ticket?.reference) {
+            escalatedTo = ticket.reference;
+            await linkConversationToTicket(userId, ticket.reference);
+          }
+        } catch (e: any) {
+          // A failed escalation must not swallow Fin's answer, but it must be
+          // visible: the customer has been told a review is happening.
+          console.error("[Fin] Could not open a support case for an escalation:", e?.message);
+          recordProviderFailure("fin", "escalate", e);
+        }
+      }
 
       /*
        * `provider` and `model` are deliberately not returned. The customer has no
@@ -9010,6 +9112,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        */
       res.json({
         reply: result.reply,
+        ...(escalatedTo ? { escalatedTicketReference: escalatedTo } : {}),
         ...(result.degraded ? { degraded: true, reason: result.reason } : {}),
       });
     } catch (e: any) {
