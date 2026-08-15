@@ -86,7 +86,7 @@ export default function Demo() {
           <div className="w-full space-y-3 pt-2">
             <button
               onClick={() => navigate("/")}
-              className="w-full py-3 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:opacity-90 active:scale-[0.98] transition-all duration-150 shadow-sm"
+              className="w-full py-3 rounded-xl bg-primary-fill text-primary-foreground font-semibold text-sm hover:opacity-90 active:scale-[0.98] transition-all duration-150 shadow-sm"
             >
               Get Started
             </button>

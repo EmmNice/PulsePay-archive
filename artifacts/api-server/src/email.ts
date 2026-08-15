@@ -35,29 +35,73 @@ export type { OutboundEmail, SendResult } from "./email/types";
  * asks the active provider.
  */
 
+// ─── Brand ────────────────────────────────────────────────────────────────────
+/**
+ * PulsePay brand colours for email.
+ *
+ * Email HTML cannot use CSS custom properties — Outlook and Gmail both strip or
+ * ignore them, and there is no stylesheet to resolve them against anyway — so
+ * these are literal hexes by necessity. They are collected here rather than
+ * inlined so that "retheme the brand" is one edit instead of a search for every
+ * occurrence: this file previously carried the old blue `#0052FF` in fourteen
+ * separate places, and every transactional email PulsePay sent was still on an
+ * identity the product had abandoned.
+ *
+ * MUST stay in step with `--primary` and friends in
+ * artifacts/pulsepay-web/src/index.css. If the brand moves, move it there first.
+ */
+const BRAND = {
+  /** #D86552 — Pulse Coral, the brand colour. */
+  coral: "#D86552",
+  /** Deeper coral, for text on a light surface where the brand colour is too pale. */
+  coralInk: "#B44430",
+  /** The masthead gradient's far end. Deep ink, not black. */
+  ink: "#151A21",
+  /** Warm page canvas, mirroring --background. */
+  canvas: "#FFF6F5",
+  /** Warm tint for panels, mirroring --primary-surface. */
+  surface: "#FBE8E5",
+  /** Warm border, mirroring --border. */
+  line: "#E7CAC5",
+} as const;
+
+/**
+ * The masthead lock-up.
+ *
+ * Text, not an image: every image in email is either blocked by default or
+ * arrives after the words do, and a logo that renders as a broken-image icon in
+ * Outlook is worse than a well-set wordmark. SVG is not an option either — Gmail
+ * strips it.
+ *
+ * SOLID WHITE, both halves. The in-app wordmark is two-tone (ink "Pulse" + coral
+ * "Pay"), but this sits on a coral masthead, and coral-on-coral would delete the
+ * word "Pay" from the logo. This is the contrasting variant, not a different
+ * logo.
+ */
+function emailLockup(): string {
+  return `<span style="color:#ffffff;font-size:24px;font-weight:700;letter-spacing:-0.5px;">PulsePay</span>`;
+}
+
 // ─── Shared layout helpers ────────────────────────────────────────────────────
 
 function emailWrapper(content: string): string {
   return `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:#f4f6fb;font-family:'Inter','Segoe UI',Arial,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fb;padding:40px 0;">
+<body style="margin:0;padding:0;background:${BRAND.canvas};font-family:'Inter','Segoe UI',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:${BRAND.canvas};padding:40px 0;">
     <tr><td align="center">
       <table width="540" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.07);">
         <tr>
-          <td style="background:linear-gradient(135deg,#0052FF 0%,#0D1117 100%);padding:32px 48px;text-align:center;">
-            <div style="display:inline-flex;align-items:center;gap:10px;background:rgba(255,255,255,0.15);border-radius:12px;padding:10px 20px;">
-              <span style="font-size:22px;">⚡</span>
-              <span style="color:#ffffff;font-size:22px;font-weight:700;letter-spacing:-0.5px;">PulsePay</span>
-            </div>
+          <td style="background:${BRAND.coral};background-image:linear-gradient(135deg,${BRAND.coral} 0%,${BRAND.ink} 140%);padding:32px 48px;text-align:center;">
+            ${emailLockup()}
           </td>
         </tr>
         ${content}
         <tr>
           <td style="background:#f9fafb;padding:24px 48px;border-top:1px solid #f3f4f6;text-align:center;">
             <p style="margin:0;font-size:12px;color:#9ca3af;line-height:1.6;">
-              Questions? <a href="mailto:support@pulsepay.com.ng" style="color:#0052FF;text-decoration:none;">Email us</a> or visit <a href="https://pulsepay.com.ng/support" style="color:#0052FF;text-decoration:none;">Support</a>.<br>
+              Questions? <a href="mailto:support@pulsepay.com.ng" style="color:${BRAND.coralInk};text-decoration:none;">Email us</a> or visit <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};text-decoration:none;">Support</a>.<br>
               This is an automated notification from PulsePay.
             </p>
           </td>
@@ -101,9 +145,9 @@ export function guestTicketAlertEmailHtml(opts: {
 }): string {
   const { fromEmail, type, subject, message } = opts;
   const badgeColors: Record<string, string> = {
-    info: "#0052FF", success: "#16a34a", warning: "#d97706", alert: "#dc2626",
+    info: BRAND.coral, success: "#16a34a", warning: "#d97706", alert: "#dc2626",
   };
-  const badgeColor = badgeColors[type] ?? "#0052FF";
+  const badgeColor = badgeColors[type] ?? BRAND.coral;
   const typeLabel = type.charAt(0).toUpperCase() + type.slice(1);
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
@@ -120,7 +164,7 @@ export function guestTicketAlertEmailHtml(opts: {
       <tr>
         <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;color:#6b7280;">From</td>
         <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;font-weight:600;color:#111827;text-align:right;">
-          <a href="mailto:${fromEmail}" style="color:#0052FF;text-decoration:none;">${fromEmail}</a>
+          <a href="mailto:${fromEmail}" style="color:${BRAND.coralInk};text-decoration:none;">${fromEmail}</a>
         </td>
       </tr>
       <tr>
@@ -139,7 +183,7 @@ export function guestTicketAlertEmailHtml(opts: {
       <p style="margin:0;font-size:14px;color:#334155;line-height:1.7;white-space:pre-wrap;">${message}</p>
     </div>
     <div style="text-align:center;">
-      <a href="mailto:${fromEmail}?subject=Re:%20Your%20message%20to%20PulsePay" style="display:inline-block;padding:13px 32px;background:#0052FF;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
+      <a href="mailto:${fromEmail}?subject=Re:%20Your%20message%20to%20PulsePay" style="display:inline-block;padding:13px 32px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
         Reply to ${fromEmail}
       </a>
     </div>
@@ -155,9 +199,9 @@ export function otpEmailHtml(firstName: string, code: string): string {
     </p>
 
     <div style="text-align:center;margin:0 0 32px;">
-      <div style="display:inline-block;background:#f0f4ff;border:2px dashed #3b82f6;border-radius:16px;padding:24px 40px;">
+      <div style="display:inline-block;background:${BRAND.surface};border:2px dashed ${BRAND.coral};border-radius:16px;padding:24px 40px;">
         <p style="margin:0 0 6px;font-size:12px;font-weight:600;color:#6b7280;letter-spacing:2px;text-transform:uppercase;">Your verification code</p>
-        <p style="margin:0;font-size:42px;font-weight:800;color:#0052FF;letter-spacing:10px;font-family:monospace;">${code}</p>
+        <p style="margin:0;font-size:42px;font-weight:800;color:${BRAND.coralInk};letter-spacing:10px;font-family:monospace;">${code}</p>
       </div>
     </div>
 
@@ -195,7 +239,7 @@ export function welcomeEmailHtml(firstName: string): string {
       </td></tr>`).join("")}
     </table>
     <div style="text-align:center;margin-bottom:32px;">
-      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:#0052FF;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
         Go to my Dashboard →
       </a>
     </div>
@@ -215,7 +259,7 @@ export function passwordResetEmailHtml(firstName: string, resetLink: string): st
       Hi ${firstName || "there"}, we received a request to reset your PulsePay password. Click the button below — this link expires in <strong>1 hour</strong>.
     </p>
     <div style="text-align:center;margin:32px 0;">
-      <a href="${resetLink}" style="display:inline-block;padding:14px 36px;background:#0052FF;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+      <a href="${resetLink}" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
         Reset Password →
       </a>
     </div>
@@ -238,7 +282,11 @@ export function billPaidEmailHtml(opts: {
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
     <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">${icon} ${type} Payment Successful</h1>
-    ${amountBadge("Amount Paid", formatNaira(amount), "#0052FF")}
+    ${/* Brand-coloured, unlike its neighbours: a successful bill payment has no
+          money-in/money-out polarity to signal, so this badge is PulsePay's own
+          accent rather than a semantic red or green. The red/green/purple badges
+          on the surrounding templates ARE semantic and are deliberately left. */
+      amountBadge("Amount Paid", formatNaira(amount), BRAND.coral)}
     <table width="100%" cellpadding="0" cellspacing="0">
       ${detailRow("Description", description)}
       ${detailRow("Date & Time", formatDate())}
@@ -357,7 +405,7 @@ export function bvnVerifiedEmailHtml(firstName: string): string {
       </ul>
     </div>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:#0052FF;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
         View My Account Numbers →
       </a>
     </div>
@@ -410,7 +458,7 @@ export function ninVerifiedEmailHtml(firstName: string): string {
       </ul>
     </div>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:#0052FF;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
         Create My USD Card →
       </a>
     </div>
@@ -498,7 +546,7 @@ export function kycRejectedEmailHtml(firstName: string, reason: string): string 
       You can re-submit your documents with the corrected information from the <strong>Settings → KYC Verification</strong> page.
     </p>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:#0052FF;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
         Re-submit Documents →
       </a>
     </div>
@@ -757,7 +805,7 @@ export function accountLockedEmailHtml(firstName: string, reason: string, until:
     </div>
     <p style="margin:0 0 16px;color:#6b7280;font-size:14px;line-height:1.6;">If you believe this is an error or need immediate assistance, please contact our support team. Your account will be automatically unlocked after the specified duration.</p>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:#0052FF;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
+      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
         Contact Support &rarr;
       </a>
     </div>

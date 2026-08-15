@@ -603,7 +603,7 @@ function PinGate({ onUnlocked, onCancel, userId }: { onUnlocked: () => void; onC
           <div className="space-y-2">
             <button
               onClick={onCancel}
-              className="w-full h-11 rounded-xl bg-primary text-primary-foreground font-semibold text-sm active:scale-[0.98] transition-all"
+              className="w-full h-11 rounded-xl bg-primary-fill text-primary-foreground font-semibold text-sm active:scale-[0.98] transition-all"
               data-testid="pin-locked-leave"
             >
               Go back

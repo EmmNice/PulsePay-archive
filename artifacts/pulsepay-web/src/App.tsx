@@ -461,7 +461,7 @@ function AppLockScreen({ onUnlocked, user }: Props) {
           <button
             type="submit"
             disabled={loading || !password.trim()}
-            className="w-full py-3.5 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            className="w-full py-3.5 rounded-xl bg-primary-fill text-primary-foreground font-semibold text-sm hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
             data-testid="lock-unlock-btn"
           >
             {loading ? (
@@ -585,7 +585,7 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
         <div className="flex gap-3 mt-4">
           <button
             onClick={() => { navigate("/support"); }}
-            className="px-6 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 transition-opacity"
+            className="px-6 py-2.5 rounded-xl bg-primary-fill text-primary-foreground text-sm font-semibold hover:opacity-90 transition-opacity"
             data-testid="button-contact-support-suspended"
           >
             Contact Support

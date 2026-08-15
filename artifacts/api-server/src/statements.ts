@@ -327,7 +327,41 @@ export async function assembleStatement(params: {
 
 // ── Rendering ────────────────────────────────────────────────────────────────
 
-const BRAND = "#6C2BD9";
+/*
+ * Statement palette.
+ *
+ * `BRAND` was `#6C2BD9` — a purple that appeared nowhere else in PulsePay. A
+ * statement of account is one of the few PulsePay artefacts a customer keeps,
+ * forwards to a landlord or hands to a visa officer, and it was arriving in a
+ * third brand colour: coral app, blue logo, purple statement.
+ *
+ * Hardcoded because pdfkit has no notion of CSS variables. Keep in step with
+ * `--primary` in artifacts/pulsepay-web/src/index.css.
+ */
+/**
+ * The masthead band is the DEEP coral, not the brand colour itself.
+ *
+ * The masthead carries 8–9pt type, and white on the brand coral #D86552 is
+ * 3.56:1 — below the 4.5:1 WCAG AA floor for text that size. White on #B44430 is
+ * 5.51:1. A statement is a document people print, photocopy and read on a phone
+ * in bad light, so the band takes the deeper end of the coral ramp and the type
+ * stays plain white.
+ *
+ * This is the same reasoning as `--primary-fill` in the web app: the brand hue is
+ * the identity, and a slightly deeper step of it is what goes behind text.
+ */
+const BRAND = "#B44430";        /* deep Pulse Coral — masthead band */
+const BRAND_ACCENT = "#D86552"; /* Pulse Coral — rules and accents, no text on top */
+const BRAND_TINT = "#FBE8E5";   /* --primary-surface — summary panel */
+/**
+ * Masthead subtext.
+ *
+ * Plain white, at 5.51:1 on the band. A tint was tried and rejected: `#FFD9D1`
+ * measures 4.22:1, which is below the floor for 8pt type, and the old `#EDE4FF`
+ * lilac-on-purple was the same mistake in the previous palette. There is no
+ * reason to tint it — white is both more legible and more sober on a document.
+ */
+const ON_BRAND_MUTED = "#FFFFFF";
 const INK = "#111827";
 const MUTED = "#6B7280";
 const RULE = "#E5E7EB";
@@ -373,9 +407,9 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   // ── Masthead ──────────────────────────────────────────────────────────────
   doc.rect(0, 0, doc.page.width, 96).fill(BRAND);
   doc.fillColor("#FFFFFF").font("Helvetica-Bold").fontSize(22).text("PulsePay", left, 30);
-  doc.font("Helvetica").fontSize(9).fillColor("#EDE4FF")
+  doc.font("Helvetica").fontSize(9).fillColor(ON_BRAND_MUTED)
     .text("Statement of Account", left, 58);
-  doc.font("Helvetica").fontSize(8).fillColor("#EDE4FF")
+  doc.font("Helvetica").fontSize(8).fillColor(ON_BRAND_MUTED)
     .text(`Generated ${longDateTime(data.period.generatedAt)}`, left, 72);
 
   doc.fillColor(INK);
@@ -410,7 +444,7 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
 
   // ── Summary ───────────────────────────────────────────────────────────────
   const boxH = 58;
-  doc.roundedRect(left, y, width, boxH, 6).fill("#F7F5FF");
+  doc.roundedRect(left, y, width, boxH, 6).fill(BRAND_TINT);
   doc.fillColor(MUTED).font("Helvetica-Bold").fontSize(7.5);
   const cells: [string, string][] = [
     ["OPENING BALANCE", money(data.openingBalance)],

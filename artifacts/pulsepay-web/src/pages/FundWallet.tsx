@@ -243,7 +243,7 @@ export default function FundWallet() {
       <Dialog open={showCardModal} onOpenChange={(o) => { if (!o) closeCardModal(); }}>
         <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden" data-testid="card-funding-modal">
           {/* Premium colored header */}
-          <div className="bg-primary px-6 pt-8 pb-10 text-primary-foreground text-center">
+          <div className="bg-primary-fill px-6 pt-8 pb-10 text-primary-foreground text-center">
             <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
               <CreditCard className="w-9 h-9" />
             </div>
@@ -285,7 +285,7 @@ export default function FundWallet() {
                     key={q}
                     type="button"
                     onClick={() => { setCardAmount(String(q)); setCardError(""); }}
-                    className={`py-2 rounded-xl text-sm font-semibold border transition-all ${cardAmount === String(q) ? "bg-primary text-primary-foreground border-primary" : "bg-muted/40 border-border/50 hover:border-primary/40 text-foreground"}`}
+                    className={`py-2 rounded-xl text-sm font-semibold border transition-all ${cardAmount === String(q) ? "bg-primary-fill text-primary-foreground border-primary" : "bg-muted/40 border-border/50 hover:border-primary/40 text-foreground"}`}
                     data-testid={`quick-amount-${q}`}
                   >
                     ₦{q.toLocaleString()}

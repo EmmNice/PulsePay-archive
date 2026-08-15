@@ -116,7 +116,7 @@ export default function TransactionDetails() {
           <p className="text-sm text-muted-foreground">This transaction could not be found or does not belong to your account.</p>
           <button
             onClick={() => navigate("/transactions")}
-            className="px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 active:scale-[0.97] transition-all"
+            className="px-5 py-2.5 rounded-xl bg-primary-fill text-primary-foreground text-sm font-semibold hover:opacity-90 active:scale-[0.97] transition-all"
           >
             Back to Transactions
           </button>
@@ -201,7 +201,7 @@ export default function TransactionDetails() {
                       step.done
                         ? i === 2 && tx.status === "failed"
                           ? "bg-destructive border-destructive text-white"
-                          : "bg-primary border-primary text-primary-foreground"
+                          : "bg-primary-fill border-primary text-primary-foreground"
                         : "bg-card border-border",
                     )}
                   >
@@ -273,7 +273,7 @@ export default function TransactionDetails() {
           onClick={() => navigate(`/support/report?transaction=${tx.id}`)}
           className={`w-full flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold active:scale-[0.97] transition-all ${
             tx.status === "failed"
-              ? "bg-primary text-primary-foreground hover:opacity-90"
+              ? "bg-primary-fill text-primary-foreground hover:opacity-90"
               : "border border-border bg-card text-foreground hover:bg-muted"
           }`}
           data-testid="btn-report-transaction-problem"

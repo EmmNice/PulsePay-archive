@@ -1,27 +1,44 @@
 import { Link } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
-import { PulsePayMark } from "@/components/brand/PulsePayMark";
+import { PulsePayLockup } from "@/components/brand/PulsePayMark";
 
 /**
- * Header/auth lock-up.
+ * The clickable PulsePay lock-up used in headers and on auth/marketing pages.
  *
- * The mark itself now comes from components/brand/PulsePayMark — this file used
- * to hand-draw a rounded-square with two right-pointing chevrons, which was not
- * the PulsePay symbol. Never redraw the mark here again.
+ * Deliberately thin: it owns the LINK behaviour and nothing about how the brand
+ * looks. It previously hand-rolled its own copy of the wordmark —
+ * `Pulse<span className="text-primary">Pay</span>` — duplicating
+ * `PulsePayLockup` exactly. Two copies of a two-tone wordmark is how "Pay" ends
+ * up a different colour from "Pay" on the next screen, or disappears on one of
+ * them when a background changes and only one copy gets the fix.
+ *
+ * `tone` is forwarded so a caller placing the logo on a dark or coral surface can
+ * say so. Anything other than the default gets a solid-white wordmark, which is
+ * the only treatment that keeps both halves of the name readable on a fill.
  */
-export function Logo({ className = "" }: { className?: string }) {
+export function Logo({
+  className = "",
+  tone = "auto",
+  size = 36,
+}: {
+  className?: string;
+  tone?: "auto" | "onDark" | "onLight" | "onPrimary";
+  size?: number;
+}) {
   const { isAuthenticated } = useAuth();
   const dest = isAuthenticated ? "/dashboard" : "/";
 
   return (
-    <Link href={dest}>
-      <div className={`flex items-center gap-2.5 cursor-pointer group ${className}`}>
-        <div className="transition-transform group-hover:scale-105 shrink-0">
-          <PulsePayMark size={36} variant="colour" title="PulsePay" />
-        </div>
-        <span className="text-xl font-bold text-foreground tracking-tight">
-          Pulse<span className="text-primary">Pay</span>
-        </span>
+    <Link href={dest} aria-label="PulsePay home">
+      {/*
+        `min-w-0` on the link target and no truncation anywhere inside: the whole
+        point is that this element is never the thing that gets clipped. If a
+        header runs out of room, the neighbouring text truncates instead.
+      */}
+      <div
+        className={`inline-flex shrink-0 cursor-pointer items-center transition-transform hover:scale-[1.02] ${className}`}
+      >
+        <PulsePayLockup size={size} tone={tone} />
       </div>
     </Link>
   );

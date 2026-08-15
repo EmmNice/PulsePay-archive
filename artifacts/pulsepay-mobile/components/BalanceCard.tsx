@@ -22,7 +22,10 @@ export function BalanceCard({ balance, name, accountNumber }: BalanceCardProps) 
 
   return (
     <LinearGradient
-      colors={['#2563EB', '#1D4ED8', '#1E40AF']}
+      /* Pulse Coral ramp, replacing a blue gradient that predated the coral
+         identity. Deepens rather than brightens so the white balance figure on
+         top keeps climbing in contrast across the card. */
+      colors={['#D86552', '#C34430', '#9F3724']}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 1 }}
       style={styles.card}

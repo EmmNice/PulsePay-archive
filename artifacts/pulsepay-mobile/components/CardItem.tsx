@@ -10,7 +10,10 @@ interface CardItemProps {
 }
 
 const GRADIENTS: [string, string][] = [
-  ['#2563EB', '#1E40AF'],
+  // First variant is the brand, so a customer's first card is a PulsePay card.
+  // The remaining three are deliberate variety for multiple cards and are not
+  // brand colours, so they are left alone.
+  ['#D86552', '#9F3724'],
   ['#7C3AED', '#5B21B6'],
   ['#0891B2', '#0E7490'],
   ['#059669', '#047857'],

@@ -166,7 +166,7 @@ export default function AcceptAdminInvite() {
               <button
                 type="submit"
                 disabled={loading || !firstName.trim() || !lastName.trim() || !password || !confirm}
-                className="w-full py-3 rounded-xl bg-primary hover:bg-primary/90 disabled:opacity-40 disabled:cursor-not-allowed text-primary-foreground font-semibold text-sm flex items-center justify-center gap-2 transition-colors mt-2"
+                className="w-full py-3 rounded-xl bg-primary-fill hover:bg-primary/90 disabled:opacity-40 disabled:cursor-not-allowed text-primary-foreground font-semibold text-sm flex items-center justify-center gap-2 transition-colors mt-2"
                 data-testid="button-accept-invite"
               >
                 {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shield className="w-4 h-4" />}
@@ -187,7 +187,7 @@ export default function AcceptAdminInvite() {
             </div>
             <button
               onClick={() => navigate("/admin-login")}
-              className="w-full py-3 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+              className="w-full py-3 rounded-xl bg-primary-fill hover:bg-primary/90 text-primary-foreground font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
               data-testid="button-go-to-admin-login"
             >
               <Shield className="w-4 h-4" /> Go to Admin Login

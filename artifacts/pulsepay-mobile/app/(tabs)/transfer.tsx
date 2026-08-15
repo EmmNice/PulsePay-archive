@@ -19,7 +19,7 @@ const OPTIONS: Option[] = [
     title: 'Send to PulsePay',
     subtitle: 'Transfer to another PulsePay user instantly',
     route: '/send-internal',
-    color: '#2563EB',
+    color: '#D86552', // Pulse Coral — brand leads the category palette
   },
   {
     icon: 'globe',

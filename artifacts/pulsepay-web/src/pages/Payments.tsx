@@ -69,7 +69,7 @@ export default function Payments() {
             />
           </div>
           <Link href="/add-funds">
-            <button className="min-h-tap rounded-md bg-primary px-4 text-body-strong text-primary-foreground transition-colors hover:bg-primary-hover active:bg-primary-active">
+            <button className="min-h-tap rounded-md bg-primary-fill px-4 text-body-strong text-primary-foreground transition-colors hover:bg-primary-hover active:bg-primary-active">
               Add money
             </button>
           </Link>

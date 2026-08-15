@@ -339,7 +339,7 @@ export default function MoneyPage() {
               onClick={() => setPeriod(p.id)}
               className={`min-h-9 shrink-0 rounded-full px-3.5 text-label font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 period === p.id
-                  ? "bg-primary text-primary-foreground"
+                  ? "bg-primary-fill text-primary-foreground"
                   : "bg-muted text-muted-foreground hover:text-foreground"
               }`}
               data-testid={`money-period-${p.id}`}
@@ -374,7 +374,7 @@ export default function MoneyPage() {
               description="Once you send, receive or spend money, your cash flow and spending breakdown will appear here."
               action={
                 <Link href="/payments">
-                  <span className="inline-flex min-h-tap items-center rounded-md bg-primary px-5 text-body-strong text-primary-foreground">
+                  <span className="inline-flex min-h-tap items-center rounded-md bg-primary-fill px-5 text-body-strong text-primary-foreground">
                     Make a payment
                   </span>
                 </Link>

@@ -209,7 +209,7 @@ export default function Notifications() {
                 onClick={() => setFilter(c as Category | "all")}
                 className={`min-h-9 shrink-0 rounded-full px-3.5 text-label font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                   filter === c
-                    ? "bg-primary text-primary-foreground"
+                    ? "bg-primary-fill text-primary-foreground"
                     : "bg-muted text-muted-foreground hover:text-foreground"
                 }`}
                 data-testid={`notif-filter-${c}`}

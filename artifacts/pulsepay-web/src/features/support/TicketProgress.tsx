@@ -62,7 +62,7 @@ export function TicketProgress({
                     : active
                       ? current === "action_required"
                         ? "border-warning bg-warning-surface text-warning"
-                        : "border-primary bg-primary text-primary-foreground"
+                        : "border-primary bg-primary-fill text-primary-foreground"
                       : "border-border bg-card text-muted-foreground",
                 ].join(" ")}
                 aria-hidden="true"

@@ -71,7 +71,7 @@ function SignupBrandPanel() {
       </div>
 
       <div className="relative z-10">
-        <Logo />
+        <Logo tone="onPrimary" />
       </div>
 
       <div className="relative z-10 space-y-8">
@@ -238,7 +238,7 @@ function OtpVerificationScreen({
       <div className="flex-1 flex flex-col bg-background">
         {/* Mobile header */}
         <header className="lg:hidden bg-primary px-4 py-4">
-          <Logo />
+          <Logo tone="onPrimary" />
         </header>
 
         <main className="flex-1 flex items-center justify-center px-4 py-12">
@@ -507,7 +507,7 @@ export default function Signup() {
         {/* Mobile branded header */}
         <header className="lg:hidden bg-primary px-4 py-4">
           <div className="flex items-center justify-between">
-            <Logo />
+            <Logo tone="onPrimary" />
             <Link href="/login">
               <Button size="sm" className="rounded-lg bg-primary-foreground/10 text-primary-foreground hover:bg-primary-foreground/20 border-0 font-medium text-sm" data-testid="link-login-nav">
                 Sign in

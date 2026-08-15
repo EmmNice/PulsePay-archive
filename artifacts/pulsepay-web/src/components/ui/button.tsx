@@ -29,8 +29,20 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
+        /*
+         * `bg-primary-fill`, not `bg-primary`.
+         *
+         * The brand coral is 3.56:1 against white — it fails WCAG AA for normal
+         * text, and a primary CTA in a banking app is the last place that should
+         * be tolerated. `--primary-fill` is one step deeper at 4.54:1 and reads
+         * as the same colour to the eye.
+         *
+         * The brand hue is still what the customer sees on the mark, active nav,
+         * links and focus rings. It just is not the surface sitting behind a 15px
+         * white label. See the long note above --primary in index.css.
+         */
         default: [
-          "bg-primary text-primary-foreground border border-primary-border shadow-e1",
+          "bg-primary-fill text-primary-foreground border border-primary-border shadow-e1",
           "hover:bg-primary-hover active:bg-primary-active",
           "disabled:bg-disabled-surface disabled:text-disabled-foreground disabled:border-transparent disabled:shadow-none",
         ].join(" "),
