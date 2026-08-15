@@ -206,16 +206,59 @@ export async function appendTurn(
 }
 
 /**
- * Name the conversation from its first question.
+ * Messages that say nothing about what a thread is about.
+ *
+ * A greeting, a thank-you or an acknowledgement. Matched whole — anchored at both
+ * ends — so "hello, why was I charged a fee?" is a perfectly good title and only a
+ * bare "hello" is not.
+ */
+const NOT_A_TOPIC =
+  /^(?:h(?:i|ey|ello)|hiya|yo|good\s(?:morning|afternoon|evening|day)|greetings|(?:many\s)?thanks|thank\syou|thanks\sso\smuch|ok(?:ay)?|k|sure|cool|great|nice|alright|got\sit|noted|understood|fine|yes|yeah|yep|no|nope|nothing|never\smind|bye|goodbye|cheers|well\sdone|how\sare\syou|what'?s\sup|sup|test(?:ing)?)$/i;
+
+/**
+ * Whether a message is substantive enough to name a conversation after.
+ *
+ * Punctuation and emoji are removed BEFORE matching rather than absorbed into the
+ * pattern's tail. A character range for emoji is the wrong tool — "Hi 👋" broke a range
+ * written around U+1F600 because U+1F44B sits below it — and the property escape does
+ * not belong inside a list of greeting words either.
+ */
+export function isTitleWorthy(message: string): boolean {
+  const core = message
+    .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "")
+    .replace(/[\s.,!?;:—–-]+$/u, "")
+    .trim()
+    .replace(/\s+/g, " ");
+  // Two characters cannot describe a topic, whatever they are.
+  if (core.length < 3) return false;
+  return !NOT_A_TOPIC.test(core);
+}
+
+/**
+ * Name the conversation from its first real question.
  *
  * So a returning customer sees what a thread was about rather than a timestamp.
  * Only set once — a later question does not rewrite the title.
+ *
+ * A bare greeting is skipped rather than used.
+ *
+ * The brief for this feature was explicit that a thread should be called something
+ * like "Monthly spending review" rather than "Chat 1", and a title of "Hello" fails
+ * that test exactly as badly — it distinguishes nothing in a list of conversations.
+ * Now that Fin answers a greeting with a greeting instead of volunteering a balance,
+ * opening with "Hi" is a normal way for a conversation to start, so this is no longer
+ * an edge case.
+ *
+ * Skipping leaves the title NULL, which means the NEXT message gets the chance. No
+ * separate retry is needed: this is called on every turn and only writes when the
+ * title is still unset.
  */
 export async function titleIfUnset(
   userId: string,
   conversationId: number,
   firstMessage: string,
 ): Promise<void> {
+  if (!isTitleWorthy(firstMessage)) return;
   const trimmed = firstMessage.trim().replace(/\s+/g, " ");
   const title = trimmed.length > 60 ? `${trimmed.slice(0, 60)}…` : trimmed;
   await db.execute(sql`
