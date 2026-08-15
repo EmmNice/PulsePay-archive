@@ -50,7 +50,7 @@ rather than something a scheduler does unattended.
 | Category | Covers | Basis | Period |
 | --- | --- | --- | --- |
 | Financial records | `transactions`, `bank_transfers`, `platform_revenue`, `wallets` | Regulatory record-keeping for a payment service provider; evidence for a counterparty who may dispute a payment after this account closes | `RETENTION_FINANCIAL_RECORDS_MONTHS` |
-| Identity and KYC evidence | `users.bvn_encrypted`, `users.nin_encrypted`, `date_of_birth`, `identity_status`, `kyc_doc_path` | Anti-money-laundering and know-your-customer obligations | `RETENTION_KYC_MONTHS` |
+| Identity and KYC evidence | `users.bvn_encrypted`, `users.nin_encrypted`, `date_of_birth`, `identity_status`, `kyc_doc_path` and the S3 object it names | Anti-money-laundering and know-your-customer obligations | `RETENTION_KYC_MONTHS` |
 | Support cases | `support_tickets`, `support_ticket_messages`, `support_ticket_events` | Evidence of how a complaint was handled, including after closure | `RETENTION_SUPPORT_MONTHS` |
 | Security and admin audit | `security_events`, `admin_audit_trails` | Detecting and investigating unauthorised access, including retrospectively | `RETENTION_SECURITY_AUDIT_MONTHS` |
 | Contact details and profile | email, phone, address, profile photo, saved beneficiaries, device bindings | **none** — needed only to operate a live account | Erased at `RESTRICTED` |
@@ -58,6 +58,34 @@ rather than something a scheduler does unattended.
 The live policy is served by `GET /api/admin/retention-policy`, read from the running
 process. That endpoint is the authoritative answer to "what is our retention
 policy", because the periods are configuration and a document can drift.
+
+### Where KYC document bytes live
+
+`kyc_doc_path` names an object, and until 2026-08-15 that object was a file on the
+container filesystem. On Railway that filesystem is ephemeral, so the retention
+period above was not being honoured for the documents themselves: they were
+destroyed on the next deploy while the row that referenced them survived. The
+policy said the evidence was retained; the evidence was not.
+
+Documents are now written to S3 under `kyc-docs/<userId>/<uuid>.<ext>`, which is
+what makes `RETENTION_KYC_MONTHS` mean anything for them. Two consequences worth
+stating plainly:
+
+- **Deleting a KYC document is still not implemented.** `applyRestriction` nulls
+  the profile photo and never touches `kyc_doc_path`, which is correct — KYC
+  evidence is retained past restriction on purpose. But nothing deletes the object
+  when the retention period expires either, so objects now accumulate
+  indefinitely rather than being destroyed by accident. Retaining too long is a
+  different failure from losing evidence, and it is the one that should be fixed
+  next: either an S3 lifecycle rule derived from `RETENTION_KYC_MONTHS`, or a
+  `StorageService.deleteDocument()` call in the erasure path. The interface method
+  exists for that reason.
+- **Documents uploaded before the migration may be unrecoverable.** The backfill
+  (`POST /api/admin/kyc/docs/backfill`, or
+  `node dist/migrate_kyc_docs_to_s3.mjs --apply`) reports any row whose file is
+  already gone under `fileMissing` and deliberately leaves the column alone, so
+  that the record of a submission is not erased along with its bytes. Those
+  customers have to be asked to re-upload.
 
 ## No period is hardcoded — and that is deliberate
 

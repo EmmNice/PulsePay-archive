@@ -38,6 +38,7 @@ export type ReadinessCheck =
   | "sms"
   | "pushNotifications"
   | "kycEncryption"
+  | "documentStorage"
   | "aiAssistant";
 
 export interface CheckImpact {
@@ -129,6 +130,24 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     breaks: "KYC PII may fall back to insecure encryption.",
     blocking: true,
   },
+  /*
+   * Document storage is reported by DURABILITY, not by whether a provider exists.
+   *
+   * Local disk is always available, so a check that asked "is storage configured"
+   * would report this as ready on every deployment — which is precisely the bug
+   * being fixed. Railway's filesystem is ephemeral, so with no bucket every
+   * uploaded identity document is destroyed on the next deploy while the database
+   * keeps pointing at it. Nothing errors; the evidence is just gone, and the KYC
+   * queue shows applications an admin cannot action.
+   *
+   * Blocking, because losing AML records is not a degraded feature.
+   */
+  documentStorage: {
+    envVars: ["KYC_S3_BUCKET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
+    breaks:
+      "KYC identity documents are written to the container filesystem and are DESTROYED on the next deploy or restart.",
+    blocking: true,
+  },
 };
 
 /**
@@ -168,6 +187,15 @@ export interface ProviderFlags {
   aiProvider: string;
   /** Credential source for the active provider: explicit-keys | ambient-role | none. */
   aiCredentialSource: string;
+  /**
+   * Whether stored documents SURVIVE a redeploy — not whether a provider exists.
+   *
+   * Computed in src/storage so this module cannot drift from the real check, for
+   * the same reason the payment flags are passed in.
+   */
+  documentStorageDurable: boolean;
+  /** Which storage provider is active: s3 | local-disk. Diagnostic. */
+  documentStorageProvider: string;
 }
 
 export interface ReadinessReport {
@@ -198,6 +226,11 @@ export interface ReadinessReport {
     configured: boolean;
     credentialSource: string;
   };
+  /** Where documents go and whether they persist. No bucket name — see note. */
+  documentStorage: {
+    provider: string;
+    durable: boolean;
+  };
   /** Which build is actually serving — see the note in computeReadiness(). */
   deployment: { commit: string; branch: string; startedAt: string; uptimeSeconds: number };
   features: Record<string, boolean>;
@@ -222,6 +255,7 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     sms: flags.smsConfigured,
     pushNotifications: flags.vapidConfigured,
     kycEncryption: !!env.KYC_ENCRYPTION_KEY,
+    documentStorage: flags.documentStorageDurable,
     aiAssistant: flags.aiConfigured,
   };
 
@@ -243,6 +277,24 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
        */
       if (k === "email" && flags.emailProviderProblem) {
         return { check: k, ...impact, envVars: ["EMAIL_PROVIDER"], breaks: flags.emailProviderProblem };
+      }
+      /*
+       * Same rule for storage: if the operator explicitly asked for local disk,
+       * telling them to set a bucket is the wrong instruction — the bucket may
+       * already be set and being overridden. Name the override.
+       */
+      if (k === "documentStorage") {
+        const forced = (env.DOCUMENT_STORAGE ?? env.STORAGE_PROVIDER ?? "").trim().toLowerCase();
+        if (forced === "local" || forced === "local-disk" || forced === "disk") {
+          return {
+            check: k,
+            ...impact,
+            envVars: ["DOCUMENT_STORAGE"],
+            breaks:
+              "DOCUMENT_STORAGE forces local disk, so KYC documents are DESTROYED on the next deploy. " +
+              "Remove that variable to use the configured bucket.",
+          };
+        }
       }
       return { check: k, ...impact };
     });
@@ -275,6 +327,19 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       provider: flags.aiProvider,
       configured: flags.aiConfigured,
       credentialSource: flags.aiCredentialSource,
+    },
+
+    /**
+     * Where identity documents go, and whether they survive a redeploy.
+     *
+     * Names and booleans only — the bucket name is NOT here. It is not a secret
+     * in the way a key is, but this endpoint is unauthenticated and naming a
+     * bucket to the internet invites people to probe it. Admins get the bucket
+     * from /api/admin/diag/storage.
+     */
+    documentStorage: {
+      provider: flags.documentStorageProvider,
+      durable: flags.documentStorageDurable,
     },
     // Surfaced because NODE_ENV drives cookie flags (SameSite/Secure), HSTS and
     // logging, and Railway does not set it automatically — a wrong value here is
@@ -338,6 +403,9 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       cardFunding: configured.flutterwave && configured.flutterwaveWebhookSecret,
       virtualCards: configured.allawee,
       otpDelivery: configured.sms || configured.email,
+      // Tier 3 needs somewhere durable to keep the proof-of-address document.
+      // Without it the upload succeeds and the evidence is gone by review time.
+      kycTier3Review: configured.database && configured.documentStorage,
     },
     checks,
     missing,
@@ -371,6 +439,18 @@ export interface SecurityConfigReport {
    * live financial infrastructure.
    */
   allaweeMode: "provider-live" | "provider-test" | "fabricated" | "disabled";
+  /**
+   * What actually happens to an uploaded identity document.
+   *
+   * "s3" — written to object storage; survives a redeploy.
+   * "local-disk-ephemeral" — written to the container filesystem in production,
+   *   where it is destroyed on the next deploy. Silent data loss.
+   * "local-disk" — the same thing outside production, where it is expected.
+   *
+   * In this report rather than the public one because it names a concrete way to
+   * make customer KYC evidence disappear.
+   */
+  documentStorageMode: "s3" | "local-disk" | "local-disk-ephemeral";
   corsOrigins: string;
   warnings: string[];
   productionSafe: boolean;
@@ -386,6 +466,7 @@ export function computeSecurityConfig(
   env: NodeJS.ProcessEnv,
   flutterwave: { enabled: boolean; isLive: boolean },
   allawee: { enabled: boolean; isLive: boolean } = { enabled: false, isLive: false },
+  documentStorage: { provider: string; durable: boolean } = { provider: "local-disk", durable: false },
 ): SecurityConfigReport {
   const sessionSecret = env.SESSION_SECRET ?? "";
   const kycKey = env.KYC_ENCRYPTION_KEY ?? "";
@@ -455,6 +536,24 @@ export function computeSecurityConfig(
     );
   }
 
+  /*
+   * Silent, permanent loss of AML records is the most severe thing this report
+   * can find, so it is worded as bluntly as it deserves.
+   *
+   * Deliberately keyed on `durable` rather than on the provider name: a
+   * deployment with S3 selected but a bucket it cannot write to is not durable
+   * either, and the operator needs to hear about that in the same sentence.
+   */
+  if (isProd && !documentStorage.durable) {
+    warnings.push(
+      "KYC DOCUMENTS ARE NOT DURABLE — identity documents are written to the container " +
+      "filesystem, which Railway destroys on every deploy and restart. Uploaded passports, " +
+      "licences and utility bills are being permanently lost while the database keeps " +
+      "pointing at them, and these are AML records with a retention obligation. " +
+      "Set KYC_S3_BUCKET and verify with POST /api/admin/diag/storage/self-test.",
+    );
+  }
+
   return {
     nodeEnv: env.NODE_ENV ?? "(unset)",
     testModeEnabled: testMode,
@@ -470,6 +569,12 @@ export function computeSecurityConfig(
         : allawee.isLive
           ? "provider-live"
           : "provider-test",
+    documentStorageMode:
+      documentStorage.provider === "s3" && documentStorage.durable
+        ? "s3"
+        : isProd
+          ? "local-disk-ephemeral"
+          : "local-disk",
     corsOrigins: env.CORS_ORIGINS ?? "(unset)",
     warnings,
     productionSafe: warnings.length === 0,

@@ -914,7 +914,10 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                               <FileDown className="w-5 h-5 text-primary" />
                             </div>
                             <div>
-                              <p className="text-sm font-medium">{selected.kycDocPath}</p>
+                              {/* Documents are now stored as `kyc-docs/<userId>/<uuid>.pdf`.
+                                  Show the filename only — the prefix is storage
+                                  bookkeeping and pushes the useful part off-screen. */}
+                              <p className="text-sm font-medium break-all">{selected.kycDocPath.split("/").pop()}</p>
                               <p className="text-xs text-muted-foreground">PDF or unsupported format</p>
                             </div>
                           </div>

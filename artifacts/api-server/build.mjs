@@ -15,7 +15,16 @@ async function buildAll() {
   await rm(distDir, { recursive: true, force: true });
 
   await esbuild({
-    entryPoints: [path.resolve(artifactDir, "src/index.ts")],
+    entryPoints: [
+      path.resolve(artifactDir, "src/index.ts"),
+      /*
+       * The KYC document backfill is a second entry point so it can be run as a
+       * one-off (`node dist/migrate_kyc_docs_to_s3.mjs --apply`) without booting
+       * the server. It is NOT imported by index.ts on purpose — see the header of
+       * that file for why it must not run at boot.
+       */
+      path.resolve(artifactDir, "src/migrate_kyc_docs_to_s3.ts"),
+    ],
     platform: "node",
     bundle: true,
     format: "esm",

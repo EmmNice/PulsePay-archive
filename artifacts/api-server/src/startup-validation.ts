@@ -9,6 +9,7 @@ import { logger } from "./lib/logger";
 import { aiConfig } from "./ai/config/AIConfig";
 import { emailConfig } from "./email/config";
 import { activeEmailProvider, activeEmailProviderProblem } from "./email/registry";
+import { storageConfig } from "./documentStorage/config/StorageConfig";
 
 interface EnvCheck {
   name: string;
@@ -135,6 +136,29 @@ function check(): void {
       name: "KYC_ENCRYPTION_KEY",
       valid: () => !!process.env.KYC_ENCRYPTION_KEY && process.env.KYC_ENCRYPTION_KEY.length >= 32,
       message: "KYC_ENCRYPTION_KEY not set or too short — PII encryption will use an insecure fallback key.",
+      severity: "warn",
+      prodOnly: true,
+    },
+    /*
+     * Document durability.
+     *
+     * `warn`, not `critical`, even though losing AML records is severe — a
+     * critical check calls process.exit(1) in production, and refusing to boot
+     * the whole platform (wallets, transfers, bills) because Tier 3 uploads are
+     * not durable would take down far more than it protects. It is also what
+     * `verify-bundle.mjs` runs into, which boots with NODE_ENV=production and no
+     * S3 variables at all.
+     *
+     * The loud version of this lives where it can be acted on: the readiness
+     * report marks it blocking, and computeSecurityConfig words it plainly.
+     */
+    {
+      name: "KYC_S3_BUCKET",
+      valid: () => storageConfig.provider === "s3" && storageConfig.s3.configured,
+      message:
+        "No durable document storage — KYC identity documents will be written to the container " +
+        "filesystem and DESTROYED on the next deploy or restart. Set KYC_S3_BUCKET with " +
+        "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.",
       severity: "warn",
       prodOnly: true,
     },
