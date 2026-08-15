@@ -42,7 +42,6 @@ export interface IStorage {
   createWallet(userId: string): Promise<Wallet>;
   debitWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; enforceLimitsForUserId?: string }): Promise<{ wallet: Wallet; transaction: Transaction }>;
   creditWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
-  getDailySpending(walletId: number): Promise<number>;
   searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]>;
 
   // Transactions
@@ -313,21 +312,6 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async getDailySpending(walletId: number): Promise<number> {
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const [result] = await db
-      .select({ total: sql<string>`coalesce(sum(${transactions.amount}), '0')` })
-      .from(transactions)
-      .where(
-        and(
-          eq(transactions.fromWalletId, walletId),
-          sql`${transactions.createdAt} >= ${todayStart}`,
-          sql`${transactions.status} = 'completed'`,
-        )
-      );
-    return parseFloat(result?.total ?? "0");
-  }
 
   async searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]> {
     return await db.select({ id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName, profileImageUrl: users.profileImageUrl })
