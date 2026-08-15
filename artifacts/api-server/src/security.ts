@@ -119,9 +119,18 @@ export function webhookIpAllowlist(req: Request, res: Response, next: NextFuncti
     return;
   }
 
-  // Honour X-Forwarded-For when running behind a reverse proxy.
-  const forwardedFor = req.headers["x-forwarded-for"] as string | undefined;
-  const clientIp = forwardedFor?.split(",")[0]?.trim() ?? req.ip ?? "";
+  /*
+   * Use Express's own resolved client IP, not the raw header.
+   *
+   * This read the LEFT-MOST `X-Forwarded-For` entry directly. That entry is
+   * whatever the client chose to send — the proxy appends, it does not replace —
+   * so any caller could put an allowlisted provider IP in the header and walk
+   * straight through the allowlist. `req.ip` is derived by Express using the
+   * configured `trust proxy` depth (1 hop, set in app.ts), which is the whole
+   * point of that setting: it counts back from the right, past only the hops we
+   * actually trust, so a spoofed left-most value is ignored.
+   */
+  const clientIp = req.ip ?? "";
   if (!allowed.has(clientIp)) {
     console.warn(`[Webhook] IP not in allowlist — blocked: ${clientIp}`);
     res.status(403).json({ message: "Forbidden" });
@@ -203,13 +212,32 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
 }
 
 // ── User Inactivity Session Expiry ────────────────────────────────────────────
-const USER_INACTIVITY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days — app-lock handles security on the frontend
 
 /**
- * Tracks last-activity timestamp on every authenticated request.
- * If the session has been idle for more than 15 minutes, it is destroyed
- * and the client receives a 401 with code SESSION_IDLE_EXPIRED.
- * Mount this AFTER session middleware, BEFORE route handlers.
+ * How long an authenticated session may sit unused before the server ends it.
+ *
+ * This was 7 days, justified in a comment by "app-lock handles security on the
+ * frontend" — and the middleware below was never actually mounted, so there was
+ * no server-side idle expiry at all. The app-lock it deferred to lives entirely
+ * in `localStorage`/`sessionStorage`: clearing browser storage unlocks the UI, and
+ * the session cookie stays valid throughout regardless, so any direct API call
+ * still worked while the app appeared locked.
+ *
+ * 24 hours: a customer who opens the app daily never sees it, while a session
+ * abandoned on a shared or lost device dies within a day instead of surviving a
+ * week of rolling renewals. It is deliberately not minutes — that would log
+ * people out mid-task for no security gain, given that the control which actually
+ * protects money is the transaction-PIN gate on every debit (see pinGate.ts), not
+ * session length.
+ */
+const USER_INACTIVITY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Tracks a last-activity timestamp on every authenticated request and destroys
+ * the session once it has been idle past USER_INACTIVITY_MS, answering 401 with
+ * code SESSION_IDLE_EXPIRED.
+ *
+ * Mount AFTER the session middleware and BEFORE route handlers.
  */
 export function inactivityCheck(req: Request, res: Response, next: NextFunction): void {
   const sess = req.session as any;

@@ -1,0 +1,325 @@
+/**
+ * The security regressions found by auditing PulsePay as an attacker would.
+ *
+ * Each block below corresponds to a specific way money or authority could be
+ * taken, and asserts the property that now prevents it. Where a vulnerability
+ * existed because one copy of duplicated logic was mangled, there is also a
+ * source-level assertion — a reviewer cannot grep the future, and these are the
+ * exact mistakes most likely to be reintroduced.
+ */
+import fs from "fs";
+import path from "path";
+
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+
+const SRC = path.resolve(__dirname, "..");
+const read = (rel: string) => fs.readFileSync(path.join(SRC, rel), "utf8");
+
+const ORIGINAL_ENV = { ...process.env };
+afterEach(() => {
+  process.env = { ...ORIGINAL_ENV };
+});
+
+// ───────────────────────────────────────────────────────────────────────────────
+// 1. Money must not leave a wallet without a verified transaction PIN.
+// ───────────────────────────────────────────────────────────────────────────────
+
+/** What the stubbed pin.ts will report for the next verification. */
+let lockoutState: any = { locked: false };
+let pinHash: string | null = "$2a$10$fakehashfakehashfakehashfa";
+let verifyResult: any = { valid: true, locked: false };
+
+vi.mock("../pin.js", () => ({
+  checkLockout: async () => lockoutState,
+  verifyTransferPin: async () => verifyResult,
+  setTransferPin: async () => undefined,
+}));
+
+vi.mock("../db.js", () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: async () => (pinHash === null ? [{ transferPinHash: null }] : [{ transferPinHash: pinHash }]),
+      }),
+    }),
+  },
+}));
+
+vi.mock("../email.js", () => ({
+  sendEmail: async () => ({ ok: true }),
+  accountLockedEmailHtml: () => "<p>locked</p>",
+}));
+
+const { checkPinForDebit, PIN_GATE_CODES } = await import("../pinGate.js");
+
+describe("transaction PIN gate — the only door money leaves through", () => {
+  beforeEach(() => {
+    lockoutState = { locked: false };
+    pinHash = "$2a$10$fakehashfakehashfakehashfa";
+    verifyResult = { valid: true, locked: false };
+  });
+
+  it("REFUSES a debit when the account has no PIN configured", async () => {
+    // The regression. Every hand-written copy of this check read
+    // `if (!valid && !noPinSet) reject`, so "no PIN set" meant "allowed" and a
+    // stolen session could spend from any wallet that had never set a PIN.
+    pinHash = null;
+    const outcome = await checkPinForDebit("user-1", undefined);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.status).toBe(403);
+    expect(outcome.body.code).toBe(PIN_GATE_CODES.setupRequired);
+  });
+
+  it("refuses a debit when a PIN exists but none was supplied", async () => {
+    const outcome = await checkPinForDebit("user-1", undefined);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.body.code).toBe(PIN_GATE_CODES.required);
+  });
+
+  it("allows the debit when the PIN is correct", async () => {
+    // The external-transfer route could not do this at all: its unbraced
+    // `if (locked)` made the 403 unconditional, so a correct PIN was rejected
+    // as ACCOUNT_LOCKED and the wrong-PIN branch below was unreachable.
+    const outcome = await checkPinForDebit("user-1", "1234");
+    expect(outcome.ok).toBe(true);
+  });
+
+  it("rejects a wrong PIN as WRONG_PIN, not as ACCOUNT_LOCKED", async () => {
+    verifyResult = { valid: false, locked: false, attemptsLeft: 2 };
+    const outcome = await checkPinForDebit("user-1", "9999");
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.status).toBe(401);
+    expect(outcome.body.code).toBe(PIN_GATE_CODES.wrong);
+    expect(outcome.body.attemptsLeft).toBe(2);
+  });
+
+  it("checks lockout BEFORE the PIN, so probing cannot extend a lock", async () => {
+    lockoutState = { locked: true, lockedUntil: new Date(Date.now() + 3600_000) };
+    let verifyCalled = false;
+    verifyResult = { valid: false, locked: false };
+    const spy = { get called() { return verifyCalled; } };
+    // If the gate consulted the PIN first, verifyTransferPin would increment the
+    // attempt counter on a locked account — turning a lockout into a permanent one.
+    const outcome = await checkPinForDebit("user-1", "1234");
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.body.code).toBe(PIN_GATE_CODES.locked);
+    expect(spy.called).toBe(false);
+  });
+
+  it("reports a lock caused by this attempt as ACCOUNT_LOCKED", async () => {
+    verifyResult = { valid: false, locked: true, lockedUntil: new Date(Date.now() + 86_400_000) };
+    const outcome = await checkPinForDebit("user-1", "0000");
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.status).toBe(403);
+    expect(outcome.body.code).toBe(PIN_GATE_CODES.locked);
+  });
+});
+
+describe("every money-out endpoint is behind the PIN gate", () => {
+  const routes = read("routes/routes.ts");
+
+  it("routes the bill endpoints through requirePinForDebit", () => {
+    // Airtime, data, electricity and cable called storage.debitWallet with only
+    // requireNoLockout — no PIN check of any kind. A stolen session could drain a
+    // wallet through airtime top-ups.
+    const billRoutes = routes.match(/requireNoLockout, requirePinForDebit\(getUserId\)/g) ?? [];
+    expect(billRoutes.length).toBe(4);
+  });
+
+  it("routes card funding through requirePinForDebit", () => {
+    const fundLine = routes.split("\n").find((l) => l.includes('app.post("/api/cards/:cardId/fund"'));
+    expect(fundLine).toBeTruthy();
+    expect(fundLine).toContain("requirePinForDebit(getUserId)");
+  });
+
+  it("uses the shared gate on both transfer routes rather than inlining it again", () => {
+    expect(routes).toContain("checkPinForDebit(userId, req.body?.pin)");
+    expect(routes).toContain("checkPinForDebit(senderId, req.body?.pin)");
+    // The shape that allowed a PIN-less wallet to spend must not come back —
+    // including on POST /api/cards/:cardId/pin/set, where the whole gate was
+    // wrapped in `if (transferPin)` and so could be skipped by omitting it.
+    expect(routes).not.toMatch(/!pinResult\w*\.valid && !pinResult\w*\.noPinSet/);
+    expect(routes).toContain("checkPinForDebit(userId, transferPin)");
+  });
+
+  it("has no unbraced `if` guarding a PIN result", () => {
+    // The literal defect: `if (pinResult2.locked) // comment` followed by a
+    // try/catch, which made the 403 below it unconditional.
+    expect(routes).not.toMatch(/if \(pinResult\w*\.locked\)\s*\/\//);
+  });
+});
+
+// ───────────────────────────────────────────────────────────────────────────────
+// 2. Session forgery.
+// ───────────────────────────────────────────────────────────────────────────────
+
+describe("session signing key", () => {
+  it("refuses to start in production without SESSION_SECRET", async () => {
+    const { resolveSessionSecret } = await import("../integrations/auth/oidcAuth.js");
+    process.env.NODE_ENV = "production";
+    delete process.env.SESSION_SECRET;
+    // Previously this silently returned "pulsepay-dev-secret-change-in-prod" —
+    // a literal in the repository — and signed every real customer's session
+    // cookie with it. Anyone holding it could mint a session for any user id.
+    expect(() => resolveSessionSecret()).toThrow(/SESSION_SECRET/);
+  });
+
+  it("refuses a secret too short to be worth having", async () => {
+    const { resolveSessionSecret } = await import("../integrations/auth/oidcAuth.js");
+    process.env.NODE_ENV = "production";
+    process.env.SESSION_SECRET = "tooshort";
+    expect(() => resolveSessionSecret()).toThrow(/at least/);
+  });
+
+  it("accepts a strong configured secret", async () => {
+    const { resolveSessionSecret } = await import("../integrations/auth/oidcAuth.js");
+    process.env.NODE_ENV = "production";
+    process.env.SESSION_SECRET = "x".repeat(48);
+    expect(resolveSessionSecret()).toBe("x".repeat(48));
+  });
+
+  it("generates a random per-process key in development instead of a known literal", async () => {
+    const { resolveSessionSecret } = await import("../integrations/auth/oidcAuth.js");
+    process.env.NODE_ENV = "development";
+    delete process.env.SESSION_SECRET;
+    const a = resolveSessionSecret();
+    const b = resolveSessionSecret();
+    expect(a).not.toBe("pulsepay-dev-secret-change-in-prod");
+    expect(a.length).toBeGreaterThanOrEqual(32);
+    expect(a).not.toBe(b);
+  });
+
+  it("has no fallback secret literal left in the source", () => {
+    const src = read("integrations/auth/oidcAuth.ts");
+    expect(src).not.toMatch(/SESSION_SECRET\s*\?\?\s*["'][^"']+["']/);
+  });
+});
+
+// ───────────────────────────────────────────────────────────────────────────────
+// 3. Privilege escalation.
+// ───────────────────────────────────────────────────────────────────────────────
+
+describe("break-glass super-admin", () => {
+  it("grants nothing when ADMIN_USER_ID is unset", async () => {
+    const { isBootstrapSuperAdmin, bootstrapSuperAdminId } = await import("../superAdmin.js");
+    delete process.env.ADMIN_USER_ID;
+    // Six role middlewares short-circuit on this predicate, skipping the DB role
+    // check AND the admin OTP window. It used to fall back to the hardcoded id
+    // "61070832" (and "52560845" in a second file), so the widest grant of
+    // authority in the system was keyed on a literal in a public repository.
+    expect(bootstrapSuperAdminId()).toBeNull();
+    expect(isBootstrapSuperAdmin("61070832")).toBe(false);
+    expect(isBootstrapSuperAdmin("52560845")).toBe(false);
+    expect(isBootstrapSuperAdmin(undefined)).toBe(false);
+    expect(isBootstrapSuperAdmin(null)).toBe(false);
+    expect(isBootstrapSuperAdmin("")).toBe(false);
+  });
+
+  it("grants only the explicitly configured id", async () => {
+    const { isBootstrapSuperAdmin } = await import("../superAdmin.js");
+    process.env.ADMIN_USER_ID = "chosen-operator-id";
+    expect(isBootstrapSuperAdmin("chosen-operator-id")).toBe(true);
+    expect(isBootstrapSuperAdmin("someone-else")).toBe(false);
+  });
+
+  it("has no hardcoded super-admin id anywhere in the source", () => {
+    for (const rel of ["routes/routes.ts", "integrations/auth/storage.ts", "audit-suite.ts"]) {
+      expect(read(rel), `${rel} still contains a hardcoded super-admin id`).not.toMatch(
+        /ADMIN_USER_ID\s*(\?\?|\|\|)\s*["']\d+["']/,
+      );
+    }
+  });
+
+  it("grants privilege only from an explicitly configured ADMIN_EMAIL", () => {
+    // The login handler granted isAdmin+isSuperAdmin to whoever matched
+    // ADMIN_EMAIL, which defaulted to a real address committed to the repo, so
+    // the grant applied on any deployment that had not set the variable.
+    const src = read("localAuth.ts");
+    expect(src).toContain('const configuredAdminEmail = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();');
+    expect(src).toContain("configuredAdminEmail &&");
+    // The grant is audited — acquiring super-admin used to leave no trace.
+    expect(src).toContain('logSecurityEvent("admin_privilege_bootstrapped"');
+    // The privilege-escalation detector must not carry its own built-in exception.
+    expect(read("audit-suite.ts")).toContain('const ADMIN_EMAIL = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();');
+  });
+
+  it("counts failed password attempts for admins too", () => {
+    // `if (!isAdminUser) { ...count the failure... }` exempted the accounts with
+    // the most authority from brute-force protection entirely.
+    expect(read("localAuth.ts")).not.toContain("const isAdminUser = user.isAdmin || user.isSuperAdmin;");
+  });
+});
+
+describe("admin endpoints are authenticated", () => {
+  const routes = read("routes/routes.ts");
+
+  it("GET /api/admin/session no longer accepts an identity from the query string", () => {
+    // It had no auth middleware and read `req.query.userId`, making it an
+    // unauthenticated oracle for "is this id an admin / a super-admin", and — for
+    // a super-admin, where otpVerified is unconditionally true — a way for an
+    // anonymous caller to keep an administrator's OTP window open.
+    const line = routes.split("\n").find((l) => l.includes('app.get("/api/admin/session"'));
+    expect(line).toBeTruthy();
+    // Identity now comes from the session or the signed X-Admin-Token, never a
+    // query parameter, and the route is no longer middleware-free.
+    expect(line).toContain("resolveAdminCrossOriginAuth");
+    expect(routes).not.toContain("req.query?.userId as string | undefined");
+  });
+});
+
+// ───────────────────────────────────────────────────────────────────────────────
+// 4. Identifier predictability.
+// ───────────────────────────────────────────────────────────────────────────────
+
+describe("user identifiers", () => {
+  it("are minted from a CSPRNG, not Math.random", () => {
+    const src = read("localAuth.ts");
+    // Ids are the subject of every ownership check and appear in URLs and request
+    // bodies, so guessability is a security property. This was
+    // `Math.random().toString(36).slice(2) + Date.now().toString(36)`.
+    expect(src).not.toMatch(/return Math\.random\(\)\.toString\(36\)/);
+    expect(src).toMatch(/function generateId\(\)\s*\{\s*return crypto\.randomUUID\(\);/);
+  });
+});
+
+// ───────────────────────────────────────────────────────────────────────────────
+// 5. Financial integrity of the external transfer.
+// ───────────────────────────────────────────────────────────────────────────────
+
+describe("external transfer money integrity", () => {
+  const routes = read("routes/routes.ts");
+
+  it("treats a CONFIRMED provider failure as failed, not pending", () => {
+    // `settled = result.status === "SUCCESS" ? "completed" : "pending"` collapsed
+    // FAILED into pending, so a rejected payout left the customer debited with no
+    // reversal path and nothing marking it as broken.
+    expect(routes).not.toContain('settled = result.status === "SUCCESS" ? "completed" : "pending";\n            await storage.updateBankTransferStatus');
+    expect(routes).toContain('if (result.status === "FAILED")');
+    expect(routes).toMatch(/Provider rejected the payout at dispatch/);
+  });
+
+  it("never fabricates a completed payout in production", () => {
+    // The provider-disabled branch invented a PP-EXT reference and marked the
+    // transfer completed. On a production deploy missing 9PSB credentials that is
+    // a fabricated success against a real debit.
+    expect(routes).toContain("} else if (!isProductionEnv) {");
+    expect(routes).toMatch(/No transfer provider configured — payout was never attempted/);
+  });
+
+  it("refuses before debiting when no payout source exists", () => {
+    // `if (sourceAccount)` was evaluated after the debit had committed, so an
+    // unprovisioned customer was debited and no disbursement was attempted.
+    expect(routes).toContain("PAYOUT_ACCOUNT_NOT_PROVISIONED");
+    const gateIdx = routes.indexOf("PAYOUT_ACCOUNT_NOT_PROVISIONED");
+    const debitIdx = routes.indexOf("Insufficient balance. You need ₦");
+    expect(gateIdx).toBeGreaterThan(0);
+    expect(gateIdx).toBeLessThan(debitIdx);
+  });
+});

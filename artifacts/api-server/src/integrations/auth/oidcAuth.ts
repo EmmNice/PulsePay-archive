@@ -1,3 +1,5 @@
+import { randomBytes } from "crypto";
+
 import * as client from "openid-client";
 import { isProduction as isProductionEnv } from "../../env";
 import { Strategy, type VerifyFunction } from "openid-client/passport";
@@ -20,6 +22,57 @@ const getOidcConfig = memoize(
   { maxAge: 3600 * 1000 }
 );
 
+/** Minimum length for a session signing key worth having. */
+const MIN_SESSION_SECRET_LENGTH = 32;
+
+/**
+ * The key every session cookie is signed with.
+ *
+ * This used to fall back to a fixed development placeholder when the variable
+ * was absent. A deployment that forgot to set it did not fail, or warn — it
+ * signed real customers' session cookies with a string committed to a
+ * repository. Anyone holding that literal could mint a valid `connect.sid` for
+ * any user id and be logged in as them, with no password, no OTP and no trace.
+ * The same secret also keys the admin bearer token in admin-token.ts, which at
+ * least had the sense to fail closed.
+ *
+ * So: in production this refuses to start. A payments backend that cannot
+ * authenticate anyone is a visible outage; one that authenticates everyone is a
+ * silent breach, and the second is strictly worse.
+ *
+ * Outside production a random per-process key is generated instead of using a
+ * fixed literal. Sessions then do not survive a restart locally, which is a
+ * minor inconvenience and removes the shared-known-secret failure mode entirely.
+ */
+export function resolveSessionSecret(): string {
+  const configured = (process.env.SESSION_SECRET ?? "").trim();
+
+  if (configured.length >= MIN_SESSION_SECRET_LENGTH) return configured;
+
+  // Read production-ness at call time, not from a module-load snapshot: a check
+  // that decides whether to fail closed must be verifiable by a test that can
+  // set NODE_ENV, and must not be fixed by whatever the environment happened to
+  // be when this module was first imported.
+  const inProduction = (process.env.NODE_ENV ?? "").trim().toLowerCase() === "production";
+
+  if (inProduction) {
+    throw new Error(
+      configured
+        ? `SESSION_SECRET is ${configured.length} characters; at least ${MIN_SESSION_SECRET_LENGTH} are required in production. ` +
+          "Refusing to start: a guessable session key lets anyone forge a logged-in session."
+        : "SESSION_SECRET is not set. Refusing to start in production: without it, session cookies " +
+          "would be signed with a predictable key and any session could be forged.",
+    );
+  }
+
+  const ephemeral = randomBytes(32).toString("hex");
+  console.warn(
+    "[Session] SESSION_SECRET is unset or too short. Generated an ephemeral key for this process — " +
+      "sessions will not survive a restart. Set SESSION_SECRET to a 32+ character random value.",
+  );
+  return ephemeral;
+}
+
 export function getSession() {
   const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
   const pgStore = connectPg(session);
@@ -39,7 +92,7 @@ export function getSession() {
   // breaking the cross-origin admin portal. See env.ts.
   const isProduction = isProductionEnv;
   return session({
-    secret: process.env.SESSION_SECRET ?? "pulsepay-dev-secret-change-in-prod",
+    secret: resolveSessionSecret(),
     store: sessionStore,
     resave: false,          // don't write to DB on every request — only when session changes
     saveUninitialized: false,

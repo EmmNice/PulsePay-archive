@@ -9,7 +9,6 @@ import { serveStatic } from "./static";
 import {
   generalApiLimiter,
   securityHeaders,
-  inactivityCheck,
   adminPortalKeyGuard,
 } from "./security";
 import { runMigrations } from "./migrate_security";
@@ -46,10 +45,38 @@ const _hardcodedOrigins = new Set([
   "https://admin.pulsepay.com.ng",
 ]);
 
+/**
+ * Normalise a configured origin so it can actually match an `Origin` header.
+ *
+ * A browser's `Origin` is scheme + host + optional port, with NO path and NO
+ * trailing slash. An operator copying a URL out of the address bar naturally
+ * pastes `https://example.vercel.app/`, and the trailing slash makes the entry
+ * unmatchable — the allowlist silently contains something no request can ever
+ * equal. The live deployment was configured exactly that way, so its own admin
+ * portal was not actually allowlisted, and the symptom is an opaque
+ * "Failed to fetch" in the browser rather than anything naming CORS.
+ *
+ * The dangerous part is the fix people reach for next: faced with an allowlist
+ * that "doesn't work", the temptation is to re-open the wildcard.
+ */
+function normaliseOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    // `new URL().origin` drops any path, query and trailing slash, and lowercases
+    // the host — exactly the shape an Origin header arrives in.
+    return new URL(trimmed).origin;
+  } catch {
+    // Not a parseable URL; fall back to stripping trailing slashes so a value like
+    // "example.com/" is at least no worse than it was.
+    return trimmed.replace(/\/+$/, "") || null;
+  }
+}
+
 const _envOrigins = (process.env.CORS_ORIGINS ?? "")
   .split(",")
-  .map((o) => o.trim())
-  .filter(Boolean);
+  .map(normaliseOrigin)
+  .filter((o): o is string => !!o);
 _envOrigins.forEach((o) => _hardcodedOrigins.add(o));
 
 /**

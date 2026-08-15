@@ -26,6 +26,8 @@ import { setupAuth } from "../integrations/auth";
 import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
+import { checkPinForDebit, requirePinForDebit } from "../pinGate";
+import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext } from "../ai/finContext";
@@ -54,7 +56,7 @@ import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } 
 import { checkAndProcessMilestone } from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
-import { issueAdminToken, verifyAdminToken } from "../admin-token";
+import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushSubscriptions, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import { adminClearDeviceBinding } from "../device-auth";
@@ -74,7 +76,9 @@ import { sendSms, smsCreditAlert, smsKycApproved, smsConfigured } from "../sms";
 import {
   financialLimiter,
   otpLimiter,
+  inactivityCheck,
   verifyAllaweeSignature,
+  verifyPsbWebhookBasicAuth,
   webhookIpAllowlist,
   adminAuthLimiter,
   adminOtpLimiter,
@@ -498,6 +502,18 @@ export async function registerRoutes(
   // Auth setup (Replit OIDC + session middleware)
   await setupAuth(app);
 
+  /*
+   * Server-side idle-session expiry, mounted immediately after the session
+   * middleware that it reads.
+   *
+   * `inactivityCheck` existed in security.ts and was imported by app.ts, but was
+   * never mounted anywhere — so it had no effect whatsoever and the only thing
+   * ending a session was the 7-day rolling cookie. It has to go here rather than
+   * in app.ts because the session middleware is installed by `setupAuth` above,
+   * and a middleware that reads `req.session` must run after it.
+   */
+  app.use(inactivityCheck);
+
   // Register local email/password auth routes
   registerLocalAuthRoutes(app);
 
@@ -559,16 +575,15 @@ export async function registerRoutes(
   app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
 
-      // If this is the super-admin account, always ensure DB flags are correct.
-      // This handles the case where the OIDC user logs in AFTER server startup,
-      // so ensureSuperAdmin() (which runs at boot) found no user record.
-      if (userId === SUPER_ADMIN_ID) {
+      // If this is the configured break-glass super-admin, ensure the DB flags
+      // match. Only reachable when ADMIN_USER_ID is explicitly set — see
+      // superAdmin.ts for why the hardcoded fallback was removed.
+      if (isBootstrapSuperAdmin(userId)) {
         await db
           .update(users)
           .set({ isAdmin: true, isSuperAdmin: true })
-          .where(eq(users.id, SUPER_ADMIN_ID));
+          .where(eq(users.id, userId));
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -660,7 +675,34 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", paymentFingerprint), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.airtime"), async (req: any, res) => {
+
+  /**
+   * Map a thrown debit failure onto an HTTP response.
+   *
+   * The bill routes answered `err.message.startsWith("Insufficient") ? 400 : 500`,
+   * so once the daily-limit check moved inside the debit transaction a genuine
+   * limit rejection would have surfaced as an opaque 500. The transfer routes
+   * already translate LimitExceededError into the same shape the middleware
+   * returns; this gives every money-out route that behaviour from one place.
+   */
+  const respondToDebitFailure = (res: any, err: any, fallbackMessage: string): void => {
+    if (err instanceof LimitExceededError) {
+      res.status(400).json({
+        code: err.rejection.code,
+        limit: err.rejection.limit,
+        ...(err.rejection.remaining !== undefined ? { remaining: err.rejection.remaining } : {}),
+        message: err.rejection.message,
+      });
+      return;
+    }
+    if (typeof err?.message === "string" && err.message.startsWith("Insufficient")) {
+      res.status(400).json({ message: err.message });
+      return;
+    }
+    res.status(500).json({ message: err?.message || fallbackMessage });
+  };
+
+  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", paymentFingerprint), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, requirePinForDebit(getUserId), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.airtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -680,6 +722,7 @@ export async function registerRoutes(
         discountedAmount,
         `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
         "airtime",
+        { enforceLimitsForUserId: userId },
       );
       // ── Deliver via provider (9PSB VAS → Flutterwave fallback) with auto-refund ──
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
@@ -721,12 +764,11 @@ export async function registerRoutes(
       }
       res.status(201).json({ ...transaction, providerStatus });
     } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process airtime" });
+      respondToDebitFailure(res, err, "Failed to process airtime");
     }
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", paymentFingerprint), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data"), async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", paymentFingerprint), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, requirePinForDebit(getUserId), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
@@ -743,6 +785,7 @@ export async function registerRoutes(
         dataChargeAmount,
         `Data bundle (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
         "data",
+        { enforceLimitsForUserId: userId },
       );
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
@@ -782,12 +825,11 @@ export async function registerRoutes(
       }
       res.status(201).json({ ...transaction, providerStatus });
     } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process data purchase" });
+      respondToDebitFailure(res, err, "Failed to process data purchase");
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", paymentFingerprint), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.electricity"), async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", paymentFingerprint), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, requirePinForDebit(getUserId), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.electricity"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -806,7 +848,7 @@ export async function registerRoutes(
       // with the bill in a single debit so a partial charge is impossible.
       const elecConvFee = await computeUtilityConvenienceFee();
       const elecTotal = parseFloat((amount + elecConvFee).toFixed(2));
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, elecTotal, desc, "electricity");
+      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, elecTotal, desc, "electricity", { enforceLimitsForUserId: userId });
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
         kind: "electricity",
@@ -845,8 +887,7 @@ export async function registerRoutes(
       // `token` is only ever the provider's. Absent when the vend is still pending.
       res.status(201).json({ ...transaction, providerStatus, token: delivery.token ?? null });
     } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process electricity payment" });
+      respondToDebitFailure(res, err, "Failed to process electricity payment");
     }
   });
 
@@ -940,8 +981,7 @@ export async function registerRoutes(
 
       res.status(201).json(sub);
     } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to create subscription" });
+      respondToDebitFailure(res, err, "Failed to create subscription");
     }
   });
 
@@ -957,7 +997,7 @@ export async function registerRoutes(
   });
 
   // --- Admin Routes ---
-  const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
+  const SUPER_ADMIN_ID = bootstrapSuperAdminId();
 
   const ADMIN_SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -1049,7 +1089,7 @@ export async function registerRoutes(
   const isSuperAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
+    if (isBootstrapSuperAdmin(userId)) return next();
     const userRecord = await storage.getUserById(userId);
     if (!userRecord?.isSuperAdmin) {
       logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Non-super-admin attempted super-admin route" });
@@ -1062,7 +1102,7 @@ export async function registerRoutes(
   const isFinanceAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
+    if (isBootstrapSuperAdmin(userId)) return next();
     const userRecord = await storage.getUserById(userId);
     if (userRecord?.isSuperAdmin || userRecord?.isFinanceAdmin) return next();
     logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Finance Admin required" });
@@ -1073,7 +1113,7 @@ export async function registerRoutes(
   const isSupportAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
+    if (isBootstrapSuperAdmin(userId)) return next();
     const userRecord = await storage.getUserById(userId);
     if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isSupportAdmin) return next();
     logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Support Admin required" });
@@ -1084,7 +1124,7 @@ export async function registerRoutes(
   const isCardAdminMiddleware = async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
+    if (isBootstrapSuperAdmin(userId)) return next();
     const userRecord = await storage.getUserById(userId);
     if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isCardAdmin) return next();
     logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Card Admin required" });
@@ -1335,7 +1375,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", paymentFingerprint), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.cable"), async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", paymentFingerprint), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, requirePinForDebit(getUserId), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.cable"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -1347,7 +1387,7 @@ export async function registerRoutes(
       // with the bill in a single debit so a partial charge is impossible.
       const cableConvFee = await computeUtilityConvenienceFee();
       const cableTotal = parseFloat((amount + cableConvFee).toFixed(2));
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, cableTotal, desc, "cable");
+      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, cableTotal, desc, "cable", { enforceLimitsForUserId: userId });
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
         kind: "cable",
@@ -1377,8 +1417,7 @@ export async function registerRoutes(
       }
       res.status(201).json({ ...transaction, providerStatus });
     } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process cable TV payment" });
+      respondToDebitFailure(res, err, "Failed to process cable TV payment");
     }
   });
 
@@ -1408,8 +1447,7 @@ export async function registerRoutes(
       const { userId } = req.params;
       const { suspend, reason } = req.body;
       const adminId = getUserId(req);
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot suspend super admin" }); return; }
+      if (isBootstrapSuperAdmin(userId)) { res.status(403).json({ message: "Cannot suspend super admin" }); return; }
       const [updated] = await db
         .update(users)
         .set({ isSuspended: !!suspend, suspendedReason: suspend ? (reason || null) : null, updatedAt: new Date() })
@@ -1430,8 +1468,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot clear device binding for super admin" }); return; }
+      if (isBootstrapSuperAdmin(userId)) { res.status(403).json({ message: "Cannot clear device binding for super admin" }); return; }
 
       const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
       if (!existing) { res.status(404).json({ message: "User not found" }); return; }
@@ -1450,8 +1487,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const { canBuyAirtime, canBuyData, canPayElectricity, canPayCableTV, canFundWallet, canUseWallet, restrictionReason } = req.body;
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot restrict super admin" }); return; }
+      if (isBootstrapSuperAdmin(userId)) { res.status(403).json({ message: "Cannot restrict super admin" }); return; }
 
       const updateData: any = { updatedAt: new Date() };
       if (typeof canBuyAirtime === "boolean") updateData.canBuyAirtime = canBuyAirtime;
@@ -3918,11 +3954,65 @@ export async function registerRoutes(
       const sigHeader = (req.headers["x-allawee-signature"] ?? req.headers["x-webhook-signature"]) as string | undefined;
       if (!sigHeader || !verifyAllaweeSignature(req.rawBody as Buffer, sigHeader)) {
         console.warn("[Allawee Webhook] Rejected — missing or invalid signature");
+        /*
+         * Record it. Every other webhook logs a rejected signature as a security
+         * event; this one only wrote a console line, so somebody probing the card
+         * provider's webhook was invisible to `security_events`, to the admin
+         * failure diagnostics and to the critical-alert email — while the same
+         * probe against 9PSB or the email webhook would have paged someone.
+         */
+        logSecurityEvent("webhook_signature_fail", {
+          ipAddress: getClientIp(req),
+          endpoint: "/api/webhooks/allawee",
+          details: sigHeader
+            ? "Allawee webhook HMAC did not match"
+            : "Allawee webhook arrived with no signature header",
+        }).catch(() => {});
         { res.status(401).json({ message: "Invalid webhook signature" }); return; }
       }
 
       const { event, data } = req.body;
       console.log(`[Allawee Webhook] event=${event}`, JSON.stringify(data).slice(0, 200));
+
+      /*
+       * Replay protection for the NON-money events.
+       *
+       * Card debits were already deduped through `card_webhook_events`, but the KYC
+       * approval/rejection and card-status events had nothing — and Allawee's
+       * signature covers only the body, with no timestamp and no nonce. A captured
+       * signed `customer.kyc.approved` body was therefore replayable indefinitely:
+       * after compliance revoked someone's Tier 2, the same recorded request would
+       * silently restore it, and a captured `card.activated` would un-freeze a card
+       * an admin had frozen for fraud.
+       *
+       * The same UNIQUE(event_key) table is reused, so a duplicate is a constraint
+       * violation rather than a read-then-write race.
+       */
+      const dedupeSubject =
+        data?.customerId ?? data?.id ?? data?.cardId ?? data?.card_id ?? data?.card?.id ?? "unknown";
+      const dedupeRef =
+        data?.reference ?? data?.transactionId ?? data?.transaction_id ?? data?.eventId ??
+        data?.timestamp ?? data?.updatedAt ?? data?.createdAt ?? null;
+      const isMoneyEvent =
+        event === "card.transaction.created" || event === "card.transaction.approved" ||
+        event === "card.debit" || event === "transaction.debit";
+      if (event && !isMoneyEvent && dedupeRef) {
+        const stateEventKey = `${event}:${dedupeSubject}:${dedupeRef}`;
+        try {
+          await db.execute(sql`
+            INSERT INTO card_webhook_events (event_key, event_type, card_id)
+            VALUES (${stateEventKey}, ${String(event)}, ${String(dedupeSubject)})
+          `);
+        } catch {
+          console.log(`[Allawee Webhook] Duplicate ${event} for ${dedupeSubject} ignored (replay)`);
+          logSecurityEvent("webhook_replay_attempt", {
+            ipAddress: getClientIp(req),
+            endpoint: "/api/webhooks/allawee",
+            details: `Replay of ${event} for ${dedupeSubject}`,
+          }).catch(() => {});
+          { res.json({ ok: true, duplicate: true }); return; }
+        }
+      }
 
       if (event === "customer.kyc.approved" || event === "customer.approved") {
         const customerId = data?.customerId || data?.id;
@@ -4336,6 +4426,31 @@ export async function registerRoutes(
      *     declinedItems }, members: [{ bvn, name, type, status, declinedItems }] }
      */
     if (slug === "psb" && String(req.query?.event ?? "") === "corporate-account") {
+      /*
+       * Authenticate BEFORE doing anything.
+       *
+       * This branch is handled ahead of the money pipeline, and in doing so it
+       * skipped the pipeline's `provider.authenticate()` — so it was a completely
+       * unauthenticated write. Any caller could post a TIN and overwrite a
+       * business application's `providerStatus` and `reviewNote`, and trigger a
+       * notification and an email to that customer. It also answered differently
+       * for a known TIN than an unknown one, which made it an oracle for guessing
+       * which companies have applied.
+       *
+       * Same Basic-Auth credential 9PSB uses for every other webhook, which is
+       * exactly what this path was missing rather than something new.
+       */
+      const psbAuthHeader = req.headers["authorization"];
+      if (!verifyPsbWebhookBasicAuth(Array.isArray(psbAuthHeader) ? psbAuthHeader[0] : psbAuthHeader)) {
+        console.warn("[PSB Webhook] corporate-account rejected — authentication failed");
+        logSecurityEvent("webhook_signature_fail", {
+          ipAddress: getClientIp(req),
+          endpoint: "/api/webhooks/psb?event=corporate-account",
+          details: "9PSB corporate-account webhook authentication failed",
+        }).catch(() => {});
+        res.status(401).json({ success: false, message: "Unauthorized" });
+        return;
+      }
       try {
         const body = req.body ?? {};
         const org = body.organization ?? {};
@@ -4467,18 +4582,11 @@ export async function registerRoutes(
       if (isNaN(parsed) || parsed <= 0) { res.status(400).json({ message: "Invalid amount" }); return; }
       if (parsed < 10) { res.status(400).json({ message: "Minimum transfer is ₦10" }); return; }
 
-      // Transfer PIN verification & lockout check
-      const { pin: transferPin } = req.body;
-      if (!transferPin) {
-        const lockout = await checkLockout(senderId);
-        if (lockout.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked }); return; }
-        const [pinRec] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, senderId));
-        if (pinRec?.transferPinHash) { res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." }); return; }
-      } else {
-        const pinResult = await verifyTransferPin(senderId, transferPin);
-        if (pinResult.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult.lockedUntil }); return; }
-        if (!pinResult.valid && !pinResult.noPinSet) { res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult.attemptsLeft ?? 0} attempt${pinResult.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult.attemptsLeft }); return; }
-      }
+      // Transfer PIN verification & lockout check — see pinGate.ts. This block
+      // used to treat `noPinSet` as permission to proceed, so a wallet with no
+      // configured PIN moved money with no verification at all.
+      const intPinGate = await checkPinForDebit(senderId, req.body?.pin);
+      if (!intPinGate.ok) { res.status(intPinGate.status).json(intPinGate.body); return; }
 
       const senderWallet = await getOrCreateWallet(senderId);
       const recipientWallet = await storage.getWallet(toUserId);
@@ -4815,28 +4923,42 @@ export async function registerRoutes(
       const parsed = parseFloat(amount);
       if (isNaN(parsed) || parsed < 100) { res.status(400).json({ message: "Minimum transfer amount is ₦100" }); return; }
 
-      // Transfer PIN verification & lockout check
-      const { pin: extPin } = req.body;
-      if (!extPin) {
-        const lockout = await checkLockout(userId);
-        if (lockout.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked }); return; }
-        const [pinRec2] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, userId));
-        if (pinRec2?.transferPinHash) { res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." }); return; }
-      } else {
-        const pinResult2 = await verifyTransferPin(userId, extPin);
-        if (pinResult2.locked) // Send account locked email alert
-        try {
-          const [lockedUser] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-          if (lockedUser?.email) {
-            const time = new Date(pinResult2.lockedUntil || Date.now() + 86400000).toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
-            sendEmail({ to: lockedUser.email, subject: "Your PulsePay Account Has Been Locked", html: accountLockedEmailHtml(lockedUser.firstName || "there", "Too many incorrect PIN attempts.", time) }).catch(() => {});
-          }
-        } catch {}
-        { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult2.lockedUntil }); return; }
-        if (!pinResult2.valid && !pinResult2.noPinSet) { res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult2.attemptsLeft ?? 0} attempt${pinResult2.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult2.attemptsLeft }); return; }
-      }
+      // Transfer PIN verification & lockout check.
+      //
+      // One call into pinGate.checkPinForDebit, which replaced a hand-written
+      // block whose `if (pinResult2.locked)` had no braces: a trailing comment
+      // swallowed its body, so the 403 below it ran unconditionally and every
+      // transfer carrying a PIN was rejected as ACCOUNT_LOCKED while the real
+      // wrong-PIN check sat unreachable. See the docblock in pinGate.ts.
+      const extPinGate = await checkPinForDebit(userId, req.body?.pin);
+      if (!extPinGate.ok) { res.status(extPinGate.status).json(extPinGate.body); return; }
 
       const wallet = await getOrCreateWallet(userId);
+
+      /*
+       * Refuse before debiting if no payout is possible.
+       *
+       * The provider call needs the customer's provisioned 9PSB wallet as the
+       * disbursement source. That was only discovered AFTER the debit had already
+       * committed: `if (sourceAccount)` simply skipped the payout, so a customer
+       * with no provisioned account was debited and no disbursement was ever
+       * attempted — the transfer sat "pending" forever with their money gone.
+       *
+       * Checked here, before any money moves, so the failure costs the customer
+       * nothing and tells them what to do.
+       */
+      if (transfers.transferProviderEnabled) {
+        const sourceVa = await storage.getVirtualAccount(userId);
+        if (!sourceVa?.accountNumber) {
+          res.status(409).json({
+            code: "PAYOUT_ACCOUNT_NOT_PROVISIONED",
+            message:
+              "Your PulsePay account is not fully provisioned yet, so we cannot send a bank transfer. " +
+              "Complete BVN verification to generate your account, then try again.",
+          });
+          return;
+        }
+      }
 
       // Daily limit now enforced by enforceKycLimits middleware upstream
 
@@ -4862,6 +4984,7 @@ export async function registerRoutes(
       let TRANSFER_FEE = 0;
       let feeType = "standard";
       let total = parsed;
+      let ledgerTxId: number | null = null;
       const transfer = await db.transaction(async (tx) => {
         // BINDING limit check — see the internal transfer route for why the
         // middleware pre-flight is not sufficient on its own. The limit applies
@@ -4913,6 +5036,34 @@ export async function registerRoutes(
           referenceId: String(t.id),
           description: `Transfer fee (${feeType}, tier: ${feeResult.tierLabel}) from user ${userId}`,
         });
+
+        /*
+         * The ledger row belongs in the SAME transaction as the debit.
+         *
+         * It used to be written after the commit, via storage.createTransaction,
+         * once the provider had answered. Anything that interrupted the request in
+         * between — a crash, a redeploy, a killed container — left a wallet debited
+         * with no `transactions` row at all: no line on the customer's statement,
+         * and, because the daily-spend total is a SUM over that table, a debit that
+         * did not count towards their limit. Losing the audit trail for money that
+         * has left is strictly worse than not knowing the payout's outcome yet.
+         *
+         * Written `pending` because at this point that is the truth: the money has
+         * left the wallet and the provider has not been called. The status is
+         * updated to the settled value below, once the provider has answered.
+         */
+        const [ledgerRow] = await tx.insert(transactions).values({
+          fromWalletId: wallet.id,
+          toWalletId: null,
+          amount: total.toFixed(2),
+          type: "bank_transfer",
+          status: "pending",
+          gatewayTransactionReference: `PP-XFER-${t.id}`,
+          note: `Bank transfer to ${accountName} (${accountNumber}) — ${narration || ""}`,
+          ...runningBalance(updated.balance, total, "DEBIT"),
+        }).returning({ id: transactions.id });
+        ledgerTxId = ledgerRow?.id ?? null;
+
         return t;
       });
 
@@ -4927,7 +5078,7 @@ export async function registerRoutes(
       // provider disagreed about the same payment, and the one the customer sees
       // was the one that was wrong.
       let capturedExternalRef: string | null = null;
-      let settled: "completed" | "pending" = "pending";
+      let settled: "completed" | "pending" | "failed" = "pending";
       if (transfers.transferProviderEnabled) {
         try {
           // 9PSB's disbursement source is the user's provisioned 9PSB WAAS
@@ -4955,8 +5106,32 @@ export async function registerRoutes(
               idempotencyKey: `PP-XFER-${transfer.id}`, // Stable: prevents double-debit on retries
             });
             capturedExternalRef = result.transactionReference || null;
-            settled = result.status === "SUCCESS" ? "completed" : "pending";
-            await storage.updateBankTransferStatus(transfer.id, settled, result.transactionReference ?? undefined);
+            /*
+             * Honour a CONFIRMED failure as a failure.
+             *
+             * This was `result.status === "SUCCESS" ? "completed" : "pending"`,
+             * which collapsed FAILED into "pending". psb-transfers maps every
+             * response code outside 00/09 to FAILED, so a payout the provider had
+             * definitively rejected left the customer debited, the transfer
+             * "pending", and no reversal path except a human noticing. Pending
+             * means "we do not know yet"; it must not also mean "we know it
+             * failed".
+             *
+             * FAILED is routed into the existing refund-approval workflow rather
+             * than auto-credited, because auto-crediting on a provider's word is
+             * how a double refund happens. flagTransferForRefund is idempotent
+             * and only acts on a still-pending transfer.
+             */
+            if (result.status === "FAILED") {
+              settled = "failed";
+              await storage.flagTransferForRefund(
+                transfer.id,
+                "Provider rejected the payout at dispatch (confirmed FAILED response).",
+              );
+            } else {
+              settled = result.status === "SUCCESS" ? "completed" : "pending";
+              await storage.updateBankTransferStatus(transfer.id, settled, result.transactionReference ?? undefined);
+            }
           }
         } catch (mErr: any) {
           console.error("[Transfer] Disbursement error:", mErr.message);
@@ -4965,26 +5140,53 @@ export async function registerRoutes(
           // POST /api/admin/transfers/:id/requery reconciles against the provider
           // before anyone is allowed to refund or resend.
         }
-      } else {
-        // Dev mode: auto-complete with generated reference
+      } else if (!isProductionEnv) {
+        // Local development only: no provider credentials, so complete locally
+        // with a clearly-marked synthetic reference.
         capturedExternalRef = `PP-EXT-${new Date().getFullYear()}-${randomBytes(8).toString("hex").toUpperCase()}`;
         settled = "completed";
         await storage.updateBankTransferStatus(transfer.id, "completed");
+      } else {
+        /*
+         * Production with no transfer provider configured.
+         *
+         * This branch used to run unconditionally whenever 9PSB credentials were
+         * absent: it invented a `PP-EXT-...` reference, marked the transfer
+         * "completed" and told the customer their money had been sent. Nothing
+         * had been sent. A mis-provisioned production deploy therefore booked
+         * fabricated successful payouts against real debited balances.
+         *
+         * Fail loudly instead, and flag for refund so the debit is returned
+         * through the audited approval path.
+         */
+        settled = "failed";
+        recordProviderFailure("transfers", "sendMoney", {
+          message: "No transfer provider is configured in production — payout was not attempted.",
+        });
+        await storage.flagTransferForRefund(
+          transfer.id,
+          "No transfer provider configured — payout was never attempted.",
+        );
       }
 
-      // Record transaction in wallet history. `gatewayTransactionReference` carries
-      // the same deterministic PP-XFER-<id> used as the provider reference, so this
-      // ledger row is joinable to its bank_transfers row — previously there was no
-      // link, and a requery that settled the transfer left this row stale forever.
-      await storage.createTransaction({
-        fromWalletId: wallet.id,
-        toWalletId: null,
-        amount: total.toFixed(2),
-        type: "bank_transfer",
-        status: settled,
-        gatewayTransactionReference: `PP-XFER-${transfer.id}`,
-        note: `Bank transfer to ${accountName} (${accountNumber}) — ${narration || ""}`,
-      });
+      /*
+       * Settle the ledger row written inside the debit transaction.
+       *
+       * `gatewayTransactionReference` already carries the deterministic
+       * PP-XFER-<id> used as the provider reference, so this row is joinable to its
+       * bank_transfers row and a later requery can settle both.
+       *
+       * Only the status changes here. If this update is lost the row survives as
+       * `pending`, which is recoverable by reconciliation — whereas losing the
+       * insert, as the previous ordering could, lost the record of the debit.
+       */
+      if (ledgerTxId !== null) {
+        await db
+          .update(transactions)
+          .set({ status: settled })
+          .where(eq(transactions.id, ledgerTxId))
+          .catch((e) => console.error("[Transfer] Ledger status update failed:", e?.message));
+      }
 
       // Get updated wallet balance for email
       const updatedWallet = await storage.getWallet(userId);
@@ -5835,7 +6037,11 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, idempotent("card.fund", (req) => ({ ...paymentFingerprint(req), cardId: req.params.cardId })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
+  // Funding a card moves spendable value out of the wallet and onto an
+  // instrument usable anywhere, so it carries the same PIN requirement as a
+  // transfer. It previously had none — a stolen session could drain a wallet
+  // onto a USD card without ever knowing the customer's PIN.
+  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, requirePinForDebit(getUserId), financialLimiter, idempotent("card.fund", (req) => ({ ...paymentFingerprint(req), cardId: req.params.cardId })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -5852,7 +6058,7 @@ export async function registerRoutes(
       if (card.currency === "NGN") {
         // NGN card: fund 1:1 from wallet
         const { amountNgn: credited } = await cardAdapter.fundCardNgn({ cardId, amountNgn: parseFloat(amountNgn) });
-        await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
+        await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding", { enforceLimitsForUserId: userId });
         // Card balance is incremented in SQL, not computed in JS from the `card`
         // row read further up. The previous form was a read-modify-write across
         // three unsynchronised statements: two concurrent fundings both read the
@@ -5934,6 +6140,7 @@ export async function registerRoutes(
         requestedNgn,
         `Fund USD card ···${last4Usd} — $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`,
         "card_funding",
+        { enforceLimitsForUserId: userId },
       );
 
       try {
@@ -6383,13 +6590,19 @@ export async function registerRoutes(
       );
       if (!card) { res.status(404).json({ message: "Card not found." }); return; }
 
-      // Require transfer PIN to authorise card PIN change (security gate)
-      if (transferPin) {
-        const pinResult = await verifyTransferPin(userId, transferPin);
-        if (!pinResult.valid && !pinResult.noPinSet) {
-          { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect transfer PIN.", attemptsLeft: pinResult.attemptsLeft }); return; }
-        }
-      }
+      /*
+       * Require the transfer PIN to authorise a card PIN change.
+       *
+       * This was `if (transferPin) { ...verify... }` — an authorisation gate the
+       * caller could switch off by omitting the field. A stolen session could
+       * therefore set the PIN on a victim's card and use it at an ATM or POS
+       * without ever knowing any of their PINs. It also treated `noPinSet` as a
+       * pass, the same defect the transfer routes had.
+       *
+       * checkPinForDebit is unconditional and refuses when no PIN is configured.
+       */
+      const cardPinGate = await checkPinForDebit(userId, transferPin);
+      if (!cardPinGate.ok) { res.status(cardPinGate.status).json(cardPinGate.body); return; }
 
       const hash = await bcrypt.hash(pin, 12);
       await db.update(virtualCards)
@@ -7932,12 +8145,38 @@ const adminVerifiedMap = new Map<string, number>();
 
 const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts: number }>();
 
+  /**
+   * Resolve the admin for an OTP-step request.
+   *
+   * Identity must be PROVEN, either by the session cookie or by the signed
+   * challenge token minted at password login. It used to fall back to a user id
+   * taken from the request body or an `x-user-id` header, justified by a comment
+   * saying the DB lookup below made it safe — but that lookup proves the
+   * NAMED ACCOUNT is an admin, not that the CALLER is. The password factor was
+   * therefore optional: knowing an admin's user id was enough to have an OTP sent
+   * to their mailbox and then guess six digits, and a correct guess minted an
+   * 8-hour admin bearer token. See admin-token.ts.
+   */
+  const resolveAdminOtpSubject = (req: any): string | null => {
+    const fromSession = getUserId(req);
+    if (fromSession) return fromSession;
+    const header = (req.headers["x-admin-challenge"] as string | undefined)?.trim();
+    const claim = verifyAdminChallengeToken(header || (typeof req.body?.challengeToken === "string" ? req.body.challengeToken.trim() : undefined));
+    return claim?.userId ?? null;
+  };
+
   app.post("/api/admin/otp/send", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
     try {
-      // Accept userId from session OR request body (cross-origin fallback)
-      // This is safe because we verify the user is an admin via DB lookup below.
-      const userId = getUserId(req) || req.body?.userId || req.headers["x-user-id"];
-      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      const userId = resolveAdminOtpSubject(req);
+      if (!userId) {
+        logSecurityEvent("admin_suspicious", {
+          ipAddress: getClientIp(req),
+          endpoint: "/api/admin/otp/send",
+          details: "OTP send attempted without a session or a valid password-step challenge token",
+        }).catch(() => {});
+        res.status(401).json({ message: "Sign in with your password first." });
+        return;
+      }
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
       if (!user.email) { res.status(400).json({ message: "No email on admin account" }); return; }
@@ -7996,10 +8235,18 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   app.post("/api/admin/otp/verify", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
     try {
-      // Accept userId from session OR request body (cross-origin fallback)
-      // Safe because we verify the user is an admin via DB lookup before proceeding.
-      const userId = getUserId(req) || req.body?.userId || req.headers["x-user-id"];
-      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      // Same requirement as otp/send: the password factor must already be proven,
+      // otherwise this route is a standalone 6-digit login to the admin console.
+      const userId = resolveAdminOtpSubject(req);
+      if (!userId) {
+        logSecurityEvent("admin_suspicious", {
+          ipAddress: getClientIp(req),
+          endpoint: "/api/admin/otp/verify",
+          details: "OTP verify attempted without a session or a valid password-step challenge token",
+        }).catch(() => {});
+        res.status(401).json({ message: "Sign in with your password first." });
+        return;
+      }
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
 
@@ -8063,14 +8310,26 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  // ── Admin session status check (lightweight ping — used by frontend after OTP verify) ──
-  app.get("/api/admin/session", async (req: any, res) => {
+  /*
+   * ── Admin session status check (lightweight ping, used after OTP verify) ──
+   *
+   * Identity comes from the session, or from the signed X-Admin-Token via
+   * `resolveAdminCrossOriginAuth` — never from a query parameter.
+   *
+   * It used to read `req.query.userId` as a cross-origin fallback with no
+   * authentication middleware at all, which made this an unauthenticated oracle:
+   * anyone could ask "is this user id an admin, is it a super-admin, and is their
+   * OTP window open" for any id, and enumerate the platform's administrators.
+   * Worse, for a super-admin `otpVerified` is true unconditionally, so the write
+   * below primed the in-memory `adminVerifiedMap` — an unauthenticated caller
+   * could hold an administrator's OTP window open indefinitely.
+   *
+   * The cross-origin case is already solved properly by the HMAC bearer token
+   * (admin-token.ts), which is why the query parameter had no job left to do.
+   */
+  app.get("/api/admin/session", resolveAdminCrossOriginAuth, async (req: any, res) => {
     try {
-      // Accept userId from session OR query param (cross-origin fallback).
-      // When the admin portal is on the same origin as the backend, the session
-      // cookie carries the userId. When cross-origin (Vercel→Railway), the frontend
-      // passes userId as a query param and we verify via the in-memory adminVerifiedMap.
-      const userId = getUserId(req) || (req.query?.userId as string | undefined);
+      const userId = getUserId(req);
       if (!userId) { res.status(401).json({ ok: false, reason: "not_logged_in" }); return; }
       const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ ok: false, reason: "not_admin" }); return; }
@@ -9033,7 +9292,30 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       await setTransferPin(userId, pin);
+
+      /*
+       * Changing the PIN revokes every OTHER session.
+       *
+       * A password change already does this; a PIN change did not. The PIN is the
+       * credential that authorises money leaving the wallet, so an attacker who
+       * had a session and set their own PIN kept it — and the owner changing their
+       * PIN afterwards did nothing to remove the attacker's access. Revoking the
+       * other sessions makes a PIN change a genuine recovery action.
+       *
+       * The current device is kept, so the customer is not logged out of the app
+       * they just used to set it.
+       */
+      const currentSid = String((req as any).sessionID ?? "");
+      await db
+        .execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid <> ${currentSid}`)
+        .catch((e) => console.error("[PIN] Session revocation failed:", e?.message));
+      await db
+        .delete(activeSessions)
+        .where(and(eq(activeSessions.userId, userId), ne(activeSessions.sessionToken, currentSid)))
+        .catch(() => {});
+
       logSecurityEvent("pin_set", { userId, ipAddress: getClientIp(req), details: hasExistingPin ? "Transfer PIN changed" : "Transfer PIN set for first time" });
+      logSecurityEvent("session_revoked", { userId, ipAddress: getClientIp(req), details: "Other sessions revoked after a transfer PIN change" });
       res.json({ success: true, hasPin: true, message: hasExistingPin ? "PIN updated successfully." : "PIN set successfully." });
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to set PIN." });

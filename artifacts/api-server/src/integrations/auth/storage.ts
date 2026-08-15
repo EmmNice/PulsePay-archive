@@ -3,7 +3,7 @@ import { wallets } from "@workspace/db";
 import { db } from "../../db";
 import { eq } from "drizzle-orm";
 
-const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "52560845";
+import { isBootstrapSuperAdmin } from "../../superAdmin";
 
 export interface IAuthStorage {
   getUser(id: string): Promise<User | undefined>;
@@ -17,7 +17,14 @@ class AuthStorage implements IAuthStorage {
   }
 
   async upsertUser(userData: UpsertUser): Promise<User> {
-    const isSuperAdmin = userData.id === SUPER_ADMIN_ID;
+    /*
+     * Grants super-admin when the incoming OIDC subject matches the configured
+     * break-glass id. This file previously carried its OWN hardcoded fallback,
+     * `"52560845"` — a *different* literal from the `"61070832"` used by the
+     * route middlewares. Two divergent hardcoded super-admin ids in one codebase
+     * is the clearest possible argument for resolving it in one place.
+     */
+    const isSuperAdmin = isBootstrapSuperAdmin(userData.id);
     const [user] = await db
       .insert(users)
       .values({

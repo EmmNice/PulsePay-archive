@@ -1,5 +1,6 @@
 import { db } from "./db";
 import { runningBalance } from "./money";
+import { assertSpendWithinLimits } from "./limits";
 import { quoteVaultBreak, penaltyNote } from "./vault/policy";
 import {
   supportTickets,
@@ -39,8 +40,7 @@ export interface IStorage {
   // Wallet
   getWallet(userId: string): Promise<Wallet | undefined>;
   createWallet(userId: string): Promise<Wallet>;
-  updateBalance(walletId: number, amountChange: number): Promise<Wallet>;
-  debitWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
+  debitWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; enforceLimitsForUserId?: string }): Promise<{ wallet: Wallet; transaction: Transaction }>;
   creditWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
   getDailySpending(walletId: number): Promise<number>;
   searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]>;
@@ -179,23 +179,57 @@ export class DatabaseStorage implements IStorage {
     return wallet;
   }
 
-  async updateBalance(walletId: number, amountChange: number): Promise<Wallet> {
-    const [wallet] = await db
-      .update(wallets)
-      .set({ balance: sql`${wallets.balance} + ${amountChange.toFixed(2)}` })
-      .where(
-        amountChange < 0
-          ? sql`${wallets.id} = ${walletId} AND (${wallets.balance} + ${amountChange.toFixed(2)}) >= 0`
-          : eq(wallets.id, walletId)
-      )
-      .returning();
-    if (!wallet) throw new Error("Insufficient balance or wallet not found");
-    return wallet;
-  }
+  /*
+   * REMOVED: updateBalance(walletId, amountChange).
+   *
+   * It mutated a wallet balance with no surrounding transaction, no row lock, and
+   * no ledger row — so a balance could change with nothing in `transactions` to
+   * account for it, which is the one thing a payment ledger must never allow. Its
+   * overdraft guard was also subtly wrong: the comparison omitted the `::numeric`
+   * cast every other balance predicate uses, so the addition was evaluated in a
+   * context where a string concatenation, rather than arithmetic, was possible.
+   *
+   * Nothing called it — every money path goes through `debitWallet` or
+   * `creditWallet`, which lock the row, guard the balance in SQL and write the
+   * matching ledger entry. It is deleted rather than left in place because an
+   * unused, unsafe, plausible-looking helper on the storage interface is an
+   * invitation: the next person needing to adjust a balance would have found it
+   * first.
+   *
+   * Use `debitWallet` / `creditWallet`. For an administrative correction use the
+   * audited adjustment route, which records an actor and a reason.
+   */
 
-  async debitWallet(walletId: number, amount: number, note: string, type = "debit", opts?: { gatewayReference?: string }): Promise<{ wallet: Wallet; transaction: Transaction }> {
+  async debitWallet(
+    walletId: number,
+    amount: number,
+    note: string,
+    type = "debit",
+    opts?: { gatewayReference?: string; enforceLimitsForUserId?: string },
+  ): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Debit amount must be greater than zero");
     return await db.transaction(async (tx) => {
+      /*
+       * BINDING daily-limit check, in the same transaction as the debit.
+       *
+       * The transfer routes do this; the bill routes did not. They relied only on
+       * the `enforceKycLimits` middleware, which reads and commits nothing before
+       * the debit — so N parallel airtime purchases all read the same "spent so
+       * far", all concluded there was room, and all went through. A Tier 1
+       * customer could exceed their daily ceiling without limit by firing
+       * concurrent bill payments, which is precisely the hole limits.ts was
+       * written to close for transfers.
+       *
+       * Opt-in by user id because a handful of callers (fees, reversals) are not
+       * customer-initiated spend and must not be counted against a daily limit.
+       */
+      if (opts?.enforceLimitsForUserId) {
+        await assertSpendWithinLimits(tx, {
+          userId: opts.enforceLimitsForUserId,
+          walletId,
+          amount,
+        });
+      }
       // Lock the row to prevent race conditions / double-spend
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
       const [updated] = await tx
@@ -508,10 +542,47 @@ export class DatabaseStorage implements IStorage {
     return transfer;
   }
 
+  /**
+   * Move a bank transfer's status forward.
+   *
+   * This was an unguarded `UPDATE ... SET status = $1`: any status to any status,
+   * including walking a `completed` payout back to `pending` or a `failed` one to
+   * `completed`. Since `bank_transfers.status` is free text with no CHECK
+   * constraint, the database would not have objected either, and the refund
+   * workflow keys off this row — so a backwards transition could re-open a
+   * transfer that had already been resolved.
+   *
+   * Only forward transitions out of `pending` are allowed. `completed` and
+   * `failed` are terminal. The guard is applied in the WHERE clause rather than as
+   * a read-then-write, so two concurrent settlements cannot both win.
+   */
   async updateBankTransferStatus(id: number, status: string, gatewayReference?: string): Promise<BankTransfer> {
     const updates: any = { status };
     if (gatewayReference) updates.gatewayReference = gatewayReference;
-    const [transfer] = await db.update(bankTransfers).set(updates).where(eq(bankTransfers.id, id)).returning();
+
+    const [transfer] = await db
+      .update(bankTransfers)
+      .set(updates)
+      // Terminal rows are excluded in SQL. A no-op result means the transfer was
+      // already settled, which is reported rather than silently ignored.
+      .where(and(eq(bankTransfers.id, id), eq(bankTransfers.status, "pending")))
+      .returning();
+
+    if (!transfer) {
+      const [current] = await db
+        .select({ status: bankTransfers.status })
+        .from(bankTransfers)
+        .where(eq(bankTransfers.id, id));
+      if (!current) throw new Error(`Bank transfer ${id} not found`);
+      if (current.status === status) {
+        // Idempotent redelivery of the same outcome — not an error.
+        const [row] = await db.select().from(bankTransfers).where(eq(bankTransfers.id, id));
+        return row;
+      }
+      throw new Error(
+        `Bank transfer ${id} is already '${current.status}' and cannot be changed to '${status}'.`,
+      );
+    }
     return transfer;
   }
 
