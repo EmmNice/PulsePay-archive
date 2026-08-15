@@ -26,15 +26,23 @@ export default function SignupScreen() {
 
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
+  const [middleName, setMiddleName] = useState('');
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   const handleSignup = async () => {
-    if (!firstName.trim() || !lastName.trim() || !email.trim() || !password.trim()) {
+    if (!firstName.trim() || !lastName.trim() || !email.trim() || !phone.trim() || !password.trim()) {
       setError('Please fill in all required fields.');
+      return;
+    }
+    // Mirrors normalizeNgPhone() on the server. Checked here so the customer is
+    // told immediately rather than after a round trip.
+    if (!/^(0[789]\d{9}|234[789]\d{9}|[789]\d{9})$/.test(phone.replace(/\D/g, ''))) {
+      setError('Enter a valid Nigerian phone number.');
       return;
     }
     if (password.length < 8) {
@@ -50,9 +58,14 @@ export default function SignupScreen() {
     try {
       await signup({
         firstName: firstName.trim(),
+        middleName: middleName.trim() || undefined,
         lastName: lastName.trim(),
         email: email.trim().toLowerCase(),
+        phone: phone.trim(),
         password,
+        // Sent, not discarded. The web client stripped this before posting, so no
+        // record of consent existed for any customer on either platform.
+        termsAccepted,
       });
       router.push({ pathname: '/(auth)/otp', params: { email: email.trim(), mode: 'signup' } });
     } catch (err: any) {
@@ -92,7 +105,7 @@ export default function SignupScreen() {
             <View style={styles.half}>
               <FormInput
                 label="First name"
-                placeholder="Ada"
+                placeholder=""
                 value={firstName}
                 onChangeText={setFirstName}
                 autoCapitalize="words"
@@ -101,7 +114,7 @@ export default function SignupScreen() {
             <View style={styles.half}>
               <FormInput
                 label="Last name"
-                placeholder="Obi"
+                placeholder=""
                 value={lastName}
                 onChangeText={setLastName}
                 autoCapitalize="words"
@@ -109,13 +122,29 @@ export default function SignupScreen() {
             </View>
           </View>
           <FormInput
+            label="Middle name (optional)"
+            placeholder=""
+            value={middleName}
+            onChangeText={setMiddleName}
+            autoCapitalize="words"
+          />
+          <FormInput
             label="Email address"
-            placeholder="you@example.com"
+            placeholder=""
             value={email}
             onChangeText={setEmail}
             keyboardType="email-address"
             autoComplete="email"
             leftIcon={<Feather name="mail" size={16} color={colors.mutedForeground} />}
+          />
+          <FormInput
+            label="Phone number"
+            placeholder=""
+            value={phone}
+            onChangeText={setPhone}
+            keyboardType="phone-pad"
+            autoComplete="tel"
+            leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
           />
           <FormInput
             label="Password"

@@ -14,9 +14,23 @@ export type LoginResult =
 
 export interface SignupData {
   firstName: string;
+  /** Optional, matching the web form. */
+  middleName?: string;
   lastName: string;
   email: string;
+  /**
+   * REQUIRED. Mobile did not collect a phone number at all, while the server now
+   * requires one — 9PSB cannot open a wallet without it, and signup used to accept
+   * anything (including nothing) and fail much later at provisioning.
+   */
+  phone: string;
   password: string;
+  /**
+   * REQUIRED. The server rejects a signup without it and records the timestamp,
+   * version and IP. The checkbox already existed on this screen; its value was
+   * simply never sent.
+   */
+  termsAccepted: boolean;
   referralCode?: string;
 }
 
