@@ -107,7 +107,42 @@ export type SecurityEventType =
    * but this event is the only signal that the provider's contract has changed
    * under us, and it should be investigated rather than absorbed.
    */
-  | "provider_metadata_missing";
+  | "provider_metadata_missing"
+  /*
+   * Facial verification outcomes.
+   *
+   * A pass is recorded as well as a failure because a facial check can restore
+   * access to a locked account: "who got back in, when, and on what evidence" is
+   * the question an investigation asks, and only recording failures cannot answer
+   * it. High severity on the pass for the same reason.
+   */
+  | "facial_verification_passed"
+  | "facial_verification_failed"
+  /*
+   * A lockout expired but the password alone no longer restores access — the
+   * account now needs a facial check. Recorded so that a customer stuck at this
+   * gate is visible to support without them having to describe it.
+   */
+  | "facial_verification_required"
+  /* A login arrived from a device or network we have not seen for this account. */
+  | "device_step_up_required"
+  /* A recognised device was added to the account's known set after a step-up. */
+  | "device_recognised"
+  /*
+   * Outgoing transfers were held after a sensitive credential change. The hold is
+   * the control that breaks the change-credential-then-drain sequence, so each
+   * application is worth a record.
+   */
+  | "transfer_hold_applied"
+  /* A money-out request was refused because a hold was in force. */
+  | "transfer_hold_enforced"
+  /* A money-out request was refused by a velocity cap (count or volume). */
+  | "velocity_limit_enforced"
+  /*
+   * A money-out request was refused because the session had been idle too long to
+   * authorise a payment without re-entering the PIN.
+   */
+  | "step_up_idle_reauth_required";
 
 export type Severity = "low" | "medium" | "high" | "critical";
 
@@ -164,6 +199,17 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_privilege_bootstrapped: "critical",
   phone_verified_via_sandbox_code: "high",
   provider_metadata_missing: "medium",
+  // A facial pass can restore access to a locked account, so it is as
+  // investigation-worthy as a failure.
+  facial_verification_passed: "high",
+  facial_verification_failed: "medium",
+  facial_verification_required: "medium",
+  device_step_up_required: "medium",
+  device_recognised: "low",
+  transfer_hold_applied: "medium",
+  transfer_hold_enforced: "medium",
+  velocity_limit_enforced: "medium",
+  step_up_idle_reauth_required: "low",
   admin_force_reset_blocked: "high",
 };
 

@@ -201,6 +201,81 @@ export const users = pgTable("users", {
   reactivationOtp: text("reactivation_otp"),                     // bcrypt-hashed 6-digit OTP
   reactivationOtpExpiresAt: timestamp("reactivation_otp_expires_at"),
   reactivationOtpAttempts: integer("reactivation_otp_attempts").default(0).notNull(), // brute-force counter
+
+  // ── Device recognition (see src/deviceFingerprint.ts) ──────────────────────
+  //
+  // `boundDeviceId` above is the CBN one-device rule: a single allowed device,
+  // changing it costs an OTP and a 24-hour spending cap. These columns are a
+  // different question — not "is this the one permitted device" but "have we seen
+  // this device and this network before". A customer legitimately using a second
+  // browser should meet a step-up, not a ₦20k cap.
+  //
+  // The stored value is a server-computed hash (user agent + accept-language +
+  // the client's own id), never the client's id alone. A client-supplied
+  // identifier is a claim about a device, not evidence of one.
+  /** JSON array of recent device hashes the customer has verified. */
+  knownDeviceHashes: text("known_device_hashes"),
+  /** Hash of the device on the most recent successful login. */
+  lastDeviceHash: text("last_device_hash"),
+  /**
+   * IP of the most recent successful login, and its /24 (IPv4) or /48 (IPv6).
+   *
+   * The prefix is what gets compared. Comparing full addresses would flag a
+   * customer on mobile data on every single login, which trains people to approve
+   * step-ups without reading them — the opposite of the intended effect.
+   */
+  lastLoginIp: text("last_login_ip"),
+  lastLoginIpPrefix: text("last_login_ip_prefix"),
+  lastLoginAt: timestamp("last_login_at"),
+
+  // ── Money-out restrictions ─────────────────────────────────────────────────
+  //
+  // Both are read by limits.evaluateSpend, alongside the KYC tier ceilings and
+  // the CBN reactivation cap, so every debit path honours them through one
+  // decision function rather than each route remembering to check.
+  /**
+   * Outgoing transfers are held until this time after a sensitive credential
+   * change: PIN reset, password change, or phone number change.
+   *
+   * A takeover follows a predictable order — change the credential, then move the
+   * money. The hold breaks that sequence while leaving the account fully usable
+   * for everything that is not irreversible, which is what makes it proportionate
+   * enough to apply every time rather than only on a risk score.
+   */
+  transferHoldUntil: timestamp("transfer_hold_until"),
+  /** Why the hold was applied, for the message the customer sees. */
+  transferHoldReason: text("transfer_hold_reason"),
+
+  // ── Facial verification (see src/biometrics/) ──────────────────────────────
+  /**
+   * Reference face artifact, AES-256-GCM encrypted with KYC_ENCRYPTION_KEY.
+   *
+   * 9PSB's identity API does NOT return a face template or an image URL — its
+   * FACIAL response carries the same text identity fields as the OTP response
+   * plus `validated: true`. So the baseline stored here is the selfie the
+   * customer supplied on the check the provider validated: provider-attested at
+   * the moment of capture, which is the strongest artifact the integration
+   * actually yields. If 9PSB later returns a template, this column holds it
+   * instead with no schema change.
+   */
+  faceTemplateEncrypted: text("face_template_encrypted"),
+  /** Durable object key for the baseline image, when one was stored. */
+  faceTemplateObjectKey: text("face_template_object_key"),
+  /** Which system attested the baseline: `9PSB` | `MANUAL_REVIEW`. */
+  faceTemplateSource: varchar("face_template_source"),
+  faceTemplateCapturedAt: timestamp("face_template_captured_at"),
+  /**
+   * Set when a lockout expires: the password alone no longer restores access.
+   *
+   * Deliberately NOT cleared by the lockout timer running out. Time passing is
+   * evidence that time has passed; it is not evidence about who is holding the
+   * password. Cleared only by a successful facial check.
+   */
+  requiresFacialVerification: boolean("requires_facial_verification").default(false).notNull(),
+  facialVerifiedAt: timestamp("facial_verified_at"),
+  /** Consecutive failed facial checks, for its own brute-force ceiling. */
+  facialVerificationAttempts: integer("facial_verification_attempts").default(0).notNull(),
+  facialVerificationBlockedUntil: timestamp("facial_verification_blocked_until"),
   // Admin-granted permission: user may edit their own name/email once
   allowNameEdit: boolean("allow_name_edit").default(false).notNull(),
   // Email OTP verification — must be true before the account can be used

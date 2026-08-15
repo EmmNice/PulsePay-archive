@@ -59,6 +59,15 @@ export interface PinGateRejection {
     lockedUntil?: Date;
     isManuallyLocked?: boolean;
     attemptsLeft?: number;
+    /**
+     * When the money-out restriction lifts.
+     *
+     * Same value as `lockedUntil`, under the name that describes what it does.
+     * `accountLockedUntil` has only ever gated debits — sign-in does not read it —
+     * so "account locked" overstated it and "transfers restricted" is accurate.
+     * Both are sent so existing clients keep working.
+     */
+    transfersRestrictedUntil?: Date;
   };
 }
 
@@ -91,10 +100,23 @@ export async function checkPinForDebit(
       status: 403,
       body: {
         code: PIN_GATE_CODES.locked,
+        /*
+         * The copy says what the restriction actually is.
+         *
+         * "Your account is locked" was wrong in a way that generated support
+         * tickets: sign-in has never been affected by this lock, only money-out.
+         * A customer reading the old message reasonably concluded they had been
+         * shut out of the app and contacted support, when they could have signed
+         * in and checked their balance the whole time.
+         */
         message: lockout.isManuallyLocked
-          ? "Your account is locked. Please contact support."
-          : "Too many incorrect PIN attempts. Your account is locked for 24 hours.",
+          ? "Outgoing transactions are restricted on this account. Please contact support."
+          : "Too many incorrect PIN attempts. Money-out transactions are paused for 24 hours. " +
+            "You can still sign in, check your balance and view your transaction history.",
         lockedUntil: lockout.lockedUntil,
+        // The same instant under the name the security brief uses. One column, two
+        // names, no second source of truth to drift.
+        transfersRestrictedUntil: lockout.lockedUntil,
         isManuallyLocked: lockout.isManuallyLocked,
       },
     };
@@ -139,8 +161,11 @@ export async function checkPinForDebit(
       status: 403,
       body: {
         code: PIN_GATE_CODES.locked,
-        message: "Too many incorrect PIN attempts. Your account is locked for 24 hours.",
+        message:
+          "Too many incorrect PIN attempts. Money-out transactions are paused for 24 hours. " +
+          "You can still sign in, check your balance and view your transaction history.",
         lockedUntil: result.lockedUntil,
+        transfersRestrictedUntil: result.lockedUntil,
       },
     };
   }
@@ -207,6 +232,16 @@ export function requirePinForDebit(getUserId: (req: any) => string | undefined) 
       res.status(outcome.status).json(outcome.body);
       return;
     }
+    /*
+     * Record that the PIN was just proven, for the idle step-up check.
+     *
+     * `requireRecentActivity` (security.ts) refuses a payment on a session that has
+     * been idle for more than five minutes. Without this stamp, entering the PIN
+     * would satisfy the gate and then the retry would be refused again by the idle
+     * check — an unresolvable loop. Stamped here rather than in the idle middleware
+     * because this is the only place a PIN is actually verified.
+     */
+    if (req.session) req.session.stepUpVerifiedAt = Date.now();
     next();
   };
 }

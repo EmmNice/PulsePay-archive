@@ -129,7 +129,15 @@ describe("every money-out endpoint is behind the PIN gate", () => {
     // Airtime, data, electricity and cable called storage.debitWallet with only
     // requireNoLockout — no PIN check of any kind. A stolen session could drain a
     // wallet through airtime top-ups.
-    const billRoutes = routes.match(/requireNoLockout, financialLimiter, requirePinForDebit\(getUserId\)/g) ?? [];
+    //
+    // Matched with `requireRecentActivity` optional between the limiter and the PIN
+    // gate: the idle step-up was added there later, and this assertion is about the
+    // ORDER of lockout → limiter → PIN, not about nothing ever being inserted
+    // between them.
+    const billRoutes =
+      routes.match(
+        /requireNoLockout, financialLimiter, (?:requireRecentActivity, )?requirePinForDebit\(getUserId\)/g,
+      ) ?? [];
     expect(billRoutes.length).toBe(4);
   });
 

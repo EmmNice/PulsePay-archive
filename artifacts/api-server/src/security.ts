@@ -359,7 +359,78 @@ export function inactivityCheck(req: Request, res: Response, next: NextFunction)
     return;
   }
 
+  /*
+   * Remember the PREVIOUS activity time before overwriting it.
+   *
+   * `requireRecentActivity` below needs to know how long the session had been idle
+   * when this request arrived. Once `lastUserActivity` is stamped to now, that
+   * information is gone — and a middleware that reads it after this point would
+   * always see a zero-length gap, which is how an idle check ends up permanently
+   * passing.
+   */
+  sess.previousActivityAt = last ?? now;
   sess.lastUserActivity = now;
+  next();
+}
+
+/**
+ * How long a session may be idle before a payment needs the PIN re-entered.
+ *
+ * Five minutes, the upper end of the range in the security brief.
+ *
+ * This is deliberately NOT the session lifetime. Destroying a session after five
+ * minutes would sign customers out constantly — mid-form, mid-statement, every time
+ * they answer a phone call — and the honest consequence of that is people leaving
+ * the app open on their PIN screen and pasting their password into whatever prompt
+ * appears. The brief asks that app access be re-authenticated after a few minutes of
+ * inactivity, and the meaningful version of that is: browsing stays available, and
+ * anything irreversible needs the PIN again.
+ *
+ * The client-side app lock (features/security/lockPolicy.ts) already blanks the UI on
+ * the same principle. That lock is a privacy gate over an already-authenticated
+ * session and its own module says so — it lives in browser storage and cannot bind an
+ * API call. This is the server-side half, and it is the half that actually holds.
+ */
+export const STEP_UP_IDLE_MS = 5 * 60 * 1000;
+
+/**
+ * Require a recently-active session for money-out routes.
+ *
+ * Answers 401 `STEP_UP_REQUIRED` when the session has been idle longer than
+ * STEP_UP_IDLE_MS, which the client turns into a PIN (or device biometric) prompt
+ * before retrying. The session itself is left intact — the customer is still signed
+ * in, they simply have to re-authorise this payment.
+ *
+ * Mount AFTER `inactivityCheck`, which is what maintains the timestamp this reads.
+ */
+export function requireRecentActivity(req: Request, res: Response, next: NextFunction): void {
+  const sess = req.session as any;
+  if (!sess?.userId) return next(); // Unauthenticated requests are somebody else's problem.
+
+  const previous = sess.previousActivityAt as number | undefined;
+  /*
+   * A session with no recorded previous activity has just been created — the login
+   * that made it IS the authentication, so it is as fresh as it gets.
+   */
+  if (previous === undefined) return next();
+
+  const idleFor = Date.now() - previous;
+  if (idleFor > STEP_UP_IDLE_MS) {
+    /*
+     * `stepUpVerifiedAt` is written by the PIN gate on a successful verification, so
+     * a customer who has just entered their PIN is not asked for it twice by this
+     * check and their retry succeeds.
+     */
+    const verifiedAt = sess.stepUpVerifiedAt as number | undefined;
+    if (!verifiedAt || Date.now() - verifiedAt > STEP_UP_IDLE_MS) {
+      res.status(401).json({
+        code: "STEP_UP_REQUIRED",
+        message: "For your security, confirm your PIN to continue after being away.",
+        idleSeconds: Math.floor(idleFor / 1000),
+      });
+      return;
+    }
+  }
   next();
 }
 

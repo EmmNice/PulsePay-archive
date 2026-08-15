@@ -180,22 +180,40 @@ describe("the handler does not rely on the schema alone", () => {
   });
 });
 
-describe("the recurring cron will not bill a poisoned row", () => {
+describe("the recurring biller will not bill a poisoned row", () => {
+  /*
+   * Reads subscriptions/engine.ts, not storage.ts.
+   *
+   * `storage.processRecurringPayments` is now a one-line delegate — the biller moved
+   * into its own module when the dunning ladder and the append-only attempt log were
+   * added. The guards asserted below moved with it, and this is where they have to
+   * be, because this is the code that reads a stored amount and decides to charge it.
+   */
   const body = (() => {
-    const src = read("storage.ts");
-    // The interface declares the method before the class implements it.
-    const at = src.indexOf("async processRecurringPayments");
+    const src = read("subscriptions/engine.ts");
+    const at = src.indexOf("export async function billSubscription");
     expect(at).toBeGreaterThan(-1);
-    return src.slice(at, at + 4000);
+    return src.slice(at);
   })();
 
-  it("refuses a stored amount that is not positive, and deactivates it", () => {
+  it("refuses a stored amount that is not positive, and stops billing it", () => {
     expect(body).toContain("!Number.isFinite(amount) || amount <= 0");
-    expect(body).toContain("set({ isActive: false })");
+    // Terminal, not a skip: a corrupt amount will not fix itself, so the
+    // subscription is deactivated AND moved to a state that says why.
+    expect(body).toContain("isActive: false");
+    expect(body).toContain("SUBSCRIPTION_STATUS.SUSPENDED");
+    expect(body).toContain("BILLING_OUTCOME.INVALID_AMOUNT");
   });
 
   it("guards its debit in SQL too", () => {
     expect(body).toContain("${wallets.balance} >= ${amount.toFixed(2)}::numeric");
+  });
+
+  it("still delegates from storage, so existing callers reach the guarded path", () => {
+    const src = read("storage.ts");
+    const at = src.indexOf("async processRecurringPayments");
+    expect(at).toBeGreaterThan(-1);
+    expect(src.slice(at, at + 400)).toContain("processSubscriptionQueue()");
   });
 });
 

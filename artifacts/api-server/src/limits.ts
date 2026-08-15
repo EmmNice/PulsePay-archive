@@ -25,6 +25,7 @@
 import { sql, and, eq, gte, ne, notInArray } from "drizzle-orm";
 import { transactions, users, wallets } from "@workspace/db";
 import { db } from "./db";
+import { evaluateTransferHold } from "./transferHold";
 
 /** Marker for "no ceiling". Comparisons work naturally; never rendered raw to users. */
 export const UNLIMITED = Number.POSITIVE_INFINITY;
@@ -231,10 +232,22 @@ export interface SpendRejection {
   code:
     | "KYC_PER_TRANSACTION_LIMIT_EXCEEDED"
     | "KYC_DAILY_LIMIT_EXCEEDED"
-    | "CBN_REACTIVATION_LIMIT";
+    | "CBN_REACTIVATION_LIMIT"
+    /** Outgoing money is restricted after repeated wrong PIN entries. */
+    | "TRANSFERS_RESTRICTED"
+    /** A cool-off hold is in force after a sensitive credential change. */
+    | "TRANSFER_HOLD_ACTIVE"
+    /** Too many payments in the last hour. */
+    | "VELOCITY_HOURLY_COUNT_EXCEEDED"
+    /** Too much money in the last hour. */
+    | "VELOCITY_HOURLY_AMOUNT_EXCEEDED"
+    /** Too many payments in the rolling day. */
+    | "VELOCITY_DAILY_COUNT_EXCEEDED";
   message: string;
   limit: number;
   remaining?: number;
+  /** When the restriction lifts, for the codes that expire. */
+  retryAt?: Date;
 }
 
 export interface SpendContext {
@@ -246,7 +259,100 @@ export interface SpendContext {
   spent: number;
   /** users.reactivationLimitUntil, if set. */
   reactivationLimitUntil?: Date | null;
+  /**
+   * users.accountLockedUntil — the money-out restriction set by four wrong PINs.
+   *
+   * Surfaced to callers as `transfersRestrictedUntil`, which is what it means: it
+   * has never blocked sign-in, only debits. See the note on
+   * `SpendRejection.TRANSFERS_RESTRICTED`.
+   */
+  transfersRestrictedUntil?: Date | null;
+  /** Set by an administrator; has no expiry. */
+  isManuallyLocked?: boolean | null;
+  /** users.transferHoldUntil / transferHoldReason — the credential-change cool-off. */
+  transferHoldUntil?: Date | null;
+  transferHoldReason?: string | null;
+  /** Payments made in the last hour, and their total. Omit to skip velocity checks. */
+  hourly?: { count: number; amount: number };
+  /** Payments made in the rolling 24h window. Omit to skip the daily count cap. */
+  dailyCount?: number;
   now?: Date;
+}
+
+// ── Velocity ─────────────────────────────────────────────────────────────────
+
+/**
+ * Frequency and short-window volume caps, per tier.
+ *
+ * The tier ceilings above answer "how much" over a day. They say nothing about
+ * "how fast", and the two are different controls: a Tier 3 customer draining
+ * ₦2,000,000 in forty transfers over four minutes is within every existing limit
+ * and is the signature of a compromised session, not a customer paying bills.
+ *
+ * Deliberately generous relative to real behaviour. The purpose is to bound the
+ * damage from an automated drain, not to police a busy afternoon — a cap a real
+ * customer meets is a cap that generates support tickets and pressure to raise it.
+ */
+export interface VelocityLimits {
+  /** Payments allowed in any rolling hour. */
+  hourlyCount: number;
+  /** Naira allowed out in any rolling hour. */
+  hourlyAmount: number;
+  /** Payments allowed in any rolling 24 hours. */
+  dailyCount: number;
+}
+
+export const TIER_VELOCITY: Record<KycTier, VelocityLimits> = {
+  // Tier 0 can move ₦3,000 a day in total, so the count is what matters here.
+  0: { hourlyCount: 5, hourlyAmount: 3_000, dailyCount: 10 },
+  1: { hourlyCount: 10, hourlyAmount: 50_000, dailyCount: 30 },
+  2: { hourlyCount: 15, hourlyAmount: 100_000, dailyCount: 50 },
+  3: { hourlyCount: 25, hourlyAmount: 1_000_000, dailyCount: 100 },
+};
+
+/**
+ * Business velocity.
+ *
+ * A verified business has no AMOUNT ceiling — that is the point of the account
+ * type — but it does get frequency caps, because "unlimited" was always about
+ * transaction size, and an unbounded rate is a compromised integration draining a
+ * corporate wallet. Set well above any plausible manual use.
+ */
+export const BUSINESS_VELOCITY: VelocityLimits = {
+  hourlyCount: 200,
+  hourlyAmount: UNLIMITED,
+  dailyCount: 1_000,
+};
+
+export function velocityFor(input: { tier: KycTier; accountType?: string | null }): VelocityLimits {
+  if (normalizeAccountType(input.accountType) === "BUSINESS") return BUSINESS_VELOCITY;
+  return TIER_VELOCITY[input.tier];
+}
+
+/** Start of the rolling one-hour velocity window. */
+export function rolling1hStart(now: Date = new Date()): Date {
+  return new Date(now.getTime() - 60 * 60 * 1000);
+}
+
+/** Count and total of a wallet's payments in a window, using the same scope as spend. */
+export async function measureVelocity(
+  exec: Executor,
+  walletId: number,
+  since: Date,
+): Promise<{ count: number; amount: number }> {
+  const [row] = await exec
+    .select({
+      count: sql<string>`count(*)`,
+      total: sql<string>`coalesce(sum(${transactions.amount}), '0')`,
+    })
+    .from(transactions)
+    .where(dailySpendScope(walletId, since));
+  const count = Number.parseInt(row?.count ?? "0", 10);
+  const amount = Number.parseFloat(row?.total ?? "0");
+  return {
+    count: Number.isFinite(count) ? count : 0,
+    amount: Number.isFinite(amount) ? amount : 0,
+  };
 }
 
 /**
@@ -260,6 +366,92 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
   const now = ctx.now ?? new Date();
   const limits = limitsFor({ tier: ctx.tier, accountType: ctx.accountType });
   const isBusiness = normalizeAccountType(ctx.accountType) === "BUSINESS";
+
+  /*
+   * Restrictions are evaluated BEFORE the amount ceilings, and in this order,
+   * because they are categorical rather than quantitative: while one is in force
+   * the answer is no regardless of the amount, and telling a restricted customer
+   * their daily limit would be answering a question they did not ask.
+   *
+   * All four live here rather than in their own middleware for one reason: this
+   * function is the only limit logic that runs BOTH in pre-flight middleware and
+   * again inside the debit transaction. A restriction checked anywhere else can be
+   * outrun by a request that was already past the check when it was applied, and
+   * can be forgotten by the next money route somebody adds.
+   */
+
+  // ── 1. PIN restriction (four wrong PINs → 24 hours) ─────────────────────────
+  if (ctx.isManuallyLocked) {
+    return {
+      code: "TRANSFERS_RESTRICTED",
+      limit: 0,
+      message: "Outgoing transactions are restricted on this account. Please contact support.",
+    };
+  }
+  if (ctx.transfersRestrictedUntil && ctx.transfersRestrictedUntil > now) {
+    const hours = Math.max(1, Math.ceil((ctx.transfersRestrictedUntil.getTime() - now.getTime()) / 3_600_000));
+    return {
+      code: "TRANSFERS_RESTRICTED",
+      limit: 0,
+      retryAt: ctx.transfersRestrictedUntil,
+      message:
+        `For your security, money-out transactions are paused for ${hours} more hour${hours === 1 ? "" : "s"} ` +
+        `after too many incorrect PIN attempts. You can still sign in, check your balance and view your history.`,
+    };
+  }
+
+  // ── 2. Cool-off hold after a sensitive credential change ────────────────────
+  const hold = evaluateTransferHold(
+    { transferHoldUntil: ctx.transferHoldUntil ?? null, transferHoldReason: ctx.transferHoldReason ?? null },
+    now,
+  );
+  if (hold.held) {
+    return {
+      code: "TRANSFER_HOLD_ACTIVE",
+      limit: 0,
+      retryAt: hold.until ?? undefined,
+      message: hold.message!,
+    };
+  }
+
+  // ── 3. Velocity ─────────────────────────────────────────────────────────────
+  const velocity = velocityFor({ tier: ctx.tier, accountType: ctx.accountType });
+  if (ctx.hourly) {
+    if (ctx.hourly.count >= velocity.hourlyCount) {
+      return {
+        code: "VELOCITY_HOURLY_COUNT_EXCEEDED",
+        limit: velocity.hourlyCount,
+        remaining: 0,
+        message:
+          `You have made ${ctx.hourly.count} payments in the last hour, which is the most we allow. ` +
+          `Please try again a little later.`,
+      };
+    }
+    if (
+      Number.isFinite(velocity.hourlyAmount) &&
+      ctx.hourly.amount + ctx.amount > velocity.hourlyAmount
+    ) {
+      const remaining = Math.max(0, velocity.hourlyAmount - ctx.hourly.amount);
+      return {
+        code: "VELOCITY_HOURLY_AMOUNT_EXCEEDED",
+        limit: velocity.hourlyAmount,
+        remaining,
+        message:
+          `You can move up to ${formatLimit(velocity.hourlyAmount)} per hour. ` +
+          `You have ${formatLimit(remaining)} left in this hour.`,
+      };
+    }
+  }
+  if (ctx.dailyCount !== undefined && ctx.dailyCount >= velocity.dailyCount) {
+    return {
+      code: "VELOCITY_DAILY_COUNT_EXCEEDED",
+      limit: velocity.dailyCount,
+      remaining: 0,
+      message:
+        `You have reached the maximum of ${velocity.dailyCount} payments in 24 hours. ` +
+        `Please try again tomorrow.`,
+    };
+  }
 
   const inReactivationWindow =
     !!ctx.reactivationLimitUntil && ctx.reactivationLimitUntil > now;
@@ -369,11 +561,21 @@ export async function assertSpendWithinLimits(
       kycTier: users.kycTier,
       accountType: users.accountType,
       reactivationLimitUntil: users.reactivationLimitUntil,
+      // Every restriction is re-read HERE, inside the transaction that moves the
+      // money. A hold or a PIN restriction applied while a payment was in flight
+      // must still stop it, and only a read under the advisory lock can guarantee
+      // that.
+      accountLockedUntil: users.accountLockedUntil,
+      isManuallyLocked: users.isManuallyLocked,
+      transferHoldUntil: users.transferHoldUntil,
+      transferHoldReason: users.transferHoldReason,
     })
     .from(users)
     .where(eq(users.id, opts.userId));
 
   const spent = await sumDailySpend(tx, opts.walletId, opts.now);
+  const hourly = await measureVelocity(tx, opts.walletId, rolling1hStart(opts.now));
+  const daily = await measureVelocity(tx, opts.walletId, rolling24hStart(opts.now));
 
   const rejection = evaluateSpend({
     tier: normalizeTier(userRow?.kycTier),
@@ -383,6 +585,12 @@ export async function assertSpendWithinLimits(
     amount: opts.amount,
     spent,
     reactivationLimitUntil: userRow?.reactivationLimitUntil ?? null,
+    transfersRestrictedUntil: userRow?.accountLockedUntil ?? null,
+    isManuallyLocked: userRow?.isManuallyLocked ?? null,
+    transferHoldUntil: userRow?.transferHoldUntil ?? null,
+    transferHoldReason: userRow?.transferHoldReason ?? null,
+    hourly,
+    dailyCount: daily.count,
     now: opts.now,
   });
 

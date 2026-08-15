@@ -28,6 +28,21 @@ import {
   bindDeviceAndKillOtherSessions,
   maskEmail,
 } from "./device-auth";
+import {
+  LOGIN_ATTEMPT_LIMIT,
+  LOGIN_BLOCK_DURATION_MS,
+  clearLoginAttempts,
+  failedPasswordMessage,
+  recordFailedLogin,
+} from "./loginAttempts";
+import { FacialVerificationService } from "./biometrics";
+import { applyTransferHold, TRANSFER_HOLD_REASON } from "./transferHold";
+import {
+  assessRecognition,
+  computeDeviceHash,
+  ipPrefix,
+  rememberDevice,
+} from "./deviceFingerprint";
 import { generateUniqueReferralCode, registerReferral } from "./referral";
 import {
   issueCode,
@@ -223,16 +238,27 @@ function generateOtp(): string {
 }
 
 /**
- * Consecutive wrong passwords before sign-in is paused. Five, per the security
- * brief; it was four.
+ * The threshold and the lock duration are declared in loginAttempts.ts, alongside
+ * the per-email counter that has to agree with them. Two copies of "five attempts,
+ * then 24 hours" is precisely the drift that makes one counter block while the
+ * other still reports attempts remaining.
  */
-const LOGIN_ATTEMPT_LIMIT = 5;
 
 /**
- * How long sign-in stays paused. Long enough to make online guessing useless,
- * short enough that a customer who simply mistyped is not filing a support ticket.
+ * One message for every locked-out response.
+ *
+ * The old copy interpolated the duration in minutes, which read as "paused for
+ * 1440 minute(s)". It also promised password reset as the immediate remedy in
+ * every case, which is no longer true once a facial check is required — the
+ * `recovery` field on each response says which path actually applies.
  */
-const LOGIN_BLOCK_DURATION_MS = 30 * 60 * 1000;
+const LOGIN_BLOCKED_MESSAGE =
+  "Too many failed sign-in attempts. For your security, sign-in is locked for 24 hours.";
+
+function retryAfterSecondsFrom(until: Date | null): number {
+  if (!until) return Math.round(LOGIN_BLOCK_DURATION_MS / 1000);
+  return Math.max(1, Math.ceil((until.getTime() - Date.now()) / 1000));
+}
 
 /**
  * A real bcrypt hash of a value nothing can supply, used to equalise response
@@ -757,7 +783,8 @@ export function registerLocalAuthRoutes(app: Express) {
         { res.status(400).json({ message: "Email and password are required" }); return; }
       }
 
-      let [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
+      const normalisedEmail = email.toLowerCase().trim();
+      let [user] = await db.select().from(users).where(eq(users.email, normalisedEmail));
       if (!user || !user.passwordHash) {
         /*
          * Compare against a dummy hash before answering.
@@ -769,7 +796,32 @@ export function registerLocalAuthRoutes(app: Express) {
          * message. Burning the same work here removes the signal.
          */
         await bcrypt.compare(password, DUMMY_PASSWORD_HASH).catch(() => false);
-        { res.status(401).json({ message: "Invalid email or password" }); return; }
+        /*
+         * Count this failure and answer with the same countdown a real account
+         * would get.
+         *
+         * This is what makes it safe to tell customers how many attempts remain.
+         * The number comes from a per-email counter that exists whether or not
+         * there is an account behind the address, so the response to an unknown
+         * address is indistinguishable from the response to a known one — same
+         * status, same shape, same countdown, same block at the same threshold.
+         */
+        const unknownState = await recordFailedLogin(normalisedEmail);
+        if (unknownState.blocked) {
+          res.status(403).json({
+            code: "LOGIN_BLOCKED",
+            message: LOGIN_BLOCKED_MESSAGE,
+            retryAfterSeconds: retryAfterSecondsFrom(unknownState.blockedUntil),
+            recovery: "password_reset",
+          });
+          return;
+        }
+        res.status(401).json({
+          code: "INVALID_CREDENTIALS",
+          message: failedPasswordMessage(unknownState),
+          attemptsRemaining: unknownState.attemptsRemaining,
+        });
+        return;
       }
 
       // Admin accounts: clear any lockout before checking — admins must never
@@ -796,17 +848,50 @@ export function registerLocalAuthRoutes(app: Express) {
       if (user.isLoginBlocked) {
         const until = user.loginBlockedUntil ? new Date(user.loginBlockedUntil) : null;
         if (until && until.getTime() <= Date.now()) {
-          await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null }).where(eq(users.id, user.id));
+          /*
+           * The window has lapsed — but the password alone does not restore access.
+           *
+           * This is the substantive change to the lockout regime. Previously the
+           * block simply self-healed and the next correct password signed the
+           * caller in. That treats the passage of time as evidence, and it is not:
+           * five wrong passwords means somebody was guessing, and waiting a day
+           * tells us nothing about whether the person now typing the right password
+           * is the account holder or the guesser who eventually found it.
+           *
+           * So the lockout clears the counter but leaves `requiresFacialVerification`
+           * set, and this branch refuses password-only sign-in until a facial check
+           * passes. The flag is only ever set when the customer can actually satisfy
+           * it — see the lock branch below, which falls back to a support-recovery
+           * block rather than creating a gate with no key.
+           */
+          await db
+            .update(users)
+            .set({ isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null })
+            .where(eq(users.id, user.id));
           user = { ...user, isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null };
+
+          if (user.requiresFacialVerification) {
+            logSecurityEvent("facial_verification_required", {
+              userId: user.id,
+              ipAddress: getClientIp(req),
+              details: "Lockout expired; facial verification required before password sign-in",
+              endpoint: "/api/auth/login",
+            });
+            res.status(403).json({
+              code: "FACIAL_VERIFICATION_REQUIRED",
+              message:
+                "Your 24-hour lock has ended. To protect your account, verify your face to sign in again.",
+              userId: user.id,
+              maskedEmail: maskEmail(user.email ?? ""),
+              recovery: "facial_verification",
+            });
+            return;
+          }
         } else if (until) {
-          const retryAfterSeconds = Math.max(1, Math.ceil((until.getTime() - Date.now()) / 1000));
           res.status(403).json({
             code: "LOGIN_BLOCKED",
-            message:
-              `Too many failed sign-in attempts. For your security, sign-in is paused for ` +
-              `${Math.ceil(retryAfterSeconds / 60)} minute(s). You can also reset your ` +
-              `password to regain access immediately.`,
-            retryAfterSeconds,
+            message: LOGIN_BLOCKED_MESSAGE,
+            retryAfterSeconds: retryAfterSecondsFrom(until),
             recovery: "password_reset",
           });
           return;
@@ -820,6 +905,22 @@ export function registerLocalAuthRoutes(app: Express) {
         }
       }
 
+      /*
+       * A facial requirement outlives the lock, so it is checked independently of
+       * `isLoginBlocked`. Without this, a password reset — which clears the block —
+       * would also bypass the facial gate.
+       */
+      if (user.requiresFacialVerification && !user.isAdmin && !user.isSuperAdmin) {
+        res.status(403).json({
+          code: "FACIAL_VERIFICATION_REQUIRED",
+          message: "To protect your account, verify your face to sign in again.",
+          userId: user.id,
+          maskedEmail: maskEmail(user.email ?? ""),
+          recovery: "facial_verification",
+        });
+        return;
+      }
+
       const valid = user.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
       if (!valid) {
         // Admins: never lock out — just return wrong password
@@ -827,39 +928,86 @@ export function registerLocalAuthRoutes(app: Express) {
           logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: "Admin failed login attempt", endpoint: "/api/auth/login" });
           { res.status(401).json({ message: "Invalid email or password" }); return; }
         }
+        /*
+         * Both counters advance on the same failure.
+         *
+         * `countFailedPasswordAttempt` is the account's own counter and remains
+         * authoritative for whether THIS account is blocked. The per-email counter
+         * is what produces the number in the response, and it is the only counter
+         * that exists for an address with no account — keeping them in step is what
+         * makes the two responses indistinguishable.
+         */
         const newAttempts = await countFailedPasswordAttempt(user.id);
+        const state = await recordFailedLogin(normalisedEmail);
+
         if (newAttempts >= LOGIN_ATTEMPT_LIMIT) {
           const blockedUntil = new Date(Date.now() + LOGIN_BLOCK_DURATION_MS);
-          await db.update(users).set({ isLoginBlocked: true, passwordAttempts: 0, loginBlockedUntil: blockedUntil }).where(eq(users.id, user.id));
-          logSecurityEvent("login_blocked", { userId: user.id, ipAddress: getClientIp(req), details: `Account blocked after ${newAttempts} failed attempts until ${blockedUntil.toISOString()}`, endpoint: "/api/auth/login" });
+
+          /*
+           * Require a facial check after the lock — but only if this customer can
+           * pass one.
+           *
+           * A gate nobody can open is a permanent lockout, so the requirement is
+           * conditional on the service being available AND this account having
+           * either a stored baseline or a verified BVN/NIN to route to the identity
+           * authority. When it cannot be satisfied, the account keeps the ordinary
+           * 24-hour block with password-reset recovery, which is strictly better
+           * than being unable to return at all.
+           */
+          const facialPossible = await FacialVerificationService.canVerify(user.id).catch(() => false);
+
+          await db
+            .update(users)
+            .set({
+              isLoginBlocked: true,
+              passwordAttempts: 0,
+              loginBlockedUntil: blockedUntil,
+              ...(facialPossible ? { requiresFacialVerification: true } : {}),
+            })
+            .where(eq(users.id, user.id));
+
+          logSecurityEvent("login_blocked", {
+            userId: user.id,
+            ipAddress: getClientIp(req),
+            details:
+              `Account blocked after ${newAttempts} failed attempts until ${blockedUntil.toISOString()}` +
+              (facialPossible ? "; facial verification required to restore access" : "; facial verification unavailable for this account"),
+            endpoint: "/api/auth/login",
+          });
+
           res.status(403).json({
             code: "LOGIN_BLOCKED",
-            message:
-              `Too many failed sign-in attempts. For your security, sign-in is paused for ` +
-              `${Math.round(LOGIN_BLOCK_DURATION_MS / 60000)} minutes. You can also reset your ` +
-              `password to regain access immediately.`,
+            message: LOGIN_BLOCKED_MESSAGE,
             retryAfterSeconds: Math.round(LOGIN_BLOCK_DURATION_MS / 1000),
-            recovery: "password_reset",
+            lockedUntil: blockedUntil.toISOString(),
+            recovery: facialPossible ? "facial_verification" : "password_reset",
+            requiresFacialVerification: facialPossible,
           });
           return;
         }
+
         logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: `Failed login attempt ${newAttempts}/${LOGIN_ATTEMPT_LIMIT}`, endpoint: "/api/auth/login" });
         /*
-         * `attemptsLeft` is deliberately NOT returned.
+         * The remaining-attempts count IS returned now, and it is safe to.
          *
-         * It was only ever present when the account existed, which made its mere
-         * presence a clean account-existence oracle — and its value disclosed how
-         * many attempts an attacker had already spent on that address. The
-         * remaining-attempts count is of marginal use to a legitimate customer and
-         * of direct use to someone enumerating accounts.
+         * It used to be withheld because it only ever appeared for a real account,
+         * which made its presence an account-existence oracle. That is fixed at the
+         * source: the unknown-account branch above returns the identical body from
+         * the identical counter, so there is nothing here to compare against.
          */
-        { res.status(401).json({ message: "Invalid email or password" }); return; }
+        res.status(401).json({
+          code: "INVALID_CREDENTIALS",
+          message: failedPasswordMessage(state),
+          attemptsRemaining: state.attemptsRemaining,
+        });
+        return;
       }
 
-      // Successful — reset failed attempt counter
+      // Successful — reset both failed-attempt counters
       if ((user.passwordAttempts ?? 0) > 0 || user.loginBlockedUntil) {
         await db.update(users).set({ passwordAttempts: 0, loginBlockedUntil: null }).where(eq(users.id, user.id));
       }
+      await clearLoginAttempts(normalisedEmail);
 
       // Block unverified accounts from logging in
       if (!user.isVerified && !user.isAdmin && !user.isSuperAdmin) {
@@ -887,7 +1035,56 @@ export function registerLocalAuthRoutes(app: Express) {
       const accountState = (user as any).accountState as string;
       const isNewDevice = !!(existingDevice && deviceId && existingDevice !== deviceId);
 
-      if (accountState === "PENDING_REACTIVATION" || isNewDevice) {
+      /*
+       * Recognition, evaluated alongside the CBN device binding above.
+       *
+       * The binding rule asks "is this the one permitted device". This asks "have we
+       * seen this device and network before", using a hash the client cannot simply
+       * replay — the client's own id combined with headers it does not choose. The two
+       * answers differ in a case that matters: a customer whose bound device id is
+       * absent from the request (an older client, or one that cleared its storage)
+       * passes the binding check silently, and only recognition notices.
+       *
+       * Both funnel into the same OTP step-up, because building a second verification
+       * mechanism for the same question is how two divergent ones end up in a codebase.
+       */
+      const deviceHash = computeDeviceHash({
+        deviceId,
+        userAgent: req.headers["user-agent"] as string | undefined,
+        acceptLanguage: req.headers["accept-language"] as string | undefined,
+      });
+      const currentIpPrefix = ipPrefix(getClientIp(req));
+      const recognition = assessRecognition({
+        deviceHash,
+        ipPrefix: currentIpPrefix,
+        knownDeviceHashes: (user as any).knownDeviceHashes ?? null,
+        lastDeviceHash: (user as any).lastDeviceHash ?? null,
+        lastLoginIpPrefix: (user as any).lastLoginIpPrefix ?? null,
+        // No recorded hash means this account predates recognition, or has never
+        // completed a login since it shipped. Treated as the baseline rather than as
+        // a new device, so the rollout does not demand an OTP from every customer.
+        firstLogin: !(user as any).lastDeviceHash,
+      });
+
+      /*
+       * Admins are exempt from recognition step-up, matching their existing
+       * exemptions from the login lockout. Admin sign-in already carries its own
+       * second factor: /api/admin/otp/send + verify, with a signed token. Adding a
+       * third prompt would not make the admin path safer.
+       */
+      const recognitionStepUp =
+        recognition.stepUpRequired && !user.isAdmin && !user.isSuperAdmin;
+
+      if (recognitionStepUp) {
+        logSecurityEvent("device_step_up_required", {
+          userId: user.id,
+          ipAddress: getClientIp(req),
+          details: `Sign-in from ${recognition.reason} — device ${deviceHash.slice(0, 12)}…, network ${currentIpPrefix ?? "unknown"}`,
+          endpoint: "/api/auth/login",
+        }).catch(() => {});
+      }
+
+      if (accountState === "PENDING_REACTIVATION" || isNewDevice || recognitionStepUp) {
         await initiateReactivation(user.id, user.email!, user.firstName || "there");
 
         /*
@@ -1011,6 +1208,34 @@ export function registerLocalAuthRoutes(app: Express) {
           await bindDeviceAndKillOtherSessions(user.id, deviceId, req.session.id);
         } catch (_) {}
       }
+
+      /*
+       * Record the device and network this login came from.
+       *
+       * Written only on a login that actually succeeded, so a failed guess cannot
+       * teach the account to recognise the attacker's device. Best-effort: this is
+       * observability for the NEXT login, and failing to store it must not fail a
+       * sign-in that has already been authorised.
+       */
+      try {
+        await db
+          .update(users)
+          .set({
+            knownDeviceHashes: rememberDevice((user as any).knownDeviceHashes ?? null, deviceHash),
+            lastDeviceHash: deviceHash,
+            lastLoginIp: getClientIp(req) ?? null,
+            lastLoginIpPrefix: currentIpPrefix,
+            lastLoginAt: new Date(),
+          })
+          .where(eq(users.id, user.id));
+        if (recognition.newDevice && !recognition.stepUpRequired) {
+          logSecurityEvent("device_recognised", {
+            userId: user.id,
+            ipAddress: getClientIp(req),
+            details: `Device ${deviceHash.slice(0, 12)}… recorded as known (${recognition.reason ?? "baseline"})`,
+          }).catch(() => {});
+        }
+      } catch (_) {}
 
       // Track active session (best-effort, non-blocking)
       try {
@@ -1188,17 +1413,155 @@ export function registerLocalAuthRoutes(app: Express) {
       } catch (_) {}
 
       // Fire password changed security alert
+      let resetEmail: string | null = null;
       try {
         const [resetUser] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, record.userId));
+        resetEmail = resetUser?.email ?? null;
         if (resetUser?.email) {
           const time = new Date().toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
           sendEmail({ to: resetUser.email, subject: "Your PulsePay Password Was Changed", html: passwordChangedEmailHtml(resetUser.firstName || "there", time, "Password Reset Link") }).catch(() => {});
         }
       } catch {}
+
+      /*
+       * The per-email failure counter is cleared too.
+       *
+       * The account's own counter is reset in the UPDATE above. Without clearing
+       * this one as well, a customer who reset their password after four wrong
+       * attempts would sign in successfully and still be one failure away from a
+       * 24-hour lock, because the email counter would still be sitting at four.
+       */
+      if (resetEmail) await clearLoginAttempts(resetEmail);
+
+      /*
+       * A password reset via emailed link takes the cool-off hold.
+       *
+       * This is the classic takeover route — it needs only the inbox — and unlike
+       * the authenticated password change it proves nothing about the person using
+       * it beyond access to email. Note the facial requirement is deliberately NOT
+       * cleared here: resetting the password must not be a way around the facial
+       * gate that a lockout imposed.
+       */
+      await applyTransferHold(record.userId, TRANSFER_HOLD_REASON.PASSWORD_CHANGED, { ip: getClientIp(req) });
+
       res.json({ message: "Password reset successfully. Please log in with your new password." });
     } catch (err: any) {
       console.error("Reset password error:", err);
       res.status(500).json({ message: "Something went wrong. Please try again." });
+    }
+  });
+
+  /**
+   * GET /api/auth/facial-verification/status — can this account use a facial check?
+   *
+   * Unauthenticated by necessity: the caller is someone who cannot sign in. It
+   * therefore discloses nothing that identifies an account — no name, no email, no
+   * confirmation that the id exists. An unknown id and an id with no baseline return
+   * the same body, so this cannot be used to test whether an account exists.
+   */
+  app.get("/api/auth/facial-verification/status", authLimiter, async (req: any, res) => {
+    const userId = typeof req.query.userId === "string" ? req.query.userId : "";
+    if (!userId) {
+      res.status(400).json({ message: "A user id is required" });
+      return;
+    }
+    const available = FacialVerificationService.isAvailable();
+    const eligible = available ? await FacialVerificationService.canVerify(userId).catch(() => false) : false;
+    res.json({
+      available,
+      eligible,
+      // Named so the client can explain the fallback without guessing at it.
+      fallback: eligible ? null : "password_reset",
+    });
+  });
+
+  /**
+   * POST /api/auth/facial-verification — restore access with a face check.
+   *
+   * The unlock path for an account whose 24-hour lockout has expired. Unauthenticated
+   * for the same reason as the status route: the whole point is that the password no
+   * longer suffices.
+   *
+   * Rate-limited on the same limiter as sign-in, and the service keeps its own
+   * per-account attempt ceiling on top, so this cannot be used to grind against the
+   * biometric engine.
+   */
+  app.post("/api/auth/facial-verification", authLimiter, async (req: any, res) => {
+    try {
+      const { userId, image } = req.body ?? {};
+      if (typeof userId !== "string" || !userId || typeof image !== "string" || !image) {
+        res.status(400).json({ message: "A user id and a photo are required" });
+        return;
+      }
+
+      const [target] = await db
+        .select({
+          id: users.id,
+          requiresFacialVerification: users.requiresFacialVerification,
+          isSuspended: users.isSuspended,
+        })
+        .from(users)
+        .where(eq(users.id, userId));
+
+      /*
+       * A request for an account that does not need a facial check gets the same
+       * answer as one for an account that does not exist. Otherwise this endpoint
+       * would report which accounts are currently locked out — a live list of
+       * accounts worth attacking.
+       */
+      if (!target || !target.requiresFacialVerification) {
+        res.status(409).json({
+          code: "FACIAL_VERIFICATION_NOT_REQUIRED",
+          message: "This account does not need face verification. Please sign in as usual.",
+        });
+        return;
+      }
+
+      const decision = await FacialVerificationService.verify({
+        userId,
+        liveImage: image,
+        purpose: "ACCOUNT_UNLOCK",
+        ip: getClientIp(req) ?? undefined,
+      });
+
+      if (!decision.verified) {
+        res.status(401).json({
+          code: decision.blockedUntil ? "FACIAL_VERIFICATION_BLOCKED" : "FACIAL_VERIFICATION_FAILED",
+          message: decision.reason ?? "We could not verify your face. Please try again.",
+          ...(decision.attemptsLeft !== undefined ? { attemptsLeft: decision.attemptsLeft } : {}),
+          ...(decision.blockedUntil ? { blockedUntil: decision.blockedUntil.toISOString() } : {}),
+        });
+        return;
+      }
+
+      /*
+       * Clear the gate — and only the gate.
+       *
+       * A passed facial check restores the ability to sign in with the password. It
+       * does NOT create a session: the customer still has to enter their password,
+       * which is the point of a second factor. Nor does it lift a cool-off hold on
+       * transfers, because proving who you are says nothing about whether the
+       * credential change that caused the hold was yours.
+       */
+      await db
+        .update(users)
+        .set({
+          requiresFacialVerification: false,
+          isLoginBlocked: false,
+          passwordAttempts: 0,
+          loginBlockedUntil: null,
+        })
+        .where(eq(users.id, userId));
+
+      res.json({
+        verified: true,
+        message: "Face verified. You can now sign in with your password.",
+        confidence: decision.confidence,
+        method: decision.method,
+      });
+    } catch (err: any) {
+      console.error("Facial verification error:", err);
+      res.status(500).json({ message: "Face verification failed. Please try again." });
     }
   });
 
@@ -1307,6 +1670,42 @@ export function registerLocalAuthRoutes(app: Express) {
           deviceInfo: ua.slice(0, 255),
           ipAddress: ip,
         });
+      } catch (_) {}
+
+      /*
+       * The OTP the customer just passed IS the step-up, so this device becomes a
+       * recognised one.
+       *
+       * Without this the next sign-in from the same device would demand another
+       * code — the recognition check would still see an unknown hash — and a
+       * verification step that repeats after being satisfied trains people to
+       * expect it and approve it without thinking.
+       */
+      try {
+        const verifiedHash = computeDeviceHash({
+          deviceId,
+          userAgent: req.headers["user-agent"] as string | undefined,
+          acceptLanguage: req.headers["accept-language"] as string | undefined,
+        });
+        const [current] = await db
+          .select({ knownDeviceHashes: users.knownDeviceHashes })
+          .from(users)
+          .where(eq(users.id, user.id));
+        await db
+          .update(users)
+          .set({
+            knownDeviceHashes: rememberDevice(current?.knownDeviceHashes ?? null, verifiedHash),
+            lastDeviceHash: verifiedHash,
+            lastLoginIp: getClientIp(req) ?? null,
+            lastLoginIpPrefix: ipPrefix(getClientIp(req)),
+            lastLoginAt: new Date(),
+          })
+          .where(eq(users.id, user.id));
+        logSecurityEvent("device_recognised", {
+          userId: user.id,
+          ipAddress: getClientIp(req),
+          details: `Device ${verifiedHash.slice(0, 12)}… trusted after successful OTP step-up`,
+        }).catch(() => {});
       } catch (_) {}
 
       logSecurityEvent("session_revoked", {

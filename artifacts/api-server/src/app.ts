@@ -24,6 +24,8 @@ import { runFraudMigration } from "./migrate_fraud";
 import { runWalletIntegrityMigration } from "./migrate_wallet_integrity";
 import { runStatementVerificationMigration } from "./migrate_statement_verification";
 import { adminHostBootMessage, adminHostGuard, legacySessionCookieShim } from "./admin-isolation";
+import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning";
+import { runAccountSecurityMigration } from "./migrate_account_security";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -506,6 +508,24 @@ app.use("/api/", generalApiLimiter);
     logger.error({ err: e }, "Card PCI migration failed — refusing to serve with unprotected card credentials at rest");
     throw e;
   }
+  try {
+    // The subscription biller's at-most-once guarantee IS the partial unique index
+    // this creates. Booting without it means a recurring debit whose only
+    // protection against charging twice is control flow.
+    await runSubscriptionDunningMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Subscription dunning migration FAILED — refusing to serve a recurring biller without its idempotency index");
+    throw e;
+  }
+  try {
+    // Lockout, restriction, cool-off, device and facial-verification columns. Every
+    // one of them is read by a control that decides whether money may leave an
+    // account; a missing column would make those checks silently no-op.
+    await runAccountSecurityMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Account security migration FAILED — refusing to serve without the lockout and restriction columns");
+    throw e;
+  }
   await registerRoutes(httpServer, app);
 
   // ── Unmatched /api/* must fail as JSON, never as the SPA HTML shell ─────────
@@ -528,7 +548,43 @@ app.use("/api/", generalApiLimiter);
   } else {
     logger.info("No dist/public found — skipping static serving (dev mode)");
   }
-})();
+})().catch((err) => {
+  /*
+   * THE FATAL MIGRATIONS WERE NOT ACTUALLY FATAL WITHOUT THIS.
+   *
+   * Four migrations above deliberately rethrow, with comments explaining that serving
+   * money routes without idempotency, fraud monitoring, card encryption or the
+   * subscription biller's uniqueness index is worse than an outage. That reasoning was
+   * right and the mechanism did not work.
+   *
+   * This IIFE is not awaited by anybody. A throw inside it became an unhandled
+   * rejection, which the guard at the top of this file logs and then deliberately
+   * survives — that guard exists so a stray runtime rejection cannot take a payment
+   * server down, and it is worth keeping. The result was that a "fatal" migration
+   * failure produced:
+   *
+   *   1. one ERROR line in the logs,
+   *   2. a process that stayed up,
+   *   3. `registerRoutes` never running, so NO /api route existed at all,
+   *   4. `httpServer.listen()` in index.ts succeeding regardless, because it does not
+   *      wait for this IIFE — so the log still said "Server listening".
+   *
+   * Railway's healthcheck hits /api/health, which is registered inside
+   * `registerRoutes`, so the deploy would fail its healthcheck and the platform would
+   * keep the previous release serving. Nothing would be down and nothing would alert:
+   * exactly the silent-rollback failure that verify-bundle.mjs was written to catch,
+   * reached by a different route. Merged work would sit undeployed behind a container
+   * that starts, listens, and answers 404 to everything.
+   *
+   * Verified against a real Postgres: with an empty database the ALTERs threw, every
+   * fatal migration failed, and the process still reported "Server listening".
+   *
+   * Exiting non-zero makes the intent real. The container dies, the platform reports a
+   * crash rather than an unhealthy deploy, and the reason is the last thing in the log.
+   */
+  logger.error({ err }, "[BOOT] Startup failed — exiting rather than serving without a verified schema");
+  process.exit(1);
+});
 
 export { app, httpServer };
 export default app;

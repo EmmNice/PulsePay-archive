@@ -10,6 +10,7 @@ import {
   Lock,
   LockKeyhole,
   Monitor,
+  ScanFace,
   Smartphone,
   ShieldCheck,
   X,
@@ -158,6 +159,18 @@ export default function SecurityCenter() {
   const isLocalAuth = user?.authProvider !== "replit";
   const others = (sessions ?? []).filter((s) => !s.isCurrent);
   const biometricOn = isBiometricEnabled();
+  /**
+   * Whether a face check could restore access to this account.
+   *
+   * `faceOnFile` means a reference photo was captured and attested during identity
+   * verification (Method 1). A verified BVN or NIN is enough on its own (Method 2),
+   * because the identity provider holds the reference face. Either satisfies it — which
+   * mirrors `resolveMethod` on the server, so the badge cannot promise a recovery route
+   * the server would refuse.
+   */
+  const faceRecoveryAvailable = Boolean(
+    (user as any)?.faceOnFile || (user as any)?.bvnOnFile || (user as any)?.ninOnFile,
+  );
 
   if (screen === "pin") return <PinScreen onBack={() => setScreen("main")} user={user} />;
   if (screen === "biometric") return <BiometricScreen onBack={() => setScreen("main")} />;
@@ -313,6 +326,44 @@ export default function SecurityCenter() {
                 </span>
                 <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               </button>
+
+              {/*
+                Face verification — status only, deliberately not a control.
+                
+                There is nothing for the customer to switch on: whether it is available
+                depends on what the identity provider attested when they verified their
+                BVN, and the check itself only ever runs when they are locked out. So
+                this row exists to answer one question before they need the answer —
+                "if I get locked out, can I get back in?" — which is precisely the
+                thing they cannot find out at the moment it matters.
+                
+                It shows the negative case too. A customer whose only route back is a
+                password reset should know that now, not at 2am on a locked account.
+              */}
+              <div
+                className="flex w-full items-center gap-3.5 px-card py-3.5 text-left"
+                data-testid="row-face-verification"
+              >
+                <span
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+                  aria-hidden="true"
+                >
+                  <ScanFace className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-body-strong text-foreground">Face verification</span>
+                  <span className="mt-0.5 block text-label text-muted-foreground">
+                    {faceRecoveryAvailable
+                      ? "Available to restore access if you are ever locked out"
+                      : "Not set up — a password reset is your recovery method"}
+                  </span>
+                </span>
+                {faceRecoveryAvailable ? (
+                  <Badge variant="success">Ready</Badge>
+                ) : (
+                  <Badge variant="muted">Unavailable</Badge>
+                )}
+              </div>
 
               {/* Identity verification is intentionally NOT a row here. My
                   account → Identity verification is its one menu home; a second

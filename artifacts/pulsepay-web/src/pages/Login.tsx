@@ -9,11 +9,29 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useToast } from "@/hooks/use-toast";
-import { Eye, EyeOff, ShieldCheck, ArrowLeft, Clock, Lock, Fingerprint } from "lucide-react";
+import { Eye, EyeOff, ShieldCheck, ArrowLeft, Clock, Lock, Fingerprint, ScanFace } from "lucide-react";
 import { Logo } from "@/components/Logo";
+import { SelfieCapture } from "@/components/SelfieCapture";
 import { motion } from "framer-motion";
 
 const OTP_SECONDS = 5 * 60;
+
+/**
+ * "for the next 24 hours" / " for about 3h 20m" — the tail of the lock sentence.
+ *
+ * Returns a leading space so it reads naturally when appended, and an empty string when
+ * the lock has already expired, in which case the sentence stops short rather than
+ * claiming a negative duration.
+ */
+function formatLockWindow(lockedUntil: string | null): string {
+  if (!lockedUntil) return " for the next 24 hours";
+  const remainingMs = new Date(lockedUntil).getTime() - Date.now();
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return "";
+  const hours = Math.floor(remainingMs / 3_600_000);
+  const minutes = Math.floor((remainingMs % 3_600_000) / 60_000);
+  if (hours > 0) return ` for about ${hours}h ${minutes}m`;
+  return ` for about ${Math.max(1, minutes)} more minute${minutes === 1 ? "" : "s"}`;
+}
 
 function OtpCountdown({ secondsLeft }: { secondsLeft: number }) {
   const pct = secondsLeft / OTP_SECONDS;
@@ -150,7 +168,29 @@ export default function Login() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
-  const [loginBlocked, setLoginBlocked] = useState(false);
+  /**
+   * The 24-hour sign-in lock, and which recovery path applies.
+   *
+   * `recovery` matters: the block used to be 30 minutes with password reset as the way
+   * back, and the banner told everyone to email support regardless. It is now a day
+   * long, and for a customer with a verified identity the way back is a face check —
+   * so the banner has to know which of the two it is offering.
+   */
+  const [loginBlock, setLoginBlock] = useState<{
+    lockedUntil: string | null;
+    recovery: "facial_verification" | "password_reset" | "support";
+  } | null>(null);
+  /**
+   * Attempts left before the lock, straight from the server.
+   *
+   * Safe to display because the server counts failures for every address tried,
+   * including ones with no account behind them — see loginAttempts.ts. Before that,
+   * showing this number would have told an attacker which emails are registered.
+   */
+  const [attemptsRemaining, setAttemptsRemaining] = useState<number | null>(null);
+  /** Set when the server requires a face check before the password will work again. */
+  const [facialUnlock, setFacialUnlock] = useState<{ userId: string; maskedEmail: string } | null>(null);
+  const [facialError, setFacialError] = useState<string | null>(null);
   const [reactivation, setReactivation] = useState<{ userId: string; maskedEmail: string } | null>(null);
   const [otpValue, setOtpValue] = useState("");
   const [otpError, setOtpError] = useState("");
@@ -206,9 +246,43 @@ export default function Login() {
     onError: (err: any) => {
       const message = err.message || "Invalid email or password";
       const code = (err as any).code;
+      const data = (err as any).data ?? {};
+
       if (code === "LOGIN_BLOCKED") {
-        setLoginBlocked(true);
-      } else if (code === "EMAIL_NOT_VERIFIED") {
+        setAttemptsRemaining(null);
+        setLoginBlock({
+          lockedUntil: data.lockedUntil ?? null,
+          recovery: data.requiresFacialVerification
+            ? "facial_verification"
+            : data.recovery === "support"
+              ? "support"
+              : "password_reset",
+        });
+        return;
+      }
+
+      if (code === "FACIAL_VERIFICATION_REQUIRED") {
+        /*
+         * The lock has expired but the password alone no longer restores access. Take
+         * the customer straight to the face check rather than reporting a failure —
+         * from their point of view this is the next step, not an error.
+         */
+        setLoginBlock(null);
+        setAttemptsRemaining(null);
+        setFacialError(null);
+        setFacialUnlock({ userId: data.userId, maskedEmail: data.maskedEmail ?? "" });
+        return;
+      }
+
+      if (code === "INVALID_CREDENTIALS") {
+        // The message already carries the countdown; the banner renders it, and the
+        // number drives the colour.
+        setAttemptsRemaining(typeof data.attemptsRemaining === "number" ? data.attemptsRemaining : null);
+        toast({ title: "Sign-in failed", description: message, variant: "destructive" });
+        return;
+      }
+
+      if (code === "EMAIL_NOT_VERIFIED") {
         navigate("/signup");
         toast({
           title: "Email not verified",
@@ -224,6 +298,42 @@ export default function Login() {
       } else {
         toast({ title: "Login failed", description: message, variant: "destructive" });
       }
+    },
+  });
+
+  /**
+   * Restore access with a face check, after a lockout has expired.
+   *
+   * A pass clears the gate; it does NOT sign the customer in. They still enter their
+   * password, which is the whole point of a second factor.
+   */
+  const facialUnlockMutation = useMutation({
+    mutationFn: async (image: string) => {
+      const res = await apiRequest("POST", "/api/auth/facial-verification", {
+        userId: facialUnlock!.userId,
+        image,
+      });
+      return res.json();
+    },
+    onSuccess: () => {
+      setFacialUnlock(null);
+      setFacialError(null);
+      setAttemptsRemaining(null);
+      setLoginBlock(null);
+      form.setValue("password", "");
+      toast({
+        title: "Face verified",
+        description: "Enter your password to finish signing in.",
+      });
+    },
+    onError: (err: any) => {
+      const data = (err as any).data ?? {};
+      const attemptsLeft = typeof data.attemptsLeft === "number" ? data.attemptsLeft : null;
+      setFacialError(
+        attemptsLeft && attemptsLeft > 0
+          ? `${err.message} ${attemptsLeft} attempt${attemptsLeft === 1 ? "" : "s"} remaining.`
+          : err.message || "We could not verify your face. Please try again.",
+      );
     },
   });
 
@@ -270,6 +380,87 @@ export default function Login() {
       }
     },
   });
+
+  // ── Screen: Facial verification to restore access after a lockout ───────────
+  if (facialUnlock) {
+    return (
+      <div className="min-h-screen flex flex-col lg:flex-row">
+        <BrandPanel />
+        <div className="flex-1 flex flex-col bg-background">
+          <header className="lg:hidden border-b border-border/40 bg-primary px-4 py-4">
+            <Logo tone="onPrimary" />
+          </header>
+
+          <main className="flex-1 flex items-center justify-center px-4 py-12">
+            <motion.div
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.4 }}
+              className="w-full max-w-md"
+            >
+              <div className="text-center mb-8">
+                <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4">
+                  <ScanFace className="w-8 h-8 text-primary" />
+                </div>
+                <h1 className="text-2xl font-display font-bold text-foreground">Verify your face</h1>
+                <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
+                  Your account was locked after several failed sign-in attempts. A quick face check confirms it is you.
+                </p>
+              </div>
+
+              <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-e1 space-y-5">
+                <div className="bg-info-surface border border-info/20 rounded-lg p-4">
+                  <p className="text-xs text-info/90 leading-relaxed">
+                    We compare your photo against the identity you verified when you opened your account. Your photo is
+                    used for this check only.
+                  </p>
+                </div>
+
+                {facialError && (
+                  <div className="rounded-lg bg-destructive-surface border border-destructive/20 px-4 py-3" role="alert">
+                    <p className="text-sm text-destructive">{facialError}</p>
+                  </div>
+                )}
+
+                <SelfieCapture
+                  submitting={facialUnlockMutation.isPending}
+                  confirmLabel="Verify my face"
+                  onCapture={(image) => facialUnlockMutation.mutate(image)}
+                />
+
+                {/*
+                  Always leave a way out that does not depend on the camera or on the
+                  biometric provider being up. A verification screen with no exit is a
+                  customer locked out of their own money.
+                */}
+                <div className="pt-2 border-t border-border/50 space-y-2">
+                  <button
+                    type="button"
+                    className="w-full text-caption text-primary font-medium min-h-tap"
+                    onClick={() => navigate("/forgot-password")}
+                    data-testid="link-facial-reset-password"
+                  >
+                    Reset my password instead
+                  </button>
+                  <button
+                    type="button"
+                    className="w-full text-caption text-muted-foreground min-h-tap"
+                    onClick={() => {
+                      setFacialUnlock(null);
+                      setFacialError(null);
+                    }}
+                    data-testid="button-facial-back"
+                  >
+                    Back to sign in
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </main>
+        </div>
+      </div>
+    );
+  }
 
   // ── Screen: Device Reactivation OTP ─────────────────────────────────────────
   if (reactivation) {
@@ -408,19 +599,66 @@ export default function Login() {
             </div>
 
             <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-e1">
-              {loginBlocked && (
-                <div className="mb-5 p-4 rounded-lg bg-destructive-surface border border-destructive/20" role="alert">
-                  <p className="text-sm font-semibold text-destructive mb-1">Login blocked</p>
-                  <p className="text-xs text-destructive/80 mb-3">
-                    Your account has been blocked after too many failed attempts. Email{" "}
-                    <a
-                      href="mailto:support@pulsepay.com.ng"
-                      className="font-medium underline"
-                      data-testid="link-login-blocked-email"
-                    >
-                      support@pulsepay.com.ng
-                    </a>{" "}
-                    from your registered address and we will restore access.
+              {/*
+                The lock banner. It used to say "email support and we will restore
+                access" for every case — which was wrong for the common one, where the
+                block lifts on its own, and wrong again now that a face check is the
+                route back for a verified customer. Each recovery path gets its own
+                action, and the countdown tells them how long it actually is.
+              */}
+              {loginBlock && (
+                <div className="mb-5 p-4 rounded-lg bg-warning-surface border border-warning/30" role="alert">
+                  <p className="text-sm font-semibold text-warning mb-1">Sign-in locked</p>
+                  <p className="text-xs text-warning/80 mb-3">
+                    Too many failed attempts. Sign-in is locked{formatLockWindow(loginBlock.lockedUntil)}.
+                  </p>
+                  {loginBlock.recovery === "facial_verification" && (
+                    <p className="text-xs text-warning/80 mb-3">
+                      When the lock ends, verify your face to sign in again. We will prompt you automatically.
+                    </p>
+                  )}
+                  {loginBlock.recovery === "password_reset" && (
+                    <Link href="/forgot-password">
+                      <Button size="sm" variant="outline" className="rounded-lg" data-testid="button-login-blocked-reset">
+                        Reset my password to get back in
+                      </Button>
+                    </Link>
+                  )}
+                  {loginBlock.recovery === "support" && (
+                    <p className="text-xs text-warning/80">
+                      Email{" "}
+                      <a
+                        href="mailto:support@pulsepay.com.ng"
+                        className="font-medium underline"
+                        data-testid="link-login-blocked-email"
+                      >
+                        support@pulsepay.com.ng
+                      </a>{" "}
+                      from your registered address and we will restore access.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/*
+                Remaining attempts, shown inline so it is still on screen after the
+                toast has gone. Amber at two or fewer, because that is the point at
+                which the next mistake costs the customer a day.
+              */}
+              {loginBlock === null && attemptsRemaining !== null && attemptsRemaining > 0 && (
+                <div
+                  className={`mb-5 p-3 rounded-lg border ${
+                    attemptsRemaining <= 2
+                      ? "bg-warning-surface border-warning/30"
+                      : "bg-muted border-border/50"
+                  }`}
+                  role="status"
+                  data-testid="text-login-attempts-remaining"
+                >
+                  <p className={`text-xs ${attemptsRemaining <= 2 ? "text-warning" : "text-muted-foreground"}`}>
+                    {attemptsRemaining === 1
+                      ? "1 attempt remaining before sign-in is locked for 24 hours."
+                      : `${attemptsRemaining} attempts remaining before sign-in is locked.`}
                   </p>
                 </div>
               )}

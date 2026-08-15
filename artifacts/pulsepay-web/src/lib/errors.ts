@@ -76,7 +76,35 @@ const CODE_MESSAGES: Record<string, string> = {
   DUPLICATE_TRANSACTION:
     "This looks like a repeat of a transaction you just made. Check your history before trying again.",
   RATE_LIMITED: "Too many attempts. Please wait a moment and try again.",
+  /*
+   * "Account locked" was the copy here for a restriction that has never affected
+   * sign-in. It only ever pauses money-out, and it lifts by itself after 24 hours —
+   * telling customers to contact support sent them to a queue for something that would
+   * resolve on its own.
+   */
+  ACCOUNT_LOCKED:
+    "Money-out transactions are paused after too many incorrect PIN attempts. You can still sign in and view your balance.",
+  STEP_UP_REQUIRED: "Confirm your PIN to continue — you have been away for a few minutes.",
 };
+
+/**
+ * Codes whose server message is deliberately allowed through verbatim.
+ *
+ * These carry figures only the server knows — hours remaining, which credential change
+ * caused a hold, how much of an hourly allowance is left. Adding any of them to
+ * CODE_MESSAGES above would replace that detail with static copy, because a code match
+ * short-circuits before the message is ever examined. Listing them here does nothing at
+ * runtime; it exists so the next person to add a code can see the distinction, and so
+ * the test that checks these messages survive classification has something to name.
+ */
+export const DYNAMIC_MESSAGE_CODES = [
+  "TRANSFERS_RESTRICTED",
+  "TRANSFER_HOLD_ACTIVE",
+  "VELOCITY_HOURLY_COUNT_EXCEEDED",
+  "VELOCITY_HOURLY_AMOUNT_EXCEEDED",
+  "VELOCITY_DAILY_COUNT_EXCEEDED",
+  "INVALID_CREDENTIALS",
+] as const;
 
 function looksInternal(message: string): boolean {
   return INTERNAL_MARKERS.some((re) => re.test(message));

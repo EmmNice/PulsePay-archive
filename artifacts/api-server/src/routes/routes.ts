@@ -73,7 +73,7 @@ import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
-import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushSubscriptions, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications } from "@workspace/db";
+import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushSubscriptions, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
@@ -94,6 +94,7 @@ import {
   financialLimiter,
   otpLimiter,
   inactivityCheck,
+  requireRecentActivity,
   verifyAllaweeSignature,
   verifyPsbWebhookBasicAuth,
   webhookIpAllowlist,
@@ -206,6 +207,16 @@ import {
   LimitExceededError,
 } from "../limits";
 import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
+import { sweepMaturedVaults } from "../vault/sweep";
+import { processSubscriptionQueue, billingHistory, resumeSubscription } from "../subscriptions/engine";
+import { applyTransferHold, evaluateTransferHold, TRANSFER_HOLD_REASON } from "../transferHold";
+import { FacialVerificationService } from "../biometrics";
+import {
+  advanceDueDate,
+  cycleKeyFor,
+  isSupportedFrequency,
+  SUPPORTED_FREQUENCIES,
+} from "../subscriptions/policy";
 import * as cardFees from "../cards/fees";
 // The single authority on the NGN/USD rate. Nothing else in this file may read
 // `card_settings.fx_*` or write a rate literal — there were four such readers.
@@ -295,16 +306,31 @@ const checkPermission = (permissionField: keyof typeof users.$inferSelect) => {
   };
 };
 
-// Middleware: block all debit actions if account is PIN-locked
+/**
+ * Block money-out actions while the PIN restriction is in force.
+ *
+ * The restriction is stored in `users.accountLockedUntil` and has only ever
+ * applied to debits — the login handler does not read it. The old copy here told
+ * customers their account was locked and to contact support to unlock it, which was
+ * wrong twice over: they were not locked out of the app, and the restriction lifts
+ * on its own after 24 hours without anybody contacting anyone.
+ */
 const requireNoLockout = async (req: any, res: any, next: any) => {
   try {
     const userId = getUserId(req);
     const lockout = await checkLockout(userId);
     if (lockout.locked) {
+      const hoursLeft = lockout.lockedUntil
+        ? Math.max(1, Math.ceil((lockout.lockedUntil.getTime() - Date.now()) / 3_600_000))
+        : null;
       return res.status(403).json({
         code: "ACCOUNT_LOCKED",
-        message: "Your account is temporarily locked due to too many incorrect Transfer PIN attempts. Contact support to unlock.",
+        message: lockout.isManuallyLocked
+          ? "Outgoing transactions are restricted on this account. Please contact support."
+          : `Too many incorrect PIN attempts. Money-out transactions are paused for ${hoursLeft} more hour${hoursLeft === 1 ? "" : "s"}. ` +
+            `You can still sign in, check your balance and view your transaction history.`,
         lockedUntil: lockout.lockedUntil,
+        transfersRestrictedUntil: lockout.lockedUntil,
         isManuallyLocked: lockout.isManuallyLocked,
       });
     }
@@ -634,7 +660,29 @@ export async function registerRoutes(
       // user agrees with this one. They were re-derived here, which is how they
       // came to exist on this response and nowhere else.
       const isLocked = user.isManuallyLocked || (!!user.accountLockedUntil && user.accountLockedUntil > new Date());
-      res.json({ ...safeUser, isAccountLocked: isLocked });
+
+      /*
+       * Money-out restriction state, so the UI can explain itself BEFORE the
+       * customer fills in a transfer.
+       *
+       * Without this the only way to discover a PIN restriction or a cool-off hold
+       * is to complete a payment form and be refused at the end, which reads as a
+       * broken app rather than a security measure. `isAccountLocked` is kept because
+       * clients already branch on it.
+       */
+      const hold = evaluateTransferHold(
+        { transferHoldUntil: user.transferHoldUntil, transferHoldReason: user.transferHoldReason },
+      );
+
+      res.json({
+        ...safeUser,
+        isAccountLocked: isLocked,
+        // Same instant as accountLockedUntil, named for what it actually gates.
+        transfersRestrictedUntil: isLocked ? (user.accountLockedUntil ?? null) : null,
+        transferHold: hold.held
+          ? { until: hold.until, reason: hold.reason, message: hold.message }
+          : null,
+      });
     } catch (error) {
       console.error("Error fetching user:", error);
       res.status(500).json({ message: "Failed to fetch user" });
@@ -722,7 +770,7 @@ export async function registerRoutes(
     internalError(res, err, fallbackMessage);
   };
 
-  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.airtime"), async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.airtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -811,7 +859,7 @@ export async function registerRoutes(
     res.json(catalogue);
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data", async (req: any) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data", async (req: any) => {
     // Same catalogue lookup the handler makes for pricing, so the fraud engine
     // scores the actual charge rather than a client-supplied figure that has had
     // no bearing on the price since the pricing fix above. Read-only and cached
@@ -901,7 +949,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", fingerprintOf({ body: ["disco", "meterNumber", "type", "amount"] })), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.electricity"), async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", fingerprintOf({ body: ["disco", "meterNumber", "type", "amount"] })), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.electricity"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -968,15 +1016,46 @@ export async function registerRoutes(
 
   // --- Subscription Routes ---
 
-  // Fire-and-forget on boot — must be wrapped or a rejection here crashes the process
-  storage.processRecurringPayments().catch((err: any) =>
-    console.error("[RecurringPayments] Boot-time run failed:", err.message)
-  );
-  setInterval(() => {
-    storage.processRecurringPayments().catch((err: any) =>
-      console.error("[RecurringPayments] Interval run failed:", err.message)
-    );
-  }, 1000 * 60 * 60);
+  /*
+   * The recurring biller.
+   *
+   * The work itself is in subscriptions/engine.ts: it claims rows with FOR UPDATE
+   * SKIP LOCKED, so this interval firing on several instances at once is safe, and
+   * it records every attempt whether or not money moved.
+   *
+   * Runs every 15 minutes rather than hourly because the dunning ladder schedules
+   * retries at specific times and an hourly tick makes every one of those up to an
+   * hour late. A pass with nothing due is one indexed query.
+   */
+  (function startSubscriptionBiller() {
+    let running = false;
+
+    async function runBiller(trigger: string) {
+      if (running) {
+        console.warn(`[Subscriptions] ${trigger} skipped — previous pass still running`);
+        return;
+      }
+      running = true;
+      try {
+        const summary = await processSubscriptionQueue();
+        if (summary.claimed > 0) {
+          console.log(
+            `[Subscriptions] ${trigger}: ${summary.charged} charged (₦${summary.chargedAmount.toFixed(2)}), ` +
+              `${summary.insufficientFunds} unfunded → retry scheduled, ${summary.abandoned} suspended after dunning, ` +
+              `${summary.errors} errored`,
+          );
+        }
+      } catch (err: any) {
+        console.error(`[Subscriptions] ${trigger} failed:`, err?.message ?? err);
+      } finally {
+        running = false;
+      }
+    }
+
+    void runBiller("boot");
+    setInterval(() => void runBiller("scheduled"), 15 * 60 * 1000);
+    console.log("[Subscriptions] Biller started — checking every 15 minutes");
+  })();
 
   app.get(api.subscriptions.list.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
@@ -1034,11 +1113,29 @@ export async function registerRoutes(
         { res.status(400).json({ message: "Maximum subscription amount is ₦1,000,000" }); return; }
       }
 
-      // Compute next payment date before the transaction
-      const nextDate = new Date(nextPaymentDate);
-      if (input.frequency === "weekly") nextDate.setDate(nextDate.getDate() + 7);
-      else if (input.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
-      else if (input.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
+      /*
+       * Reject a frequency the biller cannot advance.
+       *
+       * The date arithmetic used to be duplicated here and in the cron as a chain
+       * of if/else with no final `else`, so an unrecognised frequency left the due
+       * date unchanged — and the cron then found the subscription permanently due
+       * and re-charged it on every pass. Both sites now call `advanceDueDate`,
+       * which throws on an unknown value, and this check turns that into a 400 at
+       * the only point where the customer can still fix it.
+       */
+      if (!isSupportedFrequency(input.frequency)) {
+        {
+          res.status(400).json({
+            code: "FREQUENCY_UNSUPPORTED",
+            message: `Choose one of: ${SUPPORTED_FREQUENCIES.join(", ")}`,
+          });
+          return;
+        }
+      }
+
+      // Same helper the biller uses, so the first cycle and every later one are
+      // spaced by identical arithmetic.
+      const nextDate = advanceDueDate(nextPaymentDate, input.frequency);
 
       // All three writes (create sub + debit wallet + advance date) in a single
       // atomic transaction. If the debit throws "Insufficient balance", the
@@ -1081,15 +1178,41 @@ export async function registerRoutes(
           throw new Error(`Insufficient balance. Available: ₦${currentBalance.toLocaleString("en-NG")}`);
         }
         // Log the transaction
-        await tx.insert(transactions).values({
+        const [ledger] = await tx.insert(transactions).values({
           fromWalletId: wallet.id, toWalletId: null,
           amount: amountNum.toFixed(2), type: "subscription", status: "completed",
           note: `Paid ${input.name} subscription`,
           // Module 5B: running-balance snapshot for statement reconciliation.
           ...runningBalance(subWallet.balance, amountNum.toFixed(2), "DEBIT"),
+        }).returning();
+        /*
+         * Record the first cycle as a billing attempt, exactly as the biller does.
+         *
+         * Without this the attempt history would start at the second cycle, so a
+         * customer's first charge would be the one entry support could not explain.
+         * It also claims the cycle key: if the biller somehow found this
+         * subscription due for the same cycle, the unique index would stop it
+         * charging again.
+         */
+        await tx.insert(subscriptionBillingAttempts).values({
+          subscriptionId: newSub.id,
+          walletId: wallet.id,
+          cycleKey: cycleKeyFor(nextPaymentDate),
+          attemptNumber: 1,
+          outcome: "CHARGED",
+          amount: amountNum.toFixed(2),
+          balanceAtAttempt: currentWallet?.balance ?? null,
+          transactionId: ledger.id,
+          detail: "First cycle charged at sign-up",
         });
         // Advance next payment date
-        await tx.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, newSub.id));
+        await tx.update(subscriptions).set({
+          nextPaymentDate: nextDate,
+          status: "ACTIVE",
+          lastChargedAt: new Date(),
+          currentCycleKey: cycleKeyFor(nextDate),
+          updatedAt: new Date(),
+        }).where(eq(subscriptions.id, newSub.id));
       });
 
       res.status(201).json(sub);
@@ -1107,6 +1230,70 @@ export async function registerRoutes(
     const ok = await storage.cancelSubscription(id, wallet.id);
     if (!ok) { res.status(404).json({ message: "Subscription not found" }); return; }
     res.status(200).send();
+  });
+
+  /**
+   * GET /api/subscriptions/:id/attempts — every billing attempt for one subscription.
+   *
+   * A customer whose subscription lapsed has, until now, had no way to see why. The
+   * ledger only records charges that succeeded, so "nothing happened" and "we tried
+   * four times and your balance was short each time" looked identical.
+   */
+  app.get("/api/subscriptions/:id/attempts", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const id = parseInt(String(req.params.id), 10);
+    if (!Number.isInteger(id)) { res.status(400).json({ message: "Invalid subscription id" }); return; }
+    try {
+      const userId = getUserId(req);
+      const wallet = await storage.getWallet(userId);
+      if (!wallet) { res.status(404).json({ message: "Subscription not found" }); return; }
+      // Ownership check before disclosing any attempt history (IDOR).
+      const [owned] = await db
+        .select({ id: subscriptions.id })
+        .from(subscriptions)
+        .where(and(eq(subscriptions.id, id), eq(subscriptions.walletId, wallet.id)));
+      if (!owned) { res.status(404).json({ message: "Subscription not found" }); return; }
+
+      const attempts = await billingHistory(id);
+      res.json(
+        attempts.map((a) => ({
+          cycle: a.cycleKey,
+          attempt: a.attemptNumber,
+          outcome: a.outcome,
+          amount: a.amount,
+          at: a.createdAt,
+        })),
+      );
+    } catch (err: any) {
+      internalError(res, err, "Failed to load billing history");
+    }
+  });
+
+  /**
+   * POST /api/subscriptions/:id/resume — restart a subscription suspended by dunning.
+   *
+   * No debit happens here. The next biller pass charges it, from a fresh cycle:
+   * taking money the instant someone presses resume, for a period they did not
+   * have the service, is how a recovery turns into a dispute.
+   */
+  app.post("/api/subscriptions/:id/resume", isAuthenticated, checkSuspension, requireNoLockout, async (req: any, res) => {
+    const id = parseInt(String(req.params.id), 10);
+    if (!Number.isInteger(id)) { res.status(400).json({ message: "Invalid subscription id" }); return; }
+    try {
+      const userId = getUserId(req);
+      const wallet = await storage.getWallet(userId);
+      if (!wallet) { res.status(404).json({ message: "Subscription not found" }); return; }
+      const resumed = await resumeSubscription(id, wallet.id);
+      if (!resumed) {
+        res.status(409).json({
+          code: "NOT_SUSPENDED",
+          message: "This subscription is not suspended, so there is nothing to resume.",
+        });
+        return;
+      }
+      res.json(resumed);
+    } catch (err: any) {
+      internalError(res, err, "Failed to resume subscription");
+    }
   });
 
   // --- Admin Routes ---
@@ -1773,7 +1960,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", fingerprintOf({ body: ["provider", "smartcardNumber", "planName", "amount"] })), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.cable"), async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", fingerprintOf({ body: ["provider", "smartcardNumber", "planName", "amount"] })), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.cable"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -2426,8 +2613,32 @@ export async function registerRoutes(
         .where(eq(users.id, userId))
         .returning();
 
+      /*
+       * A changed phone number takes the cool-off hold.
+       *
+       * The number is a recovery channel: it receives login alerts and, once SMS is
+       * configured, OTPs. Repointing it is a step towards controlling the account,
+       * and it is the one credential change here that requires no proof of anything
+       * — no OTP, no current-value check. The hold is what makes that acceptable.
+       */
+      let phoneHoldUntil: Date | null = null;
+      if (updateData.phone) {
+        phoneHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PHONE_CHANGED, {
+          ip: getClientIp(req),
+        });
+      }
+
       const safeUser = toSafeUser(updated as any);
-      res.json(safeUser);
+      res.json({
+        ...safeUser,
+        ...(phoneHoldUntil
+          ? {
+              transferHoldUntil: phoneHoldUntil.toISOString(),
+              transferHoldMessage:
+                "For your security, transfers are paused for 12 hours after a phone number change. Everything else works as normal.",
+            }
+          : {}),
+      });
     } catch (err: any) {
       internalError(res, err, "Failed to update profile");
     }
@@ -2543,7 +2754,16 @@ export async function registerRoutes(
         await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId} AND session_token != ${currentSid}`);
       } catch (_) {}
 
-      res.json({ message: "Password updated successfully. All other devices have been signed out." });
+      const pwHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PASSWORD_CHANGED, {
+        ip: getClientIp(req),
+      });
+
+      res.json({
+        message: "Password updated successfully. All other devices have been signed out.",
+        transferHoldUntil: pwHoldUntil.toISOString(),
+        transferHoldMessage:
+          "For your security, transfers are paused for 12 hours after a password change. Everything else works as normal.",
+      });
     } catch (err: any) {
       internalError(res, err, "Failed to change password");
     }
@@ -3598,6 +3818,29 @@ export async function registerRoutes(
           // Synchronous FACIAL success — the identity record travelled back with
           // it, so take the authoritative gender from there.
           resolvedGender = normalizeGenderLabel((result.meta as any)?.gender) ?? resolvedGender;
+
+          /*
+           * Keep the selfie as this customer's reference face artifact.
+           *
+           * Only reached on a FACIAL check the provider VALIDATED — reaching here
+           * means `result.verified === true` and 9PSB matched this image against
+           * the face on the identity record behind the BVN. That attestation is
+           * what gives the artifact its value; a selfie nobody validated would
+           * just be a photo of whoever was holding the phone.
+           *
+           * 9PSB returns no template or image URL of its own (see
+           * biometrics/adapters/PsbFacialProvider), so the validated image is the
+           * strongest baseline the integration yields. Stored encrypted, and
+           * best-effort: a storage failure must not fail a KYC check that has
+           * already succeeded, because Method 2 remains available without it.
+           */
+          if (typeof req.body?.image === "string" && req.body.image) {
+            await FacialVerificationService.captureBaseline({
+              userId,
+              image: req.body.image,
+              source: "9PSB",
+            }).catch(() => false);
+          }
         } catch (e: any) {
           console.error("[KYC Tier1] 9PSB identity/initiate error:", e.message, e.code ? `(code: ${e.code})` : "");
           const mapped = mapKycErrorToUserMessage(e);
@@ -5109,7 +5352,7 @@ export async function registerRoutes(
   });
 
   // Internal transfer (wallet-to-wallet)
-  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.internal"), async (req: any, res) => {
+  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.internal"), async (req: any, res) => {
     try {
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
@@ -5126,6 +5369,8 @@ export async function registerRoutes(
       // configured PIN moved money with no verification at all.
       const intPinGate = await checkPinForDebit(senderId, req.body?.pin);
       if (!intPinGate.ok) { res.status(intPinGate.status).json(intPinGate.body); return; }
+      // Satisfies the idle step-up check on the retry — see requireRecentActivity.
+      if (req.session) req.session.stepUpVerifiedAt = Date.now();
 
       const senderWallet = await getOrCreateWallet(senderId);
       const recipientWallet = await storage.getWallet(toUserId);
@@ -5445,7 +5690,7 @@ export async function registerRoutes(
   // balance MAX_SAFE_INTEGER vs 5_000_000). Limits now come from ../limits only.
 
   // External transfer
-  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.external"), async (req: any, res) => {
+  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.external"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -5474,6 +5719,8 @@ export async function registerRoutes(
       // wrong-PIN check sat unreachable. See the docblock in pinGate.ts.
       const extPinGate = await checkPinForDebit(userId, req.body?.pin);
       if (!extPinGate.ok) { res.status(extPinGate.status).json(extPinGate.body); return; }
+      // Satisfies the idle step-up check on the retry — see requireRecentActivity.
+      if (req.session) req.session.stepUpVerifiedAt = Date.now();
 
       const wallet = await getOrCreateWallet(userId);
 
@@ -7700,7 +7947,20 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   // Rate-limited like the other debits. It moves money out of the wallet, and was
   // reachable at the blanket 120/minute-per-IP rate.
-  app.post("/api/vault/:id/deposit", isAuthenticated, idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, financialLimiter, async (req: any, res) => {
+  /*
+   * `requireNoLockout` added: a vault deposit is a wallet DEBIT and was the only
+   * one without it.
+   *
+   * The money stays the customer's, so this is not a drain path — but locking funds
+   * behind a 2.5% early-break penalty while a PIN restriction is in force is exactly
+   * the kind of griefing the restriction exists to prevent, and a debit that ignores
+   * the restriction is a debit somebody will later copy for one that does drain.
+   *
+   * The withdrawal side deliberately does NOT gain this: it credits the wallet, and
+   * refusing a customer their own money back while they are locked out would be a
+   * restriction working against the person it protects.
+   */
+  app.post("/api/vault/:id/deposit", isAuthenticated, idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -8305,110 +8565,43 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   // ── Vault Cron: auto-sweep matured vaults every hour ─────────────────────
   (function startVaultCron() {
-    async function sweepMaturedVaults() {
+    /*
+     * The sweep itself lives in vault/sweep.ts, where the claim and the credit are
+     * one transaction. It used to be inline here as two separate statements, and
+     * a crash between them left a vault marked complete with no credit written —
+     * permanently invisible to later runs, because the selection filters on
+     * `is_completed = false`. See the docblock in that module.
+     */
+    let running = false;
+
+    async function runSweep(trigger: string) {
+      // A pass that outlives the interval must not be joined by the next one.
+      // Overlapping passes are safe (the per-vault claim refuses a second payout)
+      // but they waste connections re-attempting work already in flight.
+      if (running) {
+        console.warn(`[VaultSweep] ${trigger} skipped — previous pass still running`);
+        return;
+      }
+      running = true;
       try {
-        const now = new Date();
-        // Find locked, non-broken, non-completed vaults whose lockUntil has passed
-        const matured = await db
-          .select()
-          .from(vaultSavings)
-          .where(
-            and(
-              eq(vaultSavings.isLocked, true),
-              eq(vaultSavings.isBroken, false),
-              eq(vaultSavings.isCompleted, false),
-              sql`${vaultSavings.lockUntil} <= ${now.toISOString()}`
-            )
+        const outcome = await sweepMaturedVaults();
+        if (outcome.scanned > 0) {
+          console.log(
+            `[VaultSweep] ${trigger}: ${outcome.credited} paid out (₦${outcome.creditedAmount.toFixed(2)}), ` +
+              `${outcome.skipped} already settled, ${outcome.failed} failed of ${outcome.scanned} due`,
           );
-
-        for (const vault of matured) {
-          try {
-            const saved = parseFloat(vault.savedAmount);
-            if (saved <= 0) continue;
-
-            // Payout is principal only — no interest
-            const payout = saved;
-
-            /*
-             * Resolve the wallet FIRST, and never mark the vault complete without
-             * one.
-             *
-             * This block previously set `isCompleted: true` and then credited in a
-             * separate statement, guarded by `if (wallet)`. Both halves of that
-             * were wrong in the same direction — towards losing the customer's
-             * money:
-             *
-             *   • No wallet meant the vault was marked complete and the credit
-             *     simply skipped. The principal was gone.
-             *   • A crash, timeout or CAP_EXCEEDED between the two statements left
-             *     the vault complete and uncredited.
-             *
-             * And because the sweep query filters `isCompleted = false`, a vault in
-             * that state is excluded from every future run. There was no retry
-             * path and no error — the money just stopped existing.
-             */
-            const wallet = await storage.getWallet(vault.userId);
-            if (!wallet) {
-              console.error(
-                `[VaultCron] Vault ${vault.id} matured but user ${vault.userId} has no wallet — ` +
-                  `left OPEN for the next sweep rather than completed. Needs investigation.`,
-              );
-              continue;
-            }
-
-            /*
-             * Credit first, then complete — and make completion conditional on the
-             * vault still being open, so two overlapping sweeps cannot both pay.
-             *
-             * Ordering it this way means the worst case is a duplicate credit
-             * attempt on the next run rather than a silent loss, and the
-             * conditional UPDATE is what prevents that: whichever sweep completes
-             * the row first is the only one that can have credited it, because a
-             * second sweep will not see the row at all.
-             */
-            const [claimed] = await db
-              .update(vaultSavings)
-              .set({ isCompleted: true })
-              .where(and(eq(vaultSavings.id, vault.id), eq(vaultSavings.isCompleted, false)))
-              .returning({ id: vaultSavings.id });
-            if (!claimed) {
-              // Another sweep (or a manual withdrawal) got there first.
-              continue;
-            }
-
-            try {
-              await storage.creditWallet(wallet.id, payout, `Vault matured: ${vault.name}`, "vault_maturity");
-              console.log(`[VaultCron] Swept vault ${vault.id} (${vault.name}) → ₦${payout} to wallet ${wallet.id}`);
-            } catch (creditErr: any) {
-              // Release the claim so the next sweep retries, rather than leaving a
-              // completed-but-uncredited vault that no run will ever look at again.
-              await db
-                .update(vaultSavings)
-                .set({ isCompleted: false })
-                .where(eq(vaultSavings.id, vault.id))
-                .catch(() => {});
-              console.error(
-                `[VaultCron] Credit FAILED for vault ${vault.id} (${creditErr?.message}) — ` +
-                  `claim released, will retry on the next sweep.`,
-              );
-            }
-          } catch (err: any) {
-            console.error(`[VaultCron] Error sweeping vault ${vault.id}:`, err.message);
-          }
-        }
-        if (matured.length > 0) {
-          console.log(`[VaultCron] Processed ${matured.length} matured vault(s)`);
         }
       } catch (err: any) {
-        console.error("[VaultCron] Sweep error:", err.message);
+        console.error(`[VaultSweep] ${trigger} failed:`, err?.message ?? err);
+      } finally {
+        running = false;
       }
     }
 
-    // Run once on boot (catch any vaults matured while server was down)
-    sweepMaturedVaults();
-    // Then run every hour
-    setInterval(sweepMaturedVaults, 60 * 60 * 1000);
-    console.log("[VaultCron] Started — checking every hour");
+    // Run once on boot (catch any vaults matured while the server was down).
+    void runSweep("boot");
+    setInterval(() => void runSweep("hourly"), 60 * 60 * 1000);
+    console.log("[VaultSweep] Started — checking every hour");
   })();
 
   // ── Card Maintenance Cron: $0.50/cycle USD-card fee + non-payment pipeline ──
@@ -10198,7 +10391,33 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       logSecurityEvent("pin_set", { userId, ipAddress: getClientIp(req), details: hasExistingPin ? "Transfer PIN changed" : "Transfer PIN set for first time" });
       logSecurityEvent("session_revoked", { userId, ipAddress: getClientIp(req), details: "Other sessions revoked after a transfer PIN change" });
-      res.json({ success: true, hasPin: true, message: hasExistingPin ? "PIN updated successfully." : "PIN set successfully." });
+
+      /*
+       * Hold outgoing transfers for 12 hours — but only when a PIN was REPLACED,
+       * not when one is being set for the first time.
+       *
+       * Setting an initial PIN is part of onboarding: a customer who has just
+       * chosen their first PIN in order to make their first transfer must not be
+       * told to come back tomorrow. Changing an existing PIN is the step an
+       * attacker takes before draining an account, and that is what the hold is for.
+       */
+      let holdUntil: Date | null = null;
+      if (hasExistingPin) {
+        holdUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PIN_CHANGED, { ip: getClientIp(req) });
+      }
+
+      res.json({
+        success: true,
+        hasPin: true,
+        message: hasExistingPin ? "PIN updated successfully." : "PIN set successfully.",
+        ...(holdUntil
+          ? {
+              transferHoldUntil: holdUntil.toISOString(),
+              transferHoldMessage:
+                "For your security, transfers are paused for 12 hours after a PIN change. Everything else works as normal.",
+            }
+          : {}),
+      });
     } catch (e: any) {
       internalError(res, e, "Failed to set PIN.");
     }
@@ -10244,7 +10463,24 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
       await setTransferPin(userId, newPin);
       logSecurityEvent("pin_reset", { userId, ipAddress: getClientIp(req), details: "Transfer PIN reset via OTP" });
-      res.json({ success: true, message: "PIN reset successfully." });
+
+      /*
+       * A PIN reset is the highest-risk of the credential changes: it needs only
+       * access to the customer's email, and it clears the four-attempt lockout that
+       * would otherwise stand between a stolen session and the money. It always
+       * takes the hold.
+       */
+      const resetHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PIN_RESET, {
+        ip: getClientIp(req),
+      });
+
+      res.json({
+        success: true,
+        message: "PIN reset successfully.",
+        transferHoldUntil: resetHoldUntil.toISOString(),
+        transferHoldMessage:
+          "For your security, transfers are paused for 12 hours after a PIN reset. Everything else works as normal.",
+      });
     } catch (e: any) {
       internalError(res, e, "Failed to reset PIN.");
     }
