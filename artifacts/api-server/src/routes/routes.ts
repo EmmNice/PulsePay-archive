@@ -195,6 +195,7 @@ import * as cardFees from "../cards/fees";
 // The single authority on the NGN/USD rate. Nothing else in this file may read
 // `card_settings.fx_*` or write a rate literal — there were four such readers.
 import * as cardFx from "../cards/fx";
+import * as cardWithdrawal from "../cards/withdrawal";
 import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus } from "../onboarding";
 import { enforceFraudControls } from "../fraud/middleware";
 import * as fraudEngine from "../fraud/engine";
@@ -6319,33 +6320,38 @@ export async function registerRoutes(
       if (!rawAmount || parseFloat(rawAmount) <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const amount = parseFloat(rawAmount);
 
-      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
-      if (parseFloat(card.balance) < amount) { res.status(400).json({ message: "Insufficient card balance" }); return; }
-
-      // Wholesale rate, from the single FX authority. No markup on withdrawal.
-      const fxBase = (await cardFx.getFxConfig(db)).baseRate;
-
-      const currency = card.currency ?? "USD";
-      const { amountNgn } = await cardAdapter.withdrawFromCard({ cardId, currency, amount, fxBaseRate: fxBase });
-
-      const wallet = await getOrCreateWallet(userId);
-      const last4 = card.maskedNumber?.slice(-4) ?? "????";
-      await storage.creditWallet(wallet.id, amountNgn, `Withdraw from ${currency} card ···${last4}`, "card_withdrawal");
-      // The sufficiency check above is a plain read, so it cannot be trusted under
-      // concurrency: two withdrawals could both pass it and drive the card
-      // negative. The balance condition is repeated inside the UPDATE, which is
-      // the only place it can be enforced atomically.
-      const updated = await db.transaction(async (tx) => {
-        const [u] = await tx.update(virtualCards)
-          .set({ balance: sql`${virtualCards.balance} - ${amount.toFixed(2)}::numeric`, updatedAt: new Date() })
-          .where(sql`${virtualCards.cardId} = ${cardId} AND ${virtualCards.balance} >= ${amount.toFixed(2)}::numeric`)
-          .returning();
-        if (!u) throw new Error("Insufficient card balance");
-        await tx.insert(cardTransactions).values({ cardId: card.cardId, userId, amount: String(amount), currency, type: "DEBIT", status: "SUCCESS", description: `Withdraw to wallet — ₦${amountNgn.toLocaleString()} received` });
-        return u;
-      });
-      res.json({ card: toSafeCard(updated), amountNgn });
+      /*
+       * The card debit, the issuer call and the wallet credit all happen inside
+       * cards/withdrawal.ts, in that order, each one atomic or reversible on
+       * failure. See its module docblock for the bug this replaced: crediting
+       * the wallet before the card's balance was atomically checked let two
+       * concurrent withdrawals against one card both succeed at crediting the
+       * wallet while only one could actually debit the card.
+       */
+      const result = await cardWithdrawal.withdrawFromCard({ userId, cardId, amount });
+      if (!result.ok) {
+        switch (result.failure.code) {
+          case "CARD_NOT_FOUND":
+            res.status(404).json({ message: "Card not found" });
+            return;
+          case "CARD_TERMINATED":
+            res.status(400).json({ message: "Card is terminated" });
+            return;
+          case "INSUFFICIENT_CARD_BALANCE":
+            res.status(400).json({ message: "Insufficient card balance" });
+            return;
+          case "ISSUER_REFUSED":
+            res.status(502).json({ code: "ISSUER_REFUSED", message: result.failure.message });
+            return;
+          case "ISSUER_REFUSED_REVERSAL_FAILED":
+            res.status(500).json({ code: "WITHDRAWAL_FAILED_REVERSAL_FAILED", message: result.failure.message });
+            return;
+          case "CREDIT_FAILED":
+            res.status(500).json({ code: "WITHDRAWAL_CREDIT_FAILED", message: result.failure.message });
+            return;
+        }
+      }
+      res.json({ card: toSafeCard(result.card), amountNgn: result.amountNgn });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
