@@ -1,4 +1,3 @@
-import type { FinancialContext } from "./prompts/fin.js";
 
 /**
  * Builds the financial picture Fin is allowed to see.
@@ -12,6 +11,14 @@ import type { FinancialContext } from "./prompts/fin.js";
  * be tested without a database, and so a schema change cannot silently widen what
  * gets sent.
  */
+
+import {
+  lagosDateString,
+  lagosHumanTimestamp,
+  namedPeriods,
+  type PeriodWindow,
+} from "./finPeriods.js";
+import type { FinancialContext, PeriodTotals } from "./prompts/fin.js";
 
 export interface TransactionLike {
   amount: unknown;
@@ -67,9 +74,12 @@ export function buildFinancialContext(params: {
   transactions: TransactionLike[];
   /** How many transactions to list individually. Totals always use them all. */
   recentLimit?: number;
+  /** "Now", so the named-period totals can be computed. Defaults to the clock. */
+  now?: Date;
 }): FinancialContext {
   const currency = params.currency ?? "NGN";
   const balance = Number(params.balance) || 0;
+  const now = params.now ?? new Date();
 
   let totalIncome = 0;
   let totalExpenses = 0;
@@ -123,5 +133,66 @@ export function buildFinancialContext(params: {
     spendingByCategory,
     largestTransaction: largest,
     recentTransactions,
+    asOf: {
+      iso: now.toISOString(),
+      date: lagosDateString(now),
+      human: lagosHumanTimestamp(now),
+    },
+    periods: buildPeriodTotals(params.transactions, now),
   };
+}
+
+/**
+ * Spend and income for each named period, computed here rather than by the model.
+ *
+ * A language model given a list of dates and no clock cannot answer "how much did
+ * I spend this week?" — and when it tries, it does date arithmetic badly. These are
+ * exact sums over the same rows, using the same boundaries the labels describe, so
+ * Fin only has to read a number out.
+ *
+ * `complete: false` marks a period that has not finished yet, which is what stops
+ * Fin comparing a half-finished month against a whole one and announcing that
+ * spending has fallen.
+ */
+function buildPeriodTotals(transactions: TransactionLike[], now: Date): PeriodTotals[] {
+  const p = namedPeriods(now);
+  const windows: Array<{ window: PeriodWindow; complete: boolean }> = [
+    { window: p.today, complete: false },
+    { window: p.thisWeek, complete: false },
+    { window: p.lastWeek, complete: true },
+    { window: p.thisMonth, complete: false },
+    { window: p.lastMonth, complete: true },
+  ];
+
+  return windows.map(({ window, complete }) => {
+    let income = 0;
+    let expenses = 0;
+    let count = 0;
+
+    for (const tx of transactions) {
+      const at = tx.createdAt instanceof Date ? tx.createdAt : new Date(String(tx.createdAt ?? ""));
+      if (Number.isNaN(at.getTime())) continue;
+      if (at < window.from || at >= window.to) continue;
+
+      const amount = Math.abs(Number(tx.amount) || 0);
+      if (amount === 0) continue;
+      // Same exclusion as the headline totals: moving money between the
+      // customer's own pockets is not spending.
+      if (INTERNAL_TRANSFER_TYPES.has(String(tx.type ?? ""))) continue;
+
+      count += 1;
+      if (isCredit(tx)) income += amount;
+      else expenses += amount;
+    }
+
+    return {
+      label: window.label,
+      from: lagosDateString(window.from),
+      to: lagosDateString(new Date(window.to.getTime() - 1)),
+      income,
+      expenses,
+      transactionCount: count,
+      complete,
+    };
+  });
 }

@@ -80,7 +80,29 @@ function applyTheme(next: "dark" | "light") {
   root.classList.add(next);
 }
 
-export function Layout({ children, title }: { children: React.ReactNode; title?: string }) {
+export function Layout({
+  children,
+  title,
+  onBack,
+}: {
+  children: React.ReactNode;
+  title?: string;
+  /**
+   * What the header's back arrow should do, when browser history is the wrong
+   * answer.
+   *
+   * Some screens navigate WITHIN themselves using component state rather than the
+   * router — the Cards page opens a card's detail view that way. On those,
+   * `window.history.back()` leaves the page entirely instead of returning to the
+   * previous view, so a second, in-page back button was added beside the header
+   * one. The result was two back affordances a step apart doing two different
+   * things, which is exactly as confusing as it sounds.
+   *
+   * Passing `onBack` lets the screen keep one back button that does the right
+   * thing at each depth.
+   */
+  onBack?: () => void;
+}) {
   // Layout renders no sign-out control — that lives in Services. `logout` used
   // to be destructured here and never used.
   const { user } = useAuth();
@@ -259,7 +281,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
           <>
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <button
-                onClick={() => window.history.back()}
+                onClick={() => (onBack ? onBack() : window.history.back())}
                 className="-ml-1 flex h-tap w-tap shrink-0 items-center justify-center rounded-md transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 data-testid="button-back"
                 aria-label="Go back"
