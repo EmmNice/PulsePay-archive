@@ -12,6 +12,7 @@ import { isProduction as isProductionEnv } from "./env";
 import crypto from "crypto";
 import type { Request, Response, NextFunction } from "express";
 import { sharedRateLimitStore } from "./rateLimitStore.js";
+import { verifyAdminChallengeToken } from "./admin-token.js";
 
 // ── Rate Limiters ─────────────────────────────────────────────────────────────
 
@@ -405,8 +406,23 @@ export const adminAuthLimiter = rateLimit({
 });
 
 /**
- * LAYER 2 — Admin OTP strict limiter.
- * 3 OTP attempts per 10 minutes per IP. Prevents automated OTP brute-force.
+ * LAYER 2 — Admin OTP limiter, keyed on the TARGET ADMIN, not the source IP.
+ *
+ * This was 3 attempts per 10 minutes per IP, which is the wrong unit for this
+ * control. The thing being guessed is a 6-digit code belonging to one specific
+ * administrator, so the budget has to belong to that administrator too. Keyed by
+ * IP, an attacker with N source addresses gets 3N attempts — and a NAT pool is
+ * enough to demonstrate it: probing this platform from a sandbox produced separate
+ * counters for 152.233.47.65 through .68 without any effort to distribute.
+ *
+ * The in-memory 5-attempt counter beside the stored OTP does not close the gap
+ * either: it lives in one process's memory, so it is multiplied by the replica
+ * count and reset by every deploy, and requesting a fresh OTP resets it outright.
+ *
+ * Keying on the subject makes 3 attempts per 10 minutes mean exactly that, no
+ * matter how many addresses the attempts arrive from. The IP is retained as the
+ * key only when no subject can be resolved, so an unauthenticated prober is still
+ * bounded and cannot exhaust a real admin's budget on their behalf.
  */
 export const adminOtpLimiter = rateLimit({
   store: sharedRateLimitStore("admin-otp"),
@@ -415,6 +431,26 @@ export const adminOtpLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   skipSuccessfulRequests: true,
+  keyGenerator: (req: Request): string => {
+    /*
+     * Prefer the account the request is about.
+     *
+     * Read from the session or the signed password-step challenge — never from an
+     * unauthenticated `userId` in the body, which the caller controls and could
+     * vary per request to mint a fresh budget each time.
+     */
+    const sessionUserId = (req as any).session?.userId;
+    if (typeof sessionUserId === "string" && sessionUserId) return `subject:${sessionUserId}`;
+
+    const header = (req.headers["x-admin-challenge"] as string | undefined)?.trim();
+    const body = (req as any).body;
+    const bodyToken = typeof body?.challengeToken === "string" ? body.challengeToken.trim() : undefined;
+    const claim = verifyAdminChallengeToken(header || bodyToken);
+    if (claim?.userId) return `subject:${claim.userId}`;
+
+    const forwarded = req.ip ?? "unknown";
+    return `ip:${forwarded}`;
+  },
   message: { message: "Too many OTP attempts. Please wait 10 minutes." },
 });
 

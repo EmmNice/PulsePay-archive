@@ -183,3 +183,45 @@ describe("every limiter uses it", () => {
     expect(new Set(prefixes).size).toBe(8);
   });
 });
+
+
+// ───────────────────────────────────────────────────────────────────────────────
+// The admin OTP budget belongs to the admin, not to a source address.
+// ───────────────────────────────────────────────────────────────────────────────
+
+describe("admin OTP limiter is keyed on the target admin", () => {
+  const fs = require("fs") as typeof import("fs");
+  const path = require("path") as typeof import("path");
+  const src = fs.readFileSync(path.resolve(__dirname, "../security.ts"), "utf8");
+  const block = src.slice(src.indexOf("export const adminOtpLimiter"), src.indexOf("LAYER 3"));
+
+  it("keys on the subject, so N source addresses do not buy 3N guesses", () => {
+    // The thing being guessed is a 6-digit code belonging to one administrator, so
+    // the budget has to belong to that administrator. Keyed by IP, a NAT pool was
+    // enough to get separate counters without any effort to distribute — observed
+    // as 152.233.47.65 through .68 while probing this platform.
+    expect(block).toContain("keyGenerator:");
+    expect(block).toContain("`subject:${sessionUserId}`");
+    expect(block).toContain("`subject:${claim.userId}`");
+  });
+
+  it("falls back to the IP only when no subject can be proven", () => {
+    // An unauthenticated prober must still be bounded, and must not be able to
+    // exhaust a real admin's budget on their behalf.
+    expect(block).toContain("`ip:${forwarded}`");
+  });
+
+  it("never takes the subject from an unauthenticated body field", () => {
+    // `req.body.userId` is caller-controlled: varying it per request would mint a
+    // fresh budget every time, which is worse than keying on IP.
+    expect(block).not.toMatch(/body\?\.userId/);
+    expect(block).toContain("verifyAdminChallengeToken(");
+  });
+
+  it("keeps the window and budget it advertises", () => {
+    expect(block).toContain("windowMs: 10 * 60_000");
+    expect(block).toMatch(/max:\s*3/);
+    // Only failures should count against a brute-force budget.
+    expect(block).toContain("skipSuccessfulRequests: true");
+  });
+});
