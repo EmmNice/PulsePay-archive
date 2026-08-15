@@ -21,6 +21,7 @@ import { findCategory, findIssue, SUPPORT_CATEGORIES } from "./taxonomy.js";
 import { customerSlaMessage, evaluateSla, isTicketPriority, slaFor, TICKET_PRIORITIES } from "./sla.js";
 import { findResolutionOutcome, listResolutionOutcomes } from "./resolution.js";
 import { publicSupportLimiter } from "../security";
+import { internalError } from "../http-errors";
 
 /**
  * Support case routes: customer, public and admin.
@@ -798,7 +799,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         targets: Object.fromEntries(TICKET_PRIORITIES.map((p) => [p, slaFor(p)])),
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -840,7 +841,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       await auditLog(req, "SUPPORT_PRIORITY", "support_ticket", ticket.reference, { priority, reason });
       res.json({ ok: true, ticket: updated });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
