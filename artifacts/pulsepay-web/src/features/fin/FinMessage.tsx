@@ -173,7 +173,11 @@ export function FinMessage({
   const blocks = parseFinBlocks(message.text);
 
   return (
-    <div className={cn("flex w-full gap-2", isUser ? "justify-end" : "justify-start")}>
+    <div
+      className={cn("flex w-full gap-2", isUser ? "justify-end" : "justify-start")}
+      data-testid="fin-message"
+      data-fin-role={message.role}
+    >
       {!isUser && (
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-surface">
           <FinMark className="h-3.5 w-3.5 text-primary" />
@@ -187,7 +191,18 @@ export function FinMessage({
             "w-full px-3.5 py-2.5 text-sm leading-relaxed",
             isUser
               ? "rounded-2xl rounded-br-md bg-primary-fill text-primary-foreground"
-              : "rounded-2xl rounded-bl-md border border-border/60 bg-card text-foreground shadow-e1",
+              : /*
+                 * `raised`, not `card`.
+                 *
+                 * On the coral canvas, `bg-card` (#FBE8E5) against `bg-background`
+                 * (#FFF6F5) is a 2% lightness step: on a phone the assistant's replies
+                 * read as unbordered text floating on the page rather than as cards, and
+                 * a screenshot of the conversation showed pink on pink. `raised`
+                 * (#F5DAD6) is the next level of the same three-step scale, so the
+                 * bubble is legibly a surface without introducing a colour the system
+                 * does not have.
+                 */
+                "rounded-2xl rounded-bl-md border border-card-border bg-raised text-raised-foreground shadow-e1",
             message.sending && "opacity-70",
             message.failed && "border-destructive/50",
           )}
@@ -206,8 +221,17 @@ export function FinMessage({
             <button
               type="button"
               onClick={onCopy}
-              // 44px target via padding, without inflating the row's visual height.
-              className="-my-2 flex items-center gap-1 py-2 text-micro text-muted-foreground/70 transition-colors hover:text-foreground"
+              /*
+               * A full 44px target that does not add 44px to the row.
+               *
+               * The previous attempt was `-my-2 py-2`, which the comment claimed was a
+               * 44px target and which measured 30px in the browser: 14px of line box
+               * plus 8px of padding either side. `min-h-tap` states the height the
+               * guideline actually asks for, and the negative margin above and below
+               * cancels it out of the flow so the timestamp row keeps its visual
+               * height.
+               */
+              className="-my-3 flex min-h-tap items-center gap-1 text-micro text-muted-foreground/70 transition-colors hover:text-foreground"
               aria-label="Copy this reply"
             >
               {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
