@@ -64,7 +64,6 @@ interface SavedConversation {
   id: number | null;
   title: string | null;
   turns: SavedTurn[];
-  escalatedTicketReference: string | null;
 }
 
 /*
@@ -236,7 +235,6 @@ export default function MoneyAI() {
           text: data.reply ?? "I could not answer that just now. Please try again.",
           ts: Date.now(),
           degraded: Boolean(data.degraded),
-          escalatedTicketReference: data.escalatedTicketReference ?? null,
         },
       ]);
       queryClient.invalidateQueries({ queryKey: ["/api/ai/fin/conversation"] });

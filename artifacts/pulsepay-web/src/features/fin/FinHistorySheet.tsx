@@ -23,7 +23,6 @@ export interface FinConversationSummary {
   createdAt: string;
   messageCount: number;
   active: boolean;
-  ticketReference: string | null;
 }
 
 /** Start-of-day in the browser's own timezone, which is what "today" means here. */
@@ -162,16 +161,11 @@ export function FinHistorySheet({
                               {c.preview}
                             </p>
                           )}
-                          <div className="mt-1 flex items-center gap-2">
-                            {isActive && (
-                              <span className="text-micro font-semibold text-primary">Current</span>
-                            )}
-                            {c.ticketReference && (
-                              <span className="text-micro text-muted-foreground">
-                                case {c.ticketReference}
-                              </span>
-                            )}
-                          </div>
+                          {isActive && (
+                            <span className="mt-1 block text-micro font-semibold text-primary">
+                              Current
+                            </span>
+                          )}
                         </div>
                       </button>
                     );

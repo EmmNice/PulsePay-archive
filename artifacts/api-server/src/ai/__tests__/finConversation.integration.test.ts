@@ -181,12 +181,6 @@ describe("another customer's conversation is unreachable", () => {
     expect((await fin.loadConversationById(ALICE, id))?.title).not.toContain("renamed");
   });
 
-  it("cannot have a ticket reference attached", async () => {
-    const id = await seedAlice();
-    await fin.linkConversationToTicket(BOB, "PP-999999");
-    expect((await fin.loadConversationById(ALICE, id))?.escalatedTicketReference).toBeNull();
-  });
-
   it("cannot be closed", async () => {
     const id = await seedAlice();
     await fin.startNewConversation(BOB);
@@ -324,17 +318,24 @@ describe("conversation lifecycle", () => {
     expect(title.endsWith("…")).toBe(true);
   });
 
-  it("links an escalated thread to its ticket without moving it", async () => {
-    const id = await fin.getOrCreateActiveConversation(ALICE);
-    await fin.appendTurn(ALICE, id, { role: "user", text: "my transfer failed" });
-    await fin.linkConversationToTicket(ALICE, "PP-123456");
+  it("carries no support-ticket link, in the schema or the shape", async () => {
+    /*
+     * Escalation was removed on the product owner's instruction — Fin answers
+     * questions rather than filing cases. `ensureFinSchema` drops the column where a
+     * previous deploy created it, and nothing in the returned shape mentions a ticket,
+     * a case or a reference. Asserted rather than assumed, because a dropped column
+     * that something still selects is a runtime error on a live conversation.
+     */
+    const id = await seedAlice();
+    const cols = await testDb.execute(
+      sql`SELECT column_name FROM information_schema.columns WHERE table_name = 'fin_conversations'`,
+    );
+    const names = (cols.rows as any[]).map((r) => r.column_name);
+    expect(names).not.toContain("ticket_reference");
 
     const loaded = await fin.loadConversationById(ALICE, id);
-    expect(loaded?.escalatedTicketReference).toBe("PP-123456");
-    // Still a conversation, still readable, still the active one — a ticket has an
-    // SLA and an assignee; a Fin thread that produced one is not itself the case.
-    expect((await fin.loadActiveConversation(ALICE))?.id).toBe(id);
-    expect((await fin.listConversations(ALICE))[0].ticketReference).toBe("PP-123456");
+    expect(Object.keys(loaded ?? {})).not.toContain("escalatedTicketReference");
+    expect(Object.keys((await fin.listConversations(ALICE))[0])).not.toContain("ticketReference");
   });
 
   it("deletes the messages when a conversation is deleted", async () => {

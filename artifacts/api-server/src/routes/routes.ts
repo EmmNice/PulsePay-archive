@@ -37,7 +37,6 @@ import {
   appendTurn,
   getOrCreateActiveConversation,
   historyForModel,
-  linkConversationToTicket,
   listConversations,
   loadActiveConversation,
   loadConversationById,
@@ -45,7 +44,6 @@ import {
   startNewConversation,
   titleIfUnset,
 } from "../ai/finConversation.js";
-import { TicketService } from "../support/TicketService.js";
 import { registerSupportRoutes } from "../support/routes";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
@@ -8966,13 +8964,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const conversation = await loadActiveConversation(getUserId(req));
       res.json(
-        conversation ?? { id: null, title: null, turns: [], escalatedTicketReference: null },
+        conversation ?? { id: null, title: null, turns: [] },
       );
     } catch (e: any) {
       console.error("[Fin] Could not load the conversation:", e?.message);
       // An empty thread is the safe answer: the customer can still ask something,
       // and a 500 would make Fin look broken when only the history is unavailable.
-      res.json({ id: null, title: null, turns: [], escalatedTicketReference: null, unavailable: true });
+      res.json({ id: null, title: null, turns: [], unavailable: true });
     }
   });
 
@@ -9134,65 +9132,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
 
       /*
-       * Escalation.
+       * No escalation, and nothing filed on the customer's behalf.
        *
-       * Fin judged the matter needs a person — fraud, missing money, a compromised
-       * account. The conversation is LINKED to a support case rather than becoming
-       * one: a ticket carries an SLA and an assignee, and turning every Fin thread
-       * into a case would bury the agent queue. Linking means the agent can read
-       * what the customer already told Fin instead of asking again.
+       * This block used to read an `[ESCALATE]` flag off the reply, open a support
+       * ticket, and link the conversation to it. It was removed on the product owner's
+       * instruction: Fin is a tool for understanding your own money, and a customer who
+       * asks a question should get an answer rather than a case number and an
+       * acknowledgement email they did not ask for. Support has its own front door, and
+       * the customer decides when to use it.
+       *
+       * The prompt now tells Fin to say plainly when a matter needs a person to look at
+       * the account, and where in the app to raise it — without claiming anything has
+       * been opened.
        */
-      let escalatedTo: string | null = null;
-      if (result.escalate) {
-        try {
-          /*
-           * The subject is the CUSTOMER'S words, not our routing label.
-           *
-           * The subject used to be a fixed internal routing label naming the
-           * assistant, and the acknowledgement email quotes the subject back
-           * verbatim — `We're looking into "..."`. A customer therefore received an
-           * email quoting that label: it said nothing about their own problem and
-           * put an internal component name in their inbox. It also leaked the
-           * assistant's name into customer correspondence, which the
-           * confidentiality rule exists to prevent.
-           *
-           * Their own first line is both meaningful to them and more useful to the
-           * agent than a fixed string. The assistant's involvement belongs in the
-           * description, which only agents read.
-           */
-          const firstLine = String(message).trim().replace(/\s+/g, " ");
-          const derivedSubject =
-            firstLine.length > 70 ? `${firstLine.slice(0, 70).trimEnd()}…` : firstLine;
-
-          const ticket = await TicketService.create(
-            {
-              userId,
-              // "app" — it originates inside the product. The assistant's
-              // involvement is recorded on the conversation link and in the
-              // description, not as a new source value the agent console does not
-              // know how to render.
-              source: "app",
-              category: "other",
-              issueType: "other",
-              subject: derivedSubject || "Account review request",
-              description:
-                `Raised with the in-app assistant, which judged it needs a human review.\n\n` +
-                `Customer said: ${String(message).slice(0, 1500)}\n\n` +
-                `Assistant replied: ${result.reply.slice(0, 1500)}`,
-            },
-            { type: "customer", name: "Assistant escalation" },
-          );
-          if (ticket?.reference) {
-            escalatedTo = ticket.reference;
-            await linkConversationToTicket(userId, ticket.reference);
-          }
-        } catch (e: any) {
-          // A failed escalation must not swallow Fin's answer, but it must be
-          // visible: the customer has been told a review is happening.
-          console.error("[Fin] Could not open a support case for an escalation:", e?.message);
-          recordProviderFailure("fin", "escalate", e);
-        }
-      }
 
       /*
        * `provider` and `model` are deliberately not returned. The customer has no
@@ -9201,7 +9153,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        */
       res.json({
         reply: result.reply,
-        ...(escalatedTo ? { escalatedTicketReference: escalatedTo } : {}),
         ...(result.degraded ? { degraded: true, reason: result.reason } : {}),
       });
     } catch (e: any) {

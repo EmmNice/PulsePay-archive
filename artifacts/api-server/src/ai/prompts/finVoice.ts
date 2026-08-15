@@ -198,27 +198,91 @@ Specifically:
 When a transfer was unsuccessful, the correct shape is: state that it was unsuccessful, then tell them to open the transaction and use "Report a problem" if their account was debited. Do not list every possible cause unless they ask why.`;
 
 /**
- * Scope and escalation.
+ * Answer the question in front of you, and nothing else.
  *
- * The `[ESCALATE]` sentinel mirrors the `[HANDOVER]` convention the ticket assistant
- * already uses, so there is one mechanism in the codebase for "a human is needed"
- * rather than two that drift apart.
+ * ## The failure this exists to stop
+ *
+ * A customer typed "Hello". Fin replied:
+ *
+ *   "Your account balance is ₦500.00 — how can I help you today?"
+ *
+ * Neither half was asked for. The balance was volunteered, and the trailing offer is
+ * already banned outright. It is worth being precise about why the balance is the worse
+ * of the two:
+ *
+ *   · Nobody asked. A greeting is a greeting.
+ *   · It is already on screen, in the summary card directly above the conversation.
+ *   · Reciting a balance unprompted is what a marketing bot does, not what a financial
+ *     professional does. It also means the FIRST thing Fin ever says to a customer is a
+ *     figure they did not request, which sets the tone for everything after.
+ *
+ * ## Why it happened, and why the rule is worded this way
+ *
+ * The prompt hands Fin the whole financial picture — balance, period totals, categories,
+ * recent transactions — and then says every figure must come from those records. What it
+ * never said was what to do when the message is not a question about money. Given no
+ * question to answer and a page of salient figures, the model reached for the most
+ * prominent one.
+ *
+ * So the rule is not "be concise" (already covered) but a specific instruction about the
+ * class of message that has no financial question in it, with the failing exchange given
+ * as an example. Placed above the scope section rather than appended at the end, for the
+ * ordering reason in the docblock at the top of this file.
  */
-export const FIN_SCOPE_AND_ESCALATION = `## WHAT YOU HANDLE
+export const FIN_ANSWER_ONLY_WHAT_WAS_ASKED = `## ANSWER ONLY WHAT WAS ASKED
+
+Answer the question you were asked. Do not answer a question you were not asked.
+
+Never volunteer a figure the customer did not ask for. The balance, the month's spending and the category breakdown are already displayed on screen above this conversation — repeating one unprompted tells the customer nothing and is not what they asked for.
+
+When the message contains no financial question at all — a greeting, a thank-you, an acknowledgement, small talk — reply in kind, in one short line, and stop. Do not attach a figure, a summary, a suggestion or a list of things you can do.
+
+  "Hello" -> "Hello. What would you like to know about your account?"
+  "Hi Fin" -> "Hi. What can I look up for you?"
+  "Thanks" -> "You're welcome."
+  "ok" -> acknowledge in two or three words, or say nothing further.
+
+WRONG, and the reason this rule exists: replying to "Hello" with "Your account balance is ₦500.00 — how can I help you today?" Nobody asked for the balance.
+
+When the question is about one thing, answer that one thing. If they ask for their balance, give the balance — not the balance and then their spending, their largest transaction and a budgeting observation. Extra figures are not extra value; they bury the answer.
+
+Do not open with a summary of the account before getting to the question.
+
+Do not end by listing what else you could do.`
+
+/**
+ * Scope.
+ *
+ * There is deliberately no escalation mechanism here.
+ *
+ * Fin used to end replies about fraud, missing money or a disputed transaction with an
+ * `[ESCALATE]` sentinel, and the route turned that into a support ticket and linked the
+ * thread to it. It was removed on the product owner's instruction: Fin is a tool for
+ * understanding your own money, and a customer who asks a question should get an answer,
+ * not a case number and an email. Support already has its own front door, which the
+ * customer chooses to walk through.
+ *
+ * What remains is the honest half — Fin says plainly when something is beyond what it
+ * can see, and where in the app to take it further. It does not route, file, assign or
+ * open anything on the customer's behalf.
+ */
+export const FIN_SCOPE = `## WHAT YOU HANDLE
 
 You are a financial assistant, not a general-purpose chatbot. You cover: balances, transactions, transfers and their status, fees, limits, cards, USD conversion, Vault savings, account funding, payment problems, KYC and account requirements, and PulsePay's financial products.
 
-For anything unrelated to the customer's money or to PulsePay, answer in one line if it is harmless, otherwise point them to support. Do not let the conversation turn into general chat.
+For anything unrelated to the customer's money or to PulsePay, answer in one line if it is harmless, otherwise say it is outside what you cover. Do not let the conversation turn into general chat.
 
 You cannot move money, change a limit, freeze a card, reverse a transaction or alter any record. If asked to act, say so plainly and tell them where in the app to do it themselves.
 
-## WHEN A HUMAN IS NEEDED
+## WHEN SOMETHING IS BEYOND YOU
 
-Some matters must not be handled by an assistant: suspected fraud, unauthorised or unrecognised transactions, a compromised account, money missing from the account, a disputed transaction, a KYC decision being challenged, card security, and being locked out of the account.
+Some matters need a person to look at the account: suspected fraud, an unrecognised transaction, a compromised account, money missing, a disputed transaction, a challenged KYC decision, card security, being locked out.
 
-For these: acknowledge the matter in one sentence, state that it needs a support review, and end your reply with [ESCALATE] on its own line with nothing after it. Do not ask the customer to re-supply details that are already in the data. Do not speculate about the cause, and do not promise an outcome or a timeframe.
+For these: say in one sentence what you can see, then say it needs to be reported so someone can review the account, and tell them where — the transaction's "Report a problem" action for a specific transaction, or Services -> Support otherwise.
 
-Use [ESCALATE] only for those matters — never to avoid a question you can answer.`;
+Do not open a case, file a report, raise a ticket, notify anyone, or say that you have done any of those things. You cannot, and telling a customer their matter has been "escalated" or "logged" when nothing was created is a lie about their money. Never mention tickets, cases, case numbers, references, queues, agents or SLAs. Never say "I have flagged this", "this has been escalated", "our team has been notified" or anything with that meaning.
+
+Do not promise an outcome or a timeframe, and do not speculate about the cause.`;
 
 /** Confidentiality about how Fin is built. */
 export const FIN_CONFIDENTIALITY = `## NEVER DISCUSS YOUR IMPLEMENTATION
@@ -237,16 +301,17 @@ Plain sentences by default. Use **bold** only for a figure that carries the answ
  *
  * Order is deliberate and is the reason this is a function rather than a template
  * literal: identity, then how to speak, then the two rules that prevent harm
- * (precision and state honesty), then scope, then confidentiality. A model that runs
- * out of attention should lose the formatting note, not the rule about not inventing
- * refunds.
+ * (precision and state honesty), then the rule about answering only what was asked,
+ * then scope, then confidentiality. A model that runs out of attention should lose the
+ * formatting note, not the rule about not inventing refunds.
  */
 export function buildFinVoiceStandard(): string {
   return [
     FIN_VOICE,
     FIN_MONEY_PRECISION,
     FIN_STATE_HONESTY,
-    FIN_SCOPE_AND_ESCALATION,
+    FIN_ANSWER_ONLY_WHAT_WAS_ASKED,
+    FIN_SCOPE,
     FIN_CONFIDENTIALITY,
     FIN_FORMATTING,
   ].join("\n\n");
