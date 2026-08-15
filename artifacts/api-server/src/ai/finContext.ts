@@ -168,6 +168,7 @@ function buildPeriodTotals(transactions: TransactionLike[], now: Date): PeriodTo
     let income = 0;
     let expenses = 0;
     let count = 0;
+    const categories = new Map<string, number>();
 
     for (const tx of transactions) {
       const at = tx.createdAt instanceof Date ? tx.createdAt : new Date(String(tx.createdAt ?? ""));
@@ -181,8 +182,13 @@ function buildPeriodTotals(transactions: TransactionLike[], now: Date): PeriodTo
       if (INTERNAL_TRANSFER_TYPES.has(String(tx.type ?? ""))) continue;
 
       count += 1;
-      if (isCredit(tx)) income += amount;
-      else expenses += amount;
+      if (isCredit(tx)) {
+        income += amount;
+      } else {
+        expenses += amount;
+        const category = tx.type || "other";
+        categories.set(category, (categories.get(category) ?? 0) + amount);
+      }
     }
 
     return {
@@ -193,6 +199,22 @@ function buildPeriodTotals(transactions: TransactionLike[], now: Date): PeriodTo
       expenses,
       transactionCount: count,
       complete,
+      /*
+       * Per-period categories, computed here for the same reason the totals are.
+       *
+       * Asked to "break that down by category", the deployed assistant had the
+       * weekly TOTAL but no weekly categories — so it tried to derive them from the
+       * transaction list, got a figure wrong, wrote "let me be precise", and
+       * re-listed everything. The rambling was a symptom: it was doing arithmetic it
+       * should never have been asked to do. Given the breakdown, there is nothing to
+       * derive.
+       */
+      categories: Array.from(categories.entries())
+        .map(([category, total]) => ({ category, total }))
+        .sort((a, b) => b.total - a.total)
+        // Five, matching the list cap in the voice standard: a breakdown is a
+        // summary, and handing over twenty categories invites a transcript.
+        .slice(0, 5),
     };
   });
 }

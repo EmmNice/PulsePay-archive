@@ -29,6 +29,8 @@ export interface PeriodTotals {
    * reports that spending is down on the 3rd of the month.
    */
   complete: boolean;
+  /** Largest spend categories inside this period, already totalled. */
+  categories: Array<{ category: string; total: number }>;
 }
 
 /** The prepared financial picture handed to Fin. All figures come from our DB. */
@@ -126,12 +128,15 @@ function formatPeriods(ctx: FinancialContext): string {
     .map((p) => {
       const net = p.income - p.expenses;
       const partial = p.complete ? "" : " [STILL IN PROGRESS — not a full period]";
+      const breakdown = p.categories.length
+        ? `\n    by category: ${p.categories.map((c) => `${c.category} ${formatMoney(c.total, ctx.currency)}`).join(", ")}`
+        : "";
       return (
         `- ${p.label} (${p.from} to ${p.to}): ` +
         `spent ${formatMoney(p.expenses, ctx.currency)}, ` +
         `received ${formatMoney(p.income, ctx.currency)}, ` +
         `net ${net >= 0 ? "+" : ""}${formatMoney(net, ctx.currency)}, ` +
-        `${p.transactionCount} transaction${p.transactionCount === 1 ? "" : "s"}${partial}`
+        `${p.transactionCount} transaction${p.transactionCount === 1 ? "" : "s"}${partial}${breakdown}`
       );
     })
     .join("\n");
