@@ -54,6 +54,9 @@ beforeAll(async () => {
     CREATE TABLE users (
       id text PRIMARY KEY, email text, first_name text, last_name text, middle_name text,
       phone text, address text, profile_image_url text, password_hash text,
+      -- The statement prints the account class in its metadata block, so
+      -- assembleStatement selects it and Drizzle names it in the SQL.
+      account_type text DEFAULT 'INDIVIDUAL',
       created_at timestamp DEFAULT now(), updated_at timestamp DEFAULT now()
     );
     CREATE TABLE wallets (

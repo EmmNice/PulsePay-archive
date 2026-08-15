@@ -44,6 +44,29 @@ import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
 import { db } from "./db";
 import { transactions, platformRevenue, virtualAccounts, users, wallets } from "@workspace/db";
 import { DatabaseStorage } from "./storage";
+import { recordStatementIssue } from "./statement-verification";
+import {
+  BRAND,
+  BRAND_ACCENT,
+  BRAND_TINT,
+  INK,
+  ISSUER,
+  MUTED,
+  ON_BRAND,
+  RULE,
+  WARN,
+  accountTypeLabel,
+  cellMoney,
+  channelOf,
+  dateTime,
+  legalDisclaimer,
+  longDateTime,
+  money,
+  registerStatementFonts,
+  shortDate,
+  shortReference,
+  verificationUrl,
+} from "./statement-format";
 
 export interface StatementRow {
   date: Date | null;
@@ -55,6 +78,14 @@ export interface StatementRow {
   fee: number | null;
   balance: number | null;
   status: string;
+  /**
+   * How the money moved — "NIP Transfer", "Card Payment", "Utility".
+   *
+   * A description says what a transaction was FOR; the channel says how it was
+   * carried, which is what a customer or an auditor reconciles against a bank's own
+   * records. Every Nigerian bank statement names the rail, and this one did not.
+   */
+  channel: string;
 }
 
 export interface StatementData {
@@ -69,7 +100,19 @@ export interface StatementData {
     bankName: string | null;
     accountName: string | null;
     currency: string;
+    /** "Individual — Savings" / "Corporate / Business". */
+    accountType: string;
   };
+  /**
+   * The verification reference printed as a QR code, when one could be recorded.
+   *
+   * Null means the verification row could not be written; the statement is still
+   * issued, just without the QR. Refusing a customer their statement because an
+   * auxiliary table was unavailable would be the wrong trade.
+   */
+  verificationReference?: string | null;
+  /** PNG of the QR code for `verificationReference`, rendered by the caller. */
+  qrPng?: Buffer | null;
   period: { from: Date; to: Date; generatedAt: Date };
   openingBalance: number | null;
   closingBalance: number | null;
@@ -165,6 +208,7 @@ export async function assembleStatement(params: {
       email: users.email,
       phone: users.phone,
       address: users.address,
+      accountType: users.accountType,
     })
     .from(users)
     .where(eq(users.id, userId));
@@ -299,6 +343,7 @@ export async function assembleStatement(params: {
       fee,
       balance: r.availableBalanceAfter != null ? Number(r.availableBalanceAfter) : null,
       status: presentStatus(r.status),
+      channel: channelOf(r.type),
     });
   }
 
@@ -314,6 +359,7 @@ export async function assembleStatement(params: {
       bankName: va?.bankName ?? null,
       accountName: va?.accountName ?? null,
       currency: "NGN",
+      accountType: accountTypeLabel(user.accountType),
     },
     period: { from, to, generatedAt: new Date() },
     openingBalance,
@@ -325,148 +371,212 @@ export async function assembleStatement(params: {
   };
 }
 
+
+
 // ── Rendering ────────────────────────────────────────────────────────────────
 
-/*
- * Statement palette.
- *
- * `BRAND` was `#6C2BD9` — a purple that appeared nowhere else in PulsePay. A
- * statement of account is one of the few PulsePay artefacts a customer keeps,
- * forwards to a landlord or hands to a visa officer, and it was arriving in a
- * third brand colour: coral app, blue logo, purple statement.
- *
- * Hardcoded because pdfkit has no notion of CSS variables. Keep in step with
- * `--primary` in artifacts/pulsepay-web/src/index.css.
- */
 /**
- * The masthead band is the DEEP coral, not the brand colour itself.
+ * Where a page's content stops and the footer block begins.
  *
- * The masthead carries 8–9pt type, and white on the brand coral #D86552 is
- * 3.56:1 — below the 4.5:1 WCAG AA floor for text that size. White on #B44430 is
- * 5.51:1. A statement is a document people print, photocopy and read on a phone
- * in bad light, so the band takes the deeper end of the coral ramp and the type
- * stays plain white.
- *
- * This is the same reasoning as `--primary-fill` in the web app: the brand hue is
- * the identity, and a slightly deeper step of it is what goes behind text.
+ * The footer carries three lines of legal text plus pagination, and the QR panel on
+ * the last page needs room beneath the table. Reserving the space up front is what
+ * stops a row being written over the disclaimer.
  */
-const BRAND = "#B44430";        /* deep Pulse Coral — masthead band */
-const BRAND_ACCENT = "#D86552"; /* Pulse Coral — rules and accents, no text on top */
-const BRAND_TINT = "#FBE8E5";   /* --primary-surface — summary panel */
+const FOOTER_RESERVE = 44;
+
+/** Page margins. Narrow, because eight columns of figures need the width. */
+export const PAGE_MARGIN = { top: 44, bottom: 58, left: 34, right: 34 };
+
+/** A4 is 595.28pt wide. The table must fit between the margins, exactly. */
+export const CONTENT_WIDTH = 595.28 - PAGE_MARGIN.left - PAGE_MARGIN.right;
+
 /**
- * Masthead subtext.
+ * Table geometry. Numeric columns are right-aligned; everything else reads left.
  *
- * Plain white, at 5.51:1 on the band. A tint was tried and rejected: `#FFD9D1`
- * measures 4.22:1, which is below the floor for 8pt type, and the old `#EDE4FF`
- * lilac-on-purple was the same mistake in the previous palette. There is no
- * reason to tint it — white is both more legible and more sober on a document.
+ * These widths MUST sum to no more than CONTENT_WIDTH. They did not: the first
+ * version totalled 564pt against 515pt of content, so the Balance column — the one
+ * figure a reader checks first — was clipped off the right edge of the page and read
+ * "₦250,000.0". pdfkit does not complain about drawing past the margin; it just
+ * draws past it. There is a test asserting the sum, because nothing else will catch
+ * this until somebody looks at a printed page.
  */
-const ON_BRAND_MUTED = "#FFFFFF";
-const INK = "#111827";
-const MUTED = "#6B7280";
-const RULE = "#E5E7EB";
-
-function money(n: number | null): string {
-  if (n === null) return "—";
-  return n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-function shortDate(d: Date | null): string {
-  if (!d) return "—";
-  return new Date(d).toLocaleDateString("en-NG", { day: "2-digit", month: "short", year: "numeric" });
-}
-
-function longDateTime(d: Date): string {
-  return new Date(d).toLocaleString("en-NG", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" });
-}
+export const COLS = [
+  { key: "date", label: "Date & time", w: 76, align: "left" as const },
+  { key: "desc", label: "Description", w: 88, align: "left" as const },
+  { key: "channel", label: "Channel", w: 58, align: "left" as const },
+  { key: "ref", label: "Reference", w: 58, align: "left" as const },
+  // The money columns get the width they need for ₦9,999,999.99 — the widest amount
+  // a wallet can hold — rather than whatever was left over. A clipped figure is not
+  // a cosmetic problem on a statement.
+  { key: "debit", label: "Debit", w: 66, align: "right" as const },
+  { key: "credit", label: "Credit", w: 66, align: "right" as const },
+  { key: "fee", label: "Fees", w: 44, align: "right" as const },
+  { key: "balance", label: "Balance", w: 68, align: "right" as const },
+];
 
 /**
  * Render the statement to a PDF stream.
  *
- * Streams into the response rather than buffering: a 2,000-row statement is a few
- * hundred kilobytes and holding every concurrent request's document in memory is
- * an avoidable way to fall over.
+ * ## bufferPages, and the pagination that was silently broken
+ *
+ * `bufferPages: true` is not decoration. The footer loop at the end calls
+ * `switchToPage()` to stamp "Page X of Y" on every page, and that is only possible
+ * when pages are buffered — otherwise pdfkit has already flushed each page and
+ * `bufferedPageRange()` reports a single page. So a one-page statement looked
+ * correct and a two-page statement either threw or stamped the footer once, which is
+ * exactly the case nobody tests by hand.
+ *
+ * The watermark and the footers are both drawn in that final pass, so they land on
+ * every page including ones created part-way through the table.
+ *
+ * Streams into the response rather than buffering the result: a 2,000-row statement
+ * is a few hundred kilobytes, and holding every concurrent request's document in
+ * memory is an avoidable way to fall over. (`bufferPages` buffers PAGE OBJECTS for
+ * the footer pass, not the output stream.)
  */
 export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStream): void {
   const doc = new PDFDocument({
     size: "A4",
-    margins: { top: 48, bottom: 56, left: 44, right: 44 },
+    bufferPages: true,
+    margins: { ...PAGE_MARGIN },
     info: {
       Title: `PulsePay Statement of Account — ${shortDate(data.period.from)} to ${shortDate(data.period.to)}`,
-      Author: "PulsePay",
+      Author: ISSUER.legalName,
       Subject: "Statement of Account",
-      Creator: "PulsePay",
+      Creator: ISSUER.name,
+      /*
+       * Spread, not `Keywords: undefined`.
+       *
+       * pdfkit calls `.valueOf()` on every value in the info dictionary when it
+       * generates the file ID, so an explicit `undefined` throws
+       * "Cannot read properties of undefined (reading 'valueOf')" — and it threw on
+       * exactly the path this key is optional for: a statement issued without a
+       * verification reference. The fail-soft branch was the one that crashed.
+       */
+      ...(data.verificationReference
+        ? { Keywords: `verification:${data.verificationReference}` }
+        : {}),
     },
   });
   doc.pipe(sink);
 
+  const fonts = registerStatementFonts(doc as any);
+  const naira = fonts.naira;
+  const amount = (n: number | null | undefined) => money(n, { naira });
+  const cell = (n: number | null | undefined) => cellMoney(n, { naira });
+
   const left = doc.page.margins.left;
   const right = doc.page.width - doc.page.margins.right;
   const width = right - left;
+  const contentBottom = () => doc.page.height - doc.page.margins.bottom - FOOTER_RESERVE;
 
-  // ── Masthead ──────────────────────────────────────────────────────────────
-  doc.rect(0, 0, doc.page.width, 96).fill(BRAND);
-  doc.fillColor("#FFFFFF").font("Helvetica-Bold").fontSize(22).text("PulsePay", left, 30);
-  doc.font("Helvetica").fontSize(9).fillColor(ON_BRAND_MUTED)
-    .text("Statement of Account", left, 58);
-  doc.font("Helvetica").fontSize(8).fillColor(ON_BRAND_MUTED)
-    .text(`Generated ${longDateTime(data.period.generatedAt)}`, left, 72);
+  // ── Masthead: who issued this document ────────────────────────────────────
+  const bandH = 104;
+  doc.rect(0, 0, doc.page.width, bandH).fill(BRAND);
+
+  // The mark. Drawn rather than loaded: a raster logo at this size prints muddy,
+  // and shipping an image asset for two shapes is not worth the deploy coupling.
+  const markX = left;
+  const markY = 26;
+  doc.roundedRect(markX, markY, 30, 30, 8).fill(ON_BRAND);
+  doc.save();
+  doc.fillColor(BRAND);
+  doc.moveTo(markX + 12, markY + 6)
+    .lineTo(markX + 22, markY + 6)
+    .lineTo(markX + 15, markY + 15)
+    .lineTo(markX + 21, markY + 15)
+    .lineTo(markX + 10, markY + 25)
+    .lineTo(markX + 14, markY + 16)
+    .lineTo(markX + 9, markY + 16)
+    .closePath()
+    .fill();
+  doc.restore();
+
+  doc.fillColor(ON_BRAND).font(fonts.bold).fontSize(20).text(ISSUER.name, markX + 40, markY + 1);
+  doc.font(fonts.body).fontSize(8.5).fillColor(ON_BRAND)
+    .text("STATEMENT OF ACCOUNT", markX + 40, markY + 22, { characterSpacing: 1.1 });
+
+  // Corporate details, right-aligned against the mark.
+  const corpW = 230;
+  doc.font(fonts.body).fontSize(7.5).fillColor(ON_BRAND).text(
+    [
+      ISSUER.legalName,
+      ISSUER.rcNumber,
+      ISSUER.headOffice,
+      `${ISSUER.supportEmail}  ·  ${ISSUER.website.replace(/^https?:\/\//, "")}`,
+    ].join("\n"),
+    right - corpW,
+    markY - 4,
+    { width: corpW, align: "right", lineGap: 1.5 },
+  );
 
   doc.fillColor(INK);
-  let y = 124;
+  let y = bandH + 20;
 
-  // ── Account holder / account ──────────────────────────────────────────────
-  const colW = width / 2 - 10;
-  doc.font("Helvetica-Bold").fontSize(8).fillColor(MUTED).text("ACCOUNT HOLDER", left, y);
-  doc.font("Helvetica-Bold").fontSize(8).fillColor(MUTED).text("ACCOUNT", left + colW + 20, y);
-  y += 13;
+  // ── Account holder and account metadata ───────────────────────────────────
+  const colW = width / 2 - 12;
+  doc.font(fonts.bold).fontSize(7.5).fillColor(MUTED).text("ACCOUNT HOLDER", left, y, { characterSpacing: 0.8 });
+  doc.font(fonts.bold).fontSize(7.5).fillColor(MUTED).text("ACCOUNT DETAILS", left + colW + 24, y, { characterSpacing: 0.8 });
+  y += 12;
+  doc.moveTo(left, y).lineTo(left + colW, y).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
+  doc.moveTo(left + colW + 24, y).lineTo(right, y).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
+  y += 8;
 
-  const holderLines = [
-    data.customer.name,
-    data.customer.address ?? "Address not on file",
-    data.customer.email ?? "",
-    data.customer.phone ?? "",
-  ].filter(Boolean);
-  const accountLines = [
-    data.account.accountNumber ? `Account number: ${data.account.accountNumber}` : "Account number: not provisioned",
-    data.account.bankName ? `Bank: ${data.account.bankName}` : "",
-    data.account.accountName ? `Account name: ${data.account.accountName}` : "",
-    `Currency: ${data.account.currency}`,
-    `Period: ${shortDate(data.period.from)} — ${shortDate(data.period.to)}`,
-  ].filter(Boolean);
+  const holderLines: Array<[string, string]> = [
+    ["Name", data.customer.name],
+    ["Address", data.customer.address ?? "Not on file"],
+    ["Email", data.customer.email ?? "Not on file"],
+    ["Phone", data.customer.phone ?? "Not on file"],
+  ];
+  const accountLines: Array<[string, string]> = [
+    ["Account number", data.account.accountNumber ?? "Not provisioned"],
+    ["Bank", data.account.bankName ?? "PulsePay"],
+    ["Account type", data.account.accountType],
+    ["Currency", `${data.account.currency} (${naira ? "\u20A6" : "NGN"})`],
+    ["Statement period", `${shortDate(data.period.from)} — ${shortDate(data.period.to)}`],
+  ];
 
-  doc.font("Helvetica").fontSize(9).fillColor(INK);
-  const startY = y;
-  doc.text(holderLines.join("\n"), left, y, { width: colW, lineGap: 2 });
-  const holderBottom = doc.y;
-  doc.text(accountLines.join("\n"), left + colW + 20, startY, { width: colW, lineGap: 2 });
-  y = Math.max(holderBottom, doc.y) + 14;
+  const labelW = 74;
+  function pairs(rows: Array<[string, string]>, x: number, startY: number): number {
+    let ly = startY;
+    for (const [label, value] of rows) {
+      doc.font(fonts.body).fontSize(8).fillColor(MUTED).text(`${label}`, x, ly, { width: labelW });
+      doc.font(fonts.body).fontSize(8.5).fillColor(INK)
+        .text(value, x + labelW, ly, { width: colW - labelW, lineGap: 1 });
+      ly = Math.max(ly + 12, doc.y + 2);
+    }
+    return ly;
+  }
+  const holderBottom = pairs(holderLines, left, y);
+  const accountBottom = pairs(accountLines, left + colW + 24, y);
+  y = Math.max(holderBottom, accountBottom) + 12;
 
   // ── Summary ───────────────────────────────────────────────────────────────
-  const boxH = 58;
+  const boxH = 62;
   doc.roundedRect(left, y, width, boxH, 6).fill(BRAND_TINT);
-  doc.fillColor(MUTED).font("Helvetica-Bold").fontSize(7.5);
-  const cells: [string, string][] = [
-    ["OPENING BALANCE", money(data.openingBalance)],
-    ["MONEY IN", money(data.totals.credits)],
-    ["MONEY OUT", money(data.totals.debits)],
-    ["CLOSING BALANCE", money(data.closingBalance)],
+  const cells: Array<[string, string]> = [
+    ["OPENING BALANCE", amount(data.openingBalance)],
+    ["TOTAL MONEY IN", amount(data.totals.credits)],
+    ["TOTAL MONEY OUT", amount(data.totals.debits)],
+    ["CLOSING BALANCE", amount(data.closingBalance)],
   ];
   const cellW = width / cells.length;
   cells.forEach(([label, value], i) => {
     const x = left + i * cellW + 12;
-    doc.fillColor(MUTED).font("Helvetica-Bold").fontSize(7.5).text(label, x, y + 12, { width: cellW - 20 });
-    doc.fillColor(INK).font("Helvetica-Bold").fontSize(13).text(value, x, y + 26, { width: cellW - 20 });
+    doc.fillColor(MUTED).font(fonts.bold).fontSize(7).text(label, x, y + 13, { width: cellW - 20, characterSpacing: 0.6 });
+    doc.fillColor(INK).font(fonts.bold).fontSize(12).text(value, x, y + 28, { width: cellW - 20 });
+    if (i > 0) {
+      doc.moveTo(left + i * cellW, y + 10).lineTo(left + i * cellW, y + boxH - 10)
+        .lineWidth(0.5).strokeColor("#F0C9C1").stroke();
+    }
   });
-  y += boxH + 8;
+  y += boxH + 10;
 
-  doc.font("Helvetica").fontSize(8).fillColor(MUTED)
-    .text(
-      `${data.totals.count} transaction(s) in this period. ` +
-        `Fees charged in period: ${money(data.totals.fees)} ${data.account.currency}. ` +
-        `All amounts in ${data.account.currency}.`,
-      left, y, { width },
-    );
+  doc.font(fonts.body).fontSize(8).fillColor(MUTED).text(
+    `${data.totals.count} transaction(s) in this period. ` +
+      `Fees charged in period: ${amount(data.totals.fees)}. All amounts in ${data.account.currency}.`,
+    left, y, { width },
+  );
   y = doc.y + 6;
 
   /*
@@ -477,116 +587,270 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
    * single worst outcome for a statement.
    */
   if (data.balancesUnavailable) {
-    doc.font("Helvetica-Oblique").fontSize(8).fillColor("#92400E")
-      .text(
-        "Opening and/or closing balance is not available for this period because " +
-          "balance snapshots were not recorded for some transactions in it. The " +
-          "transactions listed are complete; the running balance is shown only where " +
-          "it was recorded.",
-        left, y, { width },
-      );
+    doc.font(fonts.body).fontSize(8).fillColor(WARN).text(
+      "Opening and/or closing balance is not available for this period because balance " +
+        "snapshots were not recorded for some transactions in it. The transactions listed " +
+        "are complete; the running balance is shown only where it was recorded.",
+      left, y, { width },
+    );
     y = doc.y + 6;
   }
   if (data.truncated) {
-    doc.font("Helvetica-Oblique").fontSize(8).fillColor("#92400E")
-      .text(
-        `This statement shows the first ${MAX_ROWS} transactions in the period. ` +
-          `Narrow the date range for a complete statement.`,
-        left, y, { width },
-      );
+    doc.font(fonts.body).fontSize(8).fillColor(WARN).text(
+      `This statement shows the first ${MAX_ROWS} transactions in the period. ` +
+        "Narrow the date range for a complete statement.",
+      left, y, { width },
+    );
     y = doc.y + 6;
   }
 
   // ── Table ─────────────────────────────────────────────────────────────────
-  const COLS = [
-    { key: "date",    label: "Date",        w: 58,  align: "left"  as const },
-    { key: "desc",    label: "Description", w: 150, align: "left"  as const },
-    { key: "ref",     label: "Reference",   w: 88,  align: "left"  as const },
-    { key: "debit",   label: "Debit",       w: 62,  align: "right" as const },
-    { key: "credit",  label: "Credit",      w: 62,  align: "right" as const },
-    { key: "fee",     label: "Fees",        w: 44,  align: "right" as const },
-    { key: "balance", label: "Balance",     w: 68,  align: "right" as const },
-  ];
-
   function header(atY: number): number {
-    doc.rect(left, atY, width, 18).fill("#F3F4F6");
+    doc.rect(left, atY, width, 19).fill("#F3F4F6");
+    doc.moveTo(left, atY + 19).lineTo(right, atY + 19).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
     let x = left;
-    doc.fillColor(MUTED).font("Helvetica-Bold").fontSize(7.5);
+    doc.fillColor(MUTED).font(fonts.bold).fontSize(7);
     for (const c of COLS) {
-      doc.text(c.label, x + 5, atY + 6, { width: c.w - 10, align: c.align });
+      // lineBreak:false — "REFERENCE" with letter-spacing is a hair wider than its
+      // column and was wrapping to "REFERENC" / "E" in the header row.
+      doc.text(c.label.toUpperCase(), x + 5, atY + 6.5, {
+        width: c.w - 10,
+        align: c.align,
+        characterSpacing: 0.5,
+        lineBreak: false,
+      });
       x += c.w;
     }
-    return atY + 18;
+    return atY + 19;
   }
 
   y = header(y);
-  doc.font("Helvetica").fontSize(7.5);
 
+  let zebra = false;
   for (const r of data.rows) {
-    // Two lines of description at 8pt plus padding.
-    const rowH = 22;
-    if (y + rowH > doc.page.height - doc.page.margins.bottom - 24) {
+    const rowH = 21;
+    if (y + rowH > contentBottom()) {
       doc.addPage();
       y = doc.page.margins.top;
       y = header(y);
-      doc.font("Helvetica").fontSize(7.5);
+      zebra = false;
     }
 
+    // Banding, because eight columns of figures are hard to track across by eye.
+    if (zebra) doc.rect(left, y, width, rowH).fill("#FAFAFA");
+    zebra = !zebra;
+
     let x = left;
-    const cellY = y + 4;
-    doc.fillColor(INK);
-    doc.text(shortDate(r.date), x + 5, cellY, { width: COLS[0]!.w - 10 });
-    x += COLS[0]!.w;
+    const cy = y + 4;
+    const put = (text: string, col: typeof COLS[number], opts: Record<string, unknown> = {}) => {
+      doc.text(text, x + 5, cy, { width: col.w - 10, align: col.align, lineBreak: false, ...opts });
+      x += col.w;
+    };
 
-    doc.text(r.description, x + 5, cellY, { width: COLS[1]!.w - 10, height: 16, ellipsis: true });
-    x += COLS[1]!.w;
+    doc.font(fonts.body).fontSize(7).fillColor(INK);
+    put(dateTime(r.date), COLS[0]!);
 
-    // The customer-facing reference is what "Report a problem" resolves, so it is
-    // the one printed. Truncated for width; the full value is in the JSON export.
-    doc.fillColor(MUTED).fontSize(6.5)
-      .text(r.reference ? String(r.reference).slice(0, 18) : "—", x + 5, cellY, { width: COLS[2]!.w - 10 });
-    doc.fontSize(7.5).fillColor(INK);
-    x += COLS[2]!.w;
+    doc.fontSize(7.5);
+    put(r.description, COLS[1]!, { ellipsis: true });
 
-    doc.text(r.debit != null ? money(r.debit) : "", x + 5, cellY, { width: COLS[3]!.w - 10, align: "right" });
-    x += COLS[3]!.w;
-    doc.text(r.credit != null ? money(r.credit) : "", x + 5, cellY, { width: COLS[4]!.w - 10, align: "right" });
-    x += COLS[4]!.w;
-    doc.text(r.fee != null ? money(r.fee) : "", x + 5, cellY, { width: COLS[5]!.w - 10, align: "right" });
-    x += COLS[5]!.w;
-    doc.text(r.balance != null ? money(r.balance) : "—", x + 5, cellY, { width: COLS[6]!.w - 10, align: "right" });
+    doc.fontSize(6.5).fillColor(MUTED);
+    put(r.channel, COLS[2]!, { ellipsis: true });
+    doc.font(fonts.body).fontSize(6.5).fillColor(MUTED);
+    put(shortReference(r.reference), COLS[3]!);
 
-    // Status only when it is not the ordinary case, so the eye goes to exceptions.
+    // Numerics right-aligned, and in the bold face so the eye separates figures
+    // from prose without needing a rule between every column.
+    doc.font(fonts.bold).fontSize(7.5).fillColor(INK);
+    put(cell(r.debit), COLS[4]!);
+    put(cell(r.credit), COLS[5]!);
+    doc.font(fonts.body).fontSize(7).fillColor(MUTED);
+    put(cell(r.fee), COLS[6]!);
+    doc.font(fonts.bold).fontSize(7.5).fillColor(INK);
+    put(r.balance != null ? cell(r.balance) : "—", COLS[7]!);
+
+    /*
+     * Status only when it is not the ordinary case, so the eye goes to exceptions.
+     *
+     * Drawn under the CHANNEL column, not under the description. A description often
+     * wraps to a second line inside the row, and the badge was landing on top of it —
+     * "Transfer from Musa Bello" with FAILED struck through it. The channel is a
+     * single short word and always leaves the second line free.
+     */
     if (r.status !== "Successful") {
-      doc.fillColor("#B45309").fontSize(6)
-        .text(r.status, left + COLS[0]!.w + 5, y + 13, { width: COLS[1]!.w - 10 });
-      doc.fillColor(INK).fontSize(7.5);
+      doc.font(fonts.bold).fillColor("#B45309").fontSize(5.5)
+        .text(r.status.toUpperCase(), left + COLS[0]!.w + COLS[1]!.w + 5, y + 12, {
+          width: COLS[2]!.w - 10,
+          lineBreak: false,
+        });
     }
 
     y += rowH;
-    doc.moveTo(left, y).lineTo(right, y).lineWidth(0.5).strokeColor(RULE).stroke();
+    doc.moveTo(left, y).lineTo(right, y).lineWidth(0.4).strokeColor(RULE).stroke();
   }
 
   if (data.rows.length === 0) {
-    doc.font("Helvetica-Oblique").fontSize(9).fillColor(MUTED)
-      .text("No transactions in this period.", left, y + 10, { width, align: "center" });
-    y += 30;
+    doc.font(fonts.body).fontSize(9).fillColor(MUTED)
+      .text("No transactions in this period.", left, y + 12, { width, align: "center" });
+    y += 34;
   }
 
-  // ── Footers on every page ─────────────────────────────────────────────────
+  // ── Verification panel ────────────────────────────────────────────────────
+  if (y + 96 > contentBottom()) {
+    doc.addPage();
+    y = doc.page.margins.top;
+  }
+  y += 10;
+
+  const panelH = 84;
+  doc.roundedRect(left, y, width, panelH, 6).lineWidth(0.8).strokeColor(RULE).stroke();
+
+  const qrSize = 64;
+  const qrX = left + 12;
+  const qrY = y + 10;
+  if (data.verificationReference && data.qrPng) {
+    doc.image(data.qrPng, qrX, qrY, { width: qrSize, height: qrSize });
+  } else {
+    doc.rect(qrX, qrY, qrSize, qrSize).lineWidth(0.5).strokeColor(RULE).stroke();
+    doc.font(fonts.body).fontSize(6).fillColor(MUTED)
+      .text("Verification\nunavailable", qrX + 6, qrY + 24, { width: qrSize - 12, align: "center" });
+  }
+
+  const vx = qrX + qrSize + 14;
+  const vw = width - (qrSize + 40);
+  doc.font(fonts.bold).fontSize(8).fillColor(INK)
+    .text("VERIFY THIS STATEMENT", vx, y + 12, { characterSpacing: 0.6 });
+  doc.font(fonts.body).fontSize(7.5).fillColor(MUTED).text(
+    data.verificationReference
+      ? `Scan the code, or visit ${verificationUrl(data.verificationReference).replace(/^https?:\/\//, "")} ` +
+        "to confirm the figures on this statement against PulsePay's own records."
+      : "A verification code could not be issued for this copy. The statement is valid; " +
+        "contact support if you need it verified.",
+    vx, y + 25, { width: vw, lineGap: 1 },
+  );
+  if (data.verificationReference) {
+    doc.font(fonts.bold).fontSize(9).fillColor(INK)
+      .text(`Reference: ${data.verificationReference}`, vx, y + 58, { width: vw });
+  }
+  y += panelH;
+
+  /*
+   * ── Watermark, footers and pagination, on every page ──────────────────────
+   *
+   * All three happen here, after the content, because only now is the page count
+   * known. This is what `bufferPages: true` is for.
+   */
   const range = doc.bufferedPageRange();
-  for (let i = range.start; i < range.start + range.count; i++) {
+  const total = range.count;
+
+  for (let i = range.start; i < range.start + total; i++) {
     doc.switchToPage(i);
-    const fy = doc.page.height - doc.page.margins.bottom + 16;
-    doc.moveTo(left, fy - 8).lineTo(right, fy - 8).lineWidth(0.5).strokeColor(RULE).stroke();
-    doc.font("Helvetica").fontSize(7).fillColor(MUTED);
-    doc.text(
-      "This statement was generated electronically by PulsePay and does not require a signature. " +
-        "Please report any discrepancy through Support in the PulsePay app.",
-      left, fy, { width: width - 70 },
+
+    /*
+     * Stop pdfkit adding pages while we decorate the ones we have.
+     *
+     * Everything in this pass is drawn deliberately outside the content box — the
+     * watermark across the middle, the footer BELOW the bottom margin. pdfkit does
+     * not know that: when `text()` lands past the bottom margin, or wraps to a line
+     * that would, it helpfully starts a new page. Decorating five pages therefore
+     * produced five more, and `total` was already fixed, so the footers then read
+     * "Page 1 of 1" on a ten-page document.
+     *
+     * Zeroing the margins for the duration is the documented way to write a footer
+     * on a buffered page. They are restored immediately after.
+     */
+    const margins = { ...doc.page.margins };
+    doc.page.margins = { top: 0, bottom: 0, left: 0, right: 0 };
+
+    // Diagonal seal. Low opacity, drawn last so it reads as a mark over the document
+    // rather than obscuring any figure on it. `lineBreak: false` keeps it on one
+    // line — wrapping is the other way this used to spill onto a new page.
+    doc.save();
+    doc.rotate(-38, { origin: [doc.page.width / 2, doc.page.height / 2] });
+    doc.font(fonts.bold).fontSize(30).fillColor(BRAND_ACCENT).fillOpacity(0.05)
+      .text("OFFICIAL STATEMENT OF ACCOUNT", 40, doc.page.height / 2 - 20, {
+        width: doc.page.width - 80,
+        align: "center",
+        lineBreak: false,
+      });
+    doc.fillOpacity(1);
+    doc.restore();
+
+    const fy = doc.page.height - margins.bottom + 8;
+    doc.moveTo(left, fy - 10).lineTo(right, fy - 10).lineWidth(0.5).strokeColor(RULE).stroke();
+
+    doc.font(fonts.body).fontSize(6.5).fillColor(MUTED).text(
+      legalDisclaimer(data.period.generatedAt),
+      left, fy, { width: width - 80, lineGap: 1 },
     );
-    doc.text(`Page ${i - range.start + 1} of ${range.count}`, right - 70, fy, { width: 70, align: "right" });
+    doc.font(fonts.body).fontSize(6).fillColor(MUTED).text(
+      `${ISSUER.legalName} · ${ISSUER.rcNumber} · ${ISSUER.headOffice} · ${ISSUER.supportEmail} · ${ISSUER.website.replace(/^https?:\/\//, "")}`,
+      left, fy + 19, { width: width - 80, lineBreak: false },
+    );
+    doc.font(fonts.bold).fontSize(7).fillColor(INK)
+      .text(`Page ${i - range.start + 1} of ${total}`, right - 76, fy, {
+        width: 76,
+        align: "right",
+        lineBreak: false,
+      });
+
+    doc.page.margins = margins;
   }
 
   doc.end();
+}
+
+
+/**
+ * Assemble a statement AND issue it: record the verification row, render its QR.
+ *
+ * Every route that produces a statement — the PDF download, the emailed copy — goes
+ * through this, so a downloaded statement and an emailed one are verifiable in
+ * exactly the same way. When the two paths each did their own assembly, only one of
+ * them would have got a QR code, and the difference would not have been visible
+ * until a customer tried to verify the wrong copy.
+ *
+ * Neither the verification row nor the QR is allowed to fail the statement. Both are
+ * additions to a document that is already correct without them.
+ */
+export async function issueStatement(params: {
+  userId: string;
+  from: Date;
+  to: Date;
+}): Promise<StatementData> {
+  const data = await assembleStatement(params);
+
+  const reference = await recordStatementIssue({
+    userId: params.userId,
+    periodFrom: data.period.from,
+    periodTo: data.period.to,
+    openingBalance: data.openingBalance,
+    closingBalance: data.closingBalance,
+    totalCredits: data.totals.credits,
+    totalDebits: data.totals.debits,
+    transactionCount: data.totals.count,
+    accountName: data.customer.name,
+    accountNumber: data.account.accountNumber,
+    currency: data.account.currency,
+  });
+
+  let qrPng: Buffer | null = null;
+  if (reference) {
+    try {
+      const QRCode = (await import("qrcode")).default;
+      qrPng = await QRCode.toBuffer(verificationUrl(reference), {
+        type: "png",
+        // Error correction M: readable after a photocopy or a fold, which is what
+        // happens to a statement, without the density that makes a small print
+        // unscannable.
+        errorCorrectionLevel: "M",
+        margin: 1,
+        width: 256,
+        color: { dark: "#111827FF", light: "#FFFFFFFF" },
+      });
+    } catch (e: any) {
+      console.error(`[statements] QR generation failed (${e?.message}) — issuing without a code.`);
+    }
+  }
+
+  return { ...data, verificationReference: reference, qrPng };
 }

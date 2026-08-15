@@ -180,12 +180,19 @@ describe("every limiter uses it", () => {
     const path = require("path") as typeof import("path");
     const src = fs.readFileSync(path.resolve(__dirname, "../security.ts"), "utf8");
     const prefixes = [...src.matchAll(/sharedRateLimitStore\("([^"]+)"\)/g)].map((m) => m[1]);
-    // 9 since accountLookupLimiter ("account-lookup") joined the others — see
-    // its docblock in security.ts for why the blanket general limiter was not
-    // tight enough for a lookup that discloses a customer's name (and, before
-    // the same fix, their email) for a given account number.
-    expect(prefixes.length).toBe(9);
-    expect(new Set(prefixes).size).toBe(9);
+    /*
+     * 10 now. The two most recent arrivals and why the blanket general limiter was
+     * not enough for either:
+     *
+     *   accountLookupLimiter ("account-lookup") — the lookup discloses a customer's
+     *   name (and, before the same fix, their email) for a given account number.
+     *
+     *   statementVerifyLimiter ("statement-verify") — unauthenticated by necessity,
+     *   since the person checking a statement is a landlord with no PulsePay
+     *   account, and it returns a closing balance.
+     */
+    expect(prefixes.length).toBe(10);
+    expect(new Set(prefixes).size).toBe(10);
   });
 });
 

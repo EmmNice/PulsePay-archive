@@ -81,8 +81,9 @@ import { logComplianceAudit, handleVerificationFailure, enforceComplianceLimits 
 import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml,
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml,
-  accountStatementEmailHtml,
+  statementDeliveryEmailHtml,
   emailDeliverable,
+  emailAttachmentsSupported,
   inboundEmailEnabled,
   activeEmailProviderName
 } from "../email";
@@ -101,6 +102,7 @@ import {
   adminIpBlockCheck,
   recordAdminFailedAttempt,
   accountLookupLimiter,
+  statementVerifyLimiter,
 } from "../security";
 import {
   withIdempotency,
@@ -116,7 +118,9 @@ import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
-import { assembleStatement, renderStatementPdf } from "../statements";
+import { issueStatement, renderStatementPdf } from "../statements";
+import { verifyStatement } from "../statement-verification";
+import { lagosMonthRange } from "../statement-format";
 import { financialPosition } from "../adminFinance";
 import {
   cancellationWindowDays,
@@ -383,6 +387,63 @@ export async function registerRoutes(
    * knowing those from an unauthenticated endpoint would help an attacker. They
    * live behind admin auth in /api/admin/diag/security-config.
    */
+  /**
+   * GET /api/statements/verify/:reference — is this statement genuine?
+   *
+   * The endpoint the QR code on every statement points at. Unauthenticated by
+   * necessity: the person checking a statement is a landlord, an employer or a visa
+   * officer, and they do not have a PulsePay account.
+   *
+   * Returns only what is needed to detect tampering — the period, the totals, the
+   * closing balance, the transaction count — plus a MASKED name and account number
+   * so the verifier can confirm they are looking at the right person's document
+   * without this becoming a way to harvest customer details. Whoever holds the
+   * reference already holds the statement, so these are facts they have in their
+   * hand; the masking is there so that a guessed reference is not a disclosure.
+   *
+   * "Not found" and "expired" are answered distinctly, because they mean different
+   * things to someone holding a piece of paper: one says PulsePay never issued this,
+   * the other says it did but too long ago to check automatically.
+   */
+  app.get("/api/statements/verify/:reference", statementVerifyLimiter, async (req: any, res) => {
+    try {
+      const result = await verifyStatement(String(req.params.reference ?? ""));
+      if (!result.found) {
+        res.status(404).json({
+          verified: false,
+          code: "NOT_FOUND",
+          message:
+            "PulsePay has no record of a statement with this reference. It may have been " +
+            "mistyped, or the document may not have been issued by PulsePay.",
+        });
+        return;
+      }
+      if (result.expired) {
+        res.status(410).json({
+          verified: false,
+          code: "EXPIRED",
+          message:
+            "This statement was issued by PulsePay, but its verification code has expired. " +
+            "Ask the account holder for a current statement.",
+        });
+        return;
+      }
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json({
+        verified: true,
+        issuer: {
+          name: "PulsePay Financial Technology Limited",
+          rcNumber: "RC: 9753253",
+          website: "https://pulsepay.com.ng",
+        },
+        statement: result.statement,
+        message: "PulsePay issued this statement. Compare the figures above with the document you hold.",
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not verify this statement right now. Please try again.", "statement-verify");
+    }
+  });
+
   app.get("/api/diag/readiness", async (_req, res) => {
     res.json(computeReadiness(process.env, {
       psbWaasEnabled: psbWaas.psbWaasEnabled,
@@ -11727,13 +11788,42 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.post("/api/transactions/statement", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const { email, month, year } = req.body;
-      if (!email || !month || !year) return res.status(400).json({ message: "email, month, year required" });
+      /*
+       * `email` is accepted and ignored — and must NOT be required.
+       *
+       * This validated `if (!email || !month || !year)` while the code twenty lines
+       * below deliberately overrides whatever address was sent, because the body's
+       * `email` used to be passed straight to sendEmail and was an account-data
+       * exfiltration path: a stolen session could have a full statement — balances,
+       * counterparties, account number — delivered anywhere.
+       *
+       * So the route demanded a field it refuses to honour. Every request from the
+       * web app, which correctly stopped sending it, failed with
+       * "email, month, year required" — a validation error naming a field the server
+       * would have thrown away. The statement feature was simply unusable.
+       *
+       * Still accepted in the body so an older mobile build that sends it does not
+       * break; still ignored, for the reason above.
+       */
+      const { month, year } = req.body ?? {};
+      if (month === undefined || month === null || month === "" || year === undefined || year === null || year === "") {
+        return res.status(400).json({
+          code: "PERIOD_REQUIRED",
+          message: "Choose the month and year you want a statement for.",
+        });
+      }
 
       const m = Number(month);
       const y = Number(year);
-      if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(y) || y < 2000 || y > 2200) {
-        return res.status(400).json({ message: "Invalid month or year" });
+      if (!Number.isInteger(m) || m < 1 || m > 12) {
+        return res.status(400).json({ code: "INVALID_MONTH", message: "Month must be a number from 1 to 12." });
+      }
+      const thisYear = new Date().getFullYear();
+      if (!Number.isInteger(y) || y < 2000 || y > thisYear) {
+        return res.status(400).json({
+          code: "INVALID_YEAR",
+          message: `Year must be between 2000 and ${thisYear}.`,
+        });
       }
 
       /*
@@ -11750,11 +11840,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         return res.status(400).json({ message: "No verified email address on your account." });
       }
 
-      const start = new Date(y, m - 1, 1, 0, 0, 0, 0);
-      const end = new Date(y, m, 0, 23, 59, 59, 999);
+      /*
+       * Month boundaries in LAGOS time, not the server's.
+       *
+       * `new Date(y, m - 1, 1)` is midnight in whatever timezone the container runs
+       * in, and Railway runs UTC — so an August statement covered 01 Aug 01:00 to
+       * 01 Sept 00:59 Lagos. It was labelled "01 Aug — 01 Sept", and it genuinely
+       * omitted the first hour of the 1st while including the first hour of the next
+       * month, so two consecutive statements did not reconcile against each other.
+       */
+      const { from: start, to: end } = lagosMonthRange(y, m);
       const monthName = ["January","February","March","April","May","June","July","August","September","October","November","December"][m-1];
 
-      const data = await assembleStatement({ userId: userId!, from: start, to: end });
+      const data = await issueStatement({ userId: userId!, from: start, to: end });
 
       // Buffered rather than streamed: it has to become an email attachment, and
       // a single month is bounded by the same row cap the PDF route uses.
@@ -11770,32 +11868,80 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await finished;
       const pdf = Buffer.concat(chunks);
 
-      const html = accountStatementEmailHtml({
-        firstName: data.customer.name,
+      /*
+       * The email is a covering note, not a second copy of the statement.
+       *
+       * It used to rebuild the whole transaction list as an HTML table from
+       * `data.rows`, which meant the same figures were formatted twice by two
+       * different code paths — and the HTML one had no balance column, so the table
+       * in the email and the table in the PDF could disagree while both claimed to
+       * be the statement. The attachment is the statement; the body says what is
+       * attached and summarises it.
+       */
+      const html = statementDeliveryEmailHtml({
+        customerName: data.customer.name,
         monthName,
         year: y,
-        transactions: data.rows.map((r) => ({
-          type: r.description,
-          amount: String(r.debit ?? r.credit ?? 0),
-          note: r.description,
-          status: r.status,
-          createdAt: r.date,
-          fromWalletId: r.debit != null ? 1 : null,
-          toWalletId: r.credit != null ? 1 : null,
-        })),
-        walletId: 0,
-        accountEmail: destination,
+        currency: data.account.currency,
+        openingBalance: data.openingBalance,
+        closingBalance: data.closingBalance,
+        totalIn: data.totals.credits,
+        totalOut: data.totals.debits,
+        count: data.totals.count,
+        accountNumber: data.account.accountNumber,
+        verificationReference: data.verificationReference ?? null,
       });
 
-      await sendEmail({
+      /*
+       * Refuse rather than send a "statement" with no statement in it.
+       *
+       * sendEmail drops attachments and carries on when the active provider cannot
+       * carry them — correct for the thirty alert call sites that must never fail a
+       * payment, wrong here. On this route the attachment IS the deliverable, and an
+       * email saying "your statement is attached" with nothing attached is worse
+       * than an error the customer can act on.
+       */
+      if (!emailAttachmentsSupported()) {
+        console.error("[POST /api/transactions/statement] active email provider cannot carry attachments");
+        return res.status(503).json({
+          code: "STATEMENT_EMAIL_UNAVAILABLE",
+          message: "Emailed statements are temporarily unavailable. Please download your statement instead.",
+        });
+      }
+
+      const filename = `PulsePay-Statement-${y}-${String(m).padStart(2, "0")}.pdf`;
+      const sent = await sendEmail({
         to: destination,
-        subject: `PulsePay Statement — ${monthName} ${y}`,
+        subject: `PulsePay Statement of Account — ${monthName} ${y}`,
         html,
-        attachments: [
-          { filename: `PulsePay-Statement-${y}-${String(m).padStart(2, "0")}.pdf`, content: pdf },
-        ],
+        attachments: [{ filename, content: pdf, contentType: "application/pdf" }],
       });
-      return res.json({ ok: true, count: data.totals.count, sentTo: destination });
+
+      /*
+       * Report the delivery outcome honestly.
+       *
+       * `sendEmail` never throws — around thirty alert call sites depend on that —
+       * so returning `{ ok: true }` unconditionally told the customer their
+       * statement was on its way whether or not anything had been sent. The route
+       * that generates a document on request is one where the caller genuinely needs
+       * to know.
+       */
+      if (!sent?.ok) {
+        console.error(`[POST /api/transactions/statement] delivery failed: ${sent?.error ?? "unknown"}`);
+        return res.status(502).json({
+          code: "STATEMENT_NOT_SENT",
+          message: "Your statement was generated but could not be emailed. Please try again shortly, or download it instead.",
+        });
+      }
+
+      return res.json({
+        ok: true,
+        count: data.totals.count,
+        sentTo: destination,
+        filename,
+        bytes: pdf.length,
+        verificationReference: data.verificationReference ?? null,
+      });
     } catch (e: any) {
       console.error("[POST /api/transactions/statement] Error:", e?.message);
       return res.status(500).json({ message: "Could not send your statement. Please try again." });
@@ -11895,7 +12041,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         return;
       }
 
-      const data = await assembleStatement({ userId, from, to });
+      const data = await issueStatement({ userId, from, to });
 
       const stamp = (d: Date) => d.toISOString().slice(0, 10);
       res.setHeader("Content-Type", "application/pdf");

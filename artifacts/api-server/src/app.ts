@@ -23,6 +23,7 @@ import { runSupportEmailMigration } from "./migrate_support_email";
 import { runIdempotencyMigration } from "./migrate_idempotency";
 import { runFraudMigration } from "./migrate_fraud";
 import { runWalletIntegrityMigration } from "./migrate_wallet_integrity";
+import { runStatementVerificationMigration } from "./migrate_statement_verification";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -394,6 +395,19 @@ app.use("/api/", generalApiLimiter);
     await runWalletIntegrityMigration();
   } catch (e) {
     logger.error({ err: e }, "Wallet integrity constraints FAILED — money columns are unguarded at the database level");
+  }
+  /*
+   * The table behind the QR code on every Statement of Account.
+   *
+   * Logged rather than fatal: statements are still issued without it, just without
+   * a verification code (recordStatementIssue returns null and the renderer prints
+   * "verification unavailable" instead of a QR). A customer being able to get their
+   * statement matters more than the statement being machine-verifiable.
+   */
+  try {
+    await runStatementVerificationMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Statement verification migration FAILED — statements will be issued without QR verification codes");
   }
   /*
    * Unified support cases. Creates the three ticket tables and carries the four

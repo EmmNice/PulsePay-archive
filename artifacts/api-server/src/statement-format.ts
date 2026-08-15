@@ -1,0 +1,352 @@
+/**
+ * Presentation for the Statement of Account: corporate identity, fonts, and the
+ * formatting rules a bank statement is expected to follow.
+ *
+ * Kept separate from `statements.ts` because that file's job is the ledger
+ * arithmetic — which balance came from where, and what may not be recomputed. This
+ * one is only about how the result is printed, and it has no database access at all.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+/**
+ * Who the statement says issued it.
+ *
+ * A statement is a document a customer hands to a landlord, an employer or a visa
+ * officer, and the first question any of them ask is who produced it. These belong
+ * on the page in full — a company name and a colour are not an issuer.
+ */
+export const ISSUER = {
+  name: "PulsePay",
+  legalName: "PulsePay Financial Technology Limited",
+  /** Corporate Affairs Commission registration number. */
+  rcNumber: "RC: 9753253",
+  headOffice: "ENICEHQ, Abuja, Nigeria",
+  supportEmail: "info@pulsepay.com.ng",
+  website: "https://pulsepay.com.ng",
+} as const;
+
+/** Where the QR code sends someone who wants to check the document is genuine. */
+export const VERIFY_PATH = "/verify-statement";
+
+export function verificationUrl(reference: string, baseUrl: string = ISSUER.website): string {
+  return `${baseUrl.replace(/\/+$/, "")}${VERIFY_PATH}/${encodeURIComponent(reference)}`;
+}
+
+// ── Palette ──────────────────────────────────────────────────────────────────
+// Hardcoded because pdfkit has no notion of CSS variables. Keep in step with
+// `--primary` in artifacts/pulsepay-web/src/index.css.
+
+/** Deep Pulse Coral. White on this is 5.51:1 — above the AA floor for 8pt type. */
+export const BRAND = "#B44430";
+/** Pulse Coral. Rules and accents only; never text on top of it. */
+export const BRAND_ACCENT = "#D86552";
+/** --primary-surface. The summary panel. */
+export const BRAND_TINT = "#FBE8E5";
+export const ON_BRAND = "#FFFFFF";
+export const INK = "#111827";
+export const MUTED = "#6B7280";
+export const RULE = "#E5E7EB";
+export const WARN = "#92400E";
+
+// ── Fonts ────────────────────────────────────────────────────────────────────
+
+export const FONT_BODY = "StatementBody";
+export const FONT_BOLD = "StatementBold";
+
+export interface StatementFonts {
+  /** Font name to pass to `doc.font()` for body text. */
+  body: string;
+  /** Font name for headings, labels and totals. */
+  bold: string;
+  /**
+   * True when a font carrying U+20A6 was registered, so amounts may be printed
+   * with `₦`. False means Helvetica, whose WinAnsiEncoding has no naira sign.
+   */
+  naira: boolean;
+}
+
+/**
+ * Resolve the vendored font directory from THIS MODULE, not the process cwd.
+ *
+ * `import.meta.url` is `src/statement-format.ts` under tsx and vitest, and
+ * `dist/index.mjs` once esbuild has bundled it. Both are exactly one level below
+ * `artifacts/api-server/`, so `../assets/fonts` is correct in both — which matters
+ * because the server is started from the repository root, so cwd-relative paths
+ * would resolve somewhere else entirely.
+ */
+export function fontDir(): string {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "assets", "fonts");
+}
+
+let cached: StatementFonts | null = null;
+
+/**
+ * Register the statement fonts on a pdfkit document.
+ *
+ * ## Why this is fail-soft
+ *
+ * pdfkit's built-in fonts use WinAnsiEncoding, which has no code point for the
+ * naira sign (U+20A6) — emitting `₦` with Helvetica produces a wrong glyph or
+ * throws. So the statement needs an embedded TrueType font, and Inter carries the
+ * glyph.
+ *
+ * But a statement that cannot be produced is worse than one that says `NGN` where
+ * it would rather say `₦`. If the vendored files are missing or unreadable — a
+ * partial checkout, a deploy that dropped the assets — this falls back to Helvetica
+ * and reports `naira: false`, and `money()` prints `NGN 1,600.00`. The document is
+ * still correct, complete and auditable; it is only less pretty.
+ *
+ * The failure is logged once, loudly, because it means the deployment is missing a
+ * file it is supposed to have.
+ */
+export function registerStatementFonts(doc: {
+  registerFont: (name: string, src: string | Buffer) => unknown;
+}): StatementFonts {
+  if (cached) {
+    if (cached.naira) {
+      try {
+        doc.registerFont(FONT_BODY, path.join(fontDir(), "Inter-Regular.ttf"));
+        doc.registerFont(FONT_BOLD, path.join(fontDir(), "Inter-SemiBold.ttf"));
+        return cached;
+      } catch {
+        cached = { body: "Helvetica", bold: "Helvetica-Bold", naira: false };
+        return cached;
+      }
+    }
+    return cached;
+  }
+
+  const regular = path.join(fontDir(), "Inter-Regular.ttf");
+  const semibold = path.join(fontDir(), "Inter-SemiBold.ttf");
+  try {
+    if (!fs.existsSync(regular) || !fs.existsSync(semibold)) {
+      throw new Error(`missing font files in ${fontDir()}`);
+    }
+    doc.registerFont(FONT_BODY, regular);
+    doc.registerFont(FONT_BOLD, semibold);
+    cached = { body: FONT_BODY, bold: FONT_BOLD, naira: true };
+  } catch (e: any) {
+    console.error(
+      "[statements] Could not load the vendored Inter fonts — falling back to Helvetica, " +
+        `and amounts will read \"NGN\" rather than \"₦\". Reason: ${e?.message}. ` +
+        "Expected files: assets/fonts/Inter-Regular.ttf and Inter-SemiBold.ttf.",
+    );
+    cached = { body: "Helvetica", bold: "Helvetica-Bold", naira: false };
+  }
+  return cached;
+}
+
+/** Test seam: forget the cached decision so a test can exercise both branches. */
+export function resetFontCacheForTests(): void {
+  cached = null;
+}
+
+// ── Money ────────────────────────────────────────────────────────────────────
+
+export const NAIRA = "\u20A6";
+
+/**
+ * A monetary amount, always with two decimal places and thousands separators.
+ *
+ * `null` prints an em dash rather than `0.00`. On a statement those mean entirely
+ * different things: one is "no balance was recorded for this row", the other is
+ * "the balance was nothing". Printing zero for an unrecorded value is how a
+ * statement stops being reliable.
+ */
+export function money(n: number | null | undefined, opts: { naira?: boolean } = {}): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return "—";
+  const digits = Math.abs(n).toLocaleString("en-NG", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const sign = n < 0 ? "-" : "";
+  const prefix = opts.naira === false ? "NGN " : NAIRA;
+  return `${sign}${prefix}${digits}`;
+}
+
+/** Amount for a table cell: same rules, but blank rather than a dash when absent. */
+export function cellMoney(n: number | null | undefined, opts: { naira?: boolean } = {}): string {
+  if (n === null || n === undefined) return "";
+  return money(n, opts);
+}
+
+// ── Dates ────────────────────────────────────────────────────────────────────
+
+const LAGOS = "Africa/Lagos";
+
+/** "13 Aug 2026" */
+export function shortDate(d: Date | null | undefined): string {
+  if (!d) return "—";
+  return new Date(d).toLocaleDateString("en-NG", {
+    timeZone: LAGOS,
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+/**
+ * "13 Aug 2026, 14:32" — the exact time a transaction was recorded.
+ *
+ * A date alone is not enough to identify a transaction when a customer made three
+ * transfers in an afternoon, which is exactly the situation in which someone reads
+ * a statement line by line. 24-hour clock, and Lagos time regardless of where the
+ * server runs, so the timestamp matches what the customer saw in the app.
+ */
+export function dateTime(d: Date | null | undefined): string {
+  if (!d) return "—";
+  const dt = new Date(d);
+  const date = dt.toLocaleDateString("en-NG", {
+    timeZone: LAGOS,
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+  const time = dt.toLocaleTimeString("en-GB", {
+    timeZone: LAGOS,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return `${date}, ${time}`;
+}
+
+/** Full timestamp for the generation stamp and the legal disclaimer. */
+export function longDateTime(d: Date): string {
+  return new Date(d).toLocaleString("en-NG", {
+    timeZone: LAGOS,
+    dateStyle: "long",
+    timeStyle: "medium",
+  });
+}
+
+// ── References ───────────────────────────────────────────────────────────────
+
+/**
+ * A reference a human can read back over the phone.
+ *
+ * The stored value is a UUID (`wallet_transaction_reference`), and a full UUID in a
+ * 88pt-wide column is unreadable, gets truncated mid-group, and is useless for
+ * quoting to support. Support resolves on a prefix, so the printed form is the
+ * first two groups uppercased — 13 characters, still unique in practice within one
+ * account's history, and short enough to read aloud.
+ *
+ * Non-UUID references (provider references like `PP-XFER-1234`) are already short
+ * and meaningful, so they are printed as they are.
+ */
+export function shortReference(reference: string | null | undefined): string {
+  if (!reference) return "—";
+  const s = String(reference).trim();
+  if (!s) return "—";
+  /*
+   * The first group only — eight hex characters.
+   *
+   * Two groups (13 characters) was tried and rejected: at 6.5pt it is 48pt wide,
+   * the column has 44pt of usable space, and pdfkit wrapped it onto a second line so
+   * every reference on the page read "3F2B9C1A-7D" / "4E". Eight characters is what
+   * a prefix search resolves on anyway, it is short enough to read over the phone,
+   * and 4.3 billion values is unique many times over within one account's history.
+   */
+  const uuid = /^([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.exec(s);
+  if (uuid) return uuid[1]!.toUpperCase();
+  return s.length > 22 ? `${s.slice(0, 21)}…` : s;
+}
+
+// ── Channel ──────────────────────────────────────────────────────────────────
+
+/**
+ * How the money moved, in the language the rest of the industry uses.
+ *
+ * A description says what the transaction was for; the channel says how it was
+ * carried, which is what a customer or an auditor reconciles against a bank's own
+ * records. "NIP Transfer" is the NIBSS Instant Payment rail every Nigerian bank
+ * statement names; "Card Payment" and "Utility" are the equivalents for the other
+ * two rails PulsePay uses.
+ */
+export function channelOf(type: string): string {
+  const t = (type ?? "").toLowerCase();
+  const map: Record<string, string> = {
+    bank_transfer: "NIP Transfer",
+    // "P2P Transfer", not "PulsePay Transfer": it is the industry term, and it fits
+    // the column without being ellipsised, which the longer label did not.
+    transfer_out: "P2P Transfer",
+    transfer_in: "P2P Transfer",
+    funding: "Bank Deposit",
+    card_funding: "Card Payment",
+    card_withdrawal: "Card Payment",
+    card_maintenance_fee: "Card Fee",
+    card_issuance_fee: "Card Fee",
+    card_issuance_refund: "Card Fee",
+    airtime: "Airtime",
+    data: "Data",
+    electricity: "Utility",
+    cable: "Utility",
+    bill_refund: "Reversal",
+    subscription: "Standing Order",
+    vault_deposit: "Vault",
+    vault_withdrawal: "Vault",
+    vault_break_penalty: "Vault Fee",
+    kyc_lookup_fee: "Service Fee",
+  };
+  if (map[t]) return map[t]!;
+  if (t.includes("card")) return "Card Payment";
+  if (t.includes("transfer")) return "Transfer";
+  if (t.includes("fee")) return "Service Fee";
+  return "Wallet";
+}
+
+/** "Individual" / "Business" — what the account metadata block prints. */
+export function accountTypeLabel(accountType: string | null | undefined): string {
+  const t = (accountType ?? "").toUpperCase();
+  if (t === "BUSINESS" || t === "CORPORATE") return "Corporate / Business";
+  if (t === "INDIVIDUAL") return "Individual — Savings";
+  return "Individual — Savings";
+}
+
+/**
+ * The legal footing the document stands on.
+ *
+ * Every printed bank statement carries a sentence of this shape, because without
+ * one the absence of a signature is ambiguous — a reader cannot tell whether they
+ * are holding a final document or a draft that was never signed off.
+ */
+/**
+ * Nigeria's UTC offset, in minutes. Fixed: WAT is UTC+1 and Nigeria has never
+ * observed daylight saving, so there is no zone arithmetic to get wrong.
+ */
+const LAGOS_OFFSET_MINUTES = 60;
+
+/**
+ * The exact instants a calendar month begins and ends **in Lagos**.
+ *
+ * The route used to build these with `new Date(y, m - 1, 1)` and
+ * `new Date(y, m, 0, 23, 59, 59, 999)`, which are midnight-to-midnight in the
+ * SERVER's timezone. Railway containers run UTC, so a request for August produced a
+ * period running 01 Aug 01:00 → 01 Sept 00:59 Lagos time. Two consequences:
+ *
+ *   - the statement was mislabelled — it printed "01 Aug 2026 — 01 Sept 2026";
+ *   - and it was wrong, not just mislabelled. It omitted the first hour of 1 August
+ *     and included the first hour of 1 September, so a transaction at 00:30 on the
+ *     1st fell off one statement and onto the next. Two consecutive monthly
+ *     statements would not reconcile against each other.
+ *
+ * Computed from UTC with the fixed offset so the result does not depend on the
+ * server's clock configuration at all.
+ */
+export function lagosMonthRange(year: number, month: number): { from: Date; to: Date } {
+  const from = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
+  from.setUTCMinutes(from.getUTCMinutes() - LAGOS_OFFSET_MINUTES);
+  // Day 0 of the next month is the last day of this one.
+  const to = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
+  to.setUTCMinutes(to.getUTCMinutes() - LAGOS_OFFSET_MINUTES);
+  return { from, to };
+}
+
+export function legalDisclaimer(generatedAt: Date): string {
+  return (
+    "This is a computer-generated statement and requires no physical signature. " +
+    `Generated on ${longDateTime(generatedAt)}. Valid for official purposes.`
+  );
+}

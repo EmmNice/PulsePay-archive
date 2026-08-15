@@ -26,6 +26,20 @@ export function emailDeliverable(): boolean {
   return !!provider && provider.enabled;
 }
 
+/**
+ * Whether the active provider can carry file attachments.
+ *
+ * `sendEmail` deliberately drops attachments and sends anyway when it cannot — the
+ * right trade for the thirty alert call sites that must never fail a payment because
+ * a logo would not attach. It is the wrong trade for a route whose entire
+ * deliverable IS the attachment, so those routes ask first and refuse, rather than
+ * emailing a customer "your statement is attached" with nothing attached.
+ */
+export function emailAttachmentsSupported(): boolean {
+  const provider = activeEmailProvider();
+  return !!provider && provider.enabled && provider.capabilities.outboundAttachments;
+}
+
 /** Whether inbound email is safe to accept: configured provider AND signing secret. */
 export function inboundEmailEnabled(): boolean {
   const provider = activeEmailProvider();

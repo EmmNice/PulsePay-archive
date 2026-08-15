@@ -214,6 +214,29 @@ export const publicSupportLimiter = rateLimit({
   },
 });
 
+/**
+ * Statement verification guard — 30 lookups per 10 minutes per IP.
+ *
+ * `GET /api/statements/verify/:reference` is unauthenticated by necessity: the
+ * person checking a statement is a landlord or an employer, who has no PulsePay
+ * account. The reference is 16 CSPRNG characters from a 31-symbol alphabet, so
+ * guessing one is not a practical attack — but an unauthenticated endpoint that
+ * returns a balance should not be enumerable at 120 requests a minute either.
+ *
+ * Thirty is generous for the real use (one person, one code, perhaps mistyped once
+ * or twice) and useless for a search.
+ */
+export const statementVerifyLimiter = rateLimit({
+  store: sharedRateLimitStore("statement-verify"),
+  windowMs: 10 * 60_000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many verification attempts. Please wait a few minutes and try again.",
+  },
+});
+
 /** Registration guard — 5 new accounts per hour per IP */
 export const registrationLimiter = rateLimit({
   store: sharedRateLimitStore("registration"),
