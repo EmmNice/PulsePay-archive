@@ -150,6 +150,11 @@ beforeAll(async () => {
       fx_base_rate numeric(14,4),
       fx_markup_rate numeric(10,6),
       fx_spread_ngn numeric(14,2),
+      -- Added alongside cards/reversal.ts's own test suite (see reversal.test.ts).
+      -- Drizzle's bare .insert(cardTransactions) writes every declared column,
+      -- so this table has to carry them even though this file never reads them.
+      reversed_at timestamp,
+      reversed_by text,
       created_at timestamp DEFAULT now()
     );
     CREATE TABLE card_settings (
