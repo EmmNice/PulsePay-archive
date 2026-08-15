@@ -16,6 +16,7 @@ import { storage } from "./storage";
 import { sendEmail, emailDeliverable, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
 import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
 import { authLimiter, registrationLimiter } from "./security";
+import { issueAdminChallengeToken } from "./admin-token";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import { toSafeUser } from "./safeUser";
 import { testModeAllowed, isProduction } from "./env";
@@ -35,8 +36,22 @@ import {
   phoneVerificationEnforced,
 } from "./contactVerification";
 
+/**
+ * A new user's primary key.
+ *
+ * This was a non-cryptographic PRNG concatenated with the current timestamp.
+ * That PRNG is seeded per process and is not designed to be unguessable, and the
+ * second half was simply the clock — so identifiers created close together shared
+ * a visible suffix and the random half came from a generator that is not designed
+ * to be unguessable. These ids are the subject of every ownership check in the
+ * system and appear in request bodies and URLs, which makes "hard to guess" a
+ * security property rather than a nicety.
+ *
+ * `randomUUID()` is CSPRNG-backed. Existing ids keep working untouched — this
+ * only governs the format of ids minted from now on.
+ */
 function generateId() {
-  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+  return crypto.randomUUID();
 }
 
 /**
@@ -745,12 +760,36 @@ export function registerLocalAuthRoutes(app: Express) {
       }
       // ────────────────────────────────────────────────────────────────────────
 
-      // Auto-grant admin privileges to the configured admin email
-      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
-      if (user.email?.toLowerCase() === ADMIN_EMAIL && (!user.isAdmin || !user.isSuperAdmin)) {
+      /*
+       * Bootstrap the super-admin from configuration, once.
+       *
+       * `ADMIN_EMAIL` used to carry a hardcoded default address, so on any
+       * deployment that had not set the variable, whoever could receive mail at
+       * that address — or register it, had signup not blocked it — was
+       * granted isAdmin AND isSuperAdmin automatically on their next login. A
+       * hardcoded address in a public repository was a standing grant of the
+       * highest privilege in the system.
+       *
+       * Now it requires an explicit `ADMIN_EMAIL`. No value, no grant. The grant
+       * is also audited, because silently acquiring super-admin should never
+       * again be something that leaves no trace.
+       */
+      const configuredAdminEmail = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
+      if (
+        configuredAdminEmail &&
+        user.email?.toLowerCase() === configuredAdminEmail &&
+        (!user.isAdmin || !user.isSuperAdmin)
+      ) {
         await db.update(users).set({ isAdmin: true, isSuperAdmin: true }).where(eq(users.id, user.id));
         user.isAdmin = true;
         user.isSuperAdmin = true;
+        logSecurityEvent("admin_privilege_bootstrapped", {
+          userId: user.id,
+          ipAddress: getClientIp(req),
+          severity: "high",
+          endpoint: "/api/auth/login",
+          details: "isAdmin+isSuperAdmin granted because the account matches ADMIN_EMAIL",
+        }).catch(() => {});
       }
 
       req.session.userId = user.id;
@@ -806,7 +845,25 @@ export function registerLocalAuthRoutes(app: Express) {
         }
       }
       const safeUser = toSafeUser(user as any);
-      res.json(safeUser);
+
+      /*
+       * For an admin, hand back proof that the PASSWORD factor just succeeded.
+       *
+       * The admin OTP routes need to know the caller has already authenticated,
+       * and cannot rely on the session cookie: the admin portal is served from a
+       * different origin and Safari drops it. They previously solved that by
+       * accepting a bare `userId` in the request body, which made the password
+       * step optional — see admin-token.ts.
+       *
+       * Short-lived (10 minutes) and purpose-scoped, so it cannot be presented
+       * where the 8-hour admin bearer token is expected. Null when SESSION_SECRET
+       * is too weak to sign with, in which case only the same-origin session path
+       * works, which is the safe degradation.
+       */
+      const adminChallengeToken =
+        user.isAdmin || user.isSuperAdmin ? issueAdminChallengeToken(user.id) : null;
+
+      res.json(adminChallengeToken ? { ...safeUser, adminChallengeToken } : safeUser);
     } catch (err: any) {
       console.error("Login error:", err);
       res.status(500).json({ message: "Login failed. Please try again." });
@@ -1196,30 +1253,38 @@ export function registerLocalAuthRoutes(app: Express) {
 
       const valid = await bcrypt.compare(password, user.passwordHash);
       if (!valid) {
-        const isAdminUser = user.isAdmin || user.isSuperAdmin;
-        if (!isAdminUser) {
-          const newAttempts = (user.passwordAttempts ?? 0) + 1;
-          if (newAttempts >= LOGIN_ATTEMPT_LIMIT) {
-            await db.update(users).set({
-              isLoginBlocked: true,
-              passwordAttempts: 0,
-              loginBlockedUntil: new Date(Date.now() + LOGIN_BLOCK_DURATION_MS),
-            }).where(eq(users.id, user.id));
-            logSecurityEvent("login_blocked", {
-              userId: user.id,
-              ipAddress: getClientIp(req),
-              details: `Blocked after ${newAttempts} failed app-lock unlock attempts`,
-              endpoint: "/api/auth/verify-password",
-            }).catch(() => {});
-            res.status(403).json({
-              valid: false,
-              code: "LOGIN_BLOCKED",
-              message: "Too many failed attempts. Please sign in again to continue.",
-            });
-            return;
-          }
-          await db.update(users).set({ passwordAttempts: newAttempts }).where(eq(users.id, user.id));
+        /*
+         * Administrators are counted too.
+         *
+         * This used to read `if (!isAdminUser) { ...count the failure... }`, so
+         * the accounts with the most authority in the system were the only ones
+         * exempt from brute-force protection: an attacker could guess an admin's
+         * password indefinitely, at whatever rate the IP limiter allowed, and
+         * never trip a single lockout. The exemption presumably existed to stop
+         * an admin locking themselves out of their own console. It made the
+         * super-admin the softest target on the platform.
+         */
+        const newAttempts = (user.passwordAttempts ?? 0) + 1;
+        if (newAttempts >= LOGIN_ATTEMPT_LIMIT) {
+          await db.update(users).set({
+            isLoginBlocked: true,
+            passwordAttempts: 0,
+            loginBlockedUntil: new Date(Date.now() + LOGIN_BLOCK_DURATION_MS),
+          }).where(eq(users.id, user.id));
+          logSecurityEvent("login_blocked", {
+            userId: user.id,
+            ipAddress: getClientIp(req),
+            details: `Blocked after ${newAttempts} failed app-lock unlock attempts`,
+            endpoint: "/api/auth/verify-password",
+          }).catch(() => {});
+          res.status(403).json({
+            valid: false,
+            code: "LOGIN_BLOCKED",
+            message: "Too many failed attempts. Please sign in again to continue.",
+          });
+          return;
         }
+        await db.update(users).set({ passwordAttempts: newAttempts }).where(eq(users.id, user.id));
         logSecurityEvent("failed_login", {
           userId: user.id,
           ipAddress: getClientIp(req),

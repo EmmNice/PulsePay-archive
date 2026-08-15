@@ -83,7 +83,12 @@ export type SecurityEventType =
   // Break-glass admin password reset (see /api/admin/force-reset).
   | "admin_force_reset_used"
   | "admin_force_reset_fail"
-  | "admin_force_reset_blocked";
+  | "admin_force_reset_blocked"
+  // An account was granted isAdmin+isSuperAdmin because it matched ADMIN_EMAIL.
+  // Recorded because acquiring the highest privilege in the system used to leave
+  // no trace at all, and because the matched address was previously a hardcoded
+  // default rather than something an operator had chosen.
+  | "admin_privilege_bootstrapped";
 
 export type Severity = "low" | "medium" | "high" | "critical";
 
@@ -137,6 +142,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   // A failed attempt means someone is probing the break-glass secret.
   admin_force_reset_fail: "critical",
   // Someone hit the endpoint while it was disabled/misconfigured.
+  admin_privilege_bootstrapped: "critical",
   admin_force_reset_blocked: "high",
 };
 

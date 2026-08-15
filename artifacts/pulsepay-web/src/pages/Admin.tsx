@@ -1206,11 +1206,13 @@ export default function Admin() {
     let cancelled = false;
     const checkSession = async () => {
       try {
-        // Pass userId as query param so the backend can verify via adminVerifiedMap
-        // even if the session cookie doesn't carry across origins.
-        const storedUserId = sessionStorage.getItem("adminUserId") || localStorage.getItem("adminUserId") || "";
-        const sessionUrl = `https://pulsepay.com.ng/api/admin/session${storedUserId ? `?userId=${encodeURIComponent(storedUserId)}` : ""}`;
-        const r = await fetch(sessionUrl, { credentials: "include" });
+        // The signed bearer token carries identity across origins. The `?userId=`
+        // form this used required no authentication on the server side.
+        const adminToken = sessionStorage.getItem("adminToken") || "";
+        const r = await fetch("https://pulsepay.com.ng/api/admin/session", {
+          credentials: "include",
+          headers: adminToken ? { "X-Admin-Token": adminToken } : {},
+        });
         const data = await r.json();
         if (cancelled) return;
         if (data.ok) {

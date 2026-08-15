@@ -40,7 +40,7 @@ import { balanceCapFor } from "../limits";
  * to anyone reading either side of it.
  */
 const PSB_UPGRADE_GRANTS_TIER = 2;
-import type { InboundWebhookProvider, NormalizedInboundEvent } from "./InboundWebhookProvider";
+import type { InboundConfirmation, InboundWebhookProvider, NormalizedInboundEvent } from "./InboundWebhookProvider";
 
 // KYC receiving caps used to be a local KYC_BALANCE_CAPS table here. It now
 // comes from ../limits so it cannot drift from what the rest of the system
@@ -325,7 +325,7 @@ export async function handleInboundWebhook(
         }
 
         // ── Resolve the owning user ────────────────────────────────────────
-        const userId = await resolveUserId(evt, tag);
+        const userId = await resolveUserId(evt, tag, confirmation);
         if (!userId) {
           console.error(
             `${tag} Could not attribute ${evt.providerRef} to a user — manual reconciliation required.`,
@@ -481,11 +481,34 @@ async function reclaimAbandonedMutex(
  *   bank_credit — via the destination NUBAN on virtual_accounts
  *   card_credit — via the userId WE embedded in the charge metadata
  */
-async function resolveUserId(evt: NormalizedInboundEvent, tag: string): Promise<string | null> {
+async function resolveUserId(
+  evt: NormalizedInboundEvent,
+  tag: string,
+  confirmation?: InboundConfirmation,
+): Promise<string | null> {
   if (evt.kind === "card_credit") {
-    const meta = (evt.raw as any)?.data?.meta ?? {};
-    const userId = meta.userId ?? meta.user_id;
-    return userId ? String(userId) : null;
+    /*
+     * The beneficiary must come from the provider's verified response.
+     *
+     * This read `(evt.raw as any).data.meta.userId` — straight out of the webhook
+     * body. Flutterwave authenticates with a STATIC `verif-hash` header that is
+     * not bound to the body and never expires, so anyone holding that one value
+     * could name a real successful transaction and an arbitrary `meta.userId`, and
+     * the confirmed amount landed on that user's wallet. The amount was
+     * zero-trusted; the recipient was not.
+     *
+     * `confirmation.beneficiaryUserId` is read from the metadata Flutterwave
+     * returns for the transaction it verified, so the provider is the one saying
+     * whose charge this was. No fallback to the body: an unattributable event is
+     * released for reconciliation, which is the safe outcome.
+     */
+    const verified = confirmation?.beneficiaryUserId;
+    if (verified) return String(verified);
+    console.error(
+      `${tag} card_credit ${evt.providerRef} carries no provider-verified beneficiary — ` +
+        `refusing to attribute it from the webhook body. Manual reconciliation required.`,
+    );
+    return null;
   }
 
   if (!evt.accountNumber) return null;

@@ -70,15 +70,15 @@ function getCrossOriginAdminHeaders(): Record<string, string> {
   if (!API_BASE) return {};
   if (typeof window === "undefined") return {};
   const headers: Record<string, string> = {};
-  const uid =
-    sessionStorage.getItem("adminUserId") ||
-    localStorage.getItem("adminUserId") ||
-    "";
-  if (uid) headers["X-User-ID"] = uid;
-  const token =
-    sessionStorage.getItem("adminToken") ||
-    localStorage.getItem("adminToken") ||
-    "";
+  /*
+   * Only the signed bearer token. The `X-User-ID` header this also sent is not a
+   * credential — the backend stopped accepting it as identity (see admin-token.ts)
+   * and sending it just published the admin's user id on every request.
+   *
+   * sessionStorage only: the localStorage fallback kept an 8-hour admin bearer
+   * token across browser restarts, long after the console was closed.
+   */
+  const token = sessionStorage.getItem("adminToken") || "";
   if (token) headers["X-Admin-Token"] = token;
   return headers;
 }

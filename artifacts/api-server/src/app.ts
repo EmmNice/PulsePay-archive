@@ -9,7 +9,6 @@ import { serveStatic } from "./static";
 import {
   generalApiLimiter,
   securityHeaders,
-  inactivityCheck,
   adminPortalKeyGuard,
 } from "./security";
 import { runMigrations } from "./migrate_security";

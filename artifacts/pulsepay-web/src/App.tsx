@@ -513,9 +513,18 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
   // Hook 1 — session check on mount (always runs, unconditional)
   useEffect(() => {
     let cancelled = false;
-    const storedUserId = sessionStorage.getItem("adminUserId") || localStorage.getItem("adminUserId") || "";
-    const url = `https://pulsepay.com.ng/api/admin/session${storedUserId ? `?userId=${encodeURIComponent(storedUserId)}` : ""}`;
-    fetch(url, { credentials: "include" })
+    /*
+     * Identity from the session cookie or the signed bearer token.
+     *
+     * This sent `?userId=` so the backend could look the caller up in an in-memory
+     * map. That route had no authentication at all, which made it an oracle for
+     * "is this id an admin" against any id — so the parameter is gone.
+     */
+    const adminToken = sessionStorage.getItem("adminToken") || "";
+    fetch("https://pulsepay.com.ng/api/admin/session", {
+      credentials: "include",
+      headers: adminToken ? { "X-Admin-Token": adminToken } : {},
+    })
       .then(r => r.json())
       .then(data => { if (!cancelled) setAdminState(data.ok ? "ok" : "denied"); })
       .catch(() => { if (!cancelled) setAdminState("denied"); });
@@ -528,8 +537,12 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
       // Clear the admin token too — leaving a valid bearer token in storage after
       // access was denied would keep it usable until it expired on its own.
       try {
-        sessionStorage.removeItem("adminUserId"); localStorage.removeItem("adminUserId");
-        sessionStorage.removeItem("adminToken"); localStorage.removeItem("adminToken");
+        sessionStorage.removeItem("adminUserId");
+        sessionStorage.removeItem("adminToken");
+        sessionStorage.removeItem("adminChallenge");
+        // Clear the pre-hardening localStorage copies for anyone upgrading.
+        localStorage.removeItem("adminUserId");
+        localStorage.removeItem("adminToken");
       } catch (_) {}
       window.location.replace("/admin-login");
     }

@@ -77,6 +77,7 @@ export default function AdminLogin() {
 
   // OTP state — also store userId from login response for cross-origin session fallback
   const [adminUserId, setAdminUserId] = useState<string>("");
+  const [adminChallenge, setAdminChallenge] = useState<string>("");
   const [otp, setOtp] = useState(["", "", "", "", "", ""]);
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpError, setOtpError] = useState("");
@@ -123,16 +124,30 @@ export default function AdminLogin() {
       if (!data.isAdmin && !data.isSuperAdmin) {
         throw new Error("This account does not have admin privileges.");
       }
-      // Store userId — needed for cross-origin OTP calls where session cookie
-      // may not carry between requests (Vercel → Railway)
+      /*
+       * Hold the password-step proof for the OTP requests.
+       *
+       * The OTP routes used to accept a bare `userId`, so this only needed to
+       * remember an identifier. That made the password step skippable by anyone who
+       * knew an admin's id, so the server now requires a signed, 10-minute,
+       * purpose-scoped challenge token issued by this login response.
+       *
+       * sessionStorage only: it is a credential, it is scoped to this tab, and it
+       * does not outlive the browser session.
+       */
       if (data.id) {
         setAdminUserId(data.id);
         try {
           sessionStorage.setItem("adminUserId", data.id);
-          localStorage.setItem("adminUserId", data.id);
         } catch (_) {}
       }
-      await sendOtp(data.id);
+      if (data.adminChallengeToken) {
+        setAdminChallenge(data.adminChallengeToken);
+        try {
+          sessionStorage.setItem("adminChallenge", data.adminChallengeToken);
+        } catch (_) {}
+      }
+      await sendOtp(data.id, data.adminChallengeToken);
     } catch (err: any) {
       setError(err.message || "Authentication failed");
     } finally {
@@ -140,9 +155,10 @@ export default function AdminLogin() {
     }
   }
 
-  async function sendOtp(uid?: string) {
+  async function sendOtp(uid?: string, challenge?: string) {
     const userId = uid || adminUserId;
-    const res = await adminFetch("POST", "/api/admin/otp/send", { userId });
+    const challengeToken = challenge || adminChallenge || sessionStorage.getItem("adminChallenge") || undefined;
+    const res = await adminFetch("POST", "/api/admin/otp/send", { userId, challengeToken });
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || "Failed to send OTP");
     setOtpDevCode(data.dev_code || null);
@@ -184,7 +200,8 @@ export default function AdminLogin() {
     setOtpError("");
     setOtpLoading(true);
     try {
-      const res = await adminFetch("POST", "/api/admin/otp/verify", { code, userId: adminUserId });
+      const challengeToken = adminChallenge || sessionStorage.getItem("adminChallenge") || undefined;
+      const res = await adminFetch("POST", "/api/admin/otp/verify", { code, userId: adminUserId, challengeToken });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Verification failed");
 
@@ -193,20 +210,29 @@ export default function AdminLogin() {
       // accepts a bare user ID as authentication.
       if (data.adminToken) {
         try {
+          // sessionStorage only. This is an 8-hour bearer token for the admin API;
+          // in localStorage it persisted across browser restarts and was readable
+          // by any script on the origin for far longer than the console was in use.
           sessionStorage.setItem("adminToken", data.adminToken);
-          localStorage.setItem("adminToken", data.adminToken);
+          sessionStorage.removeItem("adminChallenge");
         } catch (_) { /* storage disabled — same-origin cookie path still works */ }
       }
       
-      // Poll /api/admin/session — pass userId as query param so the backend
-      // can verify via the in-memory adminVerifiedMap (independent of session cookies).
+      // Poll /api/admin/session, presenting the signed bearer token so it works
+      // cross-origin where the session cookie is dropped.
       // Use ADMIN_API (same origin as all other admin calls) not API_BASE.
       let sessionOk = false;
       for (let attempt = 0; attempt < 8; attempt++) {
         await new Promise((r) => setTimeout(r, 500));
         try {
-          const checkUrl = `${ADMIN_API}/api/admin/session?userId=${encodeURIComponent(data.userId || adminUserId)}`;
-          const check = await fetch(checkUrl, { credentials: "include" });
+          // Identity comes from the session cookie or the signed bearer token.
+          // The `?userId=` form this used is gone: unauthenticated, it let anyone
+          // ask whether an arbitrary id was an admin.
+          const checkUrl = `${ADMIN_API}/api/admin/session`;
+          const check = await fetch(checkUrl, {
+            credentials: "include",
+            headers: data.adminToken ? { "X-Admin-Token": data.adminToken } : {},
+          });
           const sd = await check.json();
           if (sd.ok) { sessionOk = true; break; }
         } catch { /* continue retrying */ }
