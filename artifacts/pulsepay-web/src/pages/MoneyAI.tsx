@@ -23,7 +23,16 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowUpRight, History, Loader2, Send, TrendingDown, TrendingUp } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUpRight,
+  ChevronLeft,
+  History,
+  Loader2,
+  Send,
+  TrendingDown,
+  TrendingUp,
+} from "lucide-react";
 
 import { Layout } from "@/components/Layout";
 import { FinMark } from "@/components/brand/AssistMark";
@@ -73,6 +82,47 @@ const OPENERS = [
 
 /** Below this distance from the bottom, the customer is considered "at the latest". */
 const AT_BOTTOM_THRESHOLD_PX = 96;
+
+/**
+ * One figure in the summary strip.
+ *
+ * Three of these share a 320px-wide row at the narrowest, which is ~100px per cell
+ * before padding. `₦2,600.00` in 14px bold does not fit, and truncating it produced
+ * "₦2,600...." — so the figure is 13px with tight tracking, and it is the LABEL that
+ * carries `truncate`. A shortened label still reads; a shortened amount misleads.
+ */
+function SummaryCell({
+  label,
+  value,
+  divided,
+  tone,
+  icon,
+}: {
+  label: string;
+  value: string;
+  divided?: boolean;
+  tone?: "warning" | "success";
+  icon?: React.ReactNode;
+}) {
+  return (
+    <div className={cn("min-w-0", divided && "border-l border-border/60 pl-2")}>
+      <p className="truncate text-micro uppercase tracking-wider text-muted-foreground">{label}</p>
+      <p
+        className={cn(
+          "mt-0.5 flex items-center gap-0.5 whitespace-nowrap text-label font-bold tabular-nums tracking-tight",
+          tone === "warning"
+            ? "text-warning"
+            : tone === "success"
+              ? "text-success"
+              : "text-foreground",
+        )}
+      >
+        {icon}
+        {value}
+      </p>
+    </div>
+  );
+}
 
 export default function MoneyAI() {
   const { user } = useAuth();
@@ -254,26 +304,43 @@ export default function MoneyAI() {
   const conversations = useMemo(() => historyData?.conversations ?? [], [historyData]);
 
   return (
-    <Layout fill>
+    <Layout fill ownHeader>
       {/*
-        * Fixed header. Owned by the page rather than the app bar because it carries
-        * Fin's identity and the history action, and it must never scroll.
+        * ONE fixed bar, owned by the page.
+        *
+        * It used to sit BENEATH the shell's own header, which put two bars and the word
+        * "Fin" twice at the top of the screen and left a 320×568 phone with 236px for
+        * the conversation. The page now takes the bar over (`ownHeader`) and carries the
+        * back affordance itself, because the shell no longer supplies one.
         */}
-      <div className="shrink-0 border-b border-border/60 bg-background px-4 py-3">
-        <div className="mx-auto flex max-w-lg items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-primary-surface">
-            <FinMark className="h-5 w-5 text-primary" />
+      <div className="shrink-0 border-b border-border/60 bg-background px-4 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))]">
+        <div className="mx-auto flex max-w-lg items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => window.history.back()}
+            className="-ml-2 flex h-tap w-tap shrink-0 items-center justify-center rounded-xl text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            aria-label="Go back"
+            data-testid="button-back"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-primary-surface">
+            <FinMark className="h-[18px] w-[18px] text-primary" />
           </div>
-          <div className="min-w-0 flex-1">
-            <h1 className="truncate text-base font-bold leading-tight text-foreground">Fin</h1>
-            <p className="truncate text-caption text-muted-foreground">
-              PulsePay's financial assistant
-            </p>
+          <div className="min-w-0 flex-1 pl-1.5">
+            <h1 className="truncate text-sm font-bold leading-tight text-foreground">Fin</h1>
+            {/*
+              * Short enough to fit at 320px beside the back, avatar and history
+              * controls. "PulsePay's financial assistant" rendered as "PulsePay's
+              * financial assi…" on the narrowest phone, and the brand is already
+              * established by the app the customer is inside.
+              */}
+            <p className="truncate text-micro text-muted-foreground">Your financial assistant</p>
           </div>
           <button
             type="button"
             onClick={() => setHistoryOpen(true)}
-            className="flex h-tap w-tap shrink-0 items-center justify-center rounded-xl border border-border/60 transition-colors hover:border-primary/40 hover:bg-primary-surface/40"
+            className="-mr-1 flex h-tap w-tap shrink-0 items-center justify-center rounded-xl border border-border/60 transition-colors hover:border-primary/40 hover:bg-primary-surface/40"
             aria-label="Conversation history"
             data-testid="button-fin-history"
           >
@@ -281,53 +348,41 @@ export default function MoneyAI() {
           </button>
         </div>
 
-        {/* Financial frame for everything Fin says. Compact, and never scrolls away. */}
-        <div className="mx-auto mt-3 max-w-lg rounded-2xl border border-border/60 bg-card px-3.5 py-3">
-          <div className="grid grid-cols-3 gap-2">
-            <div className="min-w-0">
-              <p className="truncate text-micro uppercase tracking-wider text-muted-foreground">
-                Balance
-              </p>
-              <p className="mt-0.5 truncate text-sm font-bold tabular-nums text-foreground">
-                {formatNaira(balance)}
-              </p>
-            </div>
-            <div className="min-w-0 border-l border-border/60 pl-2">
-              <p className="truncate text-micro uppercase tracking-wider text-muted-foreground">
-                Spent
-              </p>
-              <p className="mt-0.5 truncate text-sm font-bold tabular-nums text-foreground">
-                {summaryData ? formatNaira(summaryData.moneyOut) : "—"}
-              </p>
-            </div>
-            <div className="min-w-0 border-l border-border/60 pl-2">
-              <p className="truncate text-micro uppercase tracking-wider text-muted-foreground">
-                Trend
-              </p>
-              {trend ? (
-                <p
-                  className={cn(
-                    "mt-0.5 flex items-center gap-1 text-sm font-bold tabular-nums",
-                    trend.direction === "up"
-                      ? "text-warning"
-                      : trend.direction === "down"
-                        ? "text-success"
-                        : "text-muted-foreground",
-                  )}
-                >
-                  {trend.direction === "up" ? (
-                    <TrendingUp className="h-3 w-3 shrink-0" />
-                  ) : trend.direction === "down" ? (
-                    <TrendingDown className="h-3 w-3 shrink-0" />
-                  ) : null}
-                  {trend.changePercent > 0 ? "+" : ""}
-                  {trend.changePercent}%
-                </p>
-              ) : (
-                <p className="mt-0.5 text-sm font-bold text-muted-foreground">—</p>
-              )}
-            </div>
-          </div>
+        {/*
+          * The financial frame for everything Fin says. Compact, and it never scrolls
+          * away.
+          *
+          * Amounts are NOT truncated. The first version put `truncate` on the value, and
+          * on a 320px screen the month's spending rendered as "₦2,600...." — a figure
+          * with its own digits cut off is worse than no figure at all. The type steps
+          * down instead, and the label is what gets clipped if anything must.
+          */}
+        <div className="mx-auto mt-2.5 grid max-w-lg grid-cols-3 rounded-2xl border border-border/60 bg-card px-2.5 py-2">
+          <SummaryCell label="Balance" value={formatNaira(balance)} />
+          <SummaryCell
+            label="Spent"
+            value={summaryData ? formatNaira(summaryData.moneyOut) : "—"}
+            divided
+          />
+          <SummaryCell
+            label="Trend"
+            divided
+            value={trend ? `${trend.changePercent > 0 ? "+" : ""}${trend.changePercent}%` : "—"}
+            tone={
+              trend?.direction === "up"
+                ? "warning"
+                : trend?.direction === "down"
+                  ? "success"
+                  : undefined
+            }
+            icon={
+              trend?.direction === "up" ? (
+                <TrendingUp className="h-3 w-3 shrink-0" />
+              ) : trend?.direction === "down" ? (
+                <TrendingDown className="h-3 w-3 shrink-0" />
+              ) : null
+            }
+          />
         </div>
       </div>
 
@@ -454,7 +509,12 @@ export default function MoneyAI() {
             rows={1}
             placeholder="Ask about your finances..."
             aria-label="Ask about your finances"
-            className="max-h-[120px] min-h-tap flex-1 resize-none rounded-2xl border border-border/60 bg-card px-4 py-3 text-sm leading-snug text-foreground transition-all placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30"
+            /*
+             * Full-strength border, not `/60`. At 60% opacity on the coral canvas the
+             * field had almost no edge and read as a disabled strip rather than
+             * somewhere to type.
+             */
+            className="max-h-[120px] min-h-tap flex-1 resize-none rounded-2xl border border-border bg-card px-4 py-3 text-sm leading-snug text-foreground transition-all placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30"
             data-testid="input-fin-message"
           />
           <button

@@ -94,6 +94,79 @@ describe("the routes answer 404 rather than 403 for another customer's conversat
   });
 });
 
+describe("an unauthenticated caller is turned away before ownership is considered", () => {
+  /*
+   * Why this is worth pinning down.
+   *
+   * A live probe of these routes with a second account returned 401 where 404 was
+   * expected, and 401 was briefly read as a leak. It was not: the second account had
+   * verified its phone but not its email, login had answered 403 EMAIL_NOT_VERIFIED,
+   * and the cookie jar was empty — so the requests arrived with no session at all and
+   * `isAuthenticated` answered before any conversation was looked up.
+   *
+   * The two answers mean different things and the difference is the whole point:
+   *
+   *   401  no usable session          — nothing was read, nothing was revealed
+   *   404  a session, but not the owner — the id was looked up and scoped to the caller
+   *
+   * So a test that only accepts 404 cannot tell a working boundary from a failed login,
+   * and one that accepts either cannot tell a working boundary from a broken one. Both
+   * are asserted, separately.
+   */
+  const authMiddleware = routes.slice(
+    routes.indexOf("const isAuthenticated = async (req: any, res: any, next: any) =>"),
+    routes.indexOf("const getUserId = (req: any): string =>"),
+  );
+
+  it("has a shared auth middleware whose only rejection is 401", () => {
+    expect(authMiddleware.length).toBeGreaterThan(0);
+    expect(authMiddleware).toContain('res.status(401).json({ message: "Unauthorized" })');
+    // Not 403, and not a redirect: an API caller with no session gets one answer.
+    expect(authMiddleware).not.toContain("res.status(403)");
+  });
+
+  it("puts that middleware ahead of the handler on every Fin conversation route", () => {
+    const declarations = [
+      'app.get("/api/ai/fin/conversation", isAuthenticated,',
+      'app.get("/api/ai/fin/conversations", isAuthenticated,',
+      'app.get("/api/ai/fin/conversation/:id", isAuthenticated,',
+      'app.post("/api/ai/fin/conversation/:id/open", isAuthenticated,',
+      'app.post("/api/ai/fin/conversation/new", isAuthenticated,',
+      'app.post("/api/ai/money-chat", isAuthenticated,',
+    ];
+    for (const decl of declarations) {
+      // The comma matters: it is what proves the middleware sits between the path and
+      // the handler rather than being the handler.
+      expect(routes, decl).toContain(decl);
+    }
+  });
+
+  it("never answers 401 from inside a conversation handler", () => {
+    /*
+     * If a handler could also produce 401, the status would stop distinguishing "no
+     * session" from anything else, and the next person to run the live probe would face
+     * the same ambiguity.
+     */
+    const block = routes.slice(
+      routes.indexOf('app.get("/api/ai/fin/conversation", isAuthenticated'),
+      routes.indexOf('app.post("/api/ai/money-chat", isAuthenticated'),
+    );
+    expect(block.length).toBeGreaterThan(0);
+    expect(block).not.toContain("res.status(401)");
+  });
+
+  it("distinguishes a malformed id from a missing one", () => {
+    // 400 for "abc", 404 for a well-formed id that is not the caller's. Collapsing
+    // them would make a scan of the id space look the same as a typo.
+    const block = routes.slice(
+      routes.indexOf('app.get("/api/ai/fin/conversation/:id"'),
+      routes.indexOf('app.post("/api/ai/fin/conversation/new"'),
+    );
+    expect([...block.matchAll(/res\.status\(400\)/g)].length).toBe(2);
+    expect([...block.matchAll(/res\.status\(404\)/g)].length).toBe(2);
+  });
+});
+
 describe("reopening respects the one-active-conversation constraint", () => {
   it("closes the current thread before reopening another", () => {
     const fn = conv.slice(conv.indexOf("export async function reopenConversation"));

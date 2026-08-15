@@ -254,6 +254,31 @@ export function historyForModel(turns: FinTurn[]): { role: "user" | "assistant";
   return turns.slice(-MODEL_HISTORY_TURNS).map((t) => ({ role: t.role, text: t.text }));
 }
 
+/** How much of the last message the history list shows. */
+const PREVIEW_LENGTH = 110;
+
+/**
+ * One line of plain text summarising a reply.
+ *
+ * Fin's replies carry the small amount of markdown its formatting rules allow — bold
+ * for figures, hyphens for rows — and the chat renderer turns those into styled text
+ * and aligned amount tables. The history list has no renderer, so it was showing the
+ * syntax raw: "Your current balance is **₦500.00**." with the asterisks visible. The
+ * markers are removed here rather than in the client because the preview is a server
+ * field, and every consumer of it wants the same plain line.
+ */
+export function previewOf(body: string): string {
+  return body
+    // Bold and italic markers, keeping what they emphasised.
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/(^|\s)\*(?!\s)(.+?)\*(?=$|[\s.,;:!?])/g, "$1$2")
+    // Leading list markers become a separator, so two rows do not run into one word.
+    .replace(/(^|\n)\s*[-*]\s+/g, "$1· ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, PREVIEW_LENGTH);
+}
+
 export interface FinConversationSummary {
   id: number;
   title: string | null;
@@ -303,9 +328,7 @@ export async function listConversations(
     .filter((r) => Number(r.message_count) > 0)
     .map((r) => {
       const body = r.last_body ? String(r.last_body) : null;
-      const firstLine = body
-        ? body.replace(/\s+/g, " ").trim().slice(0, 110)
-        : null;
+      const firstLine = body ? previewOf(body) : null;
       return {
         id: Number(r.id),
         title: r.title ?? null,

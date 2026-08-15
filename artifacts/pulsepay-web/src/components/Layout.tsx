@@ -85,6 +85,7 @@ export function Layout({
   title,
   onBack,
   fill = false,
+  ownHeader = false,
 }: {
   children: React.ReactNode;
   title?: string;
@@ -118,6 +119,20 @@ export function Layout({
    * regions scrolls.
    */
   fill?: boolean;
+  /**
+   * Let the page render the top bar itself instead of the shell's.
+   *
+   * The shell bar is back + page title + notifications, which is right for a screen
+   * whose identity IS its title. It is wrong for Fin: that screen needs an avatar, a
+   * name, a subtitle and a history action in the same bar, and stacking its own header
+   * beneath the shell's produced two bars, the word "Fin" twice, and 199px of fixed
+   * furniture above the first message — 35% of a 568px-tall phone before any
+   * conversation appeared.
+   *
+   * The page taking the bar over must therefore carry the back affordance itself; the
+   * shell no longer provides one.
+   */
+  ownHeader?: boolean;
 }) {
   // Layout renders no sign-out control — that lives in Services. `logout` used
   // to be destructured here and never used.
@@ -262,6 +277,7 @@ export function Layout({
       }`}
     >
       {/* ── Top Header ── */}
+      {!ownHeader && (
       <header className="sticky top-0 z-40 flex h-14 items-center border-b border-border bg-background px-4">
         {isHome ? (
           /* Home: Avatar LEFT → greeting · AI chat + Bell RIGHT */
@@ -331,6 +347,7 @@ export function Layout({
           </>
         )}
       </header>
+      )}
 
       {/* ── Page Content ── */}
       {/*

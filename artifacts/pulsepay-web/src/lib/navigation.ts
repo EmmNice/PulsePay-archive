@@ -288,8 +288,14 @@ export function pageTitleFor(path: string): string {
 const TAB_OWNERSHIP: { tab: string; matches: (path: string) => boolean }[] = [
   { tab: "/dashboard", matches: (p) => p === "/dashboard" || p === "/" },
   {
+    // Fin belongs to Money: that is the only screen that links to it, and with no
+    // owner the bottom bar showed no active tab at all while Fin was open.
     tab: "/money",
-    matches: (p) => p === "/money" || p === "/transactions" || p.startsWith("/transactions/"),
+    matches: (p) =>
+      p === "/money" ||
+      p === "/fin" ||
+      p === "/transactions" ||
+      p.startsWith("/transactions/"),
   },
   {
     tab: "/payments",
