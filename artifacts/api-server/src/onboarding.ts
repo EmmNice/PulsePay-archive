@@ -29,6 +29,7 @@ import { toSafeUser } from "./safeUser.js";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry.js";
 import { normalizeGenderLabel } from "./psb-format.js";
 import { phoneVerificationEnforced } from "./contactVerification.js";
+import { internalError } from "./http-errors";
 
 /** In order. A customer's position is an index into this. */
 /**
@@ -235,7 +236,7 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
       if (!user) { res.status(404).json({ message: "Account not found" }); return; }
       res.json(buildOnboardingStatus(user));
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Could not load onboarding status" });
+      internalError(res, e, "Could not load onboarding status");
     }
   });
 
@@ -369,7 +370,7 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
         user: toSafeUser(updated as any),
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Could not save your details" });
+      internalError(res, e, "Could not save your details");
     }
   });
 

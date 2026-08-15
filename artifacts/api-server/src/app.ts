@@ -176,8 +176,25 @@ function isAllowedOrigin(origin: string | undefined): boolean {
   if (_devCorsEnabled) {
     if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return true;
     if (/^https?:\/\/127\.0\.0\.1(:\d+)?$/.test(origin)) return true;
-    if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin)) return true;
-    if (origin.endsWith(".replit.dev")) return true;
+    /*
+     * Deliberately NO hosting-platform wildcards here any more.
+     *
+     * This block used to also allow `https://<anything>.vercel.app` and anything
+     * ending `.replit.dev`. Combined with `Access-Control-Allow-Credentials: true`
+     * and production cookies at SameSite=None, that handed full credentialed read
+     * access to whoever could register a free subdomain on those hosts — and
+     * `.replit.dev` was an unanchored `endsWith`, so it did not even require a
+     * subdomain boundary.
+     *
+     * It was gated behind ALLOW_DEV_CORS, which is a control that depends on nobody
+     * ever setting one variable on a deployment serving real users. There is already
+     * a correct mechanism for preview deployments: CORS_ORIGIN_SUFFIXES, which is
+     * HTTPS-only, rejects path smuggling, and refuses any suffix less specific than
+     * a registrable domain. Use that instead — `-your-team.vercel.app`, not
+     * `.vercel.app`.
+     *
+     * localhost and 127.0.0.1 stay: they cannot be registered by a stranger.
+     */
   }
   return false;
 }
@@ -187,12 +204,12 @@ function isAllowedOrigin(origin: string | undefined): boolean {
 console.log(
   `[CORS] strict allowlist${_devCorsEnabled ? " + dev patterns (OPT-IN ACTIVE)" : ""} — ` +
   `allowed origins: ${Array.from(_hardcodedOrigins).join(", ")}` +
-  (_devCorsEnabled ? " (+ localhost, *.vercel.app, *.replit.dev)" : ""),
+  (_devCorsEnabled ? " (+ localhost, 127.0.0.1)" : ""),
 );
 if (_devCorsEnabled) {
   console.warn(
-    "[CORS] Dev CORS patterns are ACTIVE: any *.vercel.app or localhost origin may make " +
-    "credentialed requests. Never enable this on a deployment serving real users.",
+    "[CORS] Dev CORS patterns are ACTIVE: localhost and 127.0.0.1 may make credentialed " +
+    "requests. Prefer CORS_ORIGINS/CORS_ORIGIN_SUFFIXES on any deployment serving real users.",
   );
 }
 if (_originSuffixes.length > 0) {
@@ -271,7 +288,25 @@ app.use(
   }),
 );
 
-app.use(express.urlencoded({ extended: false }));
+/*
+ * The same rawBody capture as the JSON parser above.
+ *
+ * Allawee's and Resend's signatures are computed over the exact bytes we received,
+ * and `verify` is the only hook that can see them. Without it here, a delivery sent
+ * as application/x-www-form-urlencoded left `req.rawBody` undefined —
+ * `createHmac().update(undefined)` throws inside the route's try/catch and becomes
+ * a 500 rather than a clean 401, and any future verifier that treated a missing
+ * body as "nothing to check" would fail OPEN. A provider chooses its own content
+ * type; signature verification must not depend on which one it picked.
+ */
+app.use(
+  express.urlencoded({
+    extended: false,
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }),
+);
 
 // Defensive HTTP headers
 app.use(securityHeaders);

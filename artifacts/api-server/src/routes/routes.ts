@@ -67,6 +67,7 @@ import {
 import { getControlBool, getControlNumber, seedDefaultControls, isControlKey, validateControlValue, CONTROL_KEYS } from "../controls";
 import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
+import { internalError } from "../http-errors";
 import { checkAndProcessMilestone } from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
@@ -647,7 +648,10 @@ export async function registerRoutes(
       res.status(400).json({ message: err.message });
       return;
     }
-    res.status(500).json({ message: err?.message || fallbackMessage });
+    // An unclassified throw is an unanticipated failure. It was returning the raw
+    // message, which is how a Postgres or provider error reached the customer
+    // through the money routes.
+    internalError(res, err, fallbackMessage);
   };
 
   app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.airtime"), async (req: any, res) => {
@@ -1358,21 +1362,21 @@ export async function registerRoutes(
       const inviteLink = `${proto}://${host}/admin/accept-invite?token=${token}`;
       sendEmail({ to: normalizedEmail, subject: "You've been invited to PulsePay Admin Console", html: adminInviteEmailHtml({ inviterName, email: normalizedEmail, role, inviteLink, expiresIn: "48 hours" }) }).catch(() => {});
       res.json({ message: "Invitation sent", inviteLink });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to send invitation" }); }
+    } catch (e: any) { internalError(res, e, "Failed to send invitation"); }
   });
 
   app.get("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
     try {
       const invites = await db.select().from(adminInvites).orderBy(desc(adminInvites.createdAt)).limit(100);
       res.json(invites);
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to load invitations" }); }
+    } catch (e: any) { internalError(res, e, "Failed to load invitations"); }
   });
 
   app.delete("/api/admin/invites/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       await db.update(adminInvites).set({ usedAt: new Date() }).where(eq(adminInvites.id, parseInt(req.params.id)));
       res.json({ message: "Invitation revoked" });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to revoke invitation" }); }
+    } catch (e: any) { internalError(res, e, "Failed to revoke invitation"); }
   });
 
   // Public: verify invite token
@@ -1382,7 +1386,7 @@ export async function registerRoutes(
       if (!invite) { res.status(404).json({ message: "This invitation link is invalid or has expired." }); return; }
       if (invite.usedAt) { res.status(410).json({ message: "This invitation has already been used." }); return; }
       res.json({ valid: true, email: invite.email, role: invite.role });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to verify invitation" }); }
+    } catch (e: any) { internalError(res, e, "Failed to verify invitation"); }
   });
 
   // Public: accept invite — create/upgrade user with admin role
@@ -1481,7 +1485,7 @@ export async function registerRoutes(
       await db.insert(users).values({ id: newUserId, email: invite.email, firstName: cleanFirst, lastName: cleanLast, passwordHash, ...roleFlags, authProvider: "local", isVerified: true });
       await storage.createWallet(newUserId);
       res.json({ message: "Account activated. You can now log in to the admin console." });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to accept invitation" }); }
+    } catch (e: any) { internalError(res, e, "Failed to accept invitation"); }
   });
 
   // ── End Admin Invite System ──────────────────────────────────────────────────
@@ -1582,7 +1586,7 @@ export async function registerRoutes(
       res.json({ success: true, action: makeAdmin ? "granted" : "revoked" });
     } catch (err: any) {
       console.error("Error updating admin role:", err);
-      res.status(500).json({ message: err.message || "Failed to update role" });
+      internalError(res, err, "Failed to update role");
     }
   });
 
@@ -1652,7 +1656,7 @@ export async function registerRoutes(
       await auditLog(req, "ADMIN_KYC_OVERRIDE", "user", userId, { kycTier });
       res.json({ success: true, kycTier: updated.kycTier });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -1673,7 +1677,7 @@ export async function registerRoutes(
       const safeUser = toSafeUser(updated as any);
       res.json(safeUser);
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to update suspension" });
+      internalError(res, e, "Failed to update suspension");
     }
   });
 
@@ -1692,7 +1696,7 @@ export async function registerRoutes(
 
       res.json({ message: "Device binding cleared. User must complete enhanced verification on next login." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to clear device binding" });
+      internalError(res, e, "Failed to clear device binding");
     }
   });
 
@@ -1723,7 +1727,7 @@ export async function registerRoutes(
       await auditLog(req, "UPDATE_PERMISSIONS", "user", userId, req.body);
       res.json(safeUser);
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to update permissions" });
+      internalError(res, e, "Failed to update permissions");
     }
   });
 
@@ -1907,7 +1911,7 @@ export async function registerRoutes(
       res.json({ deleted: toDelete.length, skippedAdmins });
     } catch (err: any) {
       console.error("Bulk delete error:", err);
-      res.status(500).json({ message: err.message || "Failed to bulk delete users" });
+      internalError(res, err, "Failed to bulk delete users");
     }
   });
 
@@ -1947,7 +1951,7 @@ export async function registerRoutes(
 
       res.json({ user: safeUser, wallet: wallet || null, transactions: txs, chatRoom: chatRoom || null });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to fetch user details" });
+      internalError(res, e, "Failed to fetch user details");
     }
   });
 
@@ -2019,6 +2023,9 @@ export async function registerRoutes(
         return;
       }
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Failed to adjust balance"); return; }
       res.status(status).json({ message: e.message || "Failed to adjust balance" });
     }
   });
@@ -2047,7 +2054,7 @@ export async function registerRoutes(
         }).catch(() => {});
         { res.status(409).json({ message: e.message, code: "TERMINAL_STATE" }); return; }
       }
-      res.status(500).json({ message: e.message || "Failed to update transaction" });
+      internalError(res, e, "Failed to update transaction");
     }
   });
 
@@ -2057,7 +2064,7 @@ export async function registerRoutes(
       const rows = await db.select().from(bankTransfers).where(eq(bankTransfers.status, "pending")).orderBy(bankTransfers.createdAt);
       res.json(rows);
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to load pending transfers" });
+      internalError(res, e, "Failed to load pending transfers");
     }
   });
 
@@ -2128,7 +2135,7 @@ export async function registerRoutes(
       }
       { res.json({ outcome: "pending", message: "Provider is disabled. Send { forceReverse: true } to flag this transfer for refund approval." }); return; }
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to requery transfer" });
+      internalError(res, e, "Failed to requery transfer");
     }
   });
 
@@ -2137,7 +2144,7 @@ export async function registerRoutes(
     try {
       res.json(await storage.getPendingRefunds());
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to load pending refunds" });
+      internalError(res, e, "Failed to load pending refunds");
     }
   });
 
@@ -2152,7 +2159,7 @@ export async function registerRoutes(
       await auditLog(req, "TRANSFER_REFUND_APPROVED", "transfer", String(id), { refunded: r.refunded });
       res.json({ success: true, refunded: r.refunded, message: `Refund of ₦${r.refunded.toLocaleString("en-NG")} credited to the customer.` });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to approve refund" });
+      internalError(res, e, "Failed to approve refund");
     }
   });
 
@@ -2166,7 +2173,7 @@ export async function registerRoutes(
       await auditLog(req, "TRANSFER_REFUND_REJECTED", "transfer", String(id), {});
       res.json({ success: true, message: "Refund request rejected. No money was moved." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to reject refund" });
+      internalError(res, e, "Failed to reject refund");
     }
   });
 
@@ -2239,7 +2246,7 @@ export async function registerRoutes(
       const safeUser = toSafeUser(updated as any);
       res.json(safeUser);
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to update profile" });
+      internalError(res, err, "Failed to update profile");
     }
   });
 
@@ -2276,7 +2283,7 @@ export async function registerRoutes(
         const safe = toSafeUser(updated as any);
         res.json(safe);
       } catch (e: any) {
-        res.status(500).json({ message: e.message || "Failed to save avatar" });
+        internalError(res, e, "Failed to save avatar");
       }
     });
   });
@@ -2300,7 +2307,7 @@ export async function registerRoutes(
       const safe = toSafeUser(updated as any);
       res.json(safe);
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to update avatar" });
+      internalError(res, e, "Failed to update avatar");
     }
   });
 
@@ -2316,7 +2323,7 @@ export async function registerRoutes(
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       res.json(updated);
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to update permission" });
+      internalError(res, err, "Failed to update permission");
     }
   });
 
@@ -2355,7 +2362,7 @@ export async function registerRoutes(
 
       res.json({ message: "Password updated successfully. All other devices have been signed out." });
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to change password" });
+      internalError(res, err, "Failed to change password");
     }
   });
 
@@ -3193,7 +3200,7 @@ export async function registerRoutes(
       }); return; }
     } catch (e: any) {
       console.error("[KYC OTP] error:", e?.message);
-      { res.status(500).json({ message: e?.message || "OTP verification failed" }); return; }
+      { internalError(res, e, "OTP verification failed"); return; }
     }
   });
 
@@ -4002,7 +4009,7 @@ export async function registerRoutes(
       res.json({ success: true, message: "Address document submitted. An admin will review it within 24 hours." });
     } catch (e: any) {
       console.error("[KYC Upload] Error:", e);
-      res.status(500).json({ message: e.message || "Upload failed" });
+      internalError(res, e, "Upload failed");
     }
   });
 
@@ -4150,7 +4157,7 @@ export async function registerRoutes(
       };
       res.json(payload);
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to load pending KYC reviews" });
+      internalError(res, e, "Failed to load pending KYC reviews");
     }
   });
 
@@ -4163,7 +4170,7 @@ export async function registerRoutes(
       const token = generateDocToken(userId, user.kycDocPath);
       res.json({ token, url: `/api/kyc/docs/${token}`, expiresInSeconds: 60 });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to generate doc token" });
+      internalError(res, e, "Failed to generate doc token");
     }
   });
 
@@ -4222,7 +4229,7 @@ export async function registerRoutes(
       }
     } catch (e: any) {
       console.error("[Admin KYC Review] Error:", e);
-      res.status(500).json({ message: e.message || "Review failed" });
+      internalError(res, e, "Review failed");
     }
   });
 
@@ -4581,7 +4588,7 @@ export async function registerRoutes(
       res.json({ ok: true });
     } catch (e: any) {
       console.error("[Allawee Webhook] Error:", e);
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4607,7 +4614,7 @@ export async function registerRoutes(
       }
       res.json(va);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4715,7 +4722,7 @@ export async function registerRoutes(
       });
     } catch (e: any) {
       console.error("[VirtualAccount] Error:", e);
-      res.status(500).json({ message: e.message || "Failed to create virtual account" });
+      internalError(res, e, "Failed to create virtual account");
     }
   });
 
@@ -4914,7 +4921,7 @@ export async function registerRoutes(
         createdAt: r.lastUsedAt,
       })));
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to load beneficiaries" });
+      internalError(res, e, "Failed to load beneficiaries");
     }
   });
 
@@ -5086,6 +5093,9 @@ export async function registerRoutes(
         return;
       }
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Transfer failed"); return; }
       res.status(status).json({ message: e.message || "Transfer failed" });
     }
   });
@@ -5607,6 +5617,9 @@ export async function registerRoutes(
         return;
       }
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Transfer failed"); return; }
       res.status(status).json({ message: e.message || "Transfer failed" });
     }
   });
@@ -5663,7 +5676,7 @@ export async function registerRoutes(
       const visible = includeArchived ? cards : cards.filter((c: any) => !c.archivedAt);
       res.json(visible.map(toSafeCard));
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to load cards" });
+      internalError(res, e, "Failed to load cards");
     }
   });
 
@@ -5745,7 +5758,7 @@ export async function registerRoutes(
         expiryYear: card.expiryYear ?? "2028",
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to reveal card details" });
+      internalError(res, e, "Failed to reveal card details");
     }
   });
 
@@ -5787,7 +5800,7 @@ export async function registerRoutes(
         },
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Could not load card pricing" });
+      internalError(res, e, "Could not load card pricing");
     }
   });
 
@@ -5855,7 +5868,7 @@ export async function registerRoutes(
 
       res.json(body);
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Could not load the exchange rate" });
+      internalError(res, e, "Could not load the exchange rate");
     }
   });
 
@@ -6100,7 +6113,7 @@ export async function registerRoutes(
         });
         return;
       }
-      res.status(500).json({ message: e.message || "Failed to create card" });
+      internalError(res, e, "Failed to create card");
     }
   });
 
@@ -6222,7 +6235,7 @@ export async function registerRoutes(
 
       res.json({ ...safe, message: cardStatusMessage(result.status) });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -6318,7 +6331,7 @@ export async function registerRoutes(
       });
       res.json(toSafeCard(updated));
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -6352,7 +6365,7 @@ export async function registerRoutes(
       } as any);
       res.json(toSafeCard(updated));
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to archive card" });
+      internalError(res, e, "Failed to archive card");
     }
   });
 
@@ -6370,7 +6383,7 @@ export async function registerRoutes(
       } as any);
       res.json(toSafeCard(updated));
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to restore card" });
+      internalError(res, e, "Failed to restore card");
     }
   });
 
@@ -6385,7 +6398,7 @@ export async function registerRoutes(
       const updated = await storage.updateVirtualCard(cardId, { alertsEnabled: next });
       res.json({ alertsEnabled: updated?.alertsEnabled ?? next });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -6602,7 +6615,10 @@ export async function registerRoutes(
       });
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: e.message });
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Something went wrong. Please try again."); return; }
+      res.status(status).json({ message: e.message || "Something went wrong. Please try again." });
     }
   });
 
@@ -6668,7 +6684,7 @@ export async function registerRoutes(
       }
       res.json({ card: toSafeCard(result.card), amountNgn: result.amountNgn });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -6701,7 +6717,8 @@ export async function registerRoutes(
 
       res.json({ authorization_url: init.authorizationUrl, reference: init.reference });
     } catch (e: any) {
-      res.status(503).json({ message: e.message });
+      console.error("[route] provider failure:", e?.stack ?? e?.message);
+      res.status(503).json({ message: "This service is temporarily unavailable. Please try again shortly." });
     }
   });
 
@@ -6798,7 +6815,7 @@ export async function registerRoutes(
         notes: "plaintextPan and storedCvv must both be 0. CVV is never stored (PCI DSS); PAN is AES-256-GCM at rest.",
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to read card PCI status" });
+      internalError(res, e, "Failed to read card PCI status");
     }
   });
 
@@ -6887,7 +6904,7 @@ export async function registerRoutes(
 
       res.json(updated);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -6947,7 +6964,7 @@ export async function registerRoutes(
         note: "Rates shown are the rates each conversion was executed at, not the current rate.",
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7010,7 +7027,7 @@ export async function registerRoutes(
       logSecurityEvent("card_pin_set", { userId, ipAddress: getClientIp(req), details: `Card PIN set for card ${cardId}` });
       res.json({ success: true, message: "Card PIN set successfully." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to set card PIN." });
+      internalError(res, e, "Failed to set card PIN.");
     }
   });
 
@@ -7153,7 +7170,7 @@ export async function registerRoutes(
       const attemptsLeft = CARD_PIN_ATTEMPT_LIMIT - newAttempts;
       res.status(401).json({ valid: false, attemptsLeft, message: `Incorrect PIN. ${attemptsLeft} attempt(s) remaining.` });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to verify card PIN." });
+      internalError(res, e, "Failed to verify card PIN.");
     }
   });
 
@@ -7178,7 +7195,7 @@ export async function registerRoutes(
       logSecurityEvent("card_controls_updated", { userId, ipAddress: getClientIp(req), details: `Card controls updated: ${JSON.stringify(updates)}` });
       res.json({ success: true, ...updates });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to update card controls." });
+      internalError(res, e, "Failed to update card controls.");
     }
   });
 
@@ -7193,7 +7210,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
       const tokens = await cardAdapter.getMerchantTokens(cardId);
       res.json(tokens);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // DELETE /api/cards/:cardId/merchant-tokens/:tokenId — revoke a merchant token
@@ -7222,7 +7239,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       res.json({ success: true, merchantName: result.merchantName });
     } catch (e: any) {
       const status = e.message?.includes("not found") ? 404 : 500;
-      res.status(status).json({ message: e.message });
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Something went wrong. Please try again."); return; }
+      res.status(status).json({ message: e.message || "Something went wrong. Please try again." });
     }
   });
 
@@ -7253,7 +7273,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       });
 
       res.json({ success: true, merchantName: result.merchantName });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── PCI DSS Card Compliance Infrastructure ──────────────────────────────────
@@ -7351,7 +7371,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       }
 
       res.json({ transactions: txs, cards: safeCards, disputes });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Chargeback Dispute Management ─────────────────────────────────────────
@@ -7365,7 +7385,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (userId) query = query.where(eq(cardChargebacks.userId, userId));
       const disputes = await query.orderBy(desc(cardChargebacks.createdAt)).limit(100);
       res.json(disputes);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // POST /api/admin/card-disputes — initiate chargeback dispute query
@@ -7396,7 +7416,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       });
 
       res.status(201).json(dispute);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // PATCH /api/admin/card-disputes/:id — update dispute status/notes (support admin)
@@ -7415,7 +7435,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const [updated] = await db.update(cardChargebacks).set(updates).where(eq(cardChargebacks.id, parseInt(id))).returning();
       await auditLog(req, "CHARGEBACK_UPDATED", "card_chargeback", id, { updates });
       res.json(updated);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // POST /api/admin/card-transactions/:id/reverse — manual wallet credit (Finance Admin only)
@@ -7457,7 +7477,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       res.json({ success: true, amountNgn: result.amountNgn, message: `₦${result.amountNgn.toLocaleString("en-NG")} credited to user wallet.` });
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: e.message });
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Something went wrong. Please try again."); return; }
+      res.status(status).json({ message: e.message || "Something went wrong. Please try again." });
     }
   });
 
@@ -7488,7 +7511,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       });
       res.status(201).json(vault);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7556,7 +7579,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       res.json(updated);
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: e.message });
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Something went wrong. Please try again."); return; }
+      res.status(status).json({ message: e.message || "Something went wrong. Please try again." });
     }
   });
 
@@ -7606,7 +7632,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           : `Your lock has matured, so there's no penalty. You'll receive the full ₦${quote.payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Could not price this withdrawal" });
+      internalError(res, e, "Could not price this withdrawal");
     }
   });
 
@@ -7662,7 +7688,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         totalNetMargin: Number(totals?.net ?? 0).toFixed(2),
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7749,7 +7775,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         },
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7786,7 +7812,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const controls = await storage.getAllControls();
       res.json(controls);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7811,7 +7837,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "CONTROL_UPDATE", "control", key, { key, value: validated.value, description });
       res.json(updated);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7821,7 +7847,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const banner = await storage.getActiveBanner();
       res.json(banner ?? null);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7830,7 +7856,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const banners = await storage.getActiveBanners();
       res.json(banners);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7840,7 +7866,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       res.json(await storage.getAllBanners());
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7859,7 +7885,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "BANNER_CREATE", "banner", String(banner.id), { title: title || "(image banner)" });
       res.status(201).json(banner);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7882,7 +7908,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "BANNER_DELETE", "banner", String(id));
       res.json({ success: true });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7893,7 +7919,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "BANNER_ACTIVATE", "banner", String(id));
       res.json({ success: true });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -7903,7 +7929,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "BANNER_DEACTIVATE_ALL", "banner");
       res.json({ success: true });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -8037,7 +8063,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
       res.json(shaped);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -8090,7 +8116,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         bankName: result.bankName,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Lookup failed" });
+      internalError(res, e, "Lookup failed");
     }
   });
 
@@ -8689,7 +8715,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
       { res.json({ sent: true, dev_code: code }); return; }
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -8766,7 +8792,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const adminToken = issueAdminToken(userId);
       res.json({ verified: true, userId, adminToken });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -9175,7 +9201,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         },
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to read webhook failures" });
+      internalError(res, e, "Failed to read webhook failures");
     }
   });
 
@@ -9425,7 +9451,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
       res.json(conversation);
     } catch (e: any) {
-      res.status(500).json({ message: e?.message || "Could not load that conversation" });
+      internalError(res, e, "Could not load that conversation");
     }
   });
 
@@ -9450,7 +9476,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
       res.json(await loadConversationById(userId, id));
     } catch (e: any) {
-      res.status(500).json({ message: e?.message || "Could not open that conversation" });
+      internalError(res, e, "Could not open that conversation");
     }
   });
 
@@ -9466,7 +9492,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await startNewConversation(getUserId(req));
       res.json({ success: true, turns: [] });
     } catch (e: any) {
-      res.status(500).json({ message: e?.message || "Could not start a new conversation" });
+      internalError(res, e, "Could not start a new conversation");
     }
   });
 
@@ -9969,7 +9995,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       logSecurityEvent("session_revoked", { userId, ipAddress: getClientIp(req), details: "Other sessions revoked after a transfer PIN change" });
       res.json({ success: true, hasPin: true, message: hasExistingPin ? "PIN updated successfully." : "PIN set successfully." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to set PIN." });
+      internalError(res, e, "Failed to set PIN.");
     }
   });
 
@@ -9992,7 +10018,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       logSecurityEvent("pin_reset_otp_sent", { userId, ipAddress: getClientIp(req), details: `PIN reset OTP sent to ${maskedEmail}` });
       res.json({ sent: true, maskedEmail });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to send reset code." });
+      internalError(res, e, "Failed to send reset code.");
     }
   });
 
@@ -10015,7 +10041,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       logSecurityEvent("pin_reset", { userId, ipAddress: getClientIp(req), details: "Transfer PIN reset via OTP" });
       res.json({ success: true, message: "PIN reset successfully." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to reset PIN." });
+      internalError(res, e, "Failed to reset PIN.");
     }
   });
 
@@ -10036,7 +10062,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
       res.json({ success: true, message: "User's PIN cleared. They will be prompted to set a new one." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to trigger PIN reset." });
+      internalError(res, e, "Failed to trigger PIN reset.");
     }
   });
 
@@ -10063,7 +10089,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
       res.json({ success: true, message: "Account unlocked. User must set a new Transfer PIN on next transfer attempt." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to unblock account." });
+      internalError(res, e, "Failed to unblock account.");
     }
   });
 
@@ -10084,7 +10110,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
       res.json({ success: true, message: "Login access restored for user." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to unlock login." });
+      internalError(res, e, "Failed to unlock login.");
     }
   });
 
@@ -10120,7 +10146,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           isCurrent: sessionToken === currentToken,
         })),
       );
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // DELETE /api/sessions/:id — revoke a specific session
@@ -10172,7 +10198,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.execute(sql`DELETE FROM sessions WHERE sid = ${row.sessionToken}`);
       logSecurityEvent("session_revoked", { userId, ipAddress: getClientIp(req), details: `Session ${req.params.id} revoked by user` });
       res.json({ success: true, message: "Session revoked." });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // DELETE /api/sessions (all except current)
@@ -10191,7 +10217,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
       logSecurityEvent("session_revoked", { userId, ipAddress: getClientIp(req), details: `${toRevoke.length} other session(s) revoked` });
       res.json({ success: true, revoked: toRevoke.length });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── RBAC Admin Role Management ────────────────────────────────────────────────
@@ -10216,7 +10242,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.update(users).set(updates).where(eq(users.id, userId));
       await auditLog(req, "RBAC_UPDATE", "user", userId, { updates, updatedBy: adminId });
       res.json({ success: true, updates });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // GET /api/admin/users/:userId/cards — list user's virtual cards (card admin access)
@@ -10225,7 +10251,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const { userId } = req.params;
       const cards = await db.select().from(virtualCards).where(eq(virtualCards.userId, userId)).orderBy(desc(virtualCards.createdAt));
       res.json(cards);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // GET /api/admin/users/:userId/card-transactions — list user's card txs (card admin access)
@@ -10234,7 +10260,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const { userId } = req.params;
       const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.userId, userId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
       res.json(txs);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Security Events (Admin monitoring) ───────────────────────────────────────
@@ -10253,7 +10279,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       const rows = await query.orderBy(desc(securityEvents.createdAt)).limit(limit).offset(offset);
       res.json(rows);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Security Verification Suite (Super-Admin) ─────────────────────────────────
@@ -10262,7 +10288,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const report = await runVerificationSuite();
       res.json(report);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ══ Admin Audit Log ══════════════════════════════════════════════════════════
@@ -10275,7 +10301,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .limit(limit + offset);
       const paged = rows.reverse().slice(offset, offset + limit);
       return res.json({ logs: paged });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
   // ══ Guest Support Chat (pre-login visitors) ════════════════════════════════
@@ -10325,7 +10351,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         isRead: false,
       }).returning();
       return res.json({ success: true, id: row.id, sessionId: thread });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
   /*
@@ -10360,7 +10386,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const rows = await db.select().from(guestSupportMessages)
         .where(eq(guestSupportMessages.sessionId, sessionId));
       return res.json({ messages: rows.sort((a,b) => +new Date(a.createdAt||0) - +new Date(b.createdAt||0)) });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
   app.get("/api/admin/guest-support", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
@@ -10382,7 +10408,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         createdAt: msgs[0]?.createdAt,
       }));
       return res.json({ threads: threadList.reverse() });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
   // NOTE: Landing-page emails are answered from the support@ inbox, not in-app.
@@ -10392,7 +10418,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.update(guestSupportMessages).set({ isRead: true })
         .where(eq(guestSupportMessages.sessionId, req.params.sessionId));
       return res.json({ success: true });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
   // ── Webhook source-IP allowlist enforcement ───────────────────────────────
@@ -10416,7 +10442,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         success: true,
         message: `Webhook IP allowlist enabled for ${ips.length} IP(s). Also set WEBHOOK_IP_ALLOWLIST_ENABLED=true in Railway to persist across restarts.`,
       });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
 
@@ -10427,7 +10453,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!action || !category) return res.status(400).json({ message: "action and category required" });
       await logAdminAction(req, { action, category, targetId, details });
       return res.json({ success: true });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
   // 22-point security audit suite (super-admin only)
@@ -10435,7 +10461,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const report = await runAuditSuite();
       res.json(report);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Notifications ──────────────────────────────────────────────────────────
@@ -10453,7 +10479,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const tiers = await getPricingTiers();
       res.json(tiers);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** GET /api/admin/pricing-tiers — admin: all tiers including inactive */
@@ -10461,7 +10487,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const tiers = await db.select().from(adminPricingTiers).orderBy(adminPricingTiers.sortOrder, adminPricingTiers.minAmount);
       res.json(tiers);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /**
@@ -10479,7 +10505,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         issues,
         note: "Amounts matching no tier fall back to the outbound_fee_flat_rate control, floored at the 9PSB wholesale cost.",
       });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** POST /api/admin/pricing-tiers — super-admin only: create a new tier */
@@ -10502,7 +10528,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }).returning();
       await auditLog(req, "PRICING_TIER_CREATE", "control", String(tier.id), { label, minAmount, maxAmount, standardFee, tokenFee });
       res.status(201).json(tier);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** PATCH /api/admin/pricing-tiers/:id — super-admin only: update a tier */
@@ -10523,7 +10549,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!updated) { res.status(404).json({ message: "Tier not found" }); return; }
       await auditLog(req, "PRICING_TIER_UPDATE", "control", String(tierId), updates);
       res.json(updated);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** DELETE /api/admin/pricing-tiers/:id — super-admin only: remove a tier */
@@ -10533,7 +10559,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.delete(adminPricingTiers).where(eq(adminPricingTiers.id, tierId));
       await auditLog(req, "PRICING_TIER_DELETE", "control", String(tierId), {});
       res.json({ success: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Referral System ─────────────────────────────────────────────────────────
@@ -10558,7 +10584,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         stats: { pending, completed, totalTokensEarned },
         shareLink: `https://pulsepay.com.ng/register?ref=${userRow.referralCode}`,
       });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** GET /api/pricing/fee-preview?amount=&userId= — preview fee without consuming token */
@@ -10569,7 +10595,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (isNaN(amount) || amount <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const result = await previewTransferFee(userId, amount);
       res.json(result);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** GET /api/admin/referrals — admin: all referrals with user details */
@@ -10594,7 +10620,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         budgetCap: parseInt(String(budgetCap?.value ?? "10000"), 10),
         tokensAwarded: parseInt(String(tokensAwarded?.value ?? "0"), 10),
       });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** PATCH /api/admin/users/:id/adjust-tokens — super-admin only: manually add/remove tokens */
@@ -10611,7 +10637,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       await auditLog(req, "TOKEN_ADJUST", "user", targetUserId, { adminId, delta, reason: reason || "Manual adjustment", newBalance: updated.freeTransferTokens });
       res.json({ success: true, freeTransferTokens: updated.freeTransferTokens });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   app.get("/api/notifications", isAuthenticated, async (req, res) => {
@@ -10620,7 +10646,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       const items = await storage.getNotifications(userId);
       res.json(items);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   app.patch("/api/notifications/read-all", isAuthenticated, async (req, res) => {
@@ -10629,7 +10655,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       await storage.markAllNotificationsRead(userId);
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   app.patch("/api/notifications/:id/read", isAuthenticated, async (req, res) => {
@@ -10640,7 +10666,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
       await storage.markNotificationRead(id, userId);
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // Delete a single notification (called from app when user dismisses)
@@ -10652,7 +10678,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (isNaN(id)) { res.status(400).json({ message: "Invalid notification id" }); return; }
       await storage.deleteNotification(userId, id);
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to delete notification" }); }
+    } catch (e: any) { internalError(res, e, "Failed to delete notification"); }
   });
 
   // Delete ALL notifications for this user
@@ -10662,7 +10688,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       await storage.deleteAllNotifications(userId);
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to delete notifications" }); }
+    } catch (e: any) { internalError(res, e, "Failed to delete notifications"); }
   });
 
   app.post("/api/admin/notifications/send", isAuthenticated, isAdminMiddleware, async (req, res) => {
@@ -10690,7 +10716,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         await Promise.allSettled(allSubs.map((s) => sendWebPush(s, pushPayload)));
         res.json({ ok: true, sent: allUsers.length });
       }
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Web Push ────────────────────────────────────────────────────────────────
@@ -10725,7 +10751,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
       const unique = Array.from(seen.values());
       res.json(unique);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // Admin: delete a notification broadcast — removes from ALL user inboxes
@@ -10742,7 +10768,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         and(eq(notifications.title, target.title), eq(notifications.body, target.body))
       );
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // Admin: delete a notification for a specific user only
@@ -10764,7 +10790,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         )
       );
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
 
@@ -10792,7 +10818,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
 
       res.json({ ok: true, dispute });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // User: Get their own disputes
@@ -10804,7 +10830,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .where(eq(disputes.userId, userId))
         .orderBy(desc(disputes.createdAt));
       res.json(myDisputes);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // Admin: List ALL disputes
@@ -10834,7 +10860,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .leftJoin(users, eq(disputes.userId, users.id))
         .orderBy(desc(disputes.createdAt));
       res.json(allDisputes);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // Admin: Update dispute status + notes
@@ -10894,7 +10920,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       res.json({ ok: true, dispute: updated });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   app.get("/api/push/vapid-key", (_req, res) => {
@@ -10909,7 +10935,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!endpoint || !keys?.p256dh || !keys?.auth) { res.status(400).json({ message: "Invalid subscription" }); return; }
       await storage.savePushSubscription(userId, { endpoint, p256dh: keys.p256dh, auth: keys.auth });
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   app.delete("/api/push/unsubscribe", isAuthenticated, async (req: any, res) => {
@@ -10919,7 +10945,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!endpoint) { res.status(400).json({ message: "endpoint required" }); return; }
       await storage.deletePushSubscription(userId, endpoint);
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── User: Card Transactions (card-specific, isolated from main wallet feed) ──
@@ -10945,7 +10971,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
       const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.allaweeCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
       res.json(txs);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Admin: Gateway Inflow Tracking ────────────────────────────────────────────
@@ -10976,7 +11002,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const uniqueUsers = 0; // transactions table uses wallet IDs, not userId directly
 
       res.json({ inflows, summary: { total: totalInflow, count: inflows.length, uniqueUsers, days } });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Admin: Velocity Limits (read + update) ────────────────────────────────────
@@ -10990,13 +11016,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (categoryCode) { res.json(await bills.listBillers(String(categoryCode))); return; }
       { res.json(await bills.getBillerCategories()); return; }
     } catch (err: any) {
-      res.status(502).json({ message: err.message || "Failed to load the bills catalog. Ensure VAS/Bills Payment is activated for your 9PSB (or Flutterwave) account." });
+      console.error("[route] provider failure:", err?.stack ?? err?.message);
+      res.status(502).json({ message: "Failed to load the bills catalog. Ensure VAS/Bills Payment is activated for your 9PSB (or Flutterwave) account." });
     }
   });
 
   app.get("/api/admin/bills/mapping", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try { res.json(await bills.getProductMap()); }
-    catch (err: any) { res.status(500).json({ message: err.message || "Failed to load bills mapping" }); }
+    catch (err: any) { internalError(res, err, "Failed to load bills mapping"); }
   });
 
   app.put("/api/admin/bills/mapping", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
@@ -11005,7 +11032,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await bills.setProductMap(map);
       res.json({ success: true, map: await bills.getProductMap() });
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to save bills mapping" });
+      internalError(res, err, "Failed to save bills mapping");
     }
   });
 
@@ -11014,7 +11041,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const velKeys = ["max_daily_transfer_ngn", "max_single_transfer_ngn", "min_transfer_ngn", "max_add_funds_daily_ngn"];
       const rows = await db.select().from(bankControls).where(inArray(bankControls.key, velKeys));
       res.json(rows);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   app.patch("/api/admin/velocity", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
@@ -11026,7 +11053,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.update(bankControls).set({ value, updatedAt: new Date() }).where(eq(bankControls.key, key));
       await auditLog(req, "VELOCITY_UPDATE", "system", key, { value });
       res.json({ success: true, key, value });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Admin: Provider Float / Balance Monitor ───────────────────────────────────
@@ -11076,7 +11103,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         walletCount: walletRows.length,
         timestamp: new Date().toISOString(),
       });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Item 11: Float Monitor — 4-hour cron + low-balance alert emails ─────────
@@ -11388,7 +11415,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const limit = Math.min(parseInt(req.query.limit as string) || 30, 90);
       const reports = await db.select().from(reconciliationReports).orderBy(desc(reconciliationReports.runDate)).limit(limit);
       res.json(reports);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── PATCH /api/admin/float-threshold — Update float alert threshold ─────────
@@ -11401,7 +11428,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .onConflictDoUpdate({ target: bankControls.key, set: { value: String(val), updatedAt: new Date() } });
       await auditLog(req, "FLOAT_THRESHOLD_UPDATE", "system", "float_alert_threshold_usd", { threshold: val });
       res.json({ success: true, threshold: val });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── GET /api/admin/export — CSV export for Users, Transactions, Revenue ──────
@@ -11439,7 +11466,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       res.setHeader("Content-Type", "text/csv");
       res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
       res.send(csv);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── POST /api/admin/temporary-invites — super-admin only ─────────────────
@@ -11459,7 +11486,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const url = `${domain}/demo?token=${token}`;
       await auditLog(req, "INVITE_GENERATED", "system", "temporary_invites", { recipientName: recipientName.trim(), expiresAt, hours: h });
       res.json({ url, token, recipientName: recipientName.trim(), expiresAt });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── GET /api/admin/temporary-invites — list all temporary invites ─────────
@@ -11467,7 +11494,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const rows = await db.select().from(temporaryInvites).orderBy(desc(temporaryInvites.createdAt)).limit(100);
       res.json(rows);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── DELETE /api/admin/temporary-invites/:id — revoke a temporary invite ──
@@ -11475,7 +11502,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       await db.delete(temporaryInvites).where(eq(temporaryInvites.id, parseInt(req.params.id)));
       res.json({ success: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── POST /api/invites/validate — public token gate ────────────────────────
@@ -11499,7 +11526,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       res.json({ valid: true, recipientName: invite.recipientName });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Card / ATM Funding via Flutterwave ────────────────────────────────────
@@ -11532,7 +11559,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         publicKey: init.publicKey,
         amount: numAmount,
       }); return; }
-    } catch (e: any) { res.status(503).json({ message: e.message }); }
+    } catch (e: any) {
+      console.error("[fund-card/initialize] provider failure:", e?.stack ?? e?.message);
+      res.status(503).json({ message: "Card funding is temporarily unavailable. Please try again shortly." });
+    }
   });
 
   // Step 2: Verify — validates payment and credits wallet
@@ -11670,7 +11700,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transactionId: result.transaction?.id });
-    } catch (e: any) { { res.status(500).json({ message: e.message }); return; } }
+    } catch (e: any) { { internalError(res, e); return; } }
   });
 
   // ── Bank Statement Request ────────────────────────────────────────────────
@@ -11957,7 +11987,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const accounts = await listLifecycleAccounts(state as any);
       res.json({ count: accounts.length, accounts });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to load lifecycle accounts" });
+      internalError(res, e, "Failed to load lifecycle accounts");
     }
   });
 
@@ -11975,7 +12005,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }).from(users).where(eq(users.isAdmin, true));
       const currentId = getUserId(req);
       return res.json(admins.filter(a => a.id !== currentId));
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
 
@@ -12129,7 +12159,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
     } catch (e: any) {
       console.error("[Compliance] GET /users error:", e);
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12166,7 +12196,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       res.json({ ok: true, riskRating });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12225,7 +12255,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
     } catch (e: any) {
       if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12260,7 +12290,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
     } catch (e: any) {
       if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12304,7 +12334,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
     } catch (e: any) {
       if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12366,7 +12396,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         })),
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12411,7 +12441,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         needsAttention: diverged,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12423,7 +12453,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       res.json(outcome);
     } catch (e: any) {
       if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12498,7 +12528,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           : {}),
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12564,7 +12594,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         },
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12636,7 +12666,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         limit,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12694,7 +12724,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         },
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Could not load business verification" });
+      internalError(res, e, "Could not load business verification");
     }
   });
 
@@ -12785,7 +12815,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         limitsChanged: false,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Could not submit business verification" });
+      internalError(res, e, "Could not submit business verification");
     }
   });
 
@@ -12818,7 +12848,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         })),
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -12928,7 +12958,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           : [],
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Could not record decision" });
+      internalError(res, e, "Could not record decision");
     }
   });
 
@@ -13031,7 +13061,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           : "9PSB rejected the submission. Their response is included verbatim — correct the bundle and resubmit.",
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -13060,7 +13090,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         members: status.members ?? null,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -13098,7 +13128,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       res.json({ ok: true, userId, accountType: "INDIVIDUAL" });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -13202,7 +13232,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         limit,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -13263,7 +13293,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         thresholds: { block: fraudEngine.BLOCK_THRESHOLD, review: fraudEngine.REVIEW_THRESHOLD },
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -13329,7 +13359,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       res.json({ ok: true, alertId, outcome, actionTaken });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Could not record review" });
+      internalError(res, e, "Could not record review");
     }
   });
 
@@ -13351,7 +13381,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         })),
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -13394,7 +13424,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         limit,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -13457,7 +13487,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         },
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -13553,7 +13583,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         format,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -13566,7 +13596,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .orderBy(complianceDocuments.uploadedAt);
       res.json({ documents: docs });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -13597,7 +13627,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       res.json({ ok: true, document: doc });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
