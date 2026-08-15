@@ -109,8 +109,9 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     blocking: false,
   },
   aiAssistant: {
-    envVars: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AI_BEDROCK_REGION"],
-    breaks: "PulseAssist answers nothing; every AI reply falls back to the generic unavailable message.",
+    envVars: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
+    breaks:
+      "The assistant answers nothing — every AI reply falls back to the generic unavailable message. AI_PROVIDER names a provider whose credentials are not reachable by the server process.",
     blocking: false,
   },
   sms: {
@@ -151,7 +152,22 @@ export interface ProviderFlags {
   smsConfigured: boolean;
   vapidConfigured: boolean;
   /** The AI provider reports itself configured (credentials resolvable). */
+  /**
+   * Whether the ACTIVE AI provider is configured — not whether any provider is.
+   *
+   * The first version of this flag was `bedrock.configured || gemini.configured`,
+   * which reported the assistant as ready whenever EITHER provider had credentials.
+   * On the live deployment that produced a readiness report saying `aiAssistant:
+   * configured` while /api/ai/status said `configured: false`, because AI_PROVIDER
+   * names Bedrock, Bedrock has no credentials, and an unused Gemini key was
+   * satisfying the check. A readiness report that contradicts the health endpoint is
+   * worse than no readiness report.
+   */
   aiConfigured: boolean;
+  /** Which AI provider is active. Diagnostic. */
+  aiProvider: string;
+  /** Credential source for the active provider: explicit-keys | ambient-role | none. */
+  aiCredentialSource: string;
 }
 
 export interface ReadinessReport {
@@ -175,6 +191,12 @@ export interface ReadinessReport {
     outbound: boolean;
     inbound: boolean;
     problem: string | null;
+  };
+  /** Which AI provider is active and whether it is configured. Diagnostic only. */
+  ai: {
+    provider: string;
+    configured: boolean;
+    credentialSource: string;
   };
   /** Which build is actually serving — see the note in computeReadiness(). */
   deployment: { commit: string; branch: string; startedAt: string; uptimeSeconds: number };
@@ -240,6 +262,19 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       outbound: flags.emailConfigured,
       inbound: flags.inboundEmailConfigured,
       problem: flags.emailProviderProblem,
+    },
+
+    /**
+     * Which AI provider is active and whether IT is configured.
+     *
+     * Names and booleans only, never a key. Reported here because "the assistant is
+     * down and I have connected AWS" is otherwise unanswerable from outside the
+     * container — which is exactly how PulseAssist stayed dead on the live platform.
+     */
+    ai: {
+      provider: flags.aiProvider,
+      configured: flags.aiConfigured,
+      credentialSource: flags.aiCredentialSource,
     },
     // Surfaced because NODE_ENV drives cookie flags (SameSite/Secure), HSTS and
     // logging, and Railway does not set it automatically — a wrong value here is
