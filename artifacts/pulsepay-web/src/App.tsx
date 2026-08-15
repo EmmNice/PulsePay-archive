@@ -61,7 +61,7 @@ import { useEffect, useState, useRef, useCallback, Component, lazy, Suspense } f
 import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
-import { ShieldCheck, Loader2, Eye, EyeOff, LogOut } from "lucide-react";
+import { ShieldCheck, Loader2, Eye, EyeOff, LogOut, Pencil } from "lucide-react";
 
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -343,51 +343,126 @@ function AppLockScreen({ onUnlocked, user }: Props) {
   }
 
   const firstName = user?.firstName || "there";
+  const avatarUrl = user?.profileImageUrl as string | undefined;
+
+  /**
+   * Initials for the avatar fallback.
+   *
+   * Matches `initials()` in components/Layout.tsx rather than importing it,
+   * because App.tsx is the module that decides whether Layout ever renders and
+   * pulling a component module in here for one helper inverts that.
+   */
+  const initials = [user?.firstName, user?.lastName]
+    .filter(Boolean)
+    .map((n: string) => n[0]?.toUpperCase())
+    .join("") || "PP";
+
+  /*
+   * Masked email, so the customer can confirm WHICH account they are unlocking
+   * without the address being readable over their shoulder. Same format as the
+   * one on the signup screen.
+   */
+  const maskedEmail = typeof user?.email === "string"
+    ? user.email.replace(/(.{2}).+(@.+)/, "$1***$2")
+    : null;
 
   return (
     <div className="fixed inset-0 z-[9999] bg-background flex flex-col items-center justify-center px-6">
-      <div className="w-full max-w-sm text-center">
-        {/* Shield Icon */}
-        <div className="w-20 h-20 rounded-3xl bg-primary/10 flex items-center justify-center mx-auto mb-6">
-          <ShieldCheck className="w-10 h-10 text-primary" />
+      <div className="w-full max-w-sm flex flex-col items-center">
+        {/*
+          Avatar instead of a generic shield.
+          The shield said "this is a security screen", which the customer already
+          knows; their own photo says "this is YOUR account", which is the thing
+          worth confirming before typing a password into a full-screen overlay.
+        */}
+        <div className="w-[72px] h-[72px] rounded-full overflow-hidden bg-primary-surface flex items-center justify-center mb-4 ring-1 ring-border/60">
+          {avatarUrl ? (
+            <img src={avatarUrl} alt="" className="w-full h-full object-cover" />
+          ) : (
+            <span className="text-xl font-bold text-primary">{initials}</span>
+          )}
         </div>
 
-        <h1 className="text-2xl font-bold text-foreground mb-1">Welcome back, {firstName}</h1>
-        <p className="text-sm text-muted-foreground mb-8">
-          Enter your password to continue
-        </p>
+        <p className="text-sm text-muted-foreground">Welcome Back</p>
+        <h1 className="text-2xl font-bold text-foreground mb-4">{firstName}</h1>
+
+        {/*
+          Which account this is, with a way to change it.
+          The pencil signs out rather than editing anything — on a re-auth screen
+          "use a different account" IS signing out, and pretending the field is
+          editable would be a lie about what the button does.
+        */}
+        {maskedEmail && (
+          <button
+            onClick={() => logout()}
+            className="inline-flex items-center gap-2 pl-3.5 pr-2.5 py-1.5 mb-6 rounded-full bg-muted/60 hover:bg-muted transition-colors group"
+            data-testid="lock-switch-account"
+            title="Sign out and use a different account"
+          >
+            <span className="text-xs font-medium text-foreground">{maskedEmail}</span>
+            <span className="w-px h-3.5 bg-border" />
+            <Pencil className="w-3.5 h-3.5 text-muted-foreground group-hover:text-foreground transition-colors" />
+          </button>
+        )}
 
         {/* Password form */}
         <form onSubmit={handlePasswordSubmit} className="w-full">
-          <div className="relative mb-4">
+          <label htmlFor="lock-password" className="block text-xs font-semibold text-foreground mb-1.5">
+            Password
+          </label>
+          <div className="relative mb-2">
             <input
+              id="lock-password"
               type={showPassword ? "text" : "password"}
               value={password}
               onChange={e => { setPassword(e.target.value); setError(""); }}
               placeholder="Enter your password"
               autoComplete="current-password"
+              autoFocus
               className="w-full px-4 py-3.5 pr-12 rounded-xl border border-border bg-card text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-all text-sm"
               disabled={loading}
+              data-testid="lock-password-input"
             />
             <button
               type="button"
               onClick={() => setShowPassword(v => !v)}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors p-1"
               tabIndex={-1}
+              aria-label={showPassword ? "Hide password" : "Show password"}
             >
               {showPassword ? <EyeOff className="w-4.5 h-4.5" /> : <Eye className="w-4.5 h-4.5" />}
             </button>
           </div>
 
+          {/*
+            A locked-out customer needs this, and it was not here before: after
+            enough wrong attempts the server blocks re-auth entirely, and the only
+            affordance on screen was "Sign out" — which loses the session without
+            explaining that resetting the password is the way back in.
+
+            A full page load, not a wouter navigate: this overlay renders inside
+            ProtectedRoute, so changing the location alone leaves it on screen.
+          */}
+          <div className="flex justify-end mb-4">
+            <a
+              href="/forgot-password"
+              className="text-xs font-semibold text-primary hover:underline"
+              data-testid="lock-reset-password"
+            >
+              Reset password
+            </a>
+          </div>
+
           {/* Error */}
           {error && (
-            <p className="text-xs text-destructive font-medium mb-4 px-2">{error}</p>
+            <p className="text-xs text-destructive font-medium mb-4 px-2 text-center">{error}</p>
           )}
 
           <button
             type="submit"
             disabled={loading || !password.trim()}
             className="w-full py-3.5 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            data-testid="lock-unlock-btn"
           >
             {loading ? (
               <>
@@ -399,6 +474,13 @@ function AppLockScreen({ onUnlocked, user }: Props) {
             )}
           </button>
         </form>
+
+        {/*
+          Deliberately NOT offering biometric unlock here — see the comment at the
+          top of this component. The previous implementation was a WebAuthn
+          assertion that verified nothing, and a fingerprint prompt that always
+          succeeds is worse than no fingerprint prompt.
+        */}
 
         {/* Sign out link */}
         <button

@@ -174,6 +174,9 @@ import {
 } from "../limits";
 import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
 import * as cardFees from "../cards/fees";
+// The single authority on the NGN/USD rate. Nothing else in this file may read
+// `card_settings.fx_*` or write a rate literal — there were four such readers.
+import * as cardFx from "../cards/fx";
 import { enforceFraudControls } from "../fraud/middleware";
 import * as fraudEngine from "../fraud/engine";
 
@@ -5196,6 +5199,65 @@ export async function registerRoutes(
     }
   });
 
+  /**
+   * GET /api/cards/fx — the live NGN→USD rate, and optionally a quote.
+   *
+   * Exists so the funding screen can show the customer what they will receive
+   * BEFORE they commit, which it previously could not: the old screen said "final
+   * USD amount shown after confirmation", because the rate lived only on the
+   * server and no endpoint exposed it. Asking someone to convert an unknown
+   * amount of money at an undisclosed rate is not a checkout flow.
+   *
+   * `effectiveRate` is returned at full precision on purpose. The client rounds
+   * it for display but must compute its preview from the unrounded value, or the
+   * preview disagrees with the server by a cent on some amounts — and a preview
+   * that disagrees with the charge is worse than no preview.
+   *
+   * This is a quote, not a reservation: it does not lock the rate. The funding
+   * request recalculates from scratch and rejects a stale preview with
+   * FX_RATE_CHANGED rather than honouring a number the customer saw minutes ago.
+   */
+  app.get("/api/cards/fx", isAuthenticated, async (req: any, res) => {
+    try {
+      const config = await cardFx.getFxConfig(db);
+      const raw = req.query.amountNgn;
+      const amountNgn = raw === undefined ? null : parseFloat(String(raw));
+
+      const body: Record<string, unknown> = {
+        // Names chosen to be unambiguous about which side of the spread they are.
+        baseRate: config.baseRate,
+        effectiveRate: config.effectiveRate,
+        markupRate: config.markupRate,
+        spreadIncluded: config.markupRate > 0,
+        isActive: config.isActive,
+        minFundNgn: config.minFundNgn,
+        maxFundNgn: config.maxFundNgn,
+        // How the customer-facing rate should be written: "₦1,674.75 = $1".
+        display: `₦${config.effectiveRate.toLocaleString("en-NG", { maximumFractionDigits: 2 })} = $1`,
+      };
+
+      if (amountNgn !== null && Number.isFinite(amountNgn) && amountNgn > 0) {
+        const quote = cardFx.quoteNgnToUsd(config, amountNgn);
+        const limits = cardFx.checkFundingLimits(config, amountNgn, quote.amountUsd);
+        body.quote = {
+          amountNgn: quote.amountNgn,
+          amountUsd: quote.amountUsd,
+          effectiveRate: quote.effectiveRate,
+          // The margin is deliberately NOT returned. The customer is entitled to
+          // the rate and the amount they receive; our margin on the trade is not
+          // part of that, and publishing it invites arbitrage against the spread.
+          acceptable: limits.ok,
+          rejectionCode: limits.code ?? null,
+          rejectionMessage: limits.message ?? null,
+        };
+      }
+
+      res.json(body);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message || "Could not load the exchange rate" });
+    }
+  });
+
   app.post("/api/cards/create", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -5762,25 +5824,176 @@ export async function registerRoutes(
         { res.json(toSafeCard(updated)); return; }
       }
 
-      // USD card: read FX settings from DB
-      const fxRows = await db.select().from(cardSettings).where(sql`key IN ('fx_base_rate', 'fx_markup_rate')`);
-      const fxBase = parseFloat(fxRows.find((r) => r.key === "fx_base_rate")?.value || process.env.NGN_USD_RATE || "1650");
-      const fxMarkup = parseFloat(fxRows.find((r) => r.key === "fx_markup_rate")?.value || "0.015");
+      /*
+       * USD card. The conversion is computed HERE, from the operator's live
+       * configuration, and never from anything the client sent.
+       */
+      const requestedNgn = parseFloat(amountNgn);
+      const fxConfig = await cardFx.getFxConfig(db);
+      const quote = cardFx.quoteNgnToUsd(fxConfig, requestedNgn);
 
-      const { amountUsd, effectiveRate, fxProfit } = await cardAdapter.fundCardUsd({ cardId, amountNgn: parseFloat(amountNgn), fxBaseRate: fxBase, fxMarkupRate: fxMarkup });
+      const limits = cardFx.checkFundingLimits(fxConfig, requestedNgn, quote.amountUsd);
+      if (!limits.ok) {
+        res.status(400).json({ code: limits.code, message: limits.message });
+        return;
+      }
 
-      await storage.debitWallet(wallet.id, parseFloat(amountNgn), `Fund USD card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
-      // SQL-relative increment for the same reason as the NGN branch above.
+      /*
+       * RATE-DRIFT GUARD.
+       *
+       * The client shows the customer a USD figure before they confirm. If the
+       * operator changes the rate in between, the customer would be charged
+       * against a rate they never saw. When the client tells us what it displayed
+       * and the server disagrees, refuse and hand back the fresh quote so the UI
+       * can show the new number and ask again.
+       *
+       * Optional so that non-browser callers and older clients keep working — its
+       * absence means "no preview was shown", not "any rate is acceptable".
+       */
+      const expectedUsd = req.body.expectedUsd === undefined ? null : parseFloat(req.body.expectedUsd);
+      if (expectedUsd !== null && Number.isFinite(expectedUsd) && Math.abs(expectedUsd - quote.amountUsd) >= 0.01) {
+        res.status(409).json({
+          code: "FX_RATE_CHANGED",
+          message: "The exchange rate changed while you were confirming. Please review the new amount.",
+          quote: {
+            amountNgn: quote.amountNgn,
+            amountUsd: quote.amountUsd,
+            effectiveRate: quote.effectiveRate,
+          },
+        });
+        return;
+      }
+
+      /*
+       * ORDER OF OPERATIONS: take the customer's naira FIRST, then fund at the
+       * issuer.
+       *
+       * This was the other way round. `fundCardUsd` calls Allawee and only then
+       * was `debitWallet` invoked — so a customer with an insufficient balance had
+       * their card funded at the issuer and was never charged for it. The wallet
+       * debit threw, the request 400'd, and the card carried real spendable USD
+       * that PulsePay had bought and never sold. It also left no local record at
+       * all: the `virtual_cards.balance` update came after the debit too, so
+       * PulsePay's own books showed nothing while the issuer's showed a credit.
+       *
+       * The debit is the authoritative sufficiency check (it is conditional in
+       * SQL), so it has to come before anything irreversible. If the issuer then
+       * refuses, we refund — the same shape as the issuance path, which charges
+       * its fee first and calls `refundIssuanceFee()` on provider failure.
+       */
+      const last4Usd = card.maskedNumber?.slice(-4) ?? "????";
+      await storage.debitWallet(
+        wallet.id,
+        requestedNgn,
+        `Fund USD card ···${last4Usd} — $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+        "card_funding",
+      );
+
+      try {
+        await cardAdapter.fundCardUsdAtIssuer({ cardId, amountUsd: quote.amountUsd });
+      } catch (issuerErr: any) {
+        /*
+         * The issuer refused after we took the money. Put it back.
+         *
+         * A failed refund is worse than a failed funding, so it is logged loudly
+         * and reported distinctly rather than folded into the generic 500 — this
+         * is the one branch where a customer is left out of pocket, and it must be
+         * findable without reading provider logs.
+         */
+        try {
+          await storage.creditWallet(
+            wallet.id,
+            requestedNgn,
+            `Refund — USD card funding failed at issuer (···${last4Usd})`,
+            "reversal",
+          );
+        } catch (refundErr: any) {
+          console.error(
+            `[CardFund] CRITICAL: issuer funding failed AND refund failed for user ${userId}, card ${cardId}, ₦${requestedNgn}:`,
+            refundErr?.message,
+          );
+          recordProviderFailure("card-funding", "refundAfterIssuerFailure", refundErr);
+          res.status(500).json({
+            code: "FUNDING_FAILED_REFUND_FAILED",
+            message:
+              "Your card could not be funded and the refund did not complete. Our team has been alerted — please contact support.",
+          });
+          return;
+        }
+        recordProviderFailure("allawee", "fundVirtualCard", issuerErr);
+        res.status(502).json({
+          code: "ISSUER_REFUSED",
+          message: "The card issuer could not complete this funding. You have not been charged.",
+        });
+        return;
+      }
+
+      /*
+       * Credit the card and write the ledger line in ONE transaction, recording
+       * the rate that was actually used.
+       *
+       * The rate is stored on the row rather than looked up at read time so that
+       * a historical conversion still reports the rate it happened at after the
+       * operator changes the setting. Without this, every past conversion silently
+       * re-prices itself in the admin ledger whenever the rate moves, which makes
+       * the FX revenue figure unreconcilable.
+       */
       const updated = await db.transaction(async (tx) => {
         const [u] = await tx.update(virtualCards)
-          .set({ balance: sql`${virtualCards.balance} + ${amountUsd.toFixed(2)}::numeric`, updatedAt: new Date() })
+          .set({ balance: sql`${virtualCards.balance} + ${quote.amountUsd.toFixed(2)}::numeric`, updatedAt: new Date() })
           .where(eq(virtualCards.cardId, cardId))
           .returning();
-        await tx.insert(cardTransactions).values({ cardId, userId, amount: String(amountUsd), currency: "USD", type: "CREDIT", status: "SUCCESS", description: `Fund from ₦${parseFloat(amountNgn).toLocaleString()} at rate ${effectiveRate.toFixed(2)}` });
+        await tx.insert(cardTransactions).values({
+          cardId,
+          userId,
+          amount: String(quote.amountUsd),
+          currency: "USD",
+          type: "CREDIT",
+          status: "SUCCESS",
+          description: `Fund from ₦${quote.amountNgn.toLocaleString("en-NG")} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+          sourceAmountNgn: quote.amountNgn.toFixed(2),
+          fxRate: quote.effectiveRate.toFixed(4),
+          fxBaseRate: quote.baseRate.toFixed(4),
+          fxMarkupRate: quote.markupRate.toFixed(6),
+          fxSpreadNgn: quote.fxSpreadNgn.toFixed(2),
+        });
         return u;
       });
-      await storage.recordRevenue("fx_spread", fxProfit, cardId, `FX spread on card funding (rate: ${effectiveRate.toFixed(2)})`);
-      res.json(toSafeCard(updated));
+
+      /*
+       * Revenue in NAIRA.
+       *
+       * The old figure was `amountNgn × markup / effectiveRate`, which is a USD
+       * amount, written into `platform_revenue.amount` next to transfer_margin and
+       * vtu_margin rows that are all naira. A ₦5,000 conversion earning ₦66.50 was
+       * booked as ₦0.04, so reported FX income was low by roughly the exchange
+       * rate itself.
+       */
+      await storage.recordRevenue(
+        "fx_spread",
+        quote.fxSpreadNgn,
+        cardId,
+        `FX spread on ₦${quote.amountNgn.toLocaleString("en-NG")} → $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+      );
+
+      /*
+       * Return the conversion, not just the card.
+       *
+       * The old response was `toSafeCard(updated)` alone, so the client was never
+       * told what rate applied or how many dollars arrived — which is why the
+       * screen had to say "final USD amount shown after confirmation". The
+       * receipt is now in the response.
+       */
+      res.json({
+        ...toSafeCard(updated),
+        conversion: {
+          amountNgn: quote.amountNgn,
+          amountUsd: quote.amountUsd,
+          effectiveRate: quote.effectiveRate,
+          baseRate: quote.baseRate,
+          markupRate: quote.markupRate,
+        },
+      });
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       res.status(status).json({ message: e.message });
@@ -5800,8 +6013,8 @@ export async function registerRoutes(
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
       if (parseFloat(card.balance) < amount) { res.status(400).json({ message: "Insufficient card balance" }); return; }
 
-      const fxRows = await db.select().from(cardSettings).where(sql`key = 'fx_base_rate'`);
-      const fxBase = parseFloat(fxRows[0]?.value || process.env.NGN_USD_RATE || "1650");
+      // Wholesale rate, from the single FX authority. No markup on withdrawal.
+      const fxBase = (await cardFx.getFxConfig(db)).baseRate;
 
       const currency = card.currency ?? "USD";
       const { amountNgn } = await cardAdapter.withdrawFromCard({ cardId, currency, amount, fxBaseRate: fxBase });
@@ -5949,14 +6162,125 @@ export async function registerRoutes(
     res.json(settings);
   });
 
-  app.patch("/api/admin/card-settings/:key", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  /**
+   * PATCH /api/admin/card-settings/:key — change a card setting.
+   *
+   * Hardened to match `PATCH /api/admin/controls/:key`, which validates its key
+   * and value and writes an audit entry. This route previously did none of that:
+   * it accepted any key name, wrote `String(value)` unvalidated, and logged
+   * nothing.
+   *
+   * That mattered most for the FX rate. `fx_base_rate = "abc"` was accepted, and
+   * every reader's `parseFloat` fallback then quietly rescued it to 1650 — so the
+   * operator saw their value saved, the panel displayed it, and customers
+   * converted at a rate nobody had chosen. A typo in the spread was worse:
+   * `fx_markup_rate = 15` (meaning 15%) is a 1500% spread, and nothing said so.
+   *
+   * Super-admin, because this is the price of money.
+   */
+  app.patch("/api/admin/card-settings/:key", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { key } = req.params;
       const { value } = req.body;
-      if (!value) { res.status(400).json({ message: "Value required" }); return; }
-      await db.update(cardSettings).set({ value: String(value), updatedAt: new Date(), updatedBy: getUserId(req) }).where(eq(cardSettings.key, key));
+      if (value === undefined || value === null || String(value).trim() === "") {
+        res.status(400).json({ message: "Value required" });
+        return;
+      }
+
+      /*
+       * Only keys that exist may be written.
+       *
+       * `db.update(...).where(key = ...)` silently no-ops on an unknown key, so a
+       * typo in the key name previously returned 200 with an empty body and
+       * changed nothing — indistinguishable from success.
+       */
+      const [existing] = await db.select().from(cardSettings).where(eq(cardSettings.key, key));
+      if (!existing) {
+        const [known] = await db.select({ key: cardSettings.key }).from(cardSettings);
+        res.status(404).json({
+          message: `Unknown card setting "${key}"`,
+          hint: known ? "Compare against GET /api/admin/card-settings." : undefined,
+        });
+        return;
+      }
+
+      const validation = cardFx.validateFxSetting(key, value);
+      if (!validation.ok) {
+        res.status(400).json({ message: validation.error });
+        return;
+      }
+
+      const next = String(value).trim();
+      await db.update(cardSettings)
+        .set({ value: next, updatedAt: new Date(), updatedBy: getUserId(req) })
+        .where(eq(cardSettings.key, key));
       const [updated] = await db.select().from(cardSettings).where(eq(cardSettings.key, key));
+
+      // The rate is a financial control; who changed it and from what has to be
+      // answerable later.
+      await auditLog(req, "CARD_SETTING_UPDATE", "card_setting", key, { from: existing.value, to: next });
+
       res.json(updated);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  /**
+   * GET /api/admin/cards/fx-conversions — the FX ledger and what it earned.
+   *
+   * Reads the rate SNAPSHOT stored on each row, not the current setting, so a
+   * historical conversion keeps reporting the rate it actually happened at. A
+   * ledger that re-prices itself when the operator changes the rate cannot be
+   * reconciled against the revenue it produced.
+   */
+  app.get("/api/admin/cards/fx-conversions", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Math.min(parseInt(String(req.query.limit ?? "100"), 10) || 100, 500);
+      const rows = await db
+        .select({
+          id: cardTransactions.id,
+          reference: cardTransactions.providerRef,
+          cardId: cardTransactions.cardId,
+          userId: cardTransactions.userId,
+          firstName: users.firstName,
+          lastName: users.lastName,
+          email: users.email,
+          amountUsd: cardTransactions.amount,
+          amountNgn: cardTransactions.sourceAmountNgn,
+          fxRate: cardTransactions.fxRate,
+          fxBaseRate: cardTransactions.fxBaseRate,
+          fxMarkupRate: cardTransactions.fxMarkupRate,
+          fxSpreadNgn: cardTransactions.fxSpreadNgn,
+          status: cardTransactions.status,
+          createdAt: cardTransactions.createdAt,
+        })
+        .from(cardTransactions)
+        .leftJoin(users, eq(users.id, cardTransactions.userId))
+        .where(sql`${cardTransactions.currency} = 'USD' AND ${cardTransactions.type} = 'CREDIT' AND ${cardTransactions.sourceAmountNgn} IS NOT NULL`)
+        .orderBy(desc(cardTransactions.createdAt))
+        .limit(limit);
+
+      const totalNgn = rows.reduce((s, r) => s + parseFloat(r.amountNgn ?? "0"), 0);
+      const totalUsd = rows.reduce((s, r) => s + parseFloat(r.amountUsd ?? "0"), 0);
+      const totalSpreadNgn = rows.reduce((s, r) => s + parseFloat(r.fxSpreadNgn ?? "0"), 0);
+
+      res.json({
+        conversions: rows.map((r) => ({
+          ...r,
+          customer: [r.firstName, r.lastName].filter(Boolean).join(" ") || r.email || r.userId,
+          // A reference the admin can quote back to a customer. providerRef is
+          // null for internal credits, so fall back to the ledger id.
+          reference: r.reference ?? `CTX-${r.id}`,
+        })),
+        totals: {
+          count: rows.length,
+          ngnConverted: parseFloat(totalNgn.toFixed(2)),
+          usdCredited: parseFloat(totalUsd.toFixed(2)),
+          fxSpreadNgn: parseFloat(totalSpreadNgn.toFixed(2)),
+        },
+        note: "Rates shown are the rates each conversion was executed at, not the current rate.",
+      });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -6375,8 +6699,22 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       // Only reverse DEBIT transactions
       if (tx.type !== "DEBIT" && tx.type !== "FEE") { res.status(400).json({ message: "Only DEBIT or FEE transactions can be reversed." }); return; }
 
+      /*
+       * Reverse at the rate the ORIGINAL transaction happened at, falling back to
+       * the current wholesale rate for rows written before the rate was recorded.
+       *
+       * This line used to be `parseFloat(tx.amount) * 1650` — a hardcoded rate,
+       * with a comment conceding it should pull live FX. It meant an operator who
+       * updated the rate in the admin panel changed funding, withdrawal and fees
+       * but not reversals, which kept using 1650 indefinitely. Worse than being
+       * stale: reversing a conversion at today's rate hands back a different
+       * amount of naira than the customer paid, so a reversal was a small
+       * unintended FX trade in whichever direction the rate had moved.
+       */
+      const historicalRate = tx.fxBaseRate ? parseFloat(tx.fxBaseRate) : null;
+      const reversalRate = historicalRate ?? (await cardFx.getFxConfig(db)).baseRate;
       const amountNgn = tx.currency === "USD"
-        ? parseFloat(tx.amount) * 1650  // Use approximate rate for reversals; production should pull live FX
+        ? parseFloat((parseFloat(tx.amount) * reversalRate).toFixed(2))
         : parseFloat(tx.amount);
 
       // Credit back to user's wallet
