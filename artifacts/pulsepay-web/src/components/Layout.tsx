@@ -84,6 +84,7 @@ export function Layout({
   children,
   title,
   onBack,
+  fill = false,
 }: {
   children: React.ReactNode;
   title?: string;
@@ -102,6 +103,21 @@ export function Layout({
    * thing at each depth.
    */
   onBack?: () => void;
+  /**
+   * Let the page own its own scrolling instead of scrolling with the document.
+   *
+   * The default shell is a document-height column: the header is `sticky`, the nav
+   * is `fixed`, and everything between scrolls as one page. That is right for a
+   * list of transactions and wrong for a chat, where the composer and the summary
+   * must stay put while only the message list moves. `sticky` cannot deliver that
+   * — it still travels once its container scrolls past.
+   *
+   * With `fill`, the shell is pinned to the viewport (`100dvh`, which accounts for
+   * mobile browser chrome and the keyboard where `100vh` does not) and the content
+   * area becomes a non-scrolling flex box. The page then decides which of its own
+   * regions scrolls.
+   */
+  fill?: boolean;
 }) {
   // Layout renders no sign-out control — that lives in Services. `logout` used
   // to be destructured here and never used.
@@ -235,7 +251,16 @@ export function Layout({
   };
 
   return (
-    <div className={`${activeTheme} min-h-screen bg-background flex flex-col`}>
+    <div
+      className={`${activeTheme} bg-background flex flex-col ${
+        fill
+          // Pinned to the viewport so nothing between the header and the nav can
+          // scroll the document. `min-h-0` lets the flex child shrink, which is
+          // what allows an inner region to be the scroller.
+          ? "h-[100dvh] overflow-hidden"
+          : "min-h-screen"
+      }`}
+    >
       {/* ── Top Header ── */}
       <header className="sticky top-0 z-40 flex h-14 items-center border-b border-border bg-background px-4">
         {isHome ? (
@@ -308,7 +333,12 @@ export function Layout({
       </header>
 
       {/* ── Page Content ── */}
-      <main className="flex-1 p-4 pb-24">
+      {/*
+        * `fill` pages get no padding and no bottom inset: they lay out their own
+        * regions and are responsible for clearing the fixed nav themselves, because
+        * only they know which part should sit above it.
+        */}
+      <main className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "flex-1 p-4 pb-24"}>
         {children}
       </main>
 

@@ -1,0 +1,229 @@
+/**
+ * Rendering one turn of a Fin conversation.
+ *
+ * ## The problem this solves
+ *
+ * Fin answers financial questions, and financial answers are mostly *tables*: a
+ * category and an amount, repeated. Rendered as prose inside one bubble, a spending
+ * breakdown becomes a wall the customer has to parse — and the amounts, which are
+ * the entire point, end up scattered mid-sentence at different horizontal positions.
+ *
+ * So a bullet of the shape `- **Electricity:** ₦2,000.00` is not rendered as a
+ * bullet. It becomes a row with the label left and the amount right-aligned, which
+ * is how every bank statement in the world presents the same information, and it
+ * makes a column of figures scannable and comparable at a glance.
+ *
+ * ## Deliberately not a markdown library
+ *
+ * Fin's formatting instructions permit bold, hyphen bullets and nothing else — no
+ * tables, no headings, no code. Pulling in a markdown renderer would add weight and
+ * an XSS surface to interpret syntax Fin is told not to emit, and it would render
+ * the amount rows as plain bullets anyway.
+ */
+import { Check, Copy } from "lucide-react";
+
+import { FinMark } from "@/components/brand/AssistMark";
+import { cn } from "@/lib/utils";
+
+export interface FinMessageModel {
+  role: "user" | "assistant";
+  text: string;
+  ts: number;
+  degraded?: boolean;
+  escalatedTicketReference?: string | null;
+  /** True while this turn is still being delivered to the server. */
+  sending?: boolean;
+  /** Set when the send failed, so the row can say so. */
+  failed?: boolean;
+}
+
+/** `**Electricity:** ₦2,000.00` → label + amount. */
+const AMOUNT_ROW = /^[-*]\s+(?:\*\*)?([^*:]{1,48}?)(?:\*\*)?\s*:\s*(?:\*\*)?\s*([₦$][\d,]+(?:\.\d{2})?)(?:\*\*)?\s*$/;
+
+/** A plain hyphen bullet with no amount. */
+const PLAIN_BULLET = /^[-*]\s+(.*)$/;
+
+/** Inline `**bold**`, the only inline syntax Fin is allowed to use. */
+function withBold(text: string, keyPrefix: string) {
+  return text.split(/\*\*(.+?)\*\*/g).map((part, i) =>
+    i % 2 === 1 ? (
+      <strong key={`${keyPrefix}-b${i}`} className="font-semibold">
+        {part}
+      </strong>
+    ) : (
+      part
+    ),
+  );
+}
+
+type Block =
+  | { kind: "text"; lines: string[] }
+  | { kind: "rows"; rows: { label: string; amount: string }[] }
+  | { kind: "bullets"; items: string[] };
+
+/**
+ * Group the reply into blocks.
+ *
+ * Consecutive amount rows become one table so they share an alignment column —
+ * emitting each as its own element would let their amounts drift apart.
+ */
+export function parseFinBlocks(text: string): Block[] {
+  const blocks: Block[] = [];
+
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trimEnd();
+    const amountMatch = line.match(AMOUNT_ROW);
+
+    if (amountMatch) {
+      const row = { label: amountMatch[1].trim(), amount: amountMatch[2].trim() };
+      const last = blocks[blocks.length - 1];
+      if (last?.kind === "rows") last.rows.push(row);
+      else blocks.push({ kind: "rows", rows: [row] });
+      continue;
+    }
+
+    const bulletMatch = line.match(PLAIN_BULLET);
+    if (bulletMatch) {
+      const item = bulletMatch[1].trim();
+      const last = blocks[blocks.length - 1];
+      if (last?.kind === "bullets") last.items.push(item);
+      else blocks.push({ kind: "bullets", items: [item] });
+      continue;
+    }
+
+    if (!line.trim()) {
+      // A blank line closes the current block so a following paragraph is separate.
+      if (blocks.length && blocks[blocks.length - 1].kind !== "text") continue;
+      const last = blocks[blocks.length - 1];
+      if (last?.kind === "text" && last.lines[last.lines.length - 1] !== "") last.lines.push("");
+      continue;
+    }
+
+    const last = blocks[blocks.length - 1];
+    if (last?.kind === "text") last.lines.push(line);
+    else blocks.push({ kind: "text", lines: [line] });
+  }
+
+  return blocks;
+}
+
+function BlockList({ blocks }: { blocks: Block[] }) {
+  return (
+    <>
+      {blocks.map((block, bi) => {
+        if (block.kind === "rows") {
+          return (
+            <div key={bi} className="my-2 -mx-0.5 divide-y divide-border/50 overflow-hidden rounded-xl border border-border/60">
+              {block.rows.map((row, ri) => (
+                <div key={ri} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <span className="min-w-0 truncate text-sm text-muted-foreground">{row.label}</span>
+                  {/*
+                    * Tabular figures so the digits occupy identical widths and a
+                    * column of amounts lines up. Without it, 1 is narrower than 8
+                    * and the decimal points wander.
+                    */}
+                  <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
+                    {row.amount}
+                  </span>
+                </div>
+              ))}
+            </div>
+          );
+        }
+
+        if (block.kind === "bullets") {
+          return (
+            <ul key={bi} className="my-1.5 space-y-1">
+              {block.items.map((item, ii) => (
+                <li key={ii} className="flex gap-2">
+                  <span className="mt-[0.45rem] h-1 w-1 shrink-0 rounded-full bg-current opacity-40" />
+                  <span className="min-w-0">{withBold(item, `${bi}-${ii}`)}</span>
+                </li>
+              ))}
+            </ul>
+          );
+        }
+
+        return (
+          <div key={bi} className="space-y-1.5">
+            {block.lines.map((line, li) =>
+              line ? <p key={li}>{withBold(line, `${bi}-${li}`)}</p> : null,
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function timeLabel(ts: number): string {
+  return new Date(ts).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit" });
+}
+
+export function FinMessage({
+  message,
+  copied,
+  onCopy,
+}: {
+  message: FinMessageModel;
+  copied: boolean;
+  onCopy: () => void;
+}) {
+  const isUser = message.role === "user";
+  const blocks = parseFinBlocks(message.text);
+
+  return (
+    <div className={cn("flex w-full gap-2", isUser ? "justify-end" : "justify-start")}>
+      {!isUser && (
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-surface">
+          <FinMark className="h-3.5 w-3.5 text-primary" />
+        </div>
+      )}
+
+      {/* max-w in ch rather than % so a line length stays readable on a tablet. */}
+      <div className={cn("flex min-w-0 max-w-[min(88%,46ch)] flex-col", isUser && "items-end")}>
+        <div
+          className={cn(
+            "w-full px-3.5 py-2.5 text-sm leading-relaxed",
+            isUser
+              ? "rounded-2xl rounded-br-md bg-primary-fill text-primary-foreground"
+              : "rounded-2xl rounded-bl-md border border-border/60 bg-card text-foreground shadow-e1",
+            message.sending && "opacity-70",
+            message.failed && "border-destructive/50",
+          )}
+        >
+          <BlockList blocks={blocks} />
+        </div>
+
+        <div className={cn("mt-1 flex items-center gap-2 px-1", isUser && "flex-row-reverse")}>
+          <span className="text-micro tabular-nums text-muted-foreground/70">
+            {message.sending ? "Sending…" : timeLabel(message.ts)}
+          </span>
+
+          {message.failed && <span className="text-micro text-destructive">Not delivered</span>}
+
+          {!isUser && !message.sending && (
+            <button
+              type="button"
+              onClick={onCopy}
+              // 44px target via padding, without inflating the row's visual height.
+              className="-my-2 flex items-center gap-1 py-2 text-micro text-muted-foreground/70 transition-colors hover:text-foreground"
+              aria-label="Copy this reply"
+            >
+              {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+              {copied ? "Copied" : "Copy"}
+            </button>
+          )}
+
+          {message.degraded && <span className="text-micro text-warning">from your records</span>}
+
+          {message.escalatedTicketReference && (
+            <span className="text-micro font-semibold text-primary">
+              case {message.escalatedTicketReference}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
