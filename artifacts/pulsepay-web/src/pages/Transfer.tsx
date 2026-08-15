@@ -208,10 +208,36 @@ export default function Transfer() {
     },
     onSuccess: (data: any) => {
       if (data?.resolved && data.isInternal) {
-        // A PulsePay account: fill the bank in for them.
-        setSelectedBank("pulsepay");
-        setSelectedBankName("PulsePay");
-        setVerifiedAccount({ accountName: data.accountName });
+        /*
+         * This account belongs to another PulsePay customer. Switch the whole
+         * flow to the PulsePay transfer path rather than staying on "Bank
+         * Transfer" with a `bankCode: "pulsepay"` placeholder.
+         *
+         * The placeholder used to be submitted straight to
+         * POST /api/transfers/external, which sends money out through 9PSB —
+         * the fee, the routing and the receipt were all wrong for what is
+         * actually an instant, free, internal movement. The backend now
+         * refuses that request outright (ACCOUNT_IS_INTERNAL), but the correct
+         * behaviour is to never construct it in the first place: resolving to a
+         * PulsePay account IS the signal to route through
+         * POST /api/transfers/internal, which resolves the recipient from our
+         * own database rather than from anything the client asserts.
+         */
+        setTransferType("internal");
+        setResolvedUser({
+          userId: data.userId,
+          firstName: null,
+          lastName: null,
+          accountName: data.accountName,
+          accountNumber: data.accountNumber,
+          bankName: "PulsePay",
+        });
+        setInternalAccountNumber(data.accountNumber);
+        // Clear external-only state so a later switch back to "Bank Transfer"
+        // does not carry over a stale bank/account pairing from this lookup.
+        setSelectedBank("");
+        setSelectedBankName("");
+        setVerifiedAccount(null);
         setResolveNotice(
           data.isSelf
             ? "This is your own account."
@@ -319,6 +345,41 @@ export default function Transfer() {
       }
       if (e instanceof ApiError && e.code === "ACCOUNT_LOCKED") {
         setStep("review");
+        return;
+      }
+
+      /*
+       * The backend has determined — from our own account mapping, not from
+       * anything this form sent — that the destination is a PulsePay customer.
+       * This should already be impossible to reach: resolve-account routes a
+       * PulsePay match to the internal flow before this mutation is ever built.
+       * It stays reachable in principle (a saved external beneficiary whose
+       * account has since become one of ours, a slow submit racing a lookup),
+       * so it is handled by actually switching flow rather than surfacing a
+       * confusing failure for what is, from the customer's side, a successful
+       * transfer waiting to happen.
+       */
+      if (e instanceof ApiError && e.code === "ACCOUNT_IS_INTERNAL") {
+        const toUserId = (e as any).data?.toUserId;
+        if (toUserId) {
+          setTransferType("internal");
+          setResolvedUser({
+            userId: toUserId,
+            firstName: null,
+            lastName: null,
+            accountName: verifiedAccount?.accountName || accountNumber,
+            accountNumber,
+            bankName: "PulsePay",
+          });
+          setInternalAccountNumber(accountNumber);
+          setInternalAmount(externalAmount);
+          setInternalNote(narration);
+        }
+        setStep("review");
+        toast({
+          title: "This is a PulsePay account",
+          description: "We've switched this to a PulsePay transfer — it's instant and free. Please confirm again.",
+        });
         return;
       }
 
