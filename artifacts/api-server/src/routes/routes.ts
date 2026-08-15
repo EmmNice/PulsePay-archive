@@ -5707,6 +5707,39 @@ export async function registerRoutes(
         { res.status(400).json({ message: "Bank code, account number, account name, and amount are required" }); return; }
       }
 
+      /*
+       * Refuse an external disbursement to an account we know is our own.
+       *
+       * 9PSB has confirmed PulsePay-to-PulsePay transfers are supported, which
+       * means "our own account" is no longer just a UX nicety on the resolve
+       * step — it is a real routing decision, and routing decisions must not be
+       * made by trusting whatever the client sends.
+       *
+       * /resolve-account already tells the client when an account number belongs
+       * to another PulsePay customer, and the transfer screen is expected to
+       * switch to /api/transfers/internal for it. But this endpoint cannot
+       * assume the client did that: `bankCode` and `accountName` here are
+       * caller-supplied and unrelated to what our own virtual_accounts table
+       * says. Trusting them is exactly how a real PulsePay account, submitted
+       * here with any bankCode, would leave as a genuine 9PSB disbursement
+       * against money that never needed to leave the platform — or how a
+       * spoofed accountName could misdescribe who money is actually reaching.
+       *
+       * The lookup is keyed on `accountNumber` alone, ignoring the client's
+       * `bankCode`, because that IS the check: an account number that is one of
+       * ours is one of ours regardless of what the caller claims about it.
+       */
+      const ownAccount = await storage.getVirtualAccountByNumber(String(accountNumber).trim());
+      if (ownAccount) {
+        res.status(409).json({
+          code: "ACCOUNT_IS_INTERNAL",
+          message:
+            "This account belongs to a PulsePay customer. Use a PulsePay transfer instead — it's instant and free.",
+          toUserId: ownAccount.user.id,
+        });
+        return;
+      }
+
       const parsed = parseFloat(amount);
       if (isNaN(parsed) || parsed < 100) { res.status(400).json({ message: "Minimum transfer amount is ₦100" }); return; }
 
