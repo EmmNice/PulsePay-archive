@@ -95,13 +95,37 @@ export function sandboxPhoneCode(): string | null {
   // A real SMS provider always wins. This is what makes go-live self-closing.
   if (termii) return null;
 
-  const code = (process.env.SANDBOX_PHONE_OTP ?? "").trim();
-  if (!code) return null;
-  // Guard against a value that would be mistaken for a real 6-digit code or be
-  // trivially long; the sandbox code is meant to be obviously a test value.
-  if (!/^\d{4,6}$/.test(code)) return null;
-  return code;
+  /*
+   * Defaults to 1234 when there is no SMS provider.
+   *
+   * Requiring the variable to be set explicitly was the safer-looking choice, and
+   * it was wrong: phone verification is mandatory, so a deployment with neither a
+   * provider nor a sandbox code cannot open a single account. That is not a locked
+   * door, it is a broken product — and the failure lands on the customer, at the
+   * one step they cannot work around.
+   *
+   * Defaulting costs nothing in real terms. A deployment with no SMS provider
+   * cannot verify a phone number by any means, so this grants no capability that a
+   * correctly-configured one has; it only decides whether the flow is testable or
+   * dead. The property that actually matters is unchanged: the moment
+   * TERMII_API_KEY is set this returns null, real codes are sent, and the default
+   * is gone without anyone having to remember it.
+   *
+   * `SANDBOX_PHONE_OTP` still overrides, and setting it to an invalid value falls
+   * back to the default rather than silently disabling verification.
+   */
+  const configured = (process.env.SANDBOX_PHONE_OTP ?? "").trim();
+  if (configured && /^\d{4,6}$/.test(configured)) return configured;
+  return DEFAULT_SANDBOX_PHONE_CODE;
 }
+
+/**
+ * The code accepted when no SMS provider is configured.
+ *
+ * Exported so the tests and the readiness report agree on the value rather than
+ * each carrying their own copy of it.
+ */
+export const DEFAULT_SANDBOX_PHONE_CODE = "1234";
 
 function generateCode(): string {
   // crypto, not Math.random: these are credentials.

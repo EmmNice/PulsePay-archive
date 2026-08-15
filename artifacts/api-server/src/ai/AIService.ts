@@ -38,6 +38,14 @@ import type { AIProviderName, IAIProvider } from "./types/IAIProvider.js";
 
 export interface AssistantReply {
   reply: string;
+  /**
+   * True when Fin judged the matter needs a human.
+   *
+   * Mirrors the `handover` flag on the ticket assistant so there is one convention
+   * in the codebase for "an assistant should stop here", rather than two that drift.
+   * The sentinel is stripped before the reply reaches the customer.
+   */
+  escalate?: boolean;
   /** True when the answer did not come from a model. */
   degraded: boolean;
   /** Machine-readable cause, for support. Safe to return to a client. */
@@ -192,8 +200,15 @@ export const AIService = {
       console.warn(`[AI] redacted from Fin context: ${promptRedactions.join(", ")}`);
     }
 
+    /*
+     * Replay more of the thread than before.
+     *
+     * Six turns was too short once conversations persisted across sessions: a
+     * follow-up like "and last month?" three exchanges later had nothing to bind to.
+     * Bounded because the financial context block is already substantial.
+     */
     const messages: AIMessage[] = [
-      ...(params.history ?? []).slice(-6).map((m) => ({
+      ...(params.history ?? []).slice(-12).map((m) => ({
         role: m.role,
         text: prepareForModel(m.text).text,
       })),
@@ -207,8 +222,22 @@ export const AIService = {
         messages,
         operation: "analyzeFinancialData",
       });
+
+      /*
+       * Strip the escalation sentinel before the customer sees it.
+       *
+       * The model appends [ESCALATE] on its own line for matters that must not be
+       * handled by an assistant — suspected fraud, missing money, account
+       * compromise. The flag travels to the caller; the marker never reaches the
+       * reply, because it is an internal signal and showing it would both confuse
+       * the customer and expose how Fin works.
+       */
+      const escalate = /\[ESCALATE\]\s*$/i.test(response.text.trim());
+      const cleaned = response.text.replace(/\[ESCALATE\]\s*$/i, "").trim();
+
       return {
-        reply: response.text,
+        reply: cleaned,
+        escalate,
         degraded: false,
         provider: response.provider,
         model: response.model,
