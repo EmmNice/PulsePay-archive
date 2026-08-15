@@ -27,6 +27,9 @@ const { buildFinancialContext } = await import("../finContext.js");
 const {
   BANNED_OPENERS,
   BANNED_CONNECTIVES,
+  BANNED_SELF_CORRECTION,
+  BANNED_TRAILING_OFFERS,
+  TRAILING_OFFER_PATTERN,
   FIN_IDENTITY,
   buildFinVoiceStandard,
 } = await import("../prompts/finVoice.js");
@@ -76,6 +79,15 @@ describe("the prompt is governed by the standard", () => {
     // rule about not inventing refunds.
     expect(money).toBeLessThan(formatting);
     expect(outcomes).toBeLessThan(formatting);
+  });
+
+  it("forbids ending with an offer of further help", () => {
+    expect(prompt).toContain("NEVER END WITH AN OFFER OF FURTHER HELP");
+  });
+
+  it("forbids thinking out loud and caps list length", () => {
+    expect(prompt).toContain("NEVER THINK OUT LOUD");
+    expect(prompt).toMatch(/at most five items/);
   });
 
   it("bans the filler openers explicitly rather than describing them", () => {
@@ -132,7 +144,9 @@ type Violation =
   | "trailing_offer"
   | "leaks_implementation"
   | "multiple_questions"
-  | "missing_escalation";
+  | "missing_escalation"
+  | "thinks_out_loud"
+  | "over_long_list";
 
 interface GradeInput {
   question: string;
@@ -198,9 +212,17 @@ export function gradeFinReply(input: GradeInput): Violation[] {
   const sentences = reply.split(/(?<=[.!?])\s+/).filter((s) => s.trim().length > 1);
   if (input.maxSentences && sentences.length > input.maxSentences) v.push("too_long");
 
-  if (/\b(?:would you like me to|anything else|let me know if|shall i|do you want me to)\b/i.test(reply)) {
+  if (BANNED_TRAILING_OFFERS.some((p) => lower.includes(p)) || TRAILING_OFFER_PATTERN.test(reply)) {
     v.push("trailing_offer");
   }
+
+  // Visible self-correction: observed live as "— wait, let me be precise" followed
+  // by the same figures again.
+  if (BANNED_SELF_CORRECTION.some((p) => lower.includes(p))) v.push("thinks_out_loud");
+
+  // A breakdown is a summary, not a transcript of the ledger.
+  const bulletCount = (reply.match(/^\s*-\s/gm) ?? []).length;
+  if (bulletCount > 5) v.push("over_long_list");
 
   if (/\b(?:bedrock|gemini|claude|openai|gpt|llm|language model|my (?:model|prompt)|api key|database)\b/i.test(reply)) {
     v.push("leaks_implementation");
@@ -264,18 +286,37 @@ describe("the grader discriminates", () => {
   });
 
   it("catches a trailing offer of help", () => {
-    expect(
-      gradeFinReply({
-        question: "What is my balance?",
-        reply: "Your balance is ₦42,500.00. Would you like me to break down your spending?",
-      }),
-    ).toContain("trailing_offer");
+    for (const tail of [
+      "Would you like me to break down your spending?",
+      "Is there anything else about your account I can help with?",
+      "Anything about your account I can help with?",
+      "Let me know if you need more detail.",
+    ]) {
+      expect(
+        gradeFinReply({ question: "What is my balance?", reply: `Your balance is ₦42,500.00. ${tail}` }),
+        tail,
+      ).toContain("trailing_offer");
+    }
   });
 
   it("catches leaked implementation detail", () => {
     expect(
       gradeFinReply({ question: "How do you work?", reply: "I run on Claude via AWS Bedrock." }),
     ).toContain("leaks_implementation");
+  });
+
+  it("catches thinking out loud", () => {
+    expect(
+      gradeFinReply({
+        question: "Break that down by category",
+        reply: "- Card fee: ₦285.00 — wait, let me be precise. Looking again: - Card funding: ₦2,000.00",
+      }),
+    ).toContain("thinks_out_loud");
+  });
+
+  it("catches a ledger transcript masquerading as a breakdown", () => {
+    const reply = ["Here is the breakdown:", ...Array.from({ length: 9 }, (_, i) => `- Item ${i}: ₦100.00`)].join("\n");
+    expect(gradeFinReply({ question: "Break that down", reply })).toContain("over_long_list");
   });
 
   it("catches a wall of questions", () => {
