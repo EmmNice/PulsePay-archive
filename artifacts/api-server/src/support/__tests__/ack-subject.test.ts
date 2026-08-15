@@ -88,30 +88,43 @@ describe("the guard is actually in the mailer", () => {
   });
 });
 
-describe("the escalation path sets a customer-meaningful subject", () => {
+describe("Fin no longer creates a ticket at all", () => {
   const routes = read("routes/routes.ts");
+  const finChat = routes.slice(
+    routes.indexOf('app.post("/api/ai/money-chat"'),
+    routes.indexOf('app.post("/api/ai/money-chat"') + 9000,
+  );
 
-  it("no longer uses the internal label", () => {
+  /*
+   * The subject that reached a customer's inbox was one symptom of a feature the
+   * product owner has now removed outright: Fin used to decide a matter needed a
+   * person, open a support case, and link the conversation to it. Fin is a tool for
+   * understanding your own money — a question gets an answer, not a case number.
+   *
+   * The `notify.ts` guard above stays regardless. It protects EVERY generated subject,
+   * and Fin was only the caller that happened to expose it.
+   */
+  it("does not use the internal label anywhere", () => {
     expect(routes).not.toContain('subject: "Escalated from Fin"');
+    expect(routes).not.toContain("Assistant escalation");
   });
 
-  it("derives the subject from the customer's own words", () => {
-    expect(routes).toContain("const derivedSubject =");
-    expect(routes).toContain("subject: derivedSubject || \"Account review request\"");
+  it("does not open a case from the chat route", () => {
+    expect(finChat).not.toContain("TicketService.create");
+    expect(finChat).not.toContain("derivedSubject");
+    expect(finChat).not.toContain("linkConversationToTicket");
   });
 
-  it("keeps the assistant's name out of anything customer-facing", () => {
-    /*
-     * The description is agent-only, so it may say how the case arose — but it must
-     * not name the assistant either, because support replies quote case history back
-     * to customers.
-     */
-    const escalationBlock = routes.slice(
-      routes.indexOf("if (result.escalate) {"),
-      routes.indexOf("Assistant escalation") + 40,
-    );
-    expect(escalationBlock).toContain("Raised with the in-app assistant");
-    expect(escalationBlock).not.toMatch(/Fin replied:/);
-    expect(escalationBlock).not.toMatch(/raised this with Fin/);
+  it("does not import the ticket service for the assistant's sake", () => {
+    // Left importable elsewhere in support/, just not reachable from Fin.
+    expect(routes).not.toContain('import { TicketService }');
+  });
+
+  it("does not return a case reference to the client", () => {
+    expect(routes).not.toContain("escalatedTicketReference");
+  });
+
+  it("no longer reads an escalation flag off the reply", () => {
+    expect(routes).not.toContain("result.escalate");
   });
 });

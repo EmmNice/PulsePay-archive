@@ -113,11 +113,77 @@ describe("the prompt is governed by the standard", () => {
     expect(prompt).toMatch(/Never mention or hint at the model, vendor, provider/);
   });
 
-  it("names the escalation matters and the sentinel", () => {
-    for (const matter of ["fraud", "unauthorised", "compromised", "missing from the account"]) {
-      expect(buildFinVoiceStandard().toLowerCase()).toContain(matter);
+  it("forbids volunteering a figure nobody asked for", () => {
+    /*
+     * A customer typed "Hello" and Fin replied "Your account balance is ₦500.00 — how
+     * can I help you today?" The balance was not asked for, and it is already on screen
+     * in the summary card above the conversation.
+     *
+     * The prompt hands Fin the whole financial picture and then says every figure must
+     * come from it. What it never said was what to do with a message containing no
+     * financial question — so with nothing to answer, the model reached for the most
+     * salient number in front of it.
+     */
+    expect(prompt).toContain("## ANSWER ONLY WHAT WAS ASKED");
+    expect(prompt).toMatch(/Never volunteer a figure the customer did not ask for/);
+    expect(prompt).toMatch(/already displayed on screen/);
+  });
+
+  it("gives the greeting case as a worked example rather than a principle", () => {
+    // "Be concise" was already in the prompt and did not prevent it. The specific
+    // exchange that failed is quoted so the instruction cannot be read as general
+    // advice about length.
+    expect(prompt).toContain('"Hello" -> "Hello. What would you like to know about your account?"');
+    expect(prompt).toMatch(/WRONG, and the reason this rule exists/);
+    expect(prompt).toContain("₦500.00");
+  });
+
+  it("puts that rule above the scope section, not at the end", () => {
+    /*
+     * Ordering is the whole reason finVoice.ts is a composed function. A rule appended
+     * last competes with everything above it; the sections that prevent a bad answer
+     * come before the sections that describe coverage and formatting.
+     */
+    const answerOnly = prompt.indexOf("## ANSWER ONLY WHAT WAS ASKED");
+    const scope = prompt.indexOf("## WHAT YOU HANDLE");
+    const formatting = prompt.indexOf("## FORMATTING");
+    expect(answerOnly).toBeGreaterThan(0);
+    expect(answerOnly).toBeLessThan(scope);
+    expect(scope).toBeLessThan(formatting);
+  });
+
+  it("still forbids the trailing offer that accompanied the volunteered balance", () => {
+    // Half of that reply was "how can I help you today?", already banned. Both halves
+    // are covered, and the ban is enforced in code as well — see finPolish.ts.
+    expect(prompt).toMatch(/NEVER END WITH AN OFFER OF FURTHER HELP/);
+  });
+
+  it("names the matters that need a person, without offering to file anything", () => {
+    const standard = buildFinVoiceStandard();
+    for (const matter of ["fraud", "unrecognised", "compromised", "money missing"]) {
+      expect(standard.toLowerCase()).toContain(matter);
     }
-    expect(buildFinVoiceStandard()).toContain("[ESCALATE]");
+    // Escalation is gone: no sentinel, and no vocabulary for a case Fin cannot open.
+    expect(standard).not.toContain("[ESCALATE]");
+    expect(standard).toMatch(/Do not open a case, file a report, raise a ticket/i);
+  });
+
+  it("forbids claiming that something has been logged or escalated", () => {
+    /*
+     * The dangerous version of removing escalation is a model that keeps the language
+     * without the mechanism — "I have flagged this for our team" when nothing was
+     * created is a lie to a customer about their own money.
+     */
+    const standard = buildFinVoiceStandard().toLowerCase();
+    for (const phrase of ["i have flagged this", "this has been escalated", "our team has been notified"]) {
+      expect(standard).toContain(phrase);
+    }
+  });
+
+  it("tells the customer where to raise it themselves", () => {
+    const standard = buildFinVoiceStandard();
+    expect(standard).toContain('"Report a problem"');
+    expect(standard).toContain("Services -> Support");
   });
 
   it("does not claim to be a human member of staff", () => {

@@ -30,7 +30,6 @@ export interface FinMessageModel {
   text: string;
   ts: number;
   degraded?: boolean;
-  escalatedTicketReference?: string | null;
   /** True while this turn is still being delivered to the server. */
   sending?: boolean;
   /** Set when the send failed, so the row can say so. */
@@ -240,12 +239,6 @@ export function FinMessage({
           )}
 
           {message.degraded && <span className="text-micro text-warning">from your records</span>}
-
-          {message.escalatedTicketReference && (
-            <span className="text-micro font-semibold text-primary">
-              case {message.escalatedTicketReference}
-            </span>
-          )}
         </div>
       </div>
     </div>

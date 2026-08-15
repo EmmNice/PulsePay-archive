@@ -10,11 +10,13 @@
  *
  * ## Scope
  *
- * Deliberately separate from support tickets. A ticket is a formal case with an SLA,
- * an assignee and an audit trail; a Fin thread is a conversation. Collapsing them
- * would put every idle question into the agent queue. When a conversation is
- * escalated, the thread is LINKED to the ticket rather than moved into it, so the
- * agent can read the context without the conversation becoming the case record.
+ * Deliberately separate from support tickets, and no longer connected to them at all.
+ *
+ * A Fin thread used to be linked to a support case when the assistant judged a matter
+ * needed a person. That was removed on the product owner's instruction: Fin is a tool
+ * for understanding your own money, and a question should get an answer rather than a
+ * case number. Support has its own front door and the customer decides when to use it,
+ * so nothing here files, routes or references a ticket.
  *
  * ## What is stored
  *
@@ -39,7 +41,6 @@ export interface FinConversation {
   id: number;
   title: string | null;
   turns: FinTurn[];
-  escalatedTicketReference: string | null;
 }
 
 /**
@@ -70,14 +71,22 @@ export async function ensureFinSchema(): Promise<void> {
           id            SERIAL PRIMARY KEY,
           user_id       VARCHAR NOT NULL,
           title         TEXT,
-          -- Set when the customer starts a new conversation. The old one is kept:
-          -- a customer who escalates later may need what they said last week.
+          -- Set when the customer starts a new conversation. The old one is kept
+          -- rather than deleted: "I have moved on from this thread" is not the same
+          -- instruction as "destroy this".
           closed_at     TIMESTAMPTZ,
-          -- Reference of the support ticket this thread was escalated into, if any.
-          ticket_reference TEXT,
           created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
           updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
         )
+      `);
+      /*
+       * Escalation was removed on the product owner's instruction, so the column that
+       * linked a thread to a support ticket goes with it. The tickets themselves are
+       * untouched — they live in their own table and are reachable from Support. All
+       * that is dropped is the link, which nothing reads any more.
+       */
+      await db.execute(sql`
+        ALTER TABLE fin_conversations DROP COLUMN IF EXISTS ticket_reference
       `);
       // One ACTIVE conversation per customer, enforced by the database rather than
       // by application checks — two tabs opening Fin at once would otherwise both
@@ -142,8 +151,8 @@ export async function getOrCreateActiveConversation(userId: string): Promise<num
 export async function loadActiveConversation(userId: string): Promise<FinConversation | null> {
   await ensureFinSchema();
 
-  const conv = await db.execute<{ id: number; title: string | null; ticket_reference: string | null }>(sql`
-    SELECT id, title, ticket_reference FROM fin_conversations
+  const conv = await db.execute<{ id: number; title: string | null }>(sql`
+    SELECT id, title FROM fin_conversations
       WHERE user_id = ${userId} AND closed_at IS NULL LIMIT 1
   `);
   const c = (conv.rows as any[])[0];
@@ -159,7 +168,6 @@ export async function loadActiveConversation(userId: string): Promise<FinConvers
   return {
     id: Number(c.id),
     title: c.title ?? null,
-    escalatedTicketReference: c.ticket_reference ?? null,
     turns: (msgs.rows as any[]).map((m) => ({
       role: m.role === "assistant" ? "assistant" : "user",
       text: String(m.body),
@@ -231,24 +239,6 @@ export async function startNewConversation(userId: string): Promise<void> {
   `);
 }
 
-/**
- * Link a conversation to the support ticket it was escalated into.
- *
- * The thread stays a Fin conversation. The ticket holds the case; this records
- * which conversation produced it, so an agent can read the context and the
- * customer is not asked to repeat what they already told Fin.
- */
-export async function linkConversationToTicket(
-  userId: string,
-  ticketReference: string,
-): Promise<void> {
-  await ensureFinSchema();
-  await db.execute(sql`
-    UPDATE fin_conversations SET ticket_reference = ${ticketReference}, updated_at = now()
-      WHERE user_id = ${userId} AND closed_at IS NULL
-  `);
-}
-
 /** The turns to replay to the model: most recent, oldest-first. */
 export function historyForModel(turns: FinTurn[]): { role: "user" | "assistant"; text: string }[] {
   return turns.slice(-MODEL_HISTORY_TURNS).map((t) => ({ role: t.role, text: t.text }));
@@ -288,7 +278,6 @@ export interface FinConversationSummary {
   createdAt: string;
   messageCount: number;
   active: boolean;
-  ticketReference: string | null;
 }
 
 /**
@@ -308,7 +297,6 @@ export async function listConversations(
     SELECT
       c.id,
       c.title,
-      c.ticket_reference,
       c.created_at,
       c.updated_at,
       c.closed_at,
@@ -337,8 +325,7 @@ export async function listConversations(
         createdAt: new Date(r.created_at).toISOString(),
         messageCount: Number(r.message_count),
         active: r.closed_at === null,
-        ticketReference: r.ticket_reference ?? null,
-      };
+          };
     });
 }
 
@@ -356,7 +343,7 @@ export async function loadConversationById(
   await ensureFinSchema();
 
   const conv = await db.execute<any>(sql`
-    SELECT id, title, ticket_reference FROM fin_conversations
+    SELECT id, title FROM fin_conversations
       WHERE id = ${conversationId} AND user_id = ${userId} LIMIT 1
   `);
   const c = (conv.rows as any[])[0];
@@ -372,7 +359,6 @@ export async function loadConversationById(
   return {
     id: Number(c.id),
     title: c.title ?? null,
-    escalatedTicketReference: c.ticket_reference ?? null,
     turns: (msgs.rows as any[]).map((m) => ({
       role: m.role === "assistant" ? "assistant" : "user",
       text: String(m.body),

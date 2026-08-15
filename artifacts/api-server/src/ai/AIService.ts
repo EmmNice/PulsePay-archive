@@ -39,14 +39,6 @@ import type { AIProviderName, IAIProvider } from "./types/IAIProvider.js";
 
 export interface AssistantReply {
   reply: string;
-  /**
-   * True when Fin judged the matter needs a human.
-   *
-   * Mirrors the `handover` flag on the ticket assistant so there is one convention
-   * in the codebase for "an assistant should stop here", rather than two that drift.
-   * The sentinel is stripped before the reply reaches the customer.
-   */
-  escalate?: boolean;
   /** True when the answer did not come from a model. */
   degraded: boolean;
   /** Machine-readable cause, for support. Safe to return to a client. */
@@ -225,15 +217,14 @@ export const AIService = {
       });
 
       /*
-       * Strip the escalation sentinel before the customer sees it.
+       * Strip a sentinel the prompt no longer asks for.
        *
-       * The model appends [ESCALATE] on its own line for matters that must not be
-       * handled by an assistant — suspected fraud, missing money, account
-       * compromise. The flag travels to the caller; the marker never reaches the
-       * reply, because it is an internal signal and showing it would both confuse
-       * the customer and expose how Fin works.
+       * Fin used to append [ESCALATE] for matters needing a person, and the route
+       * turned that into a support ticket. Escalation was removed on the product
+       * owner's instruction — Fin answers questions, it does not file cases. The
+       * strip stays because the instruction is gone from the prompt but the habit
+       * may not be gone from the model, and a customer must never see the marker.
        */
-      const escalate = /\[ESCALATE\]\s*$/i.test(response.text.trim());
       const cleaned = response.text.replace(/\[ESCALATE\]\s*$/i, "").trim();
 
       /*
@@ -254,7 +245,6 @@ export const AIService = {
 
       return {
         reply: polished,
-        escalate,
         degraded: false,
         provider: response.provider,
         model: response.model,
