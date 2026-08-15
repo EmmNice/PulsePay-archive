@@ -29,10 +29,18 @@ export default function ReactivateScreen() {
     setError('');
     setLoading(true);
     try {
-      // Backend: POST /api/auth/reactivate { userId, otp, deviceId }
+      // Backend: POST /api/auth/reactivate { otp, deviceId }
       await reactivate(params.userId || '', otp.trim());
       router.replace('/(tabs)');
     } catch (err: any) {
+      // The server identifies the account from the session created when the
+      // password was accepted, not from anything we send. If that session is gone
+      // the code is irrelevant — send the customer back to sign in for a new one.
+      if (err?.data?.code === 'REACTIVATION_NOT_STARTED') {
+        setOtp('');
+        router.replace('/(auth)/login');
+        return;
+      }
       setError(err?.message || 'Reactivation failed. Check your code and try again.');
     } finally {
       setLoading(false);
