@@ -27,12 +27,63 @@ export const RAW_NODE_ENV = process.env.NODE_ENV ?? "";
 export const NODE_ENV = RAW_NODE_ENV.trim().toLowerCase();
 
 /**
+ * Explicitly a non-production environment, stated by the operator.
+ *
+ * This is the only thing that can override the hosted-platform signal below, so
+ * running locally with NODE_ENV=development behaves exactly as it always has.
+ */
+const explicitlyNonProduction = NODE_ENV === "development" || NODE_ENV === "test";
+
+/**
+ * A signal that we are running on a hosting platform rather than a laptop.
+ *
+ * Railway injects these into every deployment. They are not configuration anyone
+ * has to remember to set, which is the entire point.
+ */
+const hostedDeployment = !!(
+  process.env.RAILWAY_ENVIRONMENT ||
+  process.env.RAILWAY_PROJECT_ID ||
+  process.env.RAILWAY_SERVICE_ID ||
+  process.env.RAILWAY_ENVIRONMENT_NAME
+);
+
+/**
  * True when this is a production deployment.
  *
- * Use this instead of comparing `process.env.NODE_ENV` directly, so a stray
- * space or capital letter cannot switch protections off.
+ * Use this instead of comparing `process.env.NODE_ENV` directly, so a stray space
+ * or capital letter cannot switch protections off.
+ *
+ * ## Why NODE_ENV alone is not enough
+ *
+ * Railway does not set NODE_ENV automatically — it has to be added by hand. Until
+ * it is, `NODE_ENV === "production"` is false on a live deployment, and everything
+ * keyed off it fails to the development branch:
+ *
+ *   - session cookies get `secure: false` and `SameSite=Lax`, so the session
+ *     cookie for a real customer is transmissible over plaintext and the
+ *     cross-origin admin portal breaks;
+ *   - HSTS is not sent;
+ *   - the CSP ships `'unsafe-inline'` and `'unsafe-eval'`.
+ *
+ * The trailing-space bug this file was written for was one instance of that
+ * class. A MISSING variable is the other, and trimming does not help with it.
+ * `resolveSessionSecret()` would not catch it either, because a valid
+ * SESSION_SECRET can be set while NODE_ENV is not.
+ *
+ * So production is now inferred from a positive signal the platform provides,
+ * unless the operator has explicitly said otherwise. A deployment cannot end up
+ * serving customers with development-grade transport security because somebody
+ * forgot to set a variable — and a laptop with nothing set is unaffected, because
+ * none of the platform markers exist there.
  */
-export const isProduction = NODE_ENV === "production";
+export const isProduction = NODE_ENV === "production" || (!explicitlyNonProduction && hostedDeployment);
+
+/**
+ * True when production was inferred rather than configured, so boot can say so.
+ * Not a problem, but the operator should still set the variable: some tooling and
+ * dependencies read `process.env.NODE_ENV` directly and cannot be given this.
+ */
+export const productionInferredFromPlatform = isProduction && NODE_ENV !== "production";
 
 /** True only for explicit local development. */
 export const isDevelopment = NODE_ENV === "development";

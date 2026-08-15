@@ -1,5 +1,5 @@
 import express, { type Express } from "express";
-import { isDevelopment, RAW_NODE_ENV, NODE_ENV as NORMALISED_NODE_ENV, nodeEnvHasWhitespace, testModeRequestedButRefused } from "./env";
+import { isDevelopment, RAW_NODE_ENV, NODE_ENV as NORMALISED_NODE_ENV, nodeEnvHasWhitespace, productionInferredFromPlatform, testModeRequestedButRefused } from "./env";
 import { createServer } from "http";
 import fs from "fs";
 import path from "path";
@@ -237,6 +237,21 @@ if (nodeEnvHasWhitespace) {
     `[env] NODE_ENV is ${JSON.stringify(RAW_NODE_ENV)} — it has surrounding whitespace. ` +
     `Treating it as ${JSON.stringify(NORMALISED_NODE_ENV)}. Fix the variable: the raw value is ` +
     "still read by startup validation, so leaving it will keep causing confusing behaviour.",
+  );
+}
+/*
+ * A MISSING NODE_ENV is the other half of the same problem, and trimming does not
+ * help with it: Railway does not set the variable, so until somebody adds it by
+ * hand `NODE_ENV === "production"` is false on a live deployment and cookies,
+ * HSTS and the CSP all take their development branch. Production is now inferred
+ * from the platform's own markers — say so, so it is not a silent inference.
+ */
+if (productionInferredFromPlatform) {
+  console.warn(
+    `[env] NODE_ENV is ${JSON.stringify(RAW_NODE_ENV || "(unset)")} but this is a hosted ` +
+    "deployment, so production protections (Secure/SameSite=None cookies, HSTS, the strict " +
+    "CSP) are ON. Set NODE_ENV=production anyway: some dependencies read process.env.NODE_ENV " +
+    "directly and cannot be told this.",
   );
 }
 
