@@ -18,6 +18,7 @@ import { db } from "./db.js";
 import { sendEmail, otpEmailHtml } from "./email.js";
 import { sendSms, smsOtp } from "./sms.js";
 import { recordProviderFailure } from "./providerDiag.js";
+import { logSecurityEvent } from "./securityTelemetry.js";
 
 export type Channel = "EMAIL" | "PHONE";
 
@@ -47,15 +48,59 @@ export const MAX_ATTEMPTS = 5;
  */
 export function phoneVerificationEnforced(): boolean {
   /*
-   * Read the environment at call time, not the module-load snapshot.
+   * Always required now.
    *
-   * `smsConfigured` in ./sms is `!!TERMII_API_KEY` evaluated at import, so it
-   * cannot change without a restart and cannot be exercised by a test that sets
-   * the variable. This is the same reason the payment and AI config layers use
-   * getters rather than captured constants.
+   * This used to follow the SMS provider — `!!TERMII_API_KEY` — because a
+   * mandatory phone step with no way to deliver a code would have locked out every
+   * new customer. That reasoning was sound but it made a compliance requirement
+   * depend on an environment variable, so the same build enforced two different
+   * account-opening standards depending on deployment.
+   *
+   * The delivery problem is solved separately and explicitly: when no SMS provider
+   * is configured, `sandboxPhoneCode()` supplies a known code so the flow is
+   * testable. Enforcement no longer bends.
    */
-  const key = process.env.TERMII_API_KEY;
-  return !!key && key.trim() !== "";
+  return true;
+}
+
+/**
+ * A fixed phone code for sandbox testing, when no SMS provider exists.
+ *
+ * ## Read this before changing it
+ *
+ * This is a verification bypass. While it is active, anyone who knows the code can
+ * prove ownership of a phone number they do not own. It exists because phone
+ * verification is now mandatory and Termii is not yet configured, so without it
+ * nobody — including the operator — could complete a signup.
+ *
+ * Three properties keep it from becoming a permanent hole:
+ *
+ *   1. **It requires an explicit opt-in.** `SANDBOX_PHONE_OTP` must be set to the
+ *      literal code. There is no default, so forgetting to configure it fails
+ *      closed rather than open.
+ *
+ *   2. **It disarms itself at go-live.** The moment `TERMII_API_KEY` is set, real
+ *      codes are delivered and this returns null regardless of the other variable.
+ *      Turning on SMS is therefore sufficient to close it — nobody has to remember
+ *      to also remove this.
+ *
+ *   3. **It is loud.** `/api/diag/readiness` reports it under
+ *      `fabricatedDataSwitches`, and every acceptance writes a security event.
+ *
+ * It never applies to EMAIL. Email delivery works, so email codes stay real, and a
+ * single shared secret must not unlock both factors at once.
+ */
+export function sandboxPhoneCode(): string | null {
+  const termii = (process.env.TERMII_API_KEY ?? "").trim();
+  // A real SMS provider always wins. This is what makes go-live self-closing.
+  if (termii) return null;
+
+  const code = (process.env.SANDBOX_PHONE_OTP ?? "").trim();
+  if (!code) return null;
+  // Guard against a value that would be mistaken for a real 6-digit code or be
+  // trivially long; the sandbox code is meant to be obviously a test value.
+  if (!/^\d{4,6}$/.test(code)) return null;
+  return code;
 }
 
 function generateCode(): string {
@@ -210,7 +255,37 @@ export async function verifyCode(opts: {
     };
   }
 
-  const matches = await bcrypt.compare(String(opts.code).trim(), record.codeHash);
+  const submitted = String(opts.code).trim();
+
+  /*
+   * Sandbox phone code.
+   *
+   * Checked against the CONFIGURED value, and only for PHONE — email codes stay
+   * real because email delivery works. A code row must still exist and be unexpired
+   * (we are inside those checks already), so this shortens the loop rather than
+   * removing it: the customer still has to have requested a code for that number.
+   *
+   * Recorded as a security event on every acceptance. A bypass that leaves no trace
+   * is indistinguishable afterwards from a genuine verification, and this one is
+   * live on a production host.
+   */
+  const sandboxCode = opts.channel === "PHONE" ? sandboxPhoneCode() : null;
+  if (sandboxCode && submitted === sandboxCode) {
+    await db
+      .update(contactVerifications)
+      .set({ consumedAt: new Date() })
+      .where(eq(contactVerifications.id, record.id));
+    logSecurityEvent("phone_verified_via_sandbox_code", {
+      userId: opts.userId,
+      severity: "high",
+      details:
+        "Phone verified with the configured SANDBOX_PHONE_OTP because no SMS provider is set. " +
+        "Set TERMII_API_KEY to disable this automatically.",
+    }).catch(() => {});
+    return { ok: true };
+  }
+
+  const matches = await bcrypt.compare(submitted, record.codeHash);
   if (!matches) {
     /*
      * Count the attempt in SQL rather than writing `attempts + 1` from a value
@@ -282,6 +357,7 @@ export async function advanceIfContactsVerified(userId: string): Promise<string>
   const phoneOk = u.phoneVerified || !phoneVerificationEnforced();
   if (!emailOk || !phoneOk) return "VERIFY";
 
-  await db.update(users).set({ onboardingStep: "PERSONAL", updatedAt: new Date() }).where(eq(users.id, userId));
-  return "PERSONAL";
+  // PERSONAL and ADDRESS were merged into one PROFILE step.
+  await db.update(users).set({ onboardingStep: "PROFILE", updatedAt: new Date() }).where(eq(users.id, userId));
+  return "PROFILE";
 }

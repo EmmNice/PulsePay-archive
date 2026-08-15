@@ -199,6 +199,20 @@ export interface ProviderFlags {
   documentStorageProvider: string;
 }
 
+/**
+ * Whether the fixed sandbox phone code would be accepted, given this environment.
+ *
+ * Mirrors `sandboxPhoneCode()` in contactVerification.ts rather than importing it,
+ * because every other check in this file is a pure function of the `env` object it
+ * is passed — which is what lets the readiness report be tested against a
+ * hypothetical environment rather than only the live one.
+ */
+function sandboxPhoneOtpIsActive(env: NodeJS.ProcessEnv): boolean {
+  if ((env.TERMII_API_KEY ?? "").trim()) return false;
+  const code = (env.SANDBOX_PHONE_OTP ?? "").trim();
+  return /^\d{4,6}$/.test(code);
+}
+
 export interface ReadinessReport {
   ready: boolean;
   nodeEnv: string;
@@ -210,6 +224,15 @@ export interface ReadinessReport {
     testModeWalletFunding: boolean;
     /** ALLOW_TEST_MODE is set, but this is production so the shortcuts are refused. */
     testModeRequestedButRefused: boolean;
+    /**
+     * A fixed phone verification code is being accepted instead of a real SMS.
+     *
+     * Unlike the switches above this one is NOT gated on non-production, because
+     * phone verification is mandatory and there is no SMS provider yet — so it is
+     * live on this host. Reported here so its presence can never be a surprise.
+     * Setting TERMII_API_KEY turns it off automatically.
+     */
+    sandboxPhoneOtpActive: boolean;
     anyActive: boolean;
   };
   /** Provider base URLs that look like sandbox hosts or use plaintext http. */
@@ -387,7 +410,9 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       mockVirtualCards: env.ALLOW_MOCK_CARDS === "true",
       testModeWalletFunding: isTestModeAllowed(env),
       testModeRequestedButRefused: isTestModeRefused(env),
-      anyActive: env.ALLOW_MOCK_CARDS === "true" || isTestModeAllowed(env),
+      sandboxPhoneOtpActive: sandboxPhoneOtpIsActive(env),
+      anyActive:
+        env.ALLOW_MOCK_CARDS === "true" || isTestModeAllowed(env) || sandboxPhoneOtpIsActive(env),
     },
 
     /*

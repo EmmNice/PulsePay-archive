@@ -34,6 +34,7 @@ import {
   maskPhone,
   advanceIfContactsVerified,
   phoneVerificationEnforced,
+  sandboxPhoneCode,
 } from "./contactVerification";
 
 /**
@@ -330,6 +331,19 @@ export function registerLocalAuthRoutes(app: Express) {
               sent: !!phoneIssue?.sent,
               required: phoneVerificationEnforced(),
               undeliverable: phoneIssue?.undeliverable ?? true,
+              /*
+               * When the sandbox code is active, say so and say what it is.
+               *
+               * Phone verification is mandatory and no SMS provider is configured,
+               * so without this the tester is asked for a code that was never
+               * delivered and has no way to know one is being accepted. It is
+               * returned rather than hidden precisely because it is not a secret —
+               * pretending otherwise would be security theatre over a bypass whose
+               * whole purpose is to be known.
+               *
+               * Null the moment TERMII_API_KEY is set.
+               */
+              sandboxCode: sandboxPhoneCode(),
             },
           },
         });
@@ -540,6 +554,9 @@ export function registerLocalAuthRoutes(app: Express) {
           // nothing.
           sent: issued.sent,
           undeliverable: issued.undeliverable,
+          // Same reasoning as signup: a mandatory step whose code cannot be
+          // delivered has to tell the tester what is being accepted instead.
+          ...(channel === "PHONE" ? { sandboxCode: sandboxPhoneCode() } : {}),
         });
         return;
       }

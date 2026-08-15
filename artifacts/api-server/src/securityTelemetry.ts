@@ -88,7 +88,15 @@ export type SecurityEventType =
   // Recorded because acquiring the highest privilege in the system used to leave
   // no trace at all, and because the matched address was previously a hardcoded
   // default rather than something an operator had chosen.
-  | "admin_privilege_bootstrapped";
+  | "admin_privilege_bootstrapped"
+  /*
+   * A phone number was verified with the configured sandbox code rather than a
+   * real SMS. High severity and deliberately noisy: it is a verification bypass,
+   * it is active on a production host while Termii is unconfigured, and without
+   * this event an account verified this way is indistinguishable afterwards from
+   * one verified properly.
+   */
+  | "phone_verified_via_sandbox_code";
 
 export type Severity = "low" | "medium" | "high" | "critical";
 
@@ -143,6 +151,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_force_reset_fail: "critical",
   // Someone hit the endpoint while it was disabled/misconfigured.
   admin_privilege_bootstrapped: "critical",
+  phone_verified_via_sandbox_code: "high",
   admin_force_reset_blocked: "high",
 };
 

@@ -22,6 +22,7 @@ process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 const {
   ONBOARDING_STEPS,
   stepIndex,
+  normaliseStep,
   onboardingComplete,
   validateDateOfBirth,
   buildOnboardingStatus,
@@ -65,9 +66,28 @@ afterEach(() => {
 
 describe("the step machine", () => {
   it("orders the steps", () => {
-    expect(ONBOARDING_STEPS).toEqual(["ACCOUNT", "VERIFY", "PERSONAL", "ADDRESS", "COMPLETE"]);
+    // Three stages that take input, plus the flag that unlocks the dashboard.
+    // PERSONAL and ADDRESS were merged: five short fields did not justify two
+    // screens, and COMPLETE takes no input at all.
+    expect(ONBOARDING_STEPS).toEqual(["ACCOUNT", "VERIFY", "PROFILE", "COMPLETE"]);
     expect(stepIndex("ACCOUNT")).toBeLessThan(stepIndex("VERIFY"));
-    expect(stepIndex("ADDRESS")).toBeLessThan(stepIndex("COMPLETE"));
+    expect(stepIndex("VERIFY")).toBeLessThan(stepIndex("PROFILE"));
+    expect(stepIndex("PROFILE")).toBeLessThan(stepIndex("COMPLETE"));
+  });
+
+  it("maps the pre-merge steps forward instead of dropping customers to stage one", () => {
+    /*
+     * Someone part-way through onboarding has PERSONAL or ADDRESS on their row.
+     * Without the alias map, stepIndex would not recognise the value, return 0,
+     * and send a customer who had already verified both contacts back to the
+     * beginning — losing their place for no reason.
+     */
+    expect(normaliseStep("PERSONAL")).toBe("PROFILE");
+    expect(normaliseStep("ADDRESS")).toBe("PROFILE");
+    expect(stepIndex("PERSONAL")).toBe(stepIndex("PROFILE"));
+    expect(stepIndex("ADDRESS")).toBe(stepIndex("PROFILE"));
+    // And a legacy step is still not "finished".
+    expect(onboardingComplete("ADDRESS")).toBe(false);
   });
 
   it("treats an unknown or missing step as the beginning, not as complete", () => {
@@ -179,7 +199,7 @@ describe("buildOnboardingStatus — what the customer is told to do next", () =>
 
   it("asks for personal details once contacts are verified", () => {
     process.env.TERMII_API_KEY = "configured";
-    const s = buildOnboardingStatus(user({ isVerified: true, phoneVerified: true, onboardingStep: "PERSONAL" }));
+    const s = buildOnboardingStatus(user({ isVerified: true, phoneVerified: true, onboardingStep: "PROFILE" }));
     expect(s.missing.some((m) => /date of birth/i.test(m))).toBe(true);
     expect(s.account.nextAction).toBe("COMPLETE_ONBOARDING");
   });
@@ -228,7 +248,7 @@ describe("the single next action", () => {
   };
 
   it("sends an un-onboarded customer to finish onboarding, whatever their KYC state", () => {
-    const s = buildOnboardingStatus(user({ onboardingStep: "ADDRESS", kycTier: 1 }));
+    const s = buildOnboardingStatus(user({ onboardingStep: "PROFILE", kycTier: 1 }));
     expect(s.account.nextAction).toBe("COMPLETE_ONBOARDING");
   });
 
@@ -272,7 +292,7 @@ describe("the single next action", () => {
   });
 });
 
-describe("phone verification follows the SMS provider", () => {
+describe("phone verification is mandatory", () => {
   it("is required when Termii is configured", () => {
     process.env.TERMII_API_KEY = "configured";
     const s = buildOnboardingStatus(user({ isVerified: true }));
@@ -280,17 +300,21 @@ describe("phone verification follows the SMS provider", () => {
     expect(s.missing.some((m) => /phone/i.test(m))).toBe(true);
   });
 
-  it("is not blocking when there is no provider, because no code can be delivered", () => {
+  it("is required even with no SMS provider configured", () => {
     /*
-     * `sendSms()` returns silently without TERMII_API_KEY. Hard-requiring phone
-     * verification on a deployment with no key would issue a code that never
-     * arrives and lock out every new customer. Readiness reports `sms` as a
-     * blocking gap instead.
+     * This used to be the opposite. Enforcement followed TERMII_API_KEY, because
+     * hard-requiring a code that could never be delivered would have locked out
+     * every new customer — sound reasoning, but it made an account-opening
+     * standard depend on an environment variable, so one build enforced two
+     * different rules depending on deployment.
+     *
+     * The delivery problem is now solved explicitly and visibly by
+     * SANDBOX_PHONE_OTP instead of by relaxing the requirement.
      */
     delete process.env.TERMII_API_KEY;
     const s = buildOnboardingStatus(user({ isVerified: true }));
-    expect(s.contact.phoneRequired).toBe(false);
-    expect(s.missing.some((m) => /phone/i.test(m))).toBe(false);
+    expect(s.contact.phoneRequired).toBe(true);
+    expect(s.missing.some((m) => /phone/i.test(m))).toBe(true);
   });
 
   it("still reports the true verification state either way", () => {

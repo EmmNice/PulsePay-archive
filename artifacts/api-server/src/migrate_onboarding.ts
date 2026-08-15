@@ -125,5 +125,31 @@ export async function runOnboardingMigrations(): Promise<void> {
     `CREATE INDEX IF NOT EXISTS idx_contact_verifications_expires ON contact_verifications (expires_at)`,
   );
 
+  /*
+   * PERSONAL and ADDRESS were merged into a single PROFILE step.
+   *
+   * A customer part-way through onboarding has one of the old values on their row.
+   * `normaliseStep()` in onboarding.ts maps them at read time so the code is safe
+   * without this migration, but leaving stale values in the column means every
+   * future reader has to know the history — and a query written against
+   * `onboarding_step` later would quietly miss those rows.
+   *
+   * ADDRESS mapping deserves a note: someone sitting at ADDRESS had already saved
+   * their date of birth and gender, so mapping them to PROFILE asks them to
+   * re-confirm two fields they have already given. That is the correct trade
+   * against the alternative, which is treating them as COMPLETE with no address on
+   * file — the account-generation path would then refuse them with a message about
+   * a missing address and no way to supply one.
+   */
+  const steps = await pool.query(
+    `UPDATE users SET onboarding_step = 'PROFILE'
+       WHERE onboarding_step IN ('PERSONAL', 'ADDRESS')`,
+  );
+  if ((steps.rowCount ?? 0) > 0) {
+    console.log(
+      `[Onboarding migration] moved ${steps.rowCount} customer(s) from the old PERSONAL/ADDRESS steps to PROFILE.`,
+    );
+  }
+
   console.log("[Onboarding migration] onboarding columns and contact_verifications ready.");
 }
