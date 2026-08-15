@@ -217,6 +217,7 @@ export const aiConfig: AIConfigShape = {
     present: Record<string, boolean>;
     resolved: { region: string; credentialSource: string; configured: boolean };
     missing: string[];
+    legacyNames: string[];
     hint: string | null;
   } {
     const names = [
