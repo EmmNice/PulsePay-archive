@@ -83,8 +83,14 @@ export default function SendExternalScreen() {
     setPinError('');
     setLoading(true);
     try {
-      const valid = await verifyPin(pin);
-      if (!valid) { setPinError('Incorrect PIN'); setLoading(false); return; }
+      const pinCheck = await verifyPin(pin);
+      if (!pinCheck.valid) {
+        // Surface the backend's own message: it carries the remaining attempts and,
+        // on the fourth failure, the 24-hour money-out restriction.
+        setPinError(pinCheck.message ?? 'Incorrect PIN');
+        setLoading(false);
+        return;
+      }
       await api.post('/api/transfers/external', {
         bankCode,
         accountNumber,
