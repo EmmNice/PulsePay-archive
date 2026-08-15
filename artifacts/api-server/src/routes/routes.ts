@@ -24,7 +24,7 @@ import { api } from "../shared-routes";
 import { z } from "zod/v4";
 import { setupAuth } from "../integrations/auth";
 import { insertSupportMessageSchema } from "@workspace/db";
-import { registerLocalAuthRoutes } from "../localAuth";
+import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
 import { checkPinForDebit, requirePinForDebit } from "../pinGate";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
@@ -196,6 +196,7 @@ import * as cardFees from "../cards/fees";
 // `card_settings.fx_*` or write a rate literal — there were four such readers.
 import * as cardFx from "../cards/fx";
 import { reverseCardTransaction } from "../cards/reversal";
+import * as cardWithdrawal from "../cards/withdrawal";
 import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus } from "../onboarding";
 import { enforceFraudControls } from "../fraud/middleware";
 import * as fraudEngine from "../fraud/engine";
@@ -806,7 +807,17 @@ export async function registerRoutes(
     res.json(catalogue);
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", paymentFingerprint), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, requirePinForDebit(getUserId), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data"), async (req: any, res) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", paymentFingerprint), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, requirePinForDebit(getUserId), financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data", async (req: any) => {
+    // Same catalogue lookup the handler makes for pricing, so the fraud engine
+    // scores the actual charge rather than a client-supplied figure that has had
+    // no bearing on the price since the pricing fix above. Read-only and cached
+    // (see dataPlans.ts), so resolving it twice costs nothing beyond the handler's
+    // own lookup a moment later.
+    const body = req.body ?? {};
+    if (typeof body.phoneNumber !== "string" || typeof body.planId !== "string") return NaN;
+    const resolved = await resolveDataPlan(body.phoneNumber, body.planId);
+    return "error" in resolved ? NaN : resolved.plan.price;
+  }), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
@@ -2041,8 +2052,33 @@ export async function registerRoutes(
         }
       }
 
-      // All users can always update their phone number
-      if (typeof phone === "string") updateData.phone = phone.trim();
+      /*
+       * Phone: normalise it the same way signup does, and drop verification if it
+       * actually changed.
+       *
+       * This used to take `phone.trim()` verbatim and never touch `phoneVerified`.
+       * Signup already resets `phoneVerified` on a changed number (see
+       * `normalizeNgPhone` / `phoneChanged` above in this file); this was the one
+       * other place a phone number could change, and it left the flag exactly as
+       * it was — so a customer (or an attacker who had taken over the session)
+       * could point the account at a different number while every phone-gated
+       * check kept trusting the OLD proof. `smsLoginAlert` sends to whatever
+       * `user.phone` currently holds regardless of that flag, so a stale
+       * `phoneVerified: true` after an unverified change is not cosmetic: it is
+       * the same security property signup enforces, silently dropped here.
+       */
+      if (typeof phone === "string" && phone.trim()) {
+        const normalizedPhone = normalizeNgPhone(phone);
+        if (!normalizedPhone) {
+          res.status(400).json({ message: "Enter a valid Nigerian phone number." });
+          return;
+        }
+        if (normalizedPhone !== currentUser.phone) {
+          updateData.phone = normalizedPhone;
+          updateData.phoneVerified = false;
+          updateData.phoneVerifiedAt = null;
+        }
+      }
 
       if (Object.keys(updateData).length === 0) {
         { res.status(400).json({ message: "No valid fields to update" }); return; }
@@ -6320,33 +6356,38 @@ export async function registerRoutes(
       if (!rawAmount || parseFloat(rawAmount) <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const amount = parseFloat(rawAmount);
 
-      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
-      if (parseFloat(card.balance) < amount) { res.status(400).json({ message: "Insufficient card balance" }); return; }
-
-      // Wholesale rate, from the single FX authority. No markup on withdrawal.
-      const fxBase = (await cardFx.getFxConfig(db)).baseRate;
-
-      const currency = card.currency ?? "USD";
-      const { amountNgn } = await cardAdapter.withdrawFromCard({ cardId, currency, amount, fxBaseRate: fxBase });
-
-      const wallet = await getOrCreateWallet(userId);
-      const last4 = card.maskedNumber?.slice(-4) ?? "????";
-      await storage.creditWallet(wallet.id, amountNgn, `Withdraw from ${currency} card ···${last4}`, "card_withdrawal");
-      // The sufficiency check above is a plain read, so it cannot be trusted under
-      // concurrency: two withdrawals could both pass it and drive the card
-      // negative. The balance condition is repeated inside the UPDATE, which is
-      // the only place it can be enforced atomically.
-      const updated = await db.transaction(async (tx) => {
-        const [u] = await tx.update(virtualCards)
-          .set({ balance: sql`${virtualCards.balance} - ${amount.toFixed(2)}::numeric`, updatedAt: new Date() })
-          .where(sql`${virtualCards.cardId} = ${cardId} AND ${virtualCards.balance} >= ${amount.toFixed(2)}::numeric`)
-          .returning();
-        if (!u) throw new Error("Insufficient card balance");
-        await tx.insert(cardTransactions).values({ cardId: card.cardId, userId, amount: String(amount), currency, type: "DEBIT", status: "SUCCESS", description: `Withdraw to wallet — ₦${amountNgn.toLocaleString()} received` });
-        return u;
-      });
-      res.json({ card: toSafeCard(updated), amountNgn });
+      /*
+       * The card debit, the issuer call and the wallet credit all happen inside
+       * cards/withdrawal.ts, in that order, each one atomic or reversible on
+       * failure. See its module docblock for the bug this replaced: crediting
+       * the wallet before the card's balance was atomically checked let two
+       * concurrent withdrawals against one card both succeed at crediting the
+       * wallet while only one could actually debit the card.
+       */
+      const result = await cardWithdrawal.withdrawFromCard({ userId, cardId, amount });
+      if (!result.ok) {
+        switch (result.failure.code) {
+          case "CARD_NOT_FOUND":
+            res.status(404).json({ message: "Card not found" });
+            return;
+          case "CARD_TERMINATED":
+            res.status(400).json({ message: "Card is terminated" });
+            return;
+          case "INSUFFICIENT_CARD_BALANCE":
+            res.status(400).json({ message: "Insufficient card balance" });
+            return;
+          case "ISSUER_REFUSED":
+            res.status(502).json({ code: "ISSUER_REFUSED", message: result.failure.message });
+            return;
+          case "ISSUER_REFUSED_REVERSAL_FAILED":
+            res.status(500).json({ code: "WITHDRAWAL_FAILED_REVERSAL_FAILED", message: result.failure.message });
+            return;
+          case "CREDIT_FAILED":
+            res.status(500).json({ code: "WITHDRAWAL_CREDIT_FAILED", message: result.failure.message });
+            return;
+        }
+      }
+      res.json({ card: toSafeCard(result.card), amountNgn: result.amountNgn });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
