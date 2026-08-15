@@ -46,6 +46,7 @@ import * as cardFx from "./fx";
 export type WithdrawFailure =
   | { code: "CARD_NOT_FOUND" }
   | { code: "CARD_TERMINATED" }
+  | { code: "CURRENCY_MISMATCH"; message: string; cardCurrency: string }
   | { code: "INSUFFICIENT_CARD_BALANCE" }
   | { code: "ISSUER_REFUSED"; message: string }
   | { code: "ISSUER_REFUSED_REVERSAL_FAILED"; message: string }
@@ -66,8 +67,23 @@ export async function withdrawFromCard(params: {
   userId: string;
   cardId: string;
   amount: number;
+  /**
+   * The currency the CALLER believes it named, when it used a currency-specific
+   * field (`amountUsd` / `amountNgn`) rather than a bare `amount`.
+   *
+   * The route accepts `req.body.amountUsd ?? req.body.amountNgn ?? req.body.amount`
+   * and passes whichever it found as a plain number. This function then debits it
+   * against the card's own balance, in the card's own currency — so
+   * `{ "amountNgn": 50 }` sent to a USD card debited FIFTY DOLLARS, and the wallet
+   * was credited about ₦82,000 for a request that said fifty naira. Which field
+   * name the client happened to use silently changed the unit.
+   *
+   * Naming the currency lets us refuse the mismatch instead of guessing. A bare
+   * `amount` is still interpreted as the card's currency, as before.
+   */
+  declaredCurrency?: "USD" | "NGN";
 }): Promise<WithdrawResult> {
-  const { userId, cardId, amount } = params;
+  const { userId, cardId, amount, declaredCurrency } = params;
 
   const [card] = await db
     .select()
@@ -77,6 +93,17 @@ export async function withdrawFromCard(params: {
   if (card.status === "terminated") return { ok: false, failure: { code: "CARD_TERMINATED" } };
 
   const currency = card.currency ?? "USD";
+
+  if (declaredCurrency && declaredCurrency !== currency) {
+    return {
+      ok: false,
+      failure: {
+        code: "CURRENCY_MISMATCH",
+        message: `This card is held in ${currency}. Send amount${currency === "USD" ? "Usd" : "Ngn"} rather than amount${declaredCurrency === "USD" ? "Usd" : "Ngn"}.`,
+        cardCurrency: currency,
+      },
+    };
+  }
 
   // Atomic. The condition is repeated inside the UPDATE because the read above is
   // not safe under concurrency — see the module docblock.
