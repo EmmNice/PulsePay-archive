@@ -11,6 +11,7 @@
  */
 
 import { activeEmailProvider, activeEmailProviderProblem } from "./registry.js";
+import { recordProviderFailure } from "../providerDiag.js";
 import type { OutboundEmail, SendResult } from "./types.js";
 
 /**
@@ -71,7 +72,26 @@ export async function sendEmail(message: OutboundEmail): Promise<SendResult> {
   }
 
   try {
-    return await provider.send(message);
+    const result = await provider.send(message);
+    /*
+     * Record a failure where an operator can actually see it.
+     *
+     * Until now a failed send went to `console.error` and nowhere else, so on a
+     * hosted deployment "customers stopped receiving OTPs" was undiagnosable
+     * without shell access — the readiness report still said `email: configured`,
+     * because a present API key is not a working one. This is the same reasoning
+     * that put provider refusals behind /api/admin/diag/provider-errors.
+     *
+     * Deliberately not thrown: the never-throw contract is what ~30 call sites and
+     * several in-transaction callers depend on.
+     */
+    if (!result.ok) {
+      recordProviderFailure("email", `send:${message.subject}`.slice(0, 80), {
+        message: result.error ?? result.skipped ?? "provider reported failure",
+        code: result.skipped,
+      });
+    }
+    return result;
   } catch (err: any) {
     // An adapter is contractually forbidden from throwing, but the contract is not
     // enforceable at runtime and a thrown mailer must never surface as a failed
