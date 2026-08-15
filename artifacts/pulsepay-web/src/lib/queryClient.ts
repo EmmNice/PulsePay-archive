@@ -51,9 +51,7 @@ const _isSameOriginBackend =
   _hostname === "pulsepay.com.ng" ||
   _hostname === "www.pulsepay.com.ng" ||
   _hostname.endsWith(".railway.app") ||
-  _hostname.endsWith(".up.railway.app") ||
-  _hostname.endsWith(".replit.dev") ||
-  _hostname.endsWith(".picard.replit.dev");
+  _hostname.endsWith(".up.railway.app");
 
 // Vercel-hosted admin portal → always call Railway backend explicitly
 export const API_BASE = _envBase || (_isSameOriginBackend ? "" : "https://pulsepay.com.ng");
