@@ -54,7 +54,6 @@ interface ResolvedUser {
   userId: string;
   firstName: string | null;
   lastName: string | null;
-  email: string | null;
   accountName: string;
   accountNumber: string;
   bankName: string;

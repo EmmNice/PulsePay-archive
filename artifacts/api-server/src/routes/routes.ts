@@ -98,6 +98,7 @@ import {
   adminOtpLimiter,
   adminIpBlockCheck,
   recordAdminFailedAttempt,
+  accountLookupLimiter,
 } from "../security";
 import {
   withIdempotency,
@@ -4875,7 +4876,7 @@ export async function registerRoutes(
    * banks per keystroke, and a wrong guess shown as a confirmed name is how money
    * reaches the wrong person.
    */
-  app.post("/api/transfers/resolve-account", isAuthenticated, async (req: any, res) => {
+  app.post("/api/transfers/resolve-account", isAuthenticated, accountLookupLimiter, async (req: any, res) => {
     try {
       const accountNumber = String(req.body?.accountNumber ?? "").trim();
       const bankCode = req.body?.bankCode ? String(req.body.bankCode).trim() : "";
@@ -7698,7 +7699,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   // ── Lookup user by virtual account number (for internal PulsePay transfers) ──
-  app.get("/api/users/by-account", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.get("/api/users/by-account", isAuthenticated, checkSuspension, accountLookupLimiter, async (req: any, res) => {
     try {
       const { accountNumber } = req.query;
       if (!accountNumber || String(accountNumber).length < 10) {
@@ -7711,11 +7712,21 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (result.user.id === callerId) {
         { res.status(400).json({ message: "You cannot transfer to yourself" }); return; }
       }
+      /*
+       * No email.
+       *
+       * This route used to return `email: result.user.email` alongside the
+       * name — an account-number lookup handing back the target customer's
+       * email address to anyone who could resolve their account number, which
+       * nothing in the client ever read. A name and an account number are what
+       * the transfer flow needs to confirm the recipient; the email is not, and
+       * it is materially more useful to whoever is scraping account numbers
+       * than the name alone.
+       */
       res.json({
         userId: result.user.id,
         firstName: result.user.firstName,
         lastName: result.user.lastName,
-        email: result.user.email,
         accountName: result.accountName,
         accountNumber: result.accountNumber,
         bankName: result.bankName,
