@@ -119,6 +119,28 @@ function saveSession(req: any): Promise<"ok" | "error" | "timeout"> {
 }
 
 /**
+ * Count one failed password attempt against an account and return the new total.
+ *
+ * The increment is evaluated by Postgres. Both call sites used to compute
+ * `(user.passwordAttempts ?? 0) + 1` from a row read before a bcrypt comparison —
+ * roughly a third of a second earlier at cost 12 — so simultaneous wrong
+ * passwords all read the same count and wrote the same value back, and the
+ * five-attempt block never engaged. The IP limiter still capped throughput, but
+ * the per-account protection, which is the one that survives an attacker changing
+ * IP, did not exist under any concurrency.
+ *
+ * Returns the limit if the row vanished, so an unexpected result fails closed.
+ */
+async function countFailedPasswordAttempt(userId: string): Promise<number> {
+  const [row] = await db
+    .update(users)
+    .set({ passwordAttempts: sql`${users.passwordAttempts} + 1` })
+    .where(eq(users.id, userId))
+    .returning({ passwordAttempts: users.passwordAttempts });
+  return row?.passwordAttempts ?? LOGIN_ATTEMPT_LIMIT;
+}
+
+/**
  * Issue a fresh session id, keeping the same timeout semantics as saveSession().
  *
  * Used when a session changes privilege level — a session id that existed before
@@ -763,7 +785,7 @@ export function registerLocalAuthRoutes(app: Express) {
           logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: "Admin failed login attempt", endpoint: "/api/auth/login" });
           { res.status(401).json({ message: "Invalid email or password" }); return; }
         }
-        const newAttempts = (user.passwordAttempts ?? 0) + 1;
+        const newAttempts = await countFailedPasswordAttempt(user.id);
         if (newAttempts >= LOGIN_ATTEMPT_LIMIT) {
           const blockedUntil = new Date(Date.now() + LOGIN_BLOCK_DURATION_MS);
           await db.update(users).set({ isLoginBlocked: true, passwordAttempts: 0, loginBlockedUntil: blockedUntil }).where(eq(users.id, user.id));
@@ -779,7 +801,6 @@ export function registerLocalAuthRoutes(app: Express) {
           });
           return;
         }
-        await db.update(users).set({ passwordAttempts: newAttempts }).where(eq(users.id, user.id));
         logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: `Failed login attempt ${newAttempts}/${LOGIN_ATTEMPT_LIMIT}`, endpoint: "/api/auth/login" });
         /*
          * `attemptsLeft` is deliberately NOT returned.
@@ -1436,7 +1457,7 @@ export function registerLocalAuthRoutes(app: Express) {
          * an admin locking themselves out of their own console. It made the
          * super-admin the softest target on the platform.
          */
-        const newAttempts = (user.passwordAttempts ?? 0) + 1;
+        const newAttempts = await countFailedPasswordAttempt(user.id);
         if (newAttempts >= LOGIN_ATTEMPT_LIMIT) {
           await db.update(users).set({
             isLoginBlocked: true,
@@ -1456,7 +1477,6 @@ export function registerLocalAuthRoutes(app: Express) {
           });
           return;
         }
-        await db.update(users).set({ passwordAttempts: newAttempts }).where(eq(users.id, user.id));
         logSecurityEvent("failed_login", {
           userId: user.id,
           ipAddress: getClientIp(req),

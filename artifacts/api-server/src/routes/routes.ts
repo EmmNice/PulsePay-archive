@@ -15,6 +15,7 @@ import {
   customerLabel as cardCustomerLabel,
 } from "../cards/status.js";
 import * as cardLifecycle from "../cards/lifecycle";
+import { CARD_PIN_ATTEMPT_LIMIT } from "../cards/lifecycle";
 import { validateKycId, listKycIdTypes, DEFAULT_KYC_ID_TYPE } from "../kyc-id-types";
 import { supportTickets } from "@workspace/db";
 import { evaluateSla as evaluateSupportSla } from "../support/sla";
@@ -6733,7 +6734,12 @@ export async function registerRoutes(
   });
 
   // POST /api/cards/:cardId/pin/verify — verify card PIN (for payments, ATM)
-  app.post("/api/cards/:cardId/pin/verify", isAuthenticated, async (req: any, res) => {
+  //
+  // Rate-limited like the money routes: this is a four-digit secret that authorises
+  // spending, and it was behind isAuthenticated alone — only the blanket
+  // 120/minute-per-IP general limiter stood between a stolen session and all
+  // 10,000 combinations.
+  app.post("/api/cards/:cardId/pin/verify", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -6774,7 +6780,7 @@ export async function registerRoutes(
        * and records PIN_LOCKOUT as the reason so the customer cannot simply
        * unfreeze it from the same session.
        */
-      if ((card.cardPinAttempts ?? 0) >= 3) {
+      if ((card.cardPinAttempts ?? 0) >= CARD_PIN_ATTEMPT_LIMIT) {
         await cardLifecycle.transition({
           cardId,
           action: "FREEZE",
@@ -6805,14 +6811,66 @@ export async function registerRoutes(
         { res.json({ valid: true }); return; }
       }
 
-      const newAttempts = (card.cardPinAttempts ?? 0) + 1;
-      if (newAttempts >= 3) {
-        await db.update(virtualCards).set({ cardPinAttempts: newAttempts, status: "frozen" }).where(eq(virtualCards.cardId, cardId));
-        { res.status(403).json({ valid: false, message: "Card frozen: 3 wrong PIN attempts.", attemptsLeft: 0 }); return; }
+      /*
+       * Count the attempt in Postgres, not from the row read above.
+       *
+       * `(card.cardPinAttempts ?? 0) + 1` was computed from a value read before a
+       * bcrypt comparison, so simultaneous wrong PINs all read the same count and
+       * wrote the same value back. Three-strikes on a four-digit PIN is the entire
+       * defence here; held at 1, all 10,000 were reachable.
+       */
+      const [bumped] = await db
+        .update(virtualCards)
+        .set({ cardPinAttempts: sql`${virtualCards.cardPinAttempts} + 1` })
+        .where(eq(virtualCards.cardId, cardId))
+        .returning({ cardPinAttempts: virtualCards.cardPinAttempts });
+      const newAttempts = bumped?.cardPinAttempts ?? CARD_PIN_ATTEMPT_LIMIT;
+
+      if (newAttempts >= CARD_PIN_ATTEMPT_LIMIT) {
+        /*
+         * Freeze through the lifecycle service, which blocks the card at Allawee.
+         *
+         * This branch used to write `status: "frozen"` straight to our own table.
+         * The docblock above describes that exact defect as fixed — but only the
+         * OTHER branch, the one reached on a subsequent request, was. An attacker
+         * who stopped after the third wrong PIN left the card marked frozen here
+         * and still live at the issuer: the customer sees a frozen card while it
+         * remains spendable by the person who was just guessing its PIN.
+         */
+        await cardLifecycle
+          .transition({
+            cardId,
+            action: "FREEZE",
+            actorType: "SYSTEM",
+            actorId: "SYSTEM",
+            reason: "PIN_LOCKOUT",
+            note: `Card PIN entered incorrectly ${newAttempts} times`,
+            ipAddress: getClientIp(req),
+          })
+          .catch((e: any) =>
+            console.error(`[Cards] PIN lockout freeze failed for ${cardId}:`, e?.message),
+          );
+
+        logSecurityEvent("card_auto_frozen", {
+          userId,
+          endpoint: "/api/cards/:cardId/pin/verify",
+          severity: "high",
+          details: `Card ${cardId} frozen after ${newAttempts} wrong PIN attempts`,
+        });
+
+        {
+          res.status(403).json({
+            valid: false,
+            code: "CARD_PIN_LOCKED",
+            message: "Card frozen after too many incorrect PIN attempts. Reset your card PIN or contact support@pulsepay.com.ng.",
+            attemptsLeft: 0,
+          });
+          return;
+        }
       }
 
-      await db.update(virtualCards).set({ cardPinAttempts: newAttempts }).where(eq(virtualCards.cardId, cardId));
-      res.status(401).json({ valid: false, attemptsLeft: 3 - newAttempts, message: `Incorrect PIN. ${3 - newAttempts} attempt(s) remaining.` });
+      const attemptsLeft = CARD_PIN_ATTEMPT_LIMIT - newAttempts;
+      res.status(401).json({ valid: false, attemptsLeft, message: `Incorrect PIN. ${attemptsLeft} attempt(s) remaining.` });
     } catch (e: any) {
       res.status(500).json({ message: e.message || "Failed to verify card PIN." });
     }
