@@ -11,11 +11,13 @@ import rateLimit from "express-rate-limit";
 import { isProduction as isProductionEnv } from "./env";
 import crypto from "crypto";
 import type { Request, Response, NextFunction } from "express";
+import { sharedRateLimitStore } from "./rateLimitStore.js";
 
 // ── Rate Limiters ─────────────────────────────────────────────────────────────
 
 /** General API guard — 120 requests / minute per IP */
 export const generalApiLimiter = rateLimit({
+  store: sharedRateLimitStore("general"),
   windowMs: 60_000,
   max: 120,
   standardHeaders: true,
@@ -28,6 +30,7 @@ export const generalApiLimiter = rateLimit({
  * Applies to: airtime, data, cable, electricity, all transfers.
  */
 export const financialLimiter = rateLimit({
+  store: sharedRateLimitStore("financial"),
   windowMs: 60_000,
   max: 10,
   standardHeaders: true,
@@ -43,6 +46,7 @@ export const financialLimiter = rateLimit({
 
 /** Auth endpoint guard — 10 attempts per 15 minutes per IP */
 export const authLimiter = rateLimit({
+  store: sharedRateLimitStore("auth"),
   windowMs: 15 * 60_000,
   max: 10,
   standardHeaders: true,
@@ -141,6 +145,7 @@ export function webhookIpAllowlist(req: Request, res: Response, next: NextFuncti
 
 /** OTP / verification code guard — 5 requests per 10 minutes per IP */
 export const otpLimiter = rateLimit({
+  store: sharedRateLimitStore("otp"),
   windowMs: 10 * 60_000,
   max: 5,
   standardHeaders: true,
@@ -166,6 +171,7 @@ export const otpLimiter = rateLimit({
  * requires a botnet rather than a shell loop.
  */
 export const publicSupportLimiter = rateLimit({
+  store: sharedRateLimitStore("public-support"),
   windowMs: 60 * 60_000,
   max: 5,
   standardHeaders: true,
@@ -179,6 +185,7 @@ export const publicSupportLimiter = rateLimit({
 
 /** Registration guard — 5 new accounts per hour per IP */
 export const registrationLimiter = rateLimit({
+  store: sharedRateLimitStore("registration"),
   windowMs: 60 * 60_000,
   max: 5,
   standardHeaders: true,
@@ -388,6 +395,7 @@ export function verifyPsbWebhookBasicAuth(authHeader: string | undefined): boole
  * After 3 attempts the IP is blocked for 15 min — bot scanning will stop immediately.
  */
 export const adminAuthLimiter = rateLimit({
+  store: sharedRateLimitStore("admin-auth"),
   windowMs: 15 * 60_000,
   max: 3,
   standardHeaders: true,
@@ -401,6 +409,7 @@ export const adminAuthLimiter = rateLimit({
  * 3 OTP attempts per 10 minutes per IP. Prevents automated OTP brute-force.
  */
 export const adminOtpLimiter = rateLimit({
+  store: sharedRateLimitStore("admin-otp"),
   windowMs: 10 * 60_000,
   max: 3,
   standardHeaders: true,
