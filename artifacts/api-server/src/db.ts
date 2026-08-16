@@ -20,13 +20,25 @@ const { Pool } = pg;
  * as pure functions, so they can be tested without constructing a pool.
  */
 
-const { connectionString, source } = resolveDatabaseUrl(process.env);
-const { ssl, reason, warning } = resolveSsl(connectionString, process.env);
+const url = resolveDatabaseUrl(process.env);
+const { ssl, reason, warning } = resolveSsl(url.connectionString, process.env);
 
-if (warning) console.warn(`[DB] ${warning}`);
+/*
+ * Nothing here refuses to start except a completely absent connection string.
+ *
+ * An earlier version threw on a misconfigured environment variable, which stopped the
+ * process booting and therefore stopped every deployment — including the deployment that
+ * would have fixed the variable. On a platform that keeps the previous container alive,
+ * that looks like "the site is up but my deploys do nothing", which is a genuinely
+ * horrible thing to debug. Anything we can safely correct ourselves is corrected and
+ * shouted about instead.
+ */
+if (url.warning) console.error(`[DB] ${url.warning}`);
+if (warning) console.error(`[DB] ${warning}`);
 console.log(
-  `[DB] ${describeTarget(connectionString)} · source=${source} · tls=${reason}`,
+  `[DB] ${describeTarget(url.connectionString)} · source=${url.source} · tls=${reason}`,
 );
+const connectionString = url.connectionString;
 
 export const pool = new Pool({
   connectionString,

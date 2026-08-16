@@ -44,17 +44,42 @@ describe("choosing the connection string", () => {
   });
 
   /*
-   * The migration failure mode. Both set, pointing at different databases: the app would
-   * read through one connection and anything reading the other variable through the
-   * other, which is silent and near-impossible to diagnose from behaviour.
+   * Divergence warns; it does NOT refuse to start.
+   *
+   * The first version of this threw, and that was wrong: a bad environment variable then
+   * stopped the process booting, which stops EVERY deployment including the one that
+   * would fix the variable. On a platform that keeps the previous container running, the
+   * symptom is "the site is up but my deploys do nothing".
+   *
+   * It is safe to continue because the application now opens exactly one pool from this
+   * resolved value — no runtime path reads the other variable, so there is no
+   * split-brain to protect against. What remains is that drizzle-kit reads DATABASE_URL
+   * directly, so the warning has to name that specific hazard.
    */
-  it("refuses to start when the two variables disagree", () => {
-    expect(() =>
-      resolveDatabaseUrl({
-        PRIMARY_DATABASE_URL: RDS,
-        DATABASE_URL: "postgres://user:pw@old-provider.example.com:5432/pulsepay",
-      }),
-    ).toThrow(/DIFFERENT databases/);
+  it("warns but still starts when the two variables disagree", () => {
+    const r = resolveDatabaseUrl({
+      PRIMARY_DATABASE_URL: RDS,
+      DATABASE_URL: "postgres://user:pw@old-provider.example.com:5432/pulsepay",
+    });
+    expect(r.connectionString).toBe(RDS);
+    expect(r.source).toBe("PRIMARY_DATABASE_URL");
+    expect(r.warning).toMatch(/DIFFERENT databases/);
+    expect(r.warning).toMatch(/drizzle-kit reads DATABASE_URL/);
+  });
+
+  it("names both hosts in the divergence warning, without credentials", () => {
+    const r = resolveDatabaseUrl({
+      PRIMARY_DATABASE_URL: RDS,
+      DATABASE_URL: "postgres://user:pw@old-provider.example.com:5432/pulsepay",
+    });
+    expect(r.warning).toContain("db.abc123.eu-west-1.rds.amazonaws.com");
+    expect(r.warning).toContain("old-provider.example.com");
+    expect(r.warning).not.toContain("pw");
+  });
+
+  it("does not warn when they agree", () => {
+    expect(resolveDatabaseUrl({ PRIMARY_DATABASE_URL: RDS, DATABASE_URL: RDS }).warning)
+      .toBeUndefined();
   });
 
   it("accepts both when they agree, including around whitespace", () => {
@@ -122,10 +147,35 @@ describe("TLS", () => {
     expect(r.ssl).not.toBe(false);
   });
 
-  it("refuses sslmode=disable in production", () => {
-    expect(() =>
-      resolveSsl(`${RDS}?sslmode=disable`, { NODE_ENV: "production" }),
-    ).toThrow(/plaintext/);
+  /*
+   * sslmode=disable in production is OVERRIDDEN, not obeyed and not thrown on.
+   *
+   * Obeying it means plaintext credentials and customer data on the wire. Throwing stops
+   * the process booting and so stops every deployment. Overriding is strictly better
+   * than both: RDS accepts TLS on every connection so it cannot fail, and the result is
+   * encrypted plus a loud message.
+   */
+  it("overrides sslmode=disable in production instead of obeying or throwing", () => {
+    const r = resolveSsl(`${RDS}?sslmode=disable`, { NODE_ENV: "production" });
+    expect(r.ssl).not.toBe(false);
+    expect(r.reason).toBe("unverified");
+    expect(r.warning).toMatch(/IGNORING/);
+    expect(r.warning).toMatch(/rds\.force_ssl=1/);
+  });
+
+  it("still VERIFIES in production when a CA is supplied alongside sslmode=disable", () => {
+    /*
+     * The override must not return early, or a deployment that had correctly supplied a
+     * CA would be silently downgraded to unverified by a stray sslmode=disable.
+     */
+    const r = resolveSsl(`${RDS}?sslmode=disable`, {
+      NODE_ENV: "production",
+      DATABASE_CA_CERT: "CA",
+    });
+    expect(r.reason).toBe("verified");
+    expect(r.ssl).toEqual({ ca: "CA", rejectUnauthorized: true });
+    // And it still reports that the URL needs cleaning up.
+    expect(r.warning).toMatch(/IGNORING/);
   });
 
   it("allows sslmode=disable outside production, with a warning", () => {

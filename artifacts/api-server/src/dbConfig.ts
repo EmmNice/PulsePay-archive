@@ -22,6 +22,8 @@ export interface SslResolution {
 export interface UrlResolution {
   connectionString: string;
   source: "PRIMARY_DATABASE_URL" | "DATABASE_URL";
+  /** Set when the configuration is usable but wants attention. */
+  warning?: string;
 }
 
 export interface DbEnv {
@@ -49,26 +51,48 @@ export function resolveDatabaseUrl(env: DbEnv): UrlResolution {
   const primary = env.PRIMARY_DATABASE_URL?.trim();
   const fallback = env.DATABASE_URL?.trim();
 
-  if (primary && fallback && primary !== fallback) {
-    throw new Error(
-      "PRIMARY_DATABASE_URL and DATABASE_URL are both set and point at DIFFERENT " +
-        "databases. Refusing to start rather than silently pick one.\n\n" +
-        "This usually means a connection string from a previous provider was left " +
-        "behind during a migration. Delete whichever is stale and keep one.",
-    );
-  }
-
   const connectionString = primary || fallback;
   if (!connectionString) {
+    // Nothing to correct and nothing to fall back on, so this one is genuinely fatal.
     throw new Error(
       "No database configured. Set DATABASE_URL (or PRIMARY_DATABASE_URL) to your " +
         "PostgreSQL connection string.",
     );
   }
 
+  /*
+   * Divergence is reported, NOT fatal — and the reason is worth writing down, because
+   * the first version of this did throw and that was the wrong call.
+   *
+   * Throwing meant a misconfiguration in an environment variable stopped the process
+   * from starting, which stops EVERY deployment, including the one that would fix the
+   * variable. On a platform that keeps the previous container running, that presents as
+   * "the site is fine but nothing I deploy takes effect" — the worst kind of failure to
+   * diagnose. Availability of the deploy pipeline is worth more here than the thing the
+   * throw was defending against, because:
+   *
+   * The application now opens exactly ONE pool, and it reads this resolved value. No
+   * runtime code path reads the other variable any more, so two different URLs cannot
+   * produce a split-brain at runtime the way they could when `lib/db` had its own pool.
+   *
+   * What it CAN still affect is `drizzle-kit`, which reads `DATABASE_URL` directly for
+   * migrations. If that is the stale one, a migration would be applied to the wrong
+   * database — so the warning says exactly that rather than being generic.
+   */
+  const warning =
+    primary && fallback && primary !== fallback
+      ? "PRIMARY_DATABASE_URL and DATABASE_URL are set to DIFFERENT databases. The " +
+        `application is using PRIMARY_DATABASE_URL (${describeTarget(primary)}) and ` +
+        `ignoring DATABASE_URL (${describeTarget(fallback)}).\n` +
+        "      This is usually a connection string left behind by a provider " +
+        "migration. Delete the stale one: drizzle-kit reads DATABASE_URL directly, so " +
+        "while they disagree a migration can be applied to the wrong database."
+      : undefined;
+
   return {
     connectionString,
     source: primary ? "PRIMARY_DATABASE_URL" : "DATABASE_URL",
+    warning,
   };
 }
 
@@ -125,19 +149,38 @@ export function resolveSsl(
 ): SslResolution {
   const isProduction = env.NODE_ENV === "production";
 
+  /*
+   * `sslmode=disable` is obeyed in development and OVERRIDDEN in production — not
+   * obeyed, and not thrown on.
+   *
+   * Obeying it in production would send the database password and every customer's
+   * financial data across the network in plaintext. Throwing would stop the process from
+   * starting, which stops every deployment including the one that would fix the URL.
+   *
+   * Overriding is strictly better than both: RDS accepts TLS on every connection, so
+   * turning it on cannot fail. A configuration value we can safely correct ourselves is
+   * not a reason to refuse to boot.
+   *
+   * Note this does NOT return early. It records the override and falls through to the
+   * normal resolution below, so a supplied CA is still honoured and the connection is
+   * verified rather than merely encrypted.
+   */
+  let overrideWarning: string | undefined;
+
   if (sslModeFrom(url) === "disable") {
-    if (isProduction) {
-      throw new Error(
-        "sslmode=disable is set in the database URL in production. That sends the " +
-          "database password and all customer data across the network in plaintext. " +
-          "Remove it, or set sslmode=require.",
-      );
+    if (!isProduction) {
+      return {
+        ssl: false,
+        reason: "disabled",
+        warning: "TLS disabled by sslmode=disable — development only.",
+      };
     }
-    return {
-      ssl: false,
-      reason: "disabled",
-      warning: "TLS disabled by sslmode=disable — development only.",
-    };
+    overrideWarning =
+      "sslmode=disable is set in the database URL, which would send the database " +
+      "password and all customer data across the network in plaintext. IGNORING it and " +
+      "connecting over TLS instead.\n" +
+      "      Remove sslmode=disable from the URL, and set rds.force_ssl=1 in the RDS " +
+      "parameter group so the server refuses plaintext regardless of the client.";
   }
 
   const inline = env.DATABASE_CA_CERT?.trim();
@@ -158,16 +201,22 @@ export function resolveSsl(
   }
 
   if (ca) {
-    return { ssl: { ca, rejectUnauthorized: true }, reason: "verified" };
+    return {
+      ssl: { ca, rejectUnauthorized: true },
+      reason: "verified",
+      warning: overrideWarning,
+    };
   }
+
+  const unverified =
+    "TLS is enabled but the server certificate is NOT verified. The connection is " +
+    "encrypted against passive capture, not against interception. Set " +
+    "DATABASE_CA_CERT (or DATABASE_CA_CERT_PATH) to the AWS RDS CA bundle for your " +
+    "region to enable verification.";
 
   return {
     ssl: { rejectUnauthorized: false },
     reason: "unverified",
-    warning:
-      "TLS is enabled but the server certificate is NOT verified. The connection is " +
-      "encrypted against passive capture, not against interception. Set " +
-      "DATABASE_CA_CERT (or DATABASE_CA_CERT_PATH) to the AWS RDS CA bundle for your " +
-      "region to enable verification.",
+    warning: overrideWarning ? `${overrideWarning}\n      ${unverified}` : unverified,
   };
 }
