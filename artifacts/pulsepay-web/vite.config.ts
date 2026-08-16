@@ -15,6 +15,38 @@ if (Number.isNaN(port) || port <= 0) {
 // Serve from the domain root unless a deployment overrides it.
 const basePath = process.env.BASE_PATH ?? "/";
 
+/*
+ * Refuse to build a bundle that cannot say which product it is.
+ *
+ * `VITE_ADMIN_PORTAL` decides whether `/` renders the customer landing page or the
+ * admin login. It used to be optional, and an unset value silently meant "customer
+ * app" — so a deployment that simply forgot the variable would build the consumer
+ * product, and a deployment that set it in the wrong place would build the admin
+ * console. Both happened at once: the customer domain served the admin login while
+ * the admin domain served the customer landing page.
+ *
+ * Requiring the value explicitly means the failure is a red build, in the
+ * deployment that got it wrong, instead of a silently transposed application in
+ * production. Only `vite build` is gated; `vite dev` defaults to the customer app,
+ * which is what a developer running the app locally wants.
+ *
+ * See docs/incident-2026-08-16-portal-swap.md.
+ */
+const adminPortalFlag = process.env.VITE_ADMIN_PORTAL;
+const isBuild = process.argv.includes("build");
+
+if (isBuild && adminPortalFlag !== "true" && adminPortalFlag !== "false") {
+  throw new Error(
+    `VITE_ADMIN_PORTAL must be set to "true" or "false" for a production build, ` +
+      `but it was ${adminPortalFlag === undefined ? "not set" : `"${adminPortalFlag}"`}.\n\n` +
+      `It decides whether "/" renders the admin login or the customer landing page:\n` +
+      `  VITE_ADMIN_PORTAL=true   → admin portal   (admin.pulsepay.com.ng, Vercel)\n` +
+      `  VITE_ADMIN_PORTAL=false  → customer app   (pulsepay.com.ng, Railway)\n\n` +
+      `Both values are pinned in vercel.json and railway.toml. If you are seeing ` +
+      `this, the build is not running through either of them.`,
+  );
+}
+
 export default defineConfig({
   base: basePath,
   plugins: [react()],
