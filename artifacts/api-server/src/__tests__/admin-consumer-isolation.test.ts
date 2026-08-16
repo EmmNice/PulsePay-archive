@@ -399,12 +399,42 @@ describe("hostname separation", () => {
     expect(call("pulsepay.com.ng", "/admin").nexted).toBe(true);
   });
 
-  it("hides the admin surface from the customer host when set", () => {
+  it("hides the admin CONSOLE from the customer host when set", () => {
     process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
-    for (const p of ["/admin", "/admin-login", "/admin/accept-invite", "/api/admin/users"]) {
+    for (const p of ["/admin", "/admin-login", "/admin/accept-invite"]) {
       const r = call("pulsepay.com.ng", p);
       expect(r.nexted, p).toBe(false);
       expect(r.status, p).toBe(404);
+    }
+  });
+
+  /*
+   * The admin API is deliberately NOT hostname-gated, and this used to be the
+   * opposite assertion.
+   *
+   * Gating it took the console down in production. The console is a static build on
+   * its own host (admin.pulsepay.com.ng, a different platform) and the API it calls
+   * lives on the customer host, so every /api/admin/* request arrives with
+   * `Host: pulsepay.com.ng` and was answered 404 — while no request ever arrives with
+   * `Host: admin.pulsepay.com.ng`, because that name never reaches this server. The
+   * endpoint was unreachable from everywhere, so the console could render its login
+   * form and never complete the second factor.
+   *
+   * Hostname gating assumed the console and its API shared an origin. That was true
+   * when it was written and stopped being true when the console moved hosts.
+   *
+   * This gate was never an authentication boundary — a Host header is client-supplied
+   * — and the real gate is untouched: every /api/admin/* route still needs the
+   * `pulse_admin_session` capability cookie alongside the customer session, naming the
+   * same person, plus a verified second factor. Cross-origin reads are stopped by the
+   * CORS allowlist, which names the admin origin only.
+   */
+  it("does not hostname-gate the admin API, which would break the console", () => {
+    process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
+    for (const p of ["/api/admin/users", "/api/admin/session", "/api/admin/otp/verify"]) {
+      const r = call("pulsepay.com.ng", p);
+      expect(r.nexted, p).toBe(true);
+      expect(r.status, p).toBe(0);
     }
   });
 
@@ -436,8 +466,31 @@ describe("hostname separation", () => {
 
   it("answers an API path with JSON and an HTML path with HTML", () => {
     process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
-    expect(call("pulsepay.com.ng", "/api/admin/users").body).toEqual({ message: "Not found" });
+    // A consumer API path on the admin host is the remaining API case the guard
+    // blocks, so it is the one that must still answer JSON rather than an HTML page —
+    // a fetch() caller parsing HTML as JSON gets a confusing syntax error instead of
+    // a clear 404.
+    expect(call("admin.pulsepay.com.ng", "/api/transfers/internal").body).toEqual({
+      message: "Not found",
+    });
     expect(String(call("pulsepay.com.ng", "/admin").body)).toContain("404");
+  });
+
+  /*
+   * The scenario that actually took the console down, stated as a test.
+   *
+   * The admin console is served from admin.pulsepay.com.ng by a different platform.
+   * Its API base is the customer host, so its requests reach this server with
+   * `Host: pulsepay.com.ng`. If the admin API is ever hostname-gated again, this is
+   * the request that 404s, and the symptom is that admin sign-in gets as far as the
+   * password step and then cannot complete the second factor.
+   */
+  it("lets the cross-origin admin console reach its own API", () => {
+    process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
+    // Exactly what the Vercel-hosted console sends to the Railway-hosted API.
+    const r = call("pulsepay.com.ng", "/api/admin/otp/verify");
+    expect(r.nexted).toBe(true);
+    expect(r.status).toBe(0);
   });
 
   it("recognises every admin path shape", () => {
