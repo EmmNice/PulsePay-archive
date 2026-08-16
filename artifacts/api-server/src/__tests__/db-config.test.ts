@@ -39,13 +39,25 @@ import { RDS_CA_BUNDLE } from "../rds-ca-bundle";
 const RDS = "postgres://user:pw@db.abc123.eu-west-1.rds.amazonaws.com:5432/pulsepay";
 /** Not RDS, so the bundled Amazon authorities are irrelevant to it. */
 const OTHER = "postgres://user:pw@db.internal.example.com:5432/pulsepay";
+const countCerts = (pem: string) =>
+  (pem.match(/-----BEGIN CERTIFICATE-----/g) ?? []).length;
+
 /*
- * Structurally a PEM and nothing more. `normaliseCaPem` deliberately does not parse the
- * DER inside, because the failure being defended against is a value that contains no
- * certificate block at all — not a subtly invalid certificate, which only OpenSSL can
- * judge and which it judges at connect time anyway.
+ * A genuine, parseable certificate — the first authority out of the vendored bundle.
+ *
+ * It has to be real because `normaliseCaPem` asks OpenSSL whether each block parses rather
+ * than trusting the BEGIN/END markers. A convincing-looking fake contributes no trust
+ * anchor, which is precisely the failure being defended against, so a fake would not
+ * exercise the code that matters.
+ *
+ * For an RDS host it is also the WRONG certificate for the server being connected to,
+ * which makes it the right fixture for the valid-but-wrong case.
  */
-const FAKE_CA = "-----BEGIN CERTIFICATE-----\nZmFrZQ==\n-----END CERTIFICATE-----";
+const REAL_CA = RDS_CA_BUNDLE.match(
+  /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/,
+)![0];
+/** A block that looks like a certificate and is not one. */
+const NOT_A_CERT = "-----BEGIN CERTIFICATE-----\nbm90dmFsaWQ=\n-----END CERTIFICATE-----";
 
 describe("choosing the connection string", () => {
   it("prefers PRIMARY_DATABASE_URL and says so", () => {
@@ -114,33 +126,61 @@ describe("choosing the connection string", () => {
 });
 
 describe("TLS", () => {
-  it("verifies the certificate when a CA is supplied inline", () => {
-    const r = resolveSsl(RDS, { DATABASE_CA_CERT: FAKE_CA });
+  it("verifies using a CA supplied inline, alongside the bundled ones", () => {
+    const r = resolveSsl(RDS, { DATABASE_CA_CERT: REAL_CA });
     expect(r.reason).toBe("verified");
-    expect(r.ssl).toEqual({ ca: FAKE_CA, rejectUnauthorized: true });
-    expect(r.caSource).toBe("DATABASE_CA_CERT");
+    expect(r.caSource).toBe("DATABASE_CA_CERT+bundled");
+    const ssl = r.ssl as { ca: string; rejectUnauthorized: boolean };
+    expect(ssl.ca).toContain(REAL_CA);
+    expect(ssl.rejectUnauthorized).toBe(true);
     expect(r.warning).toBeUndefined();
   });
 
   /*
-   * An explicitly supplied anchor is used ALONE. Merging it with the bundled Amazon roots
-   * would quietly widen what a deployment trusts beyond what it asked to trust, which is
-   * the opposite of what naming a specific authority means.
+   * THE LAST WAY THIS VARIABLE COULD STILL KILL A DEPLOYMENT.
+   *
+   * A supplied certificate that is perfectly valid but the WRONG one — another region's
+   * bundle, an authority left over from the previous provider, an intermediate without its
+   * root — passes every structural check and then fails verification, refusing every
+   * connection and exiting before the healthcheck can answer.
+   *
+   * For an RDS host the bundled Amazon authorities are therefore trusted IN ADDITION to
+   * whatever was supplied. That grants nothing that was not already true, because the host
+   * is an RDS endpoint and those authorities are its legitimate issuers by definition.
+   *
+   * Verified against the live endpoint: another region's root ALONE is refused with
+   * SELF_SIGNED_CERT_IN_CHAIN — the exact production error — and combined with the bundled
+   * authorities the same handshake reports authorized=true.
    */
-  it("does not widen a supplied CA with the bundled authorities", () => {
-    const r = resolveSsl(RDS, { DATABASE_CA_CERT: FAKE_CA });
-    expect((r.ssl as { ca: string }).ca).toBe(FAKE_CA);
+  it("survives a supplied CA that is valid but wrong, on an RDS host", () => {
+    const r = resolveSsl(RDS, { DATABASE_CA_CERT: REAL_CA });
+    const ssl = r.ssl as { ca: string };
+    // Both the supplied anchor and the bundled ones are present.
+    expect(ssl.ca).toContain(REAL_CA);
+    expect(countCerts(ssl.ca)).toBeGreaterThan(countCerts(RDS_CA_BUNDLE));
+  });
+
+  /*
+   * For a host that is not RDS the supplied anchors are used alone. Amazon's certificates
+   * prove nothing about someone else's server, so adding them would be noise rather than a
+   * safety net — and it would misrepresent what the connection is trusting.
+   */
+  it("uses a supplied CA alone for a non-RDS host", () => {
+    const r = resolveSsl(OTHER, { DATABASE_CA_CERT: REAL_CA });
+    expect(r.reason).toBe("verified");
+    expect(r.caSource).toBe("DATABASE_CA_CERT");
+    expect((r.ssl as { ca: string }).ca).toBe(REAL_CA);
   });
 
   it("reads the CA from a path when given one", () => {
     const r = resolveSsl(
       RDS,
       { DATABASE_CA_CERT_PATH: "/etc/rds-ca.pem" },
-      () => FAKE_CA,
+      () => REAL_CA,
     );
     expect(r.reason).toBe("verified");
-    expect(r.ssl).toEqual({ ca: FAKE_CA, rejectUnauthorized: true });
-    expect(r.caSource).toBe("DATABASE_CA_CERT_PATH");
+    expect(r.caSource).toBe("DATABASE_CA_CERT_PATH+bundled");
+    expect((r.ssl as { ca: string }).ca).toContain(REAL_CA);
   });
 
   /*
@@ -224,10 +264,10 @@ describe("TLS", () => {
      */
     const r = resolveSsl(`${RDS}?sslmode=disable`, {
       NODE_ENV: "production",
-      DATABASE_CA_CERT: FAKE_CA,
+      DATABASE_CA_CERT: REAL_CA,
     });
     expect(r.reason).toBe("verified");
-    expect(r.ssl).toEqual({ ca: FAKE_CA, rejectUnauthorized: true });
+    expect((r.ssl as { ca: string }).ca).toContain(REAL_CA);
     // And it still reports that the URL needs cleaning up.
     expect(r.warning).toMatch(/IGNORING/);
   });
@@ -356,28 +396,28 @@ describe("a pasted certificate authority", () => {
   it("repairs newlines that arrived as the two characters backslash-n", () => {
     // The actual production failure: this is what a multi-line paste becomes in several
     // deployment consoles and .env parsers.
-    const mangled = FAKE_CA.replace(/\n/g, "\\n");
-    expect(normaliseCaPem(mangled)).toBe(FAKE_CA);
+    const mangled = REAL_CA.replace(/\n/g, "\\n");
+    expect(normaliseCaPem(mangled)).toBe(REAL_CA);
   });
 
   it("repairs escaped CRLF as well", () => {
-    expect(normaliseCaPem(FAKE_CA.replace(/\n/g, "\\r\\n"))).toBe(FAKE_CA);
+    expect(normaliseCaPem(REAL_CA.replace(/\n/g, "\\r\\n"))).toBe(REAL_CA);
   });
 
   it("strips quotes copied along with the value", () => {
-    expect(normaliseCaPem(`"${FAKE_CA}"`)).toBe(FAKE_CA);
-    expect(normaliseCaPem(`'${FAKE_CA}'`)).toBe(FAKE_CA);
+    expect(normaliseCaPem(`"${REAL_CA}"`)).toBe(REAL_CA);
+    expect(normaliseCaPem(`'${REAL_CA}'`)).toBe(REAL_CA);
   });
 
   it("decodes a bundle that was base64-encoded to survive transport", () => {
-    const encoded = Buffer.from(FAKE_CA, "utf8").toString("base64");
-    expect(normaliseCaPem(encoded)).toBe(FAKE_CA);
+    const encoded = Buffer.from(REAL_CA, "utf8").toString("base64");
+    expect(normaliseCaPem(encoded)).toBe(REAL_CA);
   });
 
   it("leaves a correctly pasted bundle untouched", () => {
-    expect(normaliseCaPem(`\n${FAKE_CA}\n`)).toBe(FAKE_CA);
+    expect(normaliseCaPem(`\n${REAL_CA}\n`)).toBe(REAL_CA);
     // Several certificates concatenated, which is what the real bundle is.
-    const two = `${FAKE_CA}\n${FAKE_CA}`;
+    const two = `${REAL_CA}\n${REAL_CA}`;
     expect(normaliseCaPem(two)).toBe(two);
   });
 
@@ -397,10 +437,27 @@ describe("a pasted certificate authority", () => {
    * and not fatal.
    */
   it("still verifies when the variable's newlines were mangled", () => {
-    const r = resolveSsl(RDS, { DATABASE_CA_CERT: FAKE_CA.replace(/\n/g, "\\n") });
+    const r = resolveSsl(RDS, { DATABASE_CA_CERT: REAL_CA.replace(/\n/g, "\\n") });
     expect(r.reason).toBe("verified");
-    expect(r.caSource).toBe("DATABASE_CA_CERT");
-    expect(r.ssl).toEqual({ ca: FAKE_CA, rejectUnauthorized: true });
+    expect(r.caSource).toBe("DATABASE_CA_CERT+bundled");
+    expect((r.ssl as { ca: string }).ca).toContain(REAL_CA);
+  });
+
+  /*
+   * OpenSSL decides what parses, not the BEGIN/END markers. A block that looks like a
+   * certificate and is not one contributes no trust anchor, and — because the result is
+   * concatenated with the bundled authorities — one bad block could otherwise cost the
+   * whole list. Dropping it is what makes that concatenation safe.
+   */
+  it("drops blocks that are not really certificates and keeps the rest", () => {
+    expect(normaliseCaPem(NOT_A_CERT)).toBeNull();
+    expect(normaliseCaPem(`${NOT_A_CERT}\n${REAL_CA}`)).toBe(REAL_CA);
+  });
+
+  it("verifies a half-garbage value using the certificate it did contain", () => {
+    const r = resolveSsl(RDS, { DATABASE_CA_CERT: `${NOT_A_CERT}\n${REAL_CA}` });
+    expect(r.reason).toBe("verified");
+    expect(r.caSource).toBe("DATABASE_CA_CERT+bundled");
   });
 
   /*

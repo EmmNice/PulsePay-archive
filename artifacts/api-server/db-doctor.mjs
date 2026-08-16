@@ -276,7 +276,17 @@ let caSource = null;
 if (supplied) {
   ca = normaliseCaPem(supplied);
   if (ca) {
-    caSource = "DATABASE_CA_CERT";
+    /*
+     * For an RDS host the bundled authorities are trusted IN ADDITION, exactly as the
+     * server does it — otherwise a supplied certificate that is valid but wrong for this
+     * server would fail here while the application succeeds.
+     */
+    if (bundled) {
+      ca = `${ca}\n${bundled}`;
+      caSource = "DATABASE_CA_CERT + bundled";
+    } else {
+      caSource = "DATABASE_CA_CERT";
+    }
   } else {
     /*
      * The failure that caused the outage this tool was written for. A value whose newlines

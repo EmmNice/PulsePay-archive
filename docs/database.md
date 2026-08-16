@@ -42,10 +42,11 @@ anchor:
 
 - **`tls=verified · ca=bundled`** — the normal state. Verified against the vendored
   Amazon authorities, with nothing configured.
-- **`tls=verified · ca=DATABASE_CA_CERT`** — you supplied an authority, and it is used
-  *instead of* the bundled ones, never alongside them. Naming a specific authority is a
-  statement about what you are willing to trust, and quietly widening it to 108 Amazon
-  roots would defeat the point.
+- **`tls=verified · ca=DATABASE_CA_CERT+bundled`** — you supplied an authority for an RDS
+  host, so it is trusted *in addition to* the bundled Amazon ones. See
+  [why](#why-a-supplied-authority-is-added-rather-than-substituted).
+- **`tls=verified · ca=DATABASE_CA_CERT`** — you supplied an authority for a host that is
+  not RDS, so it is used alone. Amazon's certificates prove nothing about such a server.
 - **`tls=unverified`** — encrypted against passive capture but not against interception.
   Only reachable for a **non-RDS** host with no CA supplied, since the bundled
   certificates prove nothing about anyone else's server. Warns loudly on every boot.
@@ -87,6 +88,30 @@ base64-encoded file.
 A certificate failure is deliberately **not** retried without verification. An automatic
 downgrade would let anyone able to present an untrusted certificate switch verification
 off simply by failing it, which is the attack verification exists to prevent.
+
+### Why a supplied authority is added rather than substituted
+
+Repairing mangled values still left one way for `DATABASE_CA_CERT` to kill a deployment: a
+certificate that is **perfectly valid but the wrong one**. Another region's bundle, an
+authority left over from the previous provider, or an intermediate without its root all
+parse cleanly, and then fail verification — refusing every connection and exiting before
+the healthcheck can answer, which is the same outage by a different door.
+
+So for an **RDS hostname** the bundled Amazon authorities are trusted in addition to
+whatever was supplied. This is not the widening it looks like: the host is an RDS endpoint,
+so those authorities are its legitimate issuers by definition, and trusting them for it
+grants nothing that was not already true. For a non-RDS host the supplied authority is
+used alone.
+
+Verified against the live endpoint: another region's root **alone** is refused with
+`SELF_SIGNED_CERT_IN_CHAIN` — the exact production error — and combined with the bundled
+authorities the same handshake reports `authorized=true`.
+
+Whether a block is a certificate is decided by OpenSSL rather than by its `BEGIN`/`END`
+markers, and blocks that are not are dropped. One unparseable block in the concatenated
+string would otherwise cost the entire list.
+
+**The practical consequence: no value of `DATABASE_CA_CERT` can stop an RDS deployment.**
 
 ### Refreshing the bundle
 
