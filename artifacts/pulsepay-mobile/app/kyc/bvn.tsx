@@ -10,6 +10,7 @@ import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
 import { SelectField } from '@/components/SelectField';
 import { OtpInput } from '@/components/OtpInput';
+import { SelfieCapture } from '@/components/SelfieCapture';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { toUserMessage } from '@/lib/errors';
 import {
@@ -55,6 +56,8 @@ export default function BvnScreen() {
   const [phone, setPhone] = useState('');
   const [gender, setGender] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  /** Base64 selfie. Present means the FACIAL path; absent means the OTP path. */
+  const [selfie, setSelfie] = useState<string | null>(null);
 
   const [session, setSession] = useState<IdentitySession | null>(null);
   const [otp, setOtp] = useState('');
@@ -209,6 +212,7 @@ export default function BvnScreen() {
       dateOfBirth: dob,
       phone: phone.trim(),
       ...(gender ? { gender } : {}),
+      ...(selfie ? { image: selfie } : {}),
     });
   };
 
@@ -284,6 +288,28 @@ export default function BvnScreen() {
                 { value: 'female', label: 'Female' },
               ]}
             />
+
+            {/*
+              A selfie switches the provider to its FACIAL check, which settles in
+              one call — no SMS, no code to wait for and retype. It is offered
+              rather than required because the OTP route must stay available: a
+              customer on a cracked screen, in bad light, or wearing something they
+              will not remove for a camera still has to be able to verify.
+            */}
+            <View style={styles.selfieBlock}>
+              <Text style={[styles.selfieTitle, { color: colors.foreground }]}>
+                Verify instantly with a selfie
+              </Text>
+              <SelfieCapture
+                value={selfie}
+                onCapture={(base64) => {
+                  setSelfie(base64);
+                  setFormError(null);
+                }}
+                onClear={() => setSelfie(null)}
+                hint="Optional. With a selfie we can confirm you straight away instead of sending you a code."
+              />
+            </View>
 
             {formError ? <Banner tone="error" message={formError} /> : null}
 
@@ -404,6 +430,8 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { paddingHorizontal: 20, gap: 14 },
   otpBlock: { marginTop: 4, marginBottom: 2 },
+  selfieBlock: { gap: 8, marginTop: 2 },
+  selfieTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
   footnote: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,

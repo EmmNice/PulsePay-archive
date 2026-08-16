@@ -16,11 +16,12 @@ import { useAuth } from '@/context/AuthContext';
 import { Logo } from '@/components/Logo';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { toUserMessage } from '@/lib/errors';
 
 export default function LoginScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { login } = useAuth();
+  const { login, resendOtp } = useAuth();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -49,9 +50,27 @@ export default function LoginScreen() {
             maskedEmail: result.maskedEmail ?? email.trim(),
           },
         });
+      } else if (result.type === 'email_unverified') {
+        // The password was right; only the email confirmation is outstanding. Ask
+        // for a fresh code rather than making them hunt for an old one.
+        const normalised = email.trim().toLowerCase();
+        try {
+          await resendOtp(normalised, 'email');
+        } catch {
+          // Non-fatal: the screen has its own resend.
+        }
+        router.push({
+          pathname: '/(auth)/otp',
+          params: { email: normalised, channel: 'email' },
+        });
+      } else if (result.type === 'facial_required') {
+        router.push({
+          pathname: '/(auth)/facial-unlock',
+          params: { userId: result.userId, email: email.trim().toLowerCase() },
+        });
       }
-    } catch (err: any) {
-      setError(err?.message || 'Login failed. Please try again.');
+    } catch (err) {
+      setError(toUserMessage(err, 'auth'));
     } finally {
       setLoading(false);
     }

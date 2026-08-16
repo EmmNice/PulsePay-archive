@@ -37,7 +37,18 @@ export type LoginResult =
   | { type: 'success' }
   | { type: 'otp_required' }
   /** Backend returns 202 + { code: "REQUIRES_REACTIVATION", userId, maskedEmail } */
-  | { type: 'device_conflict'; userId: string; maskedEmail?: string };
+  | { type: 'device_conflict'; userId: string; maskedEmail?: string }
+  /**
+   * 403 EMAIL_NOT_VERIFIED. The account exists and the password was accepted; the
+   * email was simply never confirmed. Reported as its own outcome so the customer
+   * is sent to the code screen rather than being told their credentials are wrong.
+   */
+  | { type: 'email_unverified' }
+  /**
+   * 403 FACIAL_VERIFICATION_REQUIRED. Survives a password reset by design, so it
+   * has to be handled at login — there is no other route past it.
+   */
+  | { type: 'facial_required'; userId: string; maskedEmail?: string };
 
 /**
  * The four onboarding steps the server recognises.
@@ -228,6 +239,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ) {
         return { type: 'otp_required' };
       }
+
+      /*
+       * These two 403s are not authentication failures, they are unfinished steps
+       * with a specific destination. Letting them throw means the customer is shown
+       * "we could not sign you in" for a problem that has an obvious next action,
+       * and in the facial case no way at all to proceed — the requirement outlives
+       * a password reset, so login is the only place it can be cleared from.
+       */
+      if (response.status === 403 && body?.code === 'EMAIL_NOT_VERIFIED') {
+        return { type: 'email_unverified' };
+      }
+      if (response.status === 403 && body?.code === 'FACIAL_VERIFICATION_REQUIRED') {
+        return {
+          type: 'facial_required',
+          userId: String(body.userId ?? ''),
+          maskedEmail: body.maskedEmail as string | undefined,
+        };
+      }
+
       throw new ApiError(
         (body?.message as string) || (body?.error as string) || `Login failed (${response.status})`,
         response.status,
