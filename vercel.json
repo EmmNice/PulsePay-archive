@@ -1,7 +1,7 @@
 {
   "framework": null,
   "installCommand": "pnpm install --frozen-lockfile",
-  "buildCommand": "VITE_ADMIN_PORTAL=true pnpm --filter @workspace/pulsepay-web run build",
+  "buildCommand": "APP_TARGET=admin pnpm --filter @workspace/pulsepay-web run build",
   "outputDirectory": "artifacts/pulsepay-web/dist/public",
   "rewrites": [
     { "source": "/((?!assets/).*)", "destination": "/index.html" }

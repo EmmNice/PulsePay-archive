@@ -399,13 +399,31 @@ describe("hostname separation", () => {
     expect(call("pulsepay.com.ng", "/admin").nexted).toBe(true);
   });
 
-  it("hides the admin CONSOLE from the customer host when set", () => {
+  /*
+   * Admin console HTML on the customer host must be INDISTINGUISHABLE from any other
+   * unknown path — which means falling through to the SPA, not a special 404.
+   *
+   * This used to assert the opposite. The guard answered /admin and /admin-login with
+   * a 61-byte unstyled 404 while every other unknown path returned the 4 KB app
+   * shell, so the difference itself announced that those paths were handled
+   * specially, and a scanner could infer an admin surface existed. Hiding something
+   * by responding to it differently does not hide it.
+   *
+   * It is safe to fall through because the customer and admin apps are now separate
+   * builds: the customer deployment contains no admin code, so /admin renders the
+   * ordinary customer NotFound page.
+   */
+  it("lets admin console HTML fall through on the customer host, indistinguishably", () => {
     process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
     for (const p of ["/admin", "/admin-login", "/admin/accept-invite"]) {
       const r = call("pulsepay.com.ng", p);
-      expect(r.nexted, p).toBe(false);
-      expect(r.status, p).toBe(404);
+      expect(r.nexted, p).toBe(true);
+      expect(r.status, p).toBe(0);
     }
+    // Identical treatment to a path nobody has ever routed.
+    const unknown = call("pulsepay.com.ng", "/xyzzy");
+    expect(unknown.nexted).toBe(true);
+    expect(unknown.status).toBe(0);
   });
 
   /*
@@ -464,16 +482,17 @@ describe("hostname separation", () => {
     }
   });
 
-  it("answers an API path with JSON and an HTML path with HTML", () => {
+  it("answers a blocked API path with JSON and a blocked HTML path with HTML", () => {
     process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
-    // A consumer API path on the admin host is the remaining API case the guard
-    // blocks, so it is the one that must still answer JSON rather than an HTML page —
-    // a fetch() caller parsing HTML as JSON gets a confusing syntax error instead of
-    // a clear 404.
+    /*
+     * Only the reverse direction still blocks anything, so both cases are on the
+     * admin host now. The content type matters: a fetch() caller parsing an HTML
+     * error page as JSON gets a confusing syntax error instead of a clear 404.
+     */
     expect(call("admin.pulsepay.com.ng", "/api/transfers/internal").body).toEqual({
       message: "Not found",
     });
-    expect(String(call("pulsepay.com.ng", "/admin").body)).toContain("404");
+    expect(String(call("admin.pulsepay.com.ng", "/dashboard").body)).toContain("404");
   });
 
   /*
@@ -529,13 +548,18 @@ describe("hostname separation", () => {
 
 describe("the web client", () => {
   const queryClient = readWeb("lib/queryClient.ts");
-  const app = readWeb("App.tsx");
+  const customerApp = readWeb("CustomerApp.tsx");
+  const adminApp = readWeb("AdminApp.tsx");
+  const adminHeaders = readWeb("lib/adminHeaders.admin.ts");
 
   it("attaches the admin bearer token only to admin URLs", () => {
     // It was sent on EVERY request, so an 8-hour admin credential was published to
     // ~300 consumer endpoints, only four of which can even use it.
-    expect(queryClient).toContain("function isAdminApiUrl");
+    // The implementation moved to a build-swappable module so it is absent from the
+    // customer bundle entirely, not merely unreachable within it.
+    expect(adminHeaders).toContain("function isAdminApiUrl");
     expect(queryClient).toContain("adminHeadersFor(url)");
+    expect(queryClient).toContain('from "@admin-headers"');
     expect(queryClient).not.toMatch(/\.\.\.getCrossOriginAdminHeaders\(\),/);
     expect(queryClient).not.toContain("headers: getCrossOriginAdminHeaders(),");
   });
@@ -560,27 +584,48 @@ describe("the web client", () => {
      * VITE_API_BASE_URL === "https://pulsepay.com.ng"`, and `/` then did
      * window.location.replace("/admin-login") — for anyone, signed in or not.
      */
-    expect(app).not.toContain("_isAdminHost");
-    expect(app).not.toContain("function AdminRedirect");
-    expect(app).not.toContain('endsWith(".vercel.app")');
-    expect(app).toContain('import.meta.env.VITE_ADMIN_PORTAL === "true"');
+    expect(customerApp).not.toContain("_isAdminHost");
+    expect(customerApp).not.toContain("function AdminRedirect");
+    expect(customerApp).not.toContain('endsWith(".vercel.app")');
+    /*
+     * The runtime flag is gone as well. `/` used to be
+     * `IS_ADMIN_PORTAL_BUILD ? AdminLogin : Home`, so one variable decided which
+     * product a deployment was — and set on the wrong deployment it published the
+     * internal console on the customer domain. The customer bundle now has no admin
+     * component to render under any condition.
+     */
+    expect(customerApp).not.toContain("VITE_ADMIN_PORTAL");
+    expect(customerApp).not.toContain("IS_ADMIN_PORTAL_BUILD =");
+    expect(customerApp).toContain('<Route path="/" component={Home} />');
   });
 
   it("sends an unauthenticated visitor to the customer login", () => {
-    const protectedAt = app.indexOf("function ProtectedRoute");
-    const body = app.slice(protectedAt, protectedAt + 900);
+    const protectedAt = customerApp.indexOf("function ProtectedRoute");
+    const body = customerApp.slice(protectedAt, protectedAt + 900);
     expect(body).toContain('navigate("/login")');
     expect(body).not.toContain("/admin");
   });
 
-  it("has a Not Found for unknown admin paths rather than the customer 404 page", () => {
-    expect(app).toContain('<Route path="/admin/:rest*" component={NotFound} />');
+  /*
+   * The customer app must NOT special-case /admin.
+   *
+   * It used to carry `<Route path="/admin/:rest*" component={NotFound} />` so an
+   * unknown admin path did not render customer chrome. With the bundles split that
+   * is now backwards: any special handling makes /admin distinguishable from an
+   * ordinary unknown path, and the difference is what tells a scanner an admin
+   * surface exists. Falling through to the same catch-all as /xyzzy is the point.
+   */
+  it("does not special-case any admin path in the customer app", () => {
+    expect(customerApp).not.toContain('path="/admin');
+    expect(customerApp).not.toContain("AdminLogin");
+    expect(customerApp).not.toContain("AdminProtectedRoute");
+    expect(customerApp).not.toContain("pages/Admin");
   });
 
   it("asks its own API base whether the visitor is an admin", () => {
     // It was hardcoded to https://pulsepay.com.ng, so a preview deployment answered
     // its own admin guard from production's session.
-    expect(app).toContain("`${API_BASE}/api/admin/session`");
-    expect(app).not.toContain('fetch("https://pulsepay.com.ng/api/admin/session"');
+    expect(adminApp).toContain("`${API_BASE}/api/admin/session`");
+    expect(adminApp).not.toContain('fetch("https://pulsepay.com.ng/api/admin/session"');
   });
 });

@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { PERSISTENT_STORAGE_KEYS } from "@/lib/storageKeys";
 // @ts-ignore
 type User = Record<string, any>;
 
@@ -21,7 +22,8 @@ async function fetchUser(): Promise<User | null> {
 
 // Keys that must survive logout so the device is recognized on next login.
 // Clearing these forces a new device UUID → triggers OTP screen every time.
-const PERSISTENT_KEYS = ["pulsepay_device_id", "pulsepay-ui-theme", "pulsepay_device_verified"];
+// Shared with the admin console's own sign-out, so the two lists cannot drift.
+const PERSISTENT_KEYS = PERSISTENT_STORAGE_KEYS;
 
 function purgeClientSession() {
   try {

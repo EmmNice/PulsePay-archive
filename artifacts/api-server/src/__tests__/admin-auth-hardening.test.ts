@@ -158,22 +158,43 @@ describe("the OTP routes require the password factor", () => {
 
 describe("the admin bearer token is not left lying around in the browser", () => {
   const WEB = path.resolve(__dirname, "../../../pulsepay-web/src");
-  const webRead = (rel: string) => fs.readFileSync(path.join(WEB, rel), "utf8");
+  /*
+   * Comments are stripped, because these assertions are about CODE. A docblock that
+   * explains why the customer stub deliberately carries no bearer token necessarily
+   * names the header it is not sending, and that prose should not read as a violation.
+   */
+  const webRead = (rel: string) =>
+    fs
+      .readFileSync(path.join(WEB, rel), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
 
   it("is read from sessionStorage only", () => {
     // localStorage kept an 8-hour admin credential across browser restarts, long
     // after the console was closed, readable by any script on the origin.
-    const qc = webRead("lib/queryClient.ts");
-    expect(qc).not.toContain('localStorage.getItem("adminToken")');
-    expect(qc).toContain('sessionStorage.getItem("adminToken")');
+    /*
+     * The bearer-token plumbing moved out of the shared query client into
+     * `lib/adminHeaders.admin.ts`, which only the admin build imports (via the
+     * `@admin-headers` alias). That is what keeps the token, its header name and this
+     * storage read out of the customer artifact entirely rather than merely out of its
+     * execution path.
+     */
+    const headers = webRead("lib/adminHeaders.admin.ts");
+    expect(headers).not.toContain('localStorage.getItem("adminToken")');
+    expect(headers).toContain('sessionStorage.getItem("adminToken")');
+
+    // And the customer stand-in must not read any token at all.
+    const stub = webRead("lib/adminHeaders.customer.ts");
+    expect(stub).not.toContain("adminToken");
+    expect(stub).not.toContain("X-Admin-Token");
   });
 
   it("stops sending X-User-ID, which the backend does not accept as identity", () => {
-    expect(webRead("lib/queryClient.ts")).not.toContain('headers["X-User-ID"]');
+    expect(webRead("lib/adminHeaders.admin.ts")).not.toContain('headers["X-User-ID"]');
   });
 
   it("no longer asks /api/admin/session about an arbitrary user id", () => {
-    for (const rel of ["App.tsx", "pages/Admin.tsx", "pages/AdminLogin.tsx"]) {
+    for (const rel of ["AdminApp.tsx", "pages/Admin.tsx", "pages/AdminLogin.tsx"]) {
       expect(webRead(rel), `${rel} still passes ?userId= to /api/admin/session`).not.toMatch(
         /admin\/session\$\{[^}]*userId/,
       );

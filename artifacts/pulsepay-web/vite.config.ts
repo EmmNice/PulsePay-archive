@@ -16,36 +16,57 @@ if (Number.isNaN(port) || port <= 0) {
 const basePath = process.env.BASE_PATH ?? "/";
 
 /*
- * Refuse to build a bundle that cannot say which product it is.
+ * Which of the two applications this build produces.
  *
- * `VITE_ADMIN_PORTAL` decides whether `/` renders the customer landing page or the
- * admin login. It used to be optional, and an unset value silently meant "customer
- * app" — so a deployment that simply forgot the variable would build the consumer
- * product, and a deployment that set it in the wrong place would build the admin
- * console. Both happened at once: the customer domain served the admin login while
- * the admin domain served the customer landing page.
+ * The customer app and the admin console are separate entry points with separate
+ * bundles. `APP_TARGET` selects one, and it is required for a production build:
+ * refusing to guess is the point. An earlier version of this made the choice
+ * optional and defaulted to the customer app, so a deployment that forgot the
+ * variable silently built the wrong product — which is how the admin domain came to
+ * serve the customer landing page while the customer domain served the admin login.
  *
- * Requiring the value explicitly means the failure is a red build, in the
- * deployment that got it wrong, instead of a silently transposed application in
- * production. Only `vite build` is gated; `vite dev` defaults to the customer app,
- * which is what a developer running the app locally wants.
+ * `vite dev` defaults to the customer app, which is what a developer wants locally.
  *
- * See docs/incident-2026-08-16-portal-swap.md.
+ * See docs/deployments.md and docs/incident-2026-08-16-portal-swap.md.
  */
-const adminPortalFlag = process.env.VITE_ADMIN_PORTAL;
-const isBuild = process.argv.includes("build");
+const APP_TARGETS = ["customer", "admin"] as const;
+type AppTarget = (typeof APP_TARGETS)[number];
 
-if (isBuild && adminPortalFlag !== "true" && adminPortalFlag !== "false") {
+const isBuild = process.argv.includes("build");
+const rawTarget = process.env.APP_TARGET;
+
+if (isBuild && !APP_TARGETS.includes(rawTarget as AppTarget)) {
   throw new Error(
-    `VITE_ADMIN_PORTAL must be set to "true" or "false" for a production build, ` +
-      `but it was ${adminPortalFlag === undefined ? "not set" : `"${adminPortalFlag}"`}.\n\n` +
-      `It decides whether "/" renders the admin login or the customer landing page:\n` +
-      `  VITE_ADMIN_PORTAL=true   → admin portal   (admin.pulsepay.com.ng, Vercel)\n` +
-      `  VITE_ADMIN_PORTAL=false  → customer app   (pulsepay.com.ng, Railway)\n\n` +
-      `Both values are pinned in vercel.json and railway.toml. If you are seeing ` +
+    `APP_TARGET must be "customer" or "admin" for a production build, but it was ` +
+      `${rawTarget === undefined ? "not set" : `"${rawTarget}"`}.\n\n` +
+      `  APP_TARGET=customer  → customer app   (pulsepay.com.ng, Railway)\n` +
+      `  APP_TARGET=admin     → admin console  (admin.pulsepay.com.ng, Vercel)\n\n` +
+      `Both values are pinned in railway.toml and vercel.json. If you are seeing ` +
       `this, the build is not running through either of them.`,
   );
 }
+
+const appTarget: AppTarget = (rawTarget as AppTarget) ?? "customer";
+
+/*
+ * The two aliases that make the separation an property of the artifact rather than
+ * of control flow.
+ *
+ * `@app-root` is the application root component, and `@admin-headers` is the admin
+ * bearer-token provider. Each resolves to exactly one module, so the other target's
+ * code has no path into the import graph and Rollup cannot emit it. Tree-shaking is
+ * not relied on: the module is never reachable in the first place.
+ */
+const targetAliases: Record<AppTarget, Record<string, string>> = {
+  customer: {
+    "@app-root": path.resolve(import.meta.dirname, "src/CustomerApp.tsx"),
+    "@admin-headers": path.resolve(import.meta.dirname, "src/lib/adminHeaders.customer.ts"),
+  },
+  admin: {
+    "@app-root": path.resolve(import.meta.dirname, "src/AdminApp.tsx"),
+    "@admin-headers": path.resolve(import.meta.dirname, "src/lib/adminHeaders.admin.ts"),
+  },
+};
 
 export default defineConfig({
   base: basePath,
@@ -57,6 +78,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      ...targetAliases[appTarget],
       '@': path.resolve(import.meta.dirname, 'src'),
       '@assets': path.resolve(
         import.meta.dirname,

@@ -1,5 +1,18 @@
 import { createRoot } from "react-dom/client";
-import App from "./App";
+/*
+ * The application to mount, chosen at BUILD time.
+ *
+ * `@app-root` is a Vite alias resolved from `APP_TARGET` (see vite.config.ts):
+ * `customer` resolves it to `./CustomerApp`, `admin` to `./AdminApp`. Because the
+ * alias names exactly one module, the other application never enters the import
+ * graph and Rollup cannot include it.
+ *
+ * This replaced a runtime branch — one flag deciding which product `/` rendered —
+ * that shipped both applications in every bundle and, when set on the wrong
+ * deployment, published the internal admin console on the public customer domain.
+ * A build cannot be "the wrong product" if it never contained the other one.
+ */
+import App from "@app-root";
 import "./index.css";
 
 function removePreLoader() {

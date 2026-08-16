@@ -48,12 +48,21 @@ const initialState: ThemeProviderState = {
 
 const ThemeProviderContext = createContext<ThemeProviderState>(initialState);
 
+/**
+ * `storageKey` is required rather than defaulted.
+ *
+ * It used to default to the customer app's key, `"pulsepay-ui-theme"`. Now that the
+ * customer app and the admin console are separate builds sharing this hook, a default
+ * means the two products can silently end up writing each other's stored preference,
+ * and it puts the customer key's string literal into the admin bundle. Each
+ * application naming its own key is one word of typing and removes both problems.
+ */
 export function ThemeProvider({
   children,
   defaultTheme = "light",
-  storageKey = "pulsepay-ui-theme",
+  storageKey,
   ...props
-}: ThemeProviderProps) {
+}: ThemeProviderProps & { storageKey: string }) {
   const [theme, setTheme] = useState<Theme>(() => {
     const stored = localStorage.getItem(storageKey) as Theme | null;
     // PulsePay Mist (light) is the default appearance, so a customer who has
