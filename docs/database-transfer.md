@@ -1,0 +1,110 @@
+# Moving the database to another server
+
+Written for the Neon → AWS RDS move, but nothing here is specific to those two.
+
+`pg_dump | pg_restore` is three commands, and all of the risk lives in what those commands
+do not do. `pnpm --filter @workspace/api-server db:transfer` wraps them with the checks
+that matter for a ledger:
+
+| Risk | What the tool does |
+|---|---|
+| `pg_restore` exits 0 having skipped rows | Compares **every table's row count** afterwards; one mismatch fails the run |
+| Sequences restart at 1, so the next insert collides | Compares sequence values; fails if the target is behind |
+| Restoring twice silently doubles every table | Refuses a non-empty target unless `--force` |
+| `pg_dump` cannot read a server newer than itself | Checks client vs server version up front |
+| Customer financial data crossing the wire | Requires TLS, verified against the bundled Amazon authorities for an RDS target |
+| A failure leaving the target half-populated | `--single-transaction`, so a failed restore rolls back to empty |
+
+## Before you start
+
+**The encryption keys are not in the database.** BVN, NIN, face templates and card PANs
+are encrypted with `KYC_ENCRYPTION_KEY`, which lives in the environment. The new
+deployment must keep the **same** `KYC_ENCRYPTION_KEY` and `ENCRYPTION_KEY`. Change either
+and the rows arrive intact and permanently unreadable — and nothing reports it until a
+customer's identity data fails to decrypt. This cannot be detected by looking at the rows
+afterwards, which is why it is the first thing the tool says.
+
+You need PostgreSQL client tools at least as new as the **source** server:
+
+```bash
+apt-get install postgresql-client-18     # Debian/Ubuntu
+brew install libpq                       # macOS
+```
+
+## Straight through
+
+Best with the application stopped, or during a window when nothing is writing. Anything
+written to the source after the dump starts is not copied.
+
+```bash
+SOURCE_DATABASE_URL="postgres://…neon.tech/neondb?sslmode=require" \
+TARGET_DATABASE_URL="postgres://postgres:PASSWORD@your-instance.rds.amazonaws.com:5432/postgres" \
+  pnpm --filter @workspace/api-server db:transfer
+```
+
+Percent-encode `/`, `?` and `#` in passwords — `%2F`, `%3F`, `%23`. Those three characters
+and only those three break the parser.
+
+A successful run ends with a per-table comparison and:
+
+```
+✓ Verified — 1,400 rows in 52 tables, 48 sequences, all matching
+```
+
+## In two halves
+
+When the source is about to expire and the target is not ready, take the dump now:
+
+```bash
+SOURCE_DATABASE_URL="…" pnpm --filter @workspace/api-server db:transfer --dump-only
+```
+
+It prints the working directory. Restore later with the row counts recorded at dump time,
+so verification is still against the source as it was:
+
+```bash
+DB_TRANSFER_DIR=/tmp/pulsepay-transfer-XXXX TARGET_DATABASE_URL="…" \
+  pnpm --filter @workspace/api-server db:transfer --restore-only
+```
+
+The dump contains customer data in the clear. Delete it when you are done.
+
+## Afterwards
+
+```bash
+DATABASE_URL="$TARGET_DATABASE_URL" pnpm --filter @workspace/api-server db:doctor
+```
+
+Then point `DATABASE_URL` at the target and redeploy. Keep the old server reachable until
+the new deployment has served real traffic — rolling back is only possible while it is.
+
+## If the target is not empty
+
+Deliberate, because restoring on top of existing rows duplicates them:
+
+```bash
+psql "$TARGET_DATABASE_URL" -c "drop schema public cascade; create schema public;"
+```
+
+## Starting fresh instead
+
+Only if there is no data to carry — this creates the schema with **no customers, no
+wallets, no history**:
+
+```bash
+DATABASE_URL="$TARGET_DATABASE_URL" pnpm --filter @workspace/db run push
+```
+
+## Verified by execution
+
+The whole path was run against a PostgreSQL 16 source carrying the real 52-table schema
+and 1,400 seeded rows, transferred into an empty PostgreSQL 18 target — the version pairing
+of the actual move:
+
+- non-empty target refused
+- `pg_dump` 18.6 read the PostgreSQL 16 server
+- 1,400 rows, 52 tables, 48 sequences all matched
+- `sum(balance)` identical on both sides: `3137500.00`
+- `nextval()` on the target continued at 901 rather than 1
+- the server booted against the transferred database with no `[BOOT]` failures and
+  `/api/health` returning 200
