@@ -56,12 +56,26 @@ export function legacySessionCookieShim(req: Request, _res: Response, next: Next
 
 /** True for any path belonging to the admin surface — API or HTML. */
 export function isAdminPath(pathname: string): boolean {
+  return isAdminUiPath(pathname) || isAdminApiPath(pathname);
+}
+
+/**
+ * The admin CONSOLE's own HTML routes, served by this server's static handler.
+ *
+ * These are what the hostname gate is for: the customer origin should not admit that
+ * an admin console exists.
+ */
+export function isAdminUiPath(pathname: string): boolean {
   return (
     pathname === "/admin" ||
     pathname === "/admin-login" ||
-    pathname.startsWith("/admin/") ||
-    pathname.startsWith("/api/admin/")
+    pathname.startsWith("/admin/")
   );
+}
+
+/** The admin API. */
+export function isAdminApiPath(pathname: string): boolean {
+  return pathname.startsWith("/api/admin/");
 }
 
 /**
@@ -114,6 +128,34 @@ export function adminHostGuard(req: Request, res: Response, next: NextFunction):
   const host = requestHost(req);
   const onAdminHost = host === adminHost;
   const wantsAdmin = isAdminPath(req.path);
+
+  /*
+   * The admin API is NOT gated by hostname, and must not be.
+   *
+   * Gating it broke the console outright in production. The admin console is a static
+   * build served from its own host (admin.pulsepay.com.ng, on a different platform),
+   * while the API it calls lives here, on the customer host. So every request the
+   * console makes to /api/admin/* arrives with `Host: pulsepay.com.ng` — the customer
+   * host — and the gate answered 404. Meanwhile no request ever arrives with
+   * `Host: admin.pulsepay.com.ng`, because that name resolves to the static host and
+   * never reaches this server. The result was that /api/admin/* was unreachable from
+   * everywhere: the console rendered its login form and could not complete the second
+   * factor, so nobody could get in.
+   *
+   * Hostname gating assumed the console and its API shared an origin, which was true
+   * when it was written and stopped being true when the console moved to its own host.
+   *
+   * Removing the API from the gate costs no real defence. This gate is explicitly not
+   * an authentication boundary — a Host header is client-supplied — and every
+   * /api/admin/* route still requires the `pulse_admin_session` capability cookie
+   * alongside the customer session, naming the same person, plus a verified second
+   * factor. What stops a customer-origin page from reading admin responses is the CORS
+   * allowlist, which names the admin origin only.
+   *
+   * The UI gate below is kept, because that is the part that carries weight: the
+   * customer origin still refuses to serve /admin or /admin-login.
+   */
+  if (isAdminApiPath(req.path)) return next();
 
   // Admin path on the wrong host: it does not exist here.
   if (wantsAdmin && !onAdminHost) {
