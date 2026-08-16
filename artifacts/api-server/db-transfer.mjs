@@ -70,6 +70,16 @@ const DUMP_ONLY = argv.has("--dump-only");
 const RESTORE_ONLY = argv.has("--restore-only");
 const FORCE = argv.has("--force");
 const KEEP = argv.has("--keep-dump");
+/*
+ * Read-only rehearsal. Everything that can be checked without writing anything is checked
+ * and then it stops.
+ *
+ * Worth having because the real run is done once, against production, usually with the
+ * application stopped. Finding out then that a password needed percent-encoding, or that
+ * the source uses an extension the target does not have, means discovering it inside the
+ * maintenance window instead of before it.
+ */
+const PREFLIGHT = argv.has("--preflight");
 
 // ── The bundled Amazon authorities, so the transfer itself is verified TLS ────
 // Same file the server uses. See src/rds-ca-bundle.ts for why it is vendored.
@@ -302,6 +312,50 @@ async function sequenceValues(client) {
   return Object.fromEntries(r.rows.map((x) => [x.sequencename, x.last_value]));
 }
 
+/*
+ * Extensions are the classic reason a restore aborts near the start.
+ *
+ * A dump carries CREATE EXTENSION for everything installed on the source, and a managed
+ * provider only permits its own allowlist. Neon and RDS do not offer identical sets. With
+ * --single-transaction and --exit-on-error, one unavailable extension rolls the whole
+ * restore back — correct behaviour, but far better known in advance than discovered
+ * halfway through a maintenance window.
+ */
+async function extensionReport() {
+  if (!srcInfo || !tgtInfo) return;
+  const installed = await srcInfo.client.query(
+    "select extname from pg_extension where extname <> 'plpgsql' order by extname",
+  );
+  const names = installed.rows.map((r) => r.extname);
+  if (!names.length) {
+    line(OK, "SOURCE installs no extensions beyond plpgsql — nothing to reconcile");
+    return;
+  }
+  const available = await tgtInfo.client.query(
+    "select name from pg_available_extensions where name = any($1::text[])",
+    [names],
+  );
+  const have = new Set(available.rows.map((r) => r.name));
+  const missing = names.filter((n) => !have.has(n));
+  if (!missing.length) {
+    line(OK, `Extensions present on both: ${names.join(", ")}`);
+    return;
+  }
+  line(
+    BAD,
+    `TARGET does not offer ${missing.length} extension(s) the SOURCE uses: ${missing.join(", ")}`,
+    "The dump contains CREATE EXTENSION for these, and the restore runs in a single\n" +
+      "transaction, so it will roll back entirely rather than partially apply.\n" +
+      "Either enable them on the target, or drop them on the source first if unused:\n" +
+      missing.map((m) => `  psql "$SOURCE_DATABASE_URL" -c 'drop extension ${m}'`).join("\n"),
+  );
+  if (!FORCE) {
+    die("Refusing to start a restore that is going to roll back.", "--force overrides this.");
+  }
+}
+
+await extensionReport();
+
 let srcCounts = null;
 let srcSeqs = null;
 if (srcInfo && !RESTORE_ONLY) {
@@ -316,6 +370,21 @@ if (srcInfo && !RESTORE_ONLY) {
 }
 
 // ── Stage 6: dump ────────────────────────────────────────────────────────────
+if (PREFLIGHT) {
+  line(
+    OK,
+    "Preflight complete — nothing was written to either database.",
+  );
+  console.log(
+    `\nEverything checkable without copying has been checked. To run it for real, drop\n` +
+      `--preflight. Stop writes to the source first: anything written after the dump\n` +
+      `begins is not carried across.\n`,
+  );
+  await srcInfo?.client.end().catch(() => {});
+  await tgtInfo?.client.end().catch(() => {});
+  process.exit(0);
+}
+
 const workDir = process.env.DB_TRANSFER_DIR?.trim() || mkdtempSync(path.join(tmpdir(), "pulsepay-transfer-"));
 const dumpFile = path.join(workDir, "pulsepay.pgdump");
 

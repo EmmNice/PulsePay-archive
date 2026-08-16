@@ -31,6 +31,54 @@ apt-get install postgresql-client-18     # Debian/Ubuntu
 brew install libpq                       # macOS
 ```
 
+## Rehearse it first
+
+`--preflight` checks everything checkable and writes nothing to either database. Run this
+before booking a maintenance window, not inside one:
+
+```bash
+SOURCE_DATABASE_URL="…" TARGET_DATABASE_URL="…" \
+  pnpm --filter @workspace/api-server db:transfer --preflight
+```
+
+It confirms both strings parse and connect, reports both server versions and sizes, counts
+every row on the source, and reconciles extensions. Verified: the target's table count is
+unchanged afterwards.
+
+The extension check matters more than it sounds. A dump carries `CREATE EXTENSION` for
+everything installed on the source, and managed providers each allow their own set. **Neon
+installs `pg_stat_statements` by default and RDS does not enable it in a fresh instance.**
+Because the restore runs in a single transaction, one unavailable extension rolls the
+entire thing back. Preflight names it up front:
+
+```
+✗ TARGET does not offer 1 extension(s) the SOURCE uses: pg_stat_statements
+✗ Refusing to start a restore that is going to roll back.
+```
+
+Fix by enabling it on the target, or dropping it on the source if unused:
+
+```bash
+psql "$SOURCE_DATABASE_URL" -c 'drop extension pg_stat_statements'
+```
+
+## Without installing PostgreSQL locally
+
+The client tools must be at least as new as the source server, and installing a specific
+major on a laptop is its own adventure. This pins version 18 inside a container:
+
+```bash
+export SOURCE_DATABASE_URL='postgres://…neon.tech/neondb?sslmode=require'
+export TARGET_DATABASE_URL='postgres://postgres:PW@….rds.amazonaws.com:5432/postgres'
+
+./artifacts/api-server/transfer-in-docker.sh --preflight   # rehearsal
+./artifacts/api-server/transfer-in-docker.sh               # the real run
+```
+
+Needs only Docker and `pnpm install` already done. The URLs are passed as environment
+variables rather than arguments, so they never appear in the process list, and the dump is
+written to `.db-transfer/` on your machine rather than inside a container that disappears.
+
 ## Straight through
 
 Best with the application stopped, or during a window when nothing is writing. Anything
