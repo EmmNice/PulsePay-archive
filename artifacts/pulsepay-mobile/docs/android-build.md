@@ -87,12 +87,27 @@ The upload key is held outside this repository. Losing it means no further updat
 can ever be published against the `ng.com.pulsepay.app` application id, so it is
 backed up independently of any developer machine.
 
-## Known gaps
+## Runtime testing: why there is no emulator here
 
-- **No emulator in CI.** The sandbox has no KVM, so the app cannot currently be
-  launched and driven at runtime here. Builds, bundle contents and signatures are
-  verified; on-device behaviour is not. Runtime verification needs a physical
-  handset or a KVM-capable runner.
+Investigated and ruled out, so nobody repeats the exercise:
+
+| Option | Result |
+|---|---|
+| x86_64 system image | **Impossible.** `/dev/kvm` does not exist and `/proc/cpuinfo` advertises neither `vmx` nor `svm`, so there is no hardware virtualisation to fall back on. |
+| arm64-v8a system image | **Impossible.** Installed API 24 arm64 and tried to boot it. The emulator refuses outright: `FATAL | QEMU2 emulator does not support arm64 CPU architecture`. Google dropped ARM guest support from the desktop emulator. |
+| `-no-accel` / software CPU | Not a way out. It changes the accelerator, not the guest architecture, so it hits whichever of the two failures above applies. |
+| BrowserStack / Sauce Labs / AWS Device Farm / Firebase Test Lab | Network-reachable from here, but all need paid account credentials that this environment does not hold. |
+
+So the automated checkpoint is: typecheck, unit tests, and a **signed release build whose
+bundle contents are inspected**. That catches native-configuration faults, bundling
+faults, and logic faults. It cannot catch anything that only appears once the app is
+drawing on a screen — layout, gesture handling, permission dialogs, deep link
+resolution, biometric prompts, or SMS autofill.
+
+Those need a physical handset. Install the release APK and drive it by hand.
+
+**Be precise about which kind of verification a claim rests on.** "The release build
+contains this code" is not "this screen works".
 - Gradle prints deprecation warnings about Gradle 9 compatibility. They come from
   the React Native and Expo Gradle plugins, not from our configuration.
 - `Hard link ... failed. Doing a slower copy instead.` during the C/C++ tasks is

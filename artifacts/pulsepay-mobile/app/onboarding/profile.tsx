@@ -1,0 +1,290 @@
+import React, { useEffect, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useColors } from '@/hooks/useColors';
+import { ScreenHeader } from '@/components/ScreenHeader';
+import { Banner, ErrorState, LoadingState } from '@/components/StateViews';
+import { Button } from '@/components/Button';
+import { FormInput } from '@/components/FormInput';
+import { SelectField } from '@/components/SelectField';
+import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
+import { toUserMessage } from '@/lib/errors';
+import { onboardingApi } from '@/lib/onboarding';
+import {
+  isProfileComplete,
+  validateDateOfBirth,
+  validateStreet,
+} from '@/lib/onboardingLogic';
+
+/**
+ * The PROFILE onboarding step: date of birth, gender and residential address.
+ *
+ * This step did not exist on mobile. Without it a customer could verify their
+ * contacts and then get stuck — the server holds them at PROFILE and answers
+ * `409 ONBOARDING_INCOMPLETE` when they try to generate an account.
+ *
+ * Two details are load-bearing:
+ *
+ *  • Prefilled from `GET /api/onboarding/status`, so returning to a half-finished
+ *    signup does not mean retyping. The status endpoint is the source of truth for
+ *    what is outstanding; the client never guesses.
+ *  • A date of birth that came from a BVN check is shown read-only. The server
+ *    preserves it (`dateOfBirthSource === "BVN"`), so letting it be edited would
+ *    present a change that silently does not happen.
+ */
+export default function OnboardingProfileScreen() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const queryClient = useQueryClient();
+
+  const statusQ = useQuery({
+    queryKey: ['onboarding-status'],
+    queryFn: onboardingApi.status,
+    staleTime: 0,
+  });
+
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [gender, setGender] = useState('');
+  const [street, setStreet] = useState('');
+  const [city, setCity] = useState('');
+  const [state, setState] = useState('');
+  const [lga, setLga] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [fieldError, setFieldError] = useState<string | null>(null);
+  const [prefilled, setPrefilled] = useState(false);
+
+  const dobFromBvn = statusQ.data?.personal.source === 'BVN' && !!statusQ.data.personal.dateOfBirth;
+
+  // Prefill once, so it cannot clobber what the customer is typing on a refetch.
+  useEffect(() => {
+    const status = statusQ.data;
+    if (!status || prefilled) return;
+
+    if (status.complete) {
+      router.replace('/(tabs)');
+      return;
+    }
+
+    setDateOfBirth(status.personal.dateOfBirth ?? '');
+    setGender(status.personal.gender ?? '');
+    setStreet(status.address.street ?? '');
+    setCity(status.address.city ?? '');
+    setState(status.address.state ?? '');
+    setLga(status.address.lga ?? '');
+    setPrefilled(true);
+  }, [statusQ.data, prefilled]);
+
+  const statesQ = useQuery({
+    queryKey: ['onboarding-states'],
+    queryFn: () => onboardingApi.states(),
+    staleTime: 24 * 60 * 60 * 1000,
+  });
+
+  /*
+   * LGAs are fetched per state, and the state/LGA pair is validated together on the
+   * server — a few LGA names occur in more than one state, so a stale LGA from a
+   * previously chosen state would be rejected as LGA_INVALID.
+   */
+  const lgaQ = useQuery({
+    queryKey: ['onboarding-lgas', state],
+    queryFn: () => onboardingApi.states(state),
+    enabled: !!state,
+    staleTime: 24 * 60 * 60 * 1000,
+  });
+
+  const submit = useMutation({
+    mutationFn: () =>
+      onboardingApi.profile({
+        dateOfBirth,
+        gender,
+        street: street.trim(),
+        ...(city.trim() ? { city: city.trim() } : {}),
+        state,
+        lga,
+      }),
+    onMutate: () => {
+      setError(null);
+      setFieldError(null);
+    },
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ['onboarding-status'] });
+      queryClient.invalidateQueries({ queryKey: ['auth-user'] });
+      router.replace({
+        pathname: '/onboarding/account',
+        params: data.dateOfBirthFromBvn ? { dobFromBvn: '1' } : {},
+      });
+    },
+    onError: (err) => setError(toUserMessage(err, 'auth')),
+  });
+
+  const handleSubmit = () => {
+    const dobProblem = validateDateOfBirth(dateOfBirth);
+    if (dobProblem) {
+      setFieldError(dobProblem);
+      return;
+    }
+    const streetProblem = validateStreet(street);
+    if (streetProblem) {
+      setFieldError(streetProblem);
+      return;
+    }
+    if (!gender) {
+      setFieldError('Select your gender.');
+      return;
+    }
+    if (!state || !lga) {
+      setFieldError('Select your state and local government area.');
+      return;
+    }
+    submit.mutate();
+  };
+
+  if (statusQ.isLoading) {
+    return (
+      <View style={[styles.flex, { backgroundColor: colors.background }]}>
+        <ScreenHeader title="About you" />
+        <LoadingState label="Loading your details…" />
+      </View>
+    );
+  }
+
+  if (statusQ.isError) {
+    return (
+      <View style={[styles.flex, { backgroundColor: colors.background }]}>
+        <ScreenHeader title="About you" />
+        <ErrorState
+          message={toUserMessage(statusQ.error, 'load')}
+          onRetry={() => statusQ.refetch()}
+        />
+      </View>
+    );
+  }
+
+  const canSubmit = isProfileComplete({ dateOfBirth, gender, street, state, lga });
+
+  return (
+    <View style={[styles.flex, { backgroundColor: colors.background }]}>
+      <ScreenHeader
+        title="About you"
+        subtitle="Step 3 of 4 — required by Nigerian banking rules"
+      />
+
+      <KeyboardAwareScrollViewCompat
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + 32 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
+        {dobFromBvn ? (
+          <Banner
+            tone="success"
+            message="Your date of birth was confirmed by your BVN check, so it cannot be edited here."
+          />
+        ) : null}
+
+        <FormInput
+          label="Date of birth"
+          placeholder="YYYY-MM-DD"
+          value={dateOfBirth}
+          onChangeText={(t) => {
+            setDateOfBirth(t);
+            if (fieldError) setFieldError(null);
+          }}
+          keyboardType="numbers-and-punctuation"
+          maxLength={10}
+          editable={!dobFromBvn}
+        />
+
+        <SelectField
+          label="Gender"
+          placeholder="Select"
+          value={gender}
+          onChange={(next) => {
+            setGender(next);
+            if (fieldError) setFieldError(null);
+          }}
+          // Only male/female: these are the values the identity provider accepts.
+          options={[
+            { value: 'male', label: 'Male' },
+            { value: 'female', label: 'Female' },
+          ]}
+        />
+
+        <FormInput
+          label="Street address"
+          placeholder="House number and street"
+          value={street}
+          onChangeText={(t) => {
+            setStreet(t);
+            if (fieldError) setFieldError(null);
+          }}
+          autoCapitalize="words"
+        />
+
+        <FormInput
+          label="City or town (optional)"
+          placeholder="City or town"
+          value={city}
+          onChangeText={setCity}
+          autoCapitalize="words"
+        />
+
+        <SelectField
+          label="State"
+          placeholder="Select your state"
+          value={state}
+          onChange={(next) => {
+            setState(next);
+            // Clear the LGA: it is validated against the state, so keeping it
+            // would submit a pair the server rejects.
+            setLga('');
+            if (fieldError) setFieldError(null);
+          }}
+          options={(statesQ.data?.states ?? []).map((s) => ({ value: s, label: s }))}
+        />
+
+        <SelectField
+          label="Local government area"
+          placeholder={state ? 'Select your LGA' : 'Choose a state first'}
+          value={lga}
+          disabled={!state || lgaQ.isLoading}
+          onChange={(next) => {
+            setLga(next);
+            if (fieldError) setFieldError(null);
+          }}
+          options={(lgaQ.data?.lgas ?? []).map((l) => ({ value: l, label: l }))}
+        />
+
+        {fieldError ? <Banner tone="error" message={fieldError} /> : null}
+        {error ? <Banner tone="error" message={error} /> : null}
+
+        <Button
+          title="Save and continue"
+          onPress={handleSubmit}
+          disabled={!canSubmit}
+          loading={submit.isPending}
+          size="lg"
+        />
+
+        <Text style={[styles.footnote, { color: colors.mutedForeground }]}>
+          We are required to collect these details before opening an account for
+          you.
+        </Text>
+      </KeyboardAwareScrollViewCompat>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  content: { paddingHorizontal: 20, gap: 14 },
+  footnote: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12,
+    lineHeight: 18,
+    textAlign: 'center',
+  },
+});

@@ -60,6 +60,7 @@ function RootLayoutNav() {
         slightly heavier transition.
       */}
       <Stack.Screen name="kyc" options={{ headerShown: false }} />
+      <Stack.Screen name="onboarding" options={{ headerShown: false }} />
     </Stack>
   );
 }

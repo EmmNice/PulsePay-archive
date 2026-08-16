@@ -39,6 +39,73 @@ export type LoginResult =
   /** Backend returns 202 + { code: "REQUIRES_REACTIVATION", userId, maskedEmail } */
   | { type: 'device_conflict'; userId: string; maskedEmail?: string };
 
+/**
+ * The four onboarding steps the server recognises.
+ *
+ * `PERSONAL` and `ADDRESS` were merged into `PROFILE`, but `buildOnboardingStatus`
+ * on the server returns `user.onboardingStep` without normalising it — so a row
+ * created before the merge still reports the old value. Posting to the old
+ * endpoints answers 409 ONBOARDING_STEPS_MERGED, so the client has to fold the
+ * legacy values itself or those customers get stuck on a step that no longer has
+ * a screen.
+ */
+export type OnboardingStep = 'ACCOUNT' | 'VERIFY' | 'PROFILE' | 'COMPLETE';
+
+export function normaliseOnboardingStep(value: unknown): OnboardingStep {
+  switch (value) {
+    case 'VERIFY':
+      return 'VERIFY';
+    case 'PERSONAL':
+    case 'ADDRESS':
+    case 'PROFILE':
+      return 'PROFILE';
+    case 'COMPLETE':
+      return 'COMPLETE';
+    default:
+      return 'ACCOUNT';
+  }
+}
+
+/** What `POST /api/auth/signup` returns on 201. */
+export interface SignupResult {
+  pendingVerification: boolean;
+  /** True when an existing unverified account was continued rather than created. */
+  resumed?: boolean;
+  email: string;
+  firstName?: string;
+  onboardingStep?: string;
+  verification: {
+    email: { masked?: string; sent: boolean };
+    phone: {
+      masked?: string;
+      sent: boolean;
+      required: boolean;
+      /** No SMS provider is configured and no sandbox code is available. */
+      undeliverable?: boolean;
+      /** Present only when the server has no SMS provider. Never in production. */
+      sandboxCode?: string | null;
+    };
+  };
+}
+
+export interface VerifyEmailResult {
+  onboardingStep: OnboardingStep;
+  phoneVerificationRequired: boolean;
+}
+
+export interface VerifyPhoneResult {
+  alreadyVerified: boolean;
+  onboardingStep: OnboardingStep;
+}
+
+export interface ResendResult {
+  channel: 'email' | 'phone';
+  masked?: string;
+  sent: boolean;
+  undeliverable: boolean;
+  sandboxCode?: string;
+}
+
 export interface SignupData {
   firstName: string;
   /** Optional, matching the web form. */
@@ -66,9 +133,14 @@ interface AuthContextType {
   isLoading: boolean;
   biometricEnabled: boolean;
   login: (email: string, password: string) => Promise<LoginResult>;
-  signup: (data: SignupData) => Promise<void>;
+  /** Returns the 201 body — the phone verification state lives in it. */
+  signup: (data: SignupData) => Promise<SignupResult>;
   /** Backend: POST /api/auth/verify-otp with { email, code } */
-  verifyOtp: (email: string, code: string) => Promise<void>;
+  verifyOtp: (email: string, code: string) => Promise<VerifyEmailResult>;
+  /** Backend: POST /api/auth/verify-phone with { email, code } */
+  verifyPhone: (email: string, code: string) => Promise<VerifyPhoneResult>;
+  /** Backend: POST /api/auth/resend-otp with { email, channel } */
+  resendOtp: (email: string, channel: 'email' | 'phone') => Promise<ResendResult>;
   /**
    * Backend: POST /api/auth/reactivate with { otp, deviceId }.
    * The account comes from the session the password step created, so `userId` is
@@ -180,23 +252,102 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return { type: 'success' };
   }, [refreshUser]);
 
-  const signup = useCallback(async (data: SignupData) => {
+  /**
+   * Create the account, and RETURN the server's response.
+   *
+   * This previously returned `Promise<void>`, discarding the whole 201 body. That
+   * one detail made mobile onboarding impossible to finish, because the body is
+   * where the server states whether a phone code was actually delivered:
+   *
+   *   verification.phone = { required, masked, sent, undeliverable, sandboxCode }
+   *
+   * Phone verification is mandatory (`phoneVerificationEnforced()` always returns
+   * true), and `advanceIfContactsVerified` will not move the customer past VERIFY
+   * until both channels are confirmed. So without this body the app could not tell
+   * the customer which number to check, could not know an SMS had failed, and in a
+   * sandbox without an SMS provider could not show the test code — leaving signup
+   * as a dead end where every later step answers 409 VERIFY_CONTACTS_FIRST.
+   */
+  const signup = useCallback(async (data: SignupData): Promise<SignupResult> => {
     const deviceId = await getOrCreateDeviceId();
-    await api.post('/api/auth/signup', { ...data, deviceId });
+    return api.post<SignupResult>('/api/auth/signup', { ...data, deviceId });
   }, []);
 
   /**
-   * Backend: POST /api/auth/verify-otp
-   * Body: { email, code }   ← field is "code", not "otp"
+   * Verify the EMAIL code. Backend: POST /api/auth/verify-otp { email, code }.
+   *
+   * The response is a flat safe-user object with `onboardingStep` and
+   * `phoneVerificationRequired` alongside it — there is no `{ user: ... }` wrapper,
+   * which is why the old `result.user` check always missed and fell through to a
+   * second network call. Both fields are returned so the caller can route to the
+   * phone step instead of dropping the customer on the dashboard mid-onboarding.
    */
-  const verifyOtp = useCallback(async (email: string, code: string) => {
-    const result = await api.post<Record<string, unknown>>('/api/auth/verify-otp', {
-      email,
-      code,
-    });
-    if (result?.user) setUser(result.user as User);
-    else await refreshUser();
-  }, [refreshUser]);
+  const verifyOtp = useCallback(
+    async (email: string, code: string): Promise<VerifyEmailResult> => {
+      const result = await api.post<Record<string, unknown>>('/api/auth/verify-otp', {
+        email,
+        code,
+      });
+
+      // The endpoint creates the session, so the user is now signed in.
+      setUser(result as unknown as User);
+
+      return {
+        onboardingStep: normaliseOnboardingStep(result.onboardingStep),
+        phoneVerificationRequired: result.phoneVerificationRequired === true,
+      };
+    },
+    [],
+  );
+
+  /**
+   * Verify the PHONE code. Backend: POST /api/auth/verify-phone.
+   *
+   * Takes `email` because the phone can legitimately be verified before the email,
+   * at which point there is no session yet and the server has no other way to
+   * identify the account.
+   *
+   * Note the deliberate asymmetry with verify-otp: this endpoint does NOT remap
+   * `NO_CODE`/`EXPIRED` to `OTP_EXPIRED`, so callers must handle the raw codes.
+   */
+  const verifyPhone = useCallback(
+    async (email: string, code: string): Promise<VerifyPhoneResult> => {
+      const result = await api.post<Record<string, unknown>>('/api/auth/verify-phone', {
+        email,
+        code,
+      });
+      await refreshUser();
+      return {
+        alreadyVerified: result.alreadyVerified === true,
+        onboardingStep: normaliseOnboardingStep(result.onboardingStep),
+      };
+    },
+    [refreshUser],
+  );
+
+  /**
+   * Re-issue a code on either channel. Backend: POST /api/auth/resend-otp.
+   *
+   * Issuing supersedes any outstanding code for that channel, so a customer who
+   * requests a new one cannot then succeed with the old one.
+   */
+  const resendOtp = useCallback(
+    async (email: string, channel: 'email' | 'phone'): Promise<ResendResult> => {
+      const result = await api.post<Record<string, unknown>>('/api/auth/resend-otp', {
+        email,
+        channel,
+      });
+      return {
+        channel,
+        masked: typeof result.masked === 'string' ? result.masked : undefined,
+        sent: result.sent === true,
+        undeliverable: result.undeliverable === true,
+        sandboxCode:
+          typeof result.sandboxCode === 'string' ? result.sandboxCode : undefined,
+      };
+    },
+    [],
+  );
 
   /**
    * Backend: POST /api/auth/reactivate
@@ -343,6 +494,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         login,
         signup,
         verifyOtp,
+        verifyPhone,
+        resendOtp,
         reactivate,
         logout,
         biometricUnlock,
