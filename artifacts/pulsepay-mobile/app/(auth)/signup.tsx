@@ -17,8 +17,8 @@ import { useAuth } from '@/context/AuthContext';
 import { Logo } from '@/components/Logo';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { toUserMessage } from '@/lib/errors';
 
-// Strip referralCode from SignupData sent to auth context
 export default function SignupScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -30,6 +30,8 @@ export default function SignupScreen() {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [referralCode, setReferralCode] = useState('');
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -49,27 +51,55 @@ export default function SignupScreen() {
       setError('Password must be at least 8 characters.');
       return;
     }
+    // The server requires both a letter and a digit, and rejects the signup with a
+    // bare message and no code. Checking here means the customer is told which
+    // rule they missed instead of just "invalid".
+    if (!/[a-zA-Z]/.test(password) || !/[0-9]/.test(password)) {
+      setError('Password must include at least one letter and one number.');
+      return;
+    }
+    if (confirmPassword !== password) {
+      setError('Those passwords do not match.');
+      return;
+    }
     if (!termsAccepted) {
       setError('You must accept the Terms of Service and Privacy Policy to continue.');
       return;
     }
     setError('');
     setLoading(true);
+    const normalisedEmail = email.trim().toLowerCase();
     try {
-      await signup({
+      const result = await signup({
         firstName: firstName.trim(),
         middleName: middleName.trim() || undefined,
         lastName: lastName.trim(),
-        email: email.trim().toLowerCase(),
+        email: normalisedEmail,
         phone: phone.trim(),
         password,
         // Sent, not discarded. The web client stripped this before posting, so no
         // record of consent existed for any customer on either platform.
         termsAccepted,
+        ...(referralCode.trim() ? { referralCode: referralCode.trim() } : {}),
       });
-      router.push({ pathname: '/(auth)/otp', params: { email: email.trim(), mode: 'signup' } });
-    } catch (err: any) {
-      setError(err?.message || 'Signup failed. Please try again.');
+
+      /*
+       * Carry the server's verification state to the OTP screen. Email is always
+       * first — it is the only channel whose delivery failure aborts signup — and
+       * the phone details are handed over so that when the email step completes,
+       * the phone step already knows which number to name and, in a sandbox
+       * without an SMS provider, which test code to display.
+       */
+      router.replace({
+        pathname: '/(auth)/otp',
+        params: {
+          email: normalisedEmail,
+          channel: 'email',
+          masked: result.verification?.email?.masked ?? '',
+        },
+      });
+    } catch (err) {
+      setError(toUserMessage(err, 'auth'));
     } finally {
       setLoading(false);
     }
@@ -148,11 +178,27 @@ export default function SignupScreen() {
           />
           <FormInput
             label="Password"
-            placeholder="Min. 8 characters"
+            placeholder="8+ characters, with a letter and a number"
             value={password}
             onChangeText={setPassword}
             secureTextEntry
             leftIcon={<Feather name="lock" size={16} color={colors.mutedForeground} />}
+          />
+          <FormInput
+            label="Confirm password"
+            placeholder="Re-enter your password"
+            value={confirmPassword}
+            onChangeText={setConfirmPassword}
+            secureTextEntry
+            leftIcon={<Feather name="lock" size={16} color={colors.mutedForeground} />}
+          />
+          <FormInput
+            label="Referral code (optional)"
+            placeholder="Who invited you?"
+            value={referralCode}
+            onChangeText={(t) => setReferralCode(t.toUpperCase())}
+            autoCapitalize="characters"
+            leftIcon={<Feather name="gift" size={16} color={colors.mutedForeground} />}
           />
 
           {/* Terms & Privacy checkbox */}
