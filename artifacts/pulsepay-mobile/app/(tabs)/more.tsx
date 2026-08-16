@@ -8,6 +8,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { VaultItem } from '@/components/VaultItem';
+import { TIER_DISPLAY } from '@/lib/kyc';
 import type { Vault } from '@/lib/types';
 
 export default function MoreScreen() {
@@ -33,6 +34,15 @@ export default function MoreScreen() {
   }
 
   const settings: SettingRow[] = [
+    {
+      icon: 'shield',
+      label:
+        (user?.kycTier ?? 0) >= 3
+          ? 'Identity verification'
+          : 'Verify your identity',
+      route: '/kyc',
+      color: colors.primary,
+    },
     { icon: 'gift', label: 'Referrals', route: '/referrals', color: colors.primary },
     { icon: 'settings', label: 'Settings', route: '/settings', color: colors.foreground },
   ];
@@ -62,11 +72,19 @@ export default function MoreScreen() {
           <Text style={[styles.profileEmail, { color: colors.mutedForeground }]}>
             {user?.email}
           </Text>
-          <View style={[styles.tierBadge, { backgroundColor: `${colors.primary}18` }]}>
+          {/* The badge is the most likely place a customer taps to ask "what does
+              my tier mean", so it leads to the verification hub. */}
+          <TouchableOpacity
+            onPress={() => router.push('/kyc')}
+            style={[styles.tierBadge, { backgroundColor: `${colors.primary}18` }]}
+            accessibilityRole="button"
+            accessibilityLabel="View identity verification"
+          >
             <Text style={[styles.tierText, { color: colors.primary }]}>
-              KYC Tier {user?.kycTier ?? 0}
+              {TIER_DISPLAY[(user?.kycTier ?? 0) as 0 | 1 | 2 | 3]?.label ??
+                `Tier ${user?.kycTier ?? 0}`}
             </Text>
-          </View>
+          </TouchableOpacity>
         </View>
       </View>
 

@@ -52,6 +52,14 @@ function RootLayoutNav() {
       <Stack.Screen name="vault-create" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="referrals" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="settings" options={{ headerShown: false, presentation: 'modal' }} />
+      {/*
+        KYC is a card stack rather than a modal: it is a multi-step flow that a
+        customer can be pushed into from a blocked action, and a modal presentation
+        makes the intermediate steps dismissable by a downward swipe. Losing a
+        half-finished BVN verification to an accidental gesture is worse than the
+        slightly heavier transition.
+      */}
+      <Stack.Screen name="kyc" options={{ headerShown: false }} />
     </Stack>
   );
 }

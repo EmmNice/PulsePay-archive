@@ -15,13 +15,15 @@ import { Feather } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
-import { api, formatNaira } from '@/lib/api';
+import { api, formatNaira, newIdempotencyKey } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { PinPad } from '@/components/PinPad';
+import { Banner } from '@/components/StateViews';
+import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import type { Bank } from '@/lib/types';
 
-type Step = 'form' | 'pin' | 'success';
+type Step = 'form' | 'pin' | 'success' | 'outcome';
 
 export default function SendExternalScreen() {
   const colors = useColors();
@@ -40,6 +42,20 @@ export default function SendExternalScreen() {
   const [error, setError] = useState('');
   const [pinError, setPinError] = useState('');
   const [showBankPicker, setShowBankPicker] = useState(false);
+  const [outcome, setOutcome] = useState<MoneyErrorView | null>(null);
+  const [verifyFailed, setVerifyFailed] = useState(false);
+  const describeError = useMoneyError('transfer');
+
+  /*
+   * One key per transfer intent, generated when the customer commits at the PIN
+   * step and held until the transfer resolves or they change the details.
+   *
+   * This is what makes a retry safe. Without it the backend falls back to
+   * fingerprinting the request, which cannot distinguish a genuine second ₦5,000
+   * transfer to the same person from a retry of the first one — so it must guess,
+   * and either guess loses somebody money.
+   */
+  const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
 
   const banksQ = useQuery({
     queryKey: ['banks'],
@@ -53,6 +69,7 @@ export default function SendExternalScreen() {
     if (accountNumber.length < 10 || !bankCode) return;
     setVerifyLoading(true);
     setAccountName('');
+    setVerifyFailed(false);
     try {
       const res = await api.post<{ accountName: string }>('/api/transfers/verify-account', {
         accountNumber,
@@ -60,7 +77,14 @@ export default function SendExternalScreen() {
       });
       setAccountName(res.accountName);
     } catch {
-      setAccountName('Could not verify');
+      /*
+       * A failed lookup is NOT a name. This previously assigned the literal string
+       * "Could not verify" to `accountName`, which then flowed into the confirm
+       * screen ("Send ₦5,000 to Could not verify") and was submitted to the
+       * backend as the recipient name — so an unverified account could be paid
+       * with a placeholder recorded as the beneficiary.
+       */
+      setVerifyFailed(true);
     } finally {
       setVerifyLoading(false);
     }
@@ -75,7 +99,14 @@ export default function SendExternalScreen() {
       setError('Please fill in all fields');
       return;
     }
+    if (!accountName) {
+      setError('We could not confirm this account. Check the number and bank.');
+      return;
+    }
     setError('');
+    // New intent, new key. Generated here rather than per attempt so that a
+    // retry of THIS transfer reuses it.
+    setIdempotencyKey(newIdempotencyKey());
     setStep('pin');
   };
 
@@ -91,18 +122,36 @@ export default function SendExternalScreen() {
         setLoading(false);
         return;
       }
-      await api.post('/api/transfers/external', {
-        bankCode,
-        accountNumber,
-        accountName,
-        amount: parseFloat(amount),
-        narration: narration || `Transfer to ${accountName}`,
-        pin,
-      });
+      await api.post(
+        '/api/transfers/external',
+        {
+          bankCode,
+          accountNumber,
+          accountName,
+          amount: parseFloat(amount),
+          narration: narration || `Transfer to ${accountName}`,
+          pin,
+        },
+        { idempotencyKey: idempotencyKey ?? newIdempotencyKey() },
+      );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setStep('success');
-    } catch (err: any) {
-      setPinError(err?.message || 'Transfer failed');
+    } catch (err: unknown) {
+      const view = describeError(err);
+
+      /*
+       * A wrong PIN belongs on the PIN pad so it can be retried in place.
+       * Everything else is a decision about the transfer itself and gets its own
+       * screen — most importantly the unconfirmed case, which must not leave the
+       * customer looking at a populated form with a working Send button.
+       */
+      if (view.action === 'retry' || view.action === 'step-up') {
+        setPinError(view.message);
+      } else {
+        setOutcome(view);
+        setStep('outcome');
+      }
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     } finally {
       setLoading(false);
     }
@@ -176,6 +225,11 @@ export default function SendExternalScreen() {
                 <Feather name="user-check" size={14} color={colors.success} />
                 <Text style={[styles.verifiedText, { color: colors.success }]}>{accountName}</Text>
               </View>
+            ) : verifyFailed ? (
+              <Banner
+                tone="warning"
+                message="We could not confirm this account. Check the account number and the bank before continuing."
+              />
             ) : null}
 
             <FormInput
@@ -207,6 +261,50 @@ export default function SendExternalScreen() {
             error={pinError}
             loading={loading}
           />
+        )}
+
+        {step === 'outcome' && outcome && (
+          <View style={styles.section}>
+            <Banner
+              tone={
+                outcome.action === 'already-done'
+                  ? 'success'
+                  : outcome.mayHaveMoved
+                    ? 'warning'
+                    : 'error'
+              }
+              title={outcome.title}
+              message={outcome.message}
+            />
+
+            {outcome.ctaLabel && outcome.onCta ? (
+              <Button title={outcome.ctaLabel} onPress={outcome.onCta} size="lg" />
+            ) : null}
+
+            {/*
+              Returning to the form is only offered when the outcome is genuinely
+              a non-event. If the money may have moved, the only route out is the
+              transaction history — re-showing the form is how a double send
+              happens.
+            */}
+            {outcome.mayHaveMoved ? (
+              <Button
+                title="Back to home"
+                variant="outline"
+                onPress={() => router.replace('/(tabs)')}
+              />
+            ) : (
+              <Button
+                title="Change the details"
+                variant="ghost"
+                onPress={() => {
+                  setOutcome(null);
+                  setIdempotencyKey(null);
+                  setStep('form');
+                }}
+              />
+            )}
+          </View>
         )}
 
         {step === 'success' && (
