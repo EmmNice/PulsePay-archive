@@ -4,10 +4,23 @@ builder = "nixpacks"
 #   1. api-server (esbuild → dist/)  — cleans dist/ first, so must run before frontend copy
 #   2. pulsepay-web (vite → artifacts/pulsepay-web/dist/public/)
 #   3. copy frontend output into dist/public/ so Express serveStatic() finds it
+# VITE_ADMIN_PORTAL=false is pinned deliberately, not omitted.
+#
+# This Railway service serves pulsepay.com.ng — the CUSTOMER app — and the flag is
+# what makes `/` render the marketing landing page rather than the admin login. It
+# used to come only from a dashboard variable, where it had been set to `true`, so
+# the customer domain presented the internal admin login to every visitor.
+#
+# Assigning it inline overrides the dashboard for this build, so a stray variable
+# can no longer republish the admin console on the customer domain. The build also
+# now rejects an unset value outright, because "unset" silently meaning "customer
+# app" is how the admin deployment came to serve the customer landing page.
+#
+# See docs/incident-2026-08-16-portal-swap.md.
 buildCommand = """
 pnpm install && \
 pnpm --filter @workspace/api-server run build && \
-BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build && \
+VITE_ADMIN_PORTAL=false BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build && \
 cp -r artifacts/pulsepay-web/dist/public artifacts/api-server/dist/public
 """
 
