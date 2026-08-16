@@ -28,9 +28,62 @@
  */
 import net from "node:net";
 import dns from "node:dns/promises";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 
 const { Client } = pg;
+
+/**
+ * The same trust anchors the server uses, read out of the vendored module.
+ *
+ * This tool has to reach the same verdict as the application — a doctor that disagrees
+ * with the patient is worse than no doctor. It cannot import the TypeScript module
+ * directly, so it reads the generated file, whose shape is fixed by
+ * `scripts/update-rds-ca-bundle.mjs`. Returns null if that ever stops being true, which
+ * degrades this to the unverified probe rather than crashing the diagnostic.
+ */
+function bundledRdsCa() {
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const src = fs.readFileSync(path.resolve(here, "src/rds-ca-bundle.ts"), "utf8");
+    const first = src.indexOf("`");
+    const last = src.lastIndexOf("`");
+    if (first === -1 || last <= first) return null;
+    const pem = src.slice(first + 1, last).trim();
+    return pem.includes("-----BEGIN CERTIFICATE-----") ? pem : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Mirrors `normaliseCaPem` in src/dbConfig.ts — see that function for why each case. */
+function normaliseCaPem(raw) {
+  let value = (raw ?? "").trim();
+  if (!value) return null;
+  if (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'"))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  if (!value.includes("\n") && /\\n/.test(value)) {
+    value = value.replace(/\\r\\n|\\n/g, "\n").trim();
+  }
+  if (!value.includes("-----BEGIN") && /^[A-Za-z0-9+/=\s]+$/.test(value)) {
+    try {
+      const decoded = Buffer.from(value.replace(/\s+/g, ""), "base64").toString("utf8");
+      if (decoded.includes("-----BEGIN CERTIFICATE-----")) value = decoded.trim();
+    } catch {
+      /* reported as unusable below */
+    }
+  }
+  const begins = (value.match(/-----BEGIN CERTIFICATE-----/g) ?? []).length;
+  const ends = (value.match(/-----END CERTIFICATE-----/g) ?? []).length;
+  if (begins === 0 || begins !== ends) return null;
+  return value;
+}
 
 const OK = "\u001b[32m✓\u001b[0m";
 const BAD = "\u001b[31m✗\u001b[0m";
@@ -210,9 +263,45 @@ async function tryConnect(ssl, label) {
   }
 }
 
-const ca = process.env.DATABASE_CA_CERT?.trim();
+/*
+ * Resolve the trust anchor exactly as src/dbConfig.ts does: an explicitly supplied
+ * certificate if it contains one, otherwise the authorities bundled with the server.
+ */
+const supplied = process.env.DATABASE_CA_CERT?.trim();
+const isRds = /\.rds\.amazonaws\.com$/i.test(host);
+const bundled = isRds ? bundledRdsCa() : null;
+
+let ca = null;
+let caSource = null;
+if (supplied) {
+  ca = normaliseCaPem(supplied);
+  if (ca) {
+    caSource = "DATABASE_CA_CERT";
+  } else {
+    /*
+     * The failure that caused the outage this tool was written for. A value whose newlines
+     * arrived as the two characters \n yields no trust anchors, and OpenSSL reports it as
+     * "self-signed certificate in certificate chain" — indistinguishable from a genuinely
+     * untrusted certificate, which is why it went unrecognised for two rounds of guessing.
+     */
+    line(
+      WARN,
+      "DATABASE_CA_CERT is set but contains no usable certificate — IGNORING it.",
+      "It must be the PEM text with real line breaks. The server ignores it too and uses\n" +
+        "its bundled Amazon authorities, so the simplest fix is to unset the variable.",
+    );
+  }
+}
+if (!ca && bundled) {
+  ca = bundled;
+  caSource = "bundled with the server";
+}
+
 let conn = ca
-  ? await tryConnect({ ca, rejectUnauthorized: true }, "TLS, certificate verified")
+  ? await tryConnect(
+      { ca, rejectUnauthorized: true },
+      `TLS, certificate verified (CA: ${caSource})`,
+    )
   : null;
 
 if (conn?.ok) {
@@ -222,30 +311,23 @@ if (conn?.ok) {
     line(
       WARN,
       "TLS with certificate verification FAILED, retrying unverified.",
-      `${conn.err.message} — is DATABASE_CA_CERT the right regional RDS bundle?`,
+      caSource === "bundled with the server"
+        ? `${conn.err.message} — the vendored RDS authorities did not verify this server. ` +
+          "If AWS has rotated them, refresh with\n" +
+          "  node scripts/update-rds-ca-bundle.mjs"
+        : `${conn.err.message} — is DATABASE_CA_CERT the certificate authority for this ` +
+          "server? For RDS you can unset it and use the bundled authorities.",
     );
   }
   conn = await tryConnect({ rejectUnauthorized: false }, "TLS, certificate NOT verified");
   if (conn.ok) {
     line(conn.row.ssl ? WARN : BAD, conn.label);
-    if (!ca) {
-      /*
-       * The bundle is REGIONAL. Installing another region's file produces a verification
-       * failure that reads like a broken certificate rather than the wrong file, so the
-       * exact URL is derived from the hostname rather than left as a placeholder.
-       */
-      const region = /^[^.]+\.[^.]+\.([a-z]{2}(?:-[a-z]+)+-\d)\.rds\.amazonaws\.com$/i.exec(
-        host,
-      )?.[1];
-      const bundle = region
-        ? `https://truststore.pki.rds.amazonaws.com/${region}/${region}-bundle.pem`
-        : "https://truststore.pki.rds.amazonaws.com/<region>/<region>-bundle.pem";
+    if (!ca && !isRds) {
       line(
         WARN,
-        "No DATABASE_CA_CERT set.",
-        "Encrypted against passive capture, not against interception. Fetch the bundle:\n" +
-          `  curl -o rds-ca.pem ${bundle}\n` +
-          "then set its contents as DATABASE_CA_CERT.",
+        "This host is not an RDS endpoint and no DATABASE_CA_CERT is set.",
+        "Encrypted against passive capture, not against interception. Set " +
+          "DATABASE_CA_CERT\nto this server's certificate authority to verify it.",
       );
     }
   }

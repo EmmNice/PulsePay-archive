@@ -23,6 +23,7 @@ import { runIdempotencyMigration } from "./migrate_idempotency";
 import { runFraudMigration } from "./migrate_fraud";
 import { runWalletIntegrityMigration } from "./migrate_wallet_integrity";
 import { runStatementVerificationMigration } from "./migrate_statement_verification";
+import { diagnoseBootFailure } from "./dbConfig";
 import { adminHostBootMessage, adminHostGuard, legacySessionCookieShim } from "./admin-isolation";
 import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning";
 import { runAccountSecurityMigration } from "./migrate_account_security";
@@ -583,6 +584,20 @@ app.use("/api/", generalApiLimiter);
    * crash rather than an unhealthy deploy, and the reason is the last thing in the log.
    */
   logger.error({ err }, "[BOOT] Startup failed — exiting rather than serving without a verified schema");
+
+  /*
+   * Say WHY, in one line, when the cause is recognisable.
+   *
+   * Every migration above logs its own failure, so a single root cause produces a dozen
+   * lines of consequence with the cause nowhere among them. During a provider migration
+   * that log cost two rounds of guessing before the actual problem — first an unparseable
+   * connection string, then a closed security group — was identified. The remedies for a
+   * missing schema, a wrong database name, bad credentials and a firewall are completely
+   * different, so naming which one it is saves the next person that time.
+   */
+  const diagnosis = diagnoseBootFailure(err);
+  if (diagnosis) logger.error(`[BOOT] ${diagnosis}`);
+
   process.exit(1);
 });
 
