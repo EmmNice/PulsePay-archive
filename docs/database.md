@@ -86,6 +86,50 @@ select count(*) from pg_stat_activity;
 directly. Migrations count against `max_connections` like anything else, so avoid
 running them while the pool is saturated.
 
+## Diagnosing a connection: `db:doctor`
+
+```bash
+pnpm --filter @workspace/api-server db:doctor
+```
+
+It walks the stages in order and stops at the first failure, so the answer is
+unambiguous:
+
+```
+config → DNS → TCP → TLS → auth → schema → capacity
+```
+
+This exists because a **connection** problem and a **schema** problem produce the same
+symptom — a cascade of migration errors in the deploy log — and the fixes are completely
+different: one is a security group, the other is a migration run.
+
+Exit code is 0 when healthy and 1 for any diagnosed fault, so it can gate a deploy.
+
+**Run it inside the deployment**, not just from a laptop:
+
+```bash
+# Railway one-off command, or fly ssh console, or ECS exec
+pnpm --filter @workspace/api-server db:doctor
+```
+
+Reachability from your machine proves nothing about reachability from the container, and
+with a managed database that is usually the entire question.
+
+What each verdict means:
+
+| Verdict | Cause | Fix |
+|---|---|---|
+| DNS cannot resolve | wrong endpoint | copy it from the RDS console |
+| TCP **timeout** | firewall | security group inbound 5432; "Publicly accessible"; NACL |
+| TCP refused | wrong port / instance not up | check port and instance state |
+| `28P01` | wrong password | percent-encode `@ : / ? #` |
+| `3D000` | database name wrong | check the path at the end of the URL |
+| database is EMPTY | schema never loaded | `drizzle-kit push` or restore the dump |
+| tables missing | partial restore | re-restore or `drizzle-kit push` |
+| sequences at start value | restore dropped sequences | `setval()`, or re-restore including them |
+
+It never prints the password.
+
 ## After a provider migration, check
 
 1. `DATABASE_URL` points at RDS, and any stale URL from the previous provider is
