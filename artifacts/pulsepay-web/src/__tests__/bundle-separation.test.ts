@@ -263,3 +263,30 @@ describe("the pre-React shell is per application", () => {
     }
   });
 });
+
+
+/**
+ * The document background, which is the last surface that could show a customer colour.
+ *
+ * `src/index.css` is shared and does `body { @apply bg-background }`, so on the admin
+ * origin the document behind the console was the customer's warm canvas. It showed in
+ * every gap the console did not paint: between the loading overlay being removed and
+ * React mounting, in the overscroll rubber-band, and anywhere a screen was shorter than
+ * the viewport. Measured live at `rgb(255, 246, 245)` before this was fixed.
+ */
+describe("the admin document background is not the customer canvas", () => {
+  it("the admin shell overrides the shared body background", () => {
+    expect(built.admin!.html).toContain("html body");
+    expect(built.admin!.html).toContain("#0a0a12");
+  });
+
+  it("the override beats the stylesheet on specificity, not on ordering", () => {
+    // `html body` is (0,0,2) and the stylesheet's `body` is (0,0,1). A bare `body`
+    // selector here would be a coin flip depending on which lands in <head> first.
+    expect(built.admin!.html).toMatch(/html body\s*\{/);
+  });
+
+  it("the customer build does not get the dark override", () => {
+    expect(built.customer!.html).not.toContain("html body");
+  });
+});
