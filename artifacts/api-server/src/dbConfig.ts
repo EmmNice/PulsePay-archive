@@ -96,6 +96,71 @@ export function resolveDatabaseUrl(env: DbEnv): UrlResolution {
   };
 }
 
+/**
+ * The characters that must be percent-encoded in the password.
+ *
+ * Determined by running `pg-connection-string` — the parser `pg` actually uses — against
+ * a password containing each candidate character, rather than by reading the URL spec.
+ * Only these three throw; `@ : [ ] % + = & \ | ^` and a space all parse fine and yield
+ * the correct host.
+ *
+ * `/` is the one that bites, because AWS generates RDS master passwords from an alphabet
+ * that includes it.
+ */
+export const MUST_ENCODE: ReadonlyArray<[string, string, string]> = [
+  ["/", "%2F", "slash"],
+  ["?", "%3F", "question mark"],
+  ["#", "%23", "hash"],
+];
+
+/**
+ * Fail early, and readably, when the connection string cannot be parsed at all.
+ *
+ * `pg-connection-string` parses with `new URL(str, 'postgres://base')` and throws
+ * `ERR_INVALID_URL` if that fails. Without this check, that error surfaced from deep
+ * inside an ESM import during startup, and every subsequent database call logged its own
+ * "Invalid URL" — a rate-limiter table, four migrations, a wallet integrity check — so
+ * the log was a wall of consequences with the cause nowhere in it. The deployment then
+ * failed its healthcheck and the platform kept the previous container, which is the
+ * failure mode where nothing is down and nothing alerts.
+ *
+ * Diagnosing that from the logs took a real production outage. One line naming the actual
+ * problem is worth a great deal here.
+ *
+ * This IS fatal, unlike the other checks in this file, and deliberately so: an
+ * unparseable connection string cannot open a single connection, so there is nothing to
+ * degrade to. The distinction that matters is that it fails with an explanation.
+ */
+export function assertParseableConnectionString(url: string): void {
+  try {
+    // The same call pg-connection-string makes. The base matters: a string can parse
+    // with it and fail without, so checking any other way could disagree with pg.
+    new URL(url, "postgres://base");
+    return;
+  } catch {
+    /* fall through to the diagnosis below */
+  }
+
+  const offenders = MUST_ENCODE.filter(([ch]) => url.includes(ch));
+  const detail = offenders.length
+    ? "The password almost certainly contains one of these, unencoded:\n" +
+      offenders.map(([ch, enc, name]) => `        ${ch}  (${name})  →  ${enc}`).join("\n")
+    : "Check for characters that need percent-encoding:\n" +
+      MUST_ENCODE.map(([ch, enc, name]) => `        ${ch}  (${name})  →  ${enc}`).join("\n");
+
+  throw new Error(
+    "The database connection string is not a parseable URL, so no connection can be " +
+      "opened.\n\n" +
+      `      ${detail}\n\n` +
+      "      AWS generates RDS passwords from an alphabet that includes \"/\", so this is " +
+      "the usual cause after moving to RDS.\n" +
+      "      Encode just the password, leaving the rest of the URL alone:\n\n" +
+      "        node -e 'const p=process.argv[1];console.log(encodeURIComponent(p))' " +
+      "'YOUR_PASSWORD'\n\n" +
+      "      Then run `pnpm --filter @workspace/api-server db:doctor` to confirm.",
+  );
+}
+
 /** The `sslmode` query parameter, if the URL has one and parses. */
 export function sslModeFrom(url: string): string | null {
   try {
