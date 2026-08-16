@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertParseableConnectionString,
   describeTarget,
   resolveDatabaseUrl,
   resolveSsl,
@@ -219,5 +220,74 @@ describe("describing the target", () => {
   it("defaults the port and survives an unparseable string", () => {
     expect(describeTarget("postgres://u:p@host/db")).toBe("host:5432/db");
     expect(describeTarget("garbage")).toBe("(unparseable connection string)");
+  });
+});
+
+
+describe("an unparseable connection string", () => {
+  /*
+   * This one caused a real outage that took a while to read.
+   *
+   * `pg-connection-string` parses with `new URL(str, 'postgres://base')` and throws
+   * ERR_INVALID_URL if that fails. The error surfaced from inside an ESM import during
+   * startup, and then every database call logged its own "Invalid URL" — the rate
+   * limiter's counter table, four migrations, a wallet integrity check — so the log was a
+   * wall of consequences with the cause nowhere in it. The deploy failed its healthcheck
+   * and the platform kept the previous container: nothing down, nothing alerting.
+   *
+   * Which characters actually do it was established by running pg's own parser against
+   * each candidate, not by reading the URL spec. Only three.
+   */
+  it.each([
+    ["/", "slash"],
+    ["?", "question mark"],
+    ["#", "hash"],
+  ])("throws an explanatory error for %s in the password", (ch) => {
+    const url = `postgres://admin:pa${ch}ss@db.eu-west-1.rds.amazonaws.com:5432/pulsepay`;
+    expect(() => assertParseableConnectionString(url)).toThrow(/not a parseable URL/);
+    // The message must name the offender and its encoding, or it is no better than
+    // ERR_INVALID_URL.
+    expect(() => assertParseableConnectionString(url)).toThrow(
+      new RegExp(encodeURIComponent(ch)),
+    );
+  });
+
+  it("names AWS as the likely source, because that is the usual cause", () => {
+    expect(() =>
+      assertParseableConnectionString(
+        "postgres://admin:pa/ss@db.eu-west-1.rds.amazonaws.com:5432/pulsepay",
+      ),
+    ).toThrow(/RDS/);
+  });
+
+  /*
+   * These all parse and give the correct host, so the check must NOT reject them —
+   * a false positive here would block a deployment whose URL was fine.
+   */
+  it.each(["@", ":", "[", "]", "%", "+", "=", "&", "\\", "|", "^", " "])(
+    "accepts %s in the password, which pg parses correctly",
+    (ch) => {
+      expect(() =>
+        assertParseableConnectionString(
+          `postgres://admin:pa${ch}ss@db.eu-west-1.rds.amazonaws.com:5432/pulsepay`,
+        ),
+      ).not.toThrow();
+    },
+  );
+
+  it("accepts a correctly encoded password", () => {
+    expect(() =>
+      assertParseableConnectionString(
+        "postgres://admin:pa%2Fss@db.eu-west-1.rds.amazonaws.com:5432/pulsepay",
+      ),
+    ).not.toThrow();
+  });
+
+  it("uses the same base as pg, so it cannot disagree with pg", () => {
+    // A bare `new URL(str)` and `new URL(str, 'postgres://base')` do not always agree.
+    // The check must match whichever the library uses, which is the latter.
+    const url = "postgres://admin:pass@db.eu-west-1.rds.amazonaws.com:5432/pulsepay";
+    expect(() => assertParseableConnectionString(url)).not.toThrow();
+    expect(() => new URL(url, "postgres://base")).not.toThrow();
   });
 });

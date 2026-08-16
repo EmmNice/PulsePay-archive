@@ -65,14 +65,44 @@ if (!raw) {
   process.exit(1);
 }
 
+/*
+ * Parse exactly the way pg does.
+ *
+ * `pg-connection-string` calls `new URL(str, 'postgres://base')`. The base is not
+ * cosmetic: a string can parse WITH it and throw without, so checking any other way
+ * risks this tool disagreeing with the library that actually opens the connection —
+ * which would be worse than having no tool.
+ */
 let parsed;
 try {
-  parsed = new URL(raw);
+  parsed = new URL(raw, "postgres://base");
 } catch {
+  /*
+   * Only three characters in a password actually cause this, established by running
+   * pg-connection-string against each candidate rather than reasoning from the URL spec:
+   * / ? and #. Everything else — @ : [ ] % + = & \ | ^ and a space — parses and yields
+   * the correct host.
+   */
+  const offenders = [
+    ["/", "%2F", "slash"],
+    ["?", "%3F", "question mark"],
+    ["#", "%23", "hash"],
+  ].filter(([ch]) => raw.includes(ch));
+
   fatal(
-    "The connection string is not a parseable URL.",
-    "A password containing @ : / ? # must be percent-encoded.\n" +
-      "  @ → %40   : → %3A   / → %2F   # → %23",
+    "The connection string is not a parseable URL, so no connection can be opened.",
+    (offenders.length
+      ? "The password almost certainly contains one of these, unencoded:\n" +
+        offenders.map(([c, e, n]) => `  ${c}  (${n})  →  ${e}`).join("\n")
+      : "Characters that need percent-encoding in the password:\n" +
+        "  /  (slash)          →  %2F\n" +
+        "  ?  (question mark)  →  %3F\n" +
+        "  #  (hash)           →  %23") +
+      "\n\nAWS generates RDS passwords from an alphabet that includes \"/\", so this is\n" +
+      "the usual cause after moving to RDS. Encode ONLY the password:\n\n" +
+      "  node -e 'console.log(encodeURIComponent(process.argv[1]))' 'YOUR_PASSWORD'\n\n" +
+      "then rebuild the URL as\n" +
+      "  postgres://USER:ENCODED_PASSWORD@HOST:5432/DBNAME",
   );
   process.exit(1);
 }

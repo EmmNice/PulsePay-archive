@@ -1,7 +1,12 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import * as schema from "@workspace/db";
-import { describeTarget, resolveDatabaseUrl, resolveSsl } from "./dbConfig";
+import {
+  assertParseableConnectionString,
+  describeTarget,
+  resolveDatabaseUrl,
+  resolveSsl,
+} from "./dbConfig";
 
 const { Pool } = pg;
 
@@ -21,6 +26,14 @@ const { Pool } = pg;
  */
 
 const url = resolveDatabaseUrl(process.env);
+
+/*
+ * Checked before the pool is constructed, so an unparseable string produces one readable
+ * line rather than an ERR_INVALID_URL from inside an ESM import followed by a dozen
+ * unrelated "Invalid URL" failures from every database call that follows it.
+ */
+assertParseableConnectionString(url.connectionString);
+
 const { ssl, reason, warning } = resolveSsl(url.connectionString, process.env);
 
 /*

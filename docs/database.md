@@ -119,6 +119,7 @@ What each verdict means:
 
 | Verdict | Cause | Fix |
 |---|---|---|
+| not a parseable URL | password needs percent-encoding | see below |
 | DNS cannot resolve | wrong endpoint | copy it from the RDS console |
 | TCP **timeout** | firewall | security group inbound 5432; "Publicly accessible"; NACL |
 | TCP refused | wrong port / instance not up | check port and instance state |
@@ -129,6 +130,38 @@ What each verdict means:
 | sequences at start value | restore dropped sequences | `setval()`, or re-restore including them |
 
 It never prints the password.
+
+## Percent-encoding the password
+
+`pg-connection-string` parses the URL with `new URL(str, 'postgres://base')`. If that
+throws, **no connection can be opened at all** and the process exits before
+`/api/health` exists — so the deployment fails its healthcheck and the platform keeps the
+previous container. Nothing is down and nothing alerts.
+
+Exactly three characters in a password cause it. Established by running pg's own parser
+against each candidate, not by reading the URL spec:
+
+| Character | Encode as |
+|---|---|
+| `/` slash | `%2F` |
+| `?` question mark | `%3F` |
+| `#` hash | `%23` |
+
+Everything else — `@ : [ ] % + = & \ | ^` and a space — parses correctly and needs no
+encoding. **`/` is the one that bites, because AWS generates RDS master passwords from an
+alphabet that includes it.**
+
+Encode only the password, leaving the rest of the URL alone:
+
+```bash
+node -e 'console.log(encodeURIComponent(process.argv[1]))' 'YOUR_PASSWORD'
+```
+
+Then rebuild the URL as `postgres://USER:ENCODED@HOST:5432/DBNAME`.
+
+The startup path checks this before constructing the pool, so a bad string produces one
+line naming the offending character instead of an `ERR_INVALID_URL` from inside an ESM
+import followed by a dozen unrelated "Invalid URL" failures from every query that follows.
 
 ## After a provider migration, check
 
