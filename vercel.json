@@ -1,7 +1,6 @@
 {
   "framework": null,
   "installCommand": "pnpm install --frozen-lockfile",
-  "//": "VITE_ADMIN_PORTAL is pinned here, not left to a dashboard variable. This Vercel project serves admin.pulsepay.com.ng, the ADMIN portal, and the flag is what makes `/` render the admin login instead of the customer landing page. It was previously set only in the hosting dashboard, was set on the wrong project, and the customer domain then presented the internal admin login to the public. Assigning it inline means it overrides whatever the dashboard says, so the two products can no longer be transposed by a setting nobody can review. See docs/incident-2026-08-16-portal-swap.md.",
   "buildCommand": "VITE_ADMIN_PORTAL=true pnpm --filter @workspace/pulsepay-web run build",
   "outputDirectory": "artifacts/pulsepay-web/dist/public",
   "rewrites": [

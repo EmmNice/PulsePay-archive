@@ -45,6 +45,60 @@ function stripComments(source: string): string {
     .replace(/^\s*(\/\/|#).*$/gm, "");
 }
 
+describe("vercel.json stays deployable", () => {
+  /*
+   * Vercel validates vercel.json against a schema and REJECTS unknown top-level
+   * properties, which makes a well-meaning `"//"` comment key a deployment failure
+   * rather than a no-op. JSON has no comment syntax, so there is nowhere safe to put
+   * one.
+   *
+   * This is not hypothetical. Fixing the portal swap, a `"//"` key explaining the
+   * pinned flag was added to this file. Railway deployed fine and Vercel failed, so
+   * the customer domain was corrected while the admin domain carried on serving the
+   * previous, wrong bundle — a half-applied fix, which is worse than none because
+   * the surface looks partly repaired.
+   *
+   * Explanation for the Vercel config belongs in docs/deployments.md.
+   */
+  const ALLOWED_TOP_LEVEL = new Set([
+    "$schema",
+    "framework",
+    "installCommand",
+    "buildCommand",
+    "devCommand",
+    "outputDirectory",
+    "ignoreCommand",
+    "rewrites",
+    "redirects",
+    "headers",
+    "cleanUrls",
+    "trailingSlash",
+    "regions",
+    "functions",
+    "crons",
+    "github",
+    "public",
+  ]);
+
+  it("is valid JSON", () => {
+    expect(() => JSON.parse(vercelJson)).not.toThrow();
+  });
+
+  it("has no comment-style keys, which Vercel rejects outright", () => {
+    const config = JSON.parse(vercelJson) as Record<string, unknown>;
+    expect(Object.keys(config)).not.toContain("//");
+  });
+
+  it("uses only recognised top-level properties", () => {
+    const config = JSON.parse(vercelJson) as Record<string, unknown>;
+    const unknown = Object.keys(config).filter((k) => !ALLOWED_TOP_LEVEL.has(k));
+    expect(
+      unknown,
+      `Unknown vercel.json properties will fail the deployment: ${unknown.join(", ")}`,
+    ).toEqual([]);
+  });
+});
+
 describe("deployment identity is committed, not configured by hand", () => {
   it("the Vercel build pins the admin portal flag on", () => {
     // Vercel serves admin.pulsepay.com.ng.
