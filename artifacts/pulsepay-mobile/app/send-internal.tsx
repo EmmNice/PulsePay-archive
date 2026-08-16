@@ -80,8 +80,14 @@ export default function SendInternalScreen() {
     setPinError('');
     setLoading(true);
     try {
-      const valid = await verifyPin(pin);
-      if (!valid) { setPinError('Incorrect PIN'); setLoading(false); return; }
+      const pinCheck = await verifyPin(pin);
+      if (!pinCheck.valid) {
+        // Surface the backend's own message: it carries the remaining attempts and,
+        // on the fourth failure, the 24-hour money-out restriction.
+        setPinError(pinCheck.message ?? 'Incorrect PIN');
+        setLoading(false);
+        return;
+      }
       const num = parseFloat(amount.replace(/,/g, ''));
       // Backend requires: toUserId, amount, note (opt), pin (opt)
       await api.post('/api/transfers/internal', {

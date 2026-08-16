@@ -1,92 +1,284 @@
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+/**
+ * App-lock screen.
+ *
+ * ## Two defects this replaces
+ *
+ * 1. It treated the result of `biometricUnlock()` as a boolean. That function now
+ *    returns an outcome object, and `if (ok)` on an object is ALWAYS true — so the
+ *    lock would have opened unconditionally. It was already effectively open
+ *    before, because the old `biometricUnlock` returned `true` for "no hardware",
+ *    "web", and any thrown error.
+ *
+ * 2. "Use password instead" called `logout()` and sent the customer to the login
+ *    screen. That is not a password fallback, it is a sign-out — it destroys the
+ *    session the lock exists to protect and makes the customer re-authenticate
+ *    from scratch, which is why nobody would use it. The fallback now verifies the
+ *    password against the SERVER and unlocks the existing session.
+ *
+ * The password path is not a convenience. On a handset with no enrolled
+ * biometric, it is the ONLY way in, and `lib/appLock` deliberately reports
+ * biometric unavailability rather than silently unlocking.
+ */
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
+import { checkBiometricAvailability, clearBackgroundedAt, type BiometricAvailability } from '@/lib/appLock';
 import { Logo } from '@/components/Logo';
 import { Button } from '@/components/Button';
 
 export default function UnlockScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { biometricUnlock, logout, user } = useAuth();
-  const [error, setError] = useState('');
+  const { biometricUnlock, unlockWithPassword, logout, user, biometricEnabled } = useAuth();
 
-  useEffect(() => {
-    void attempt();
+  const [availability, setAvailability] = useState<BiometricAvailability | null>(null);
+  const [status, setStatus] = useState<string>('');
+  const [password, setPassword] = useState('');
+  const [showPasswordField, setShowPasswordField] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const unlock = useCallback(async () => {
+    // Clear the backgrounded marker so the gate does not immediately re-lock.
+    await clearBackgroundedAt();
+    router.replace('/(tabs)');
   }, []);
 
-  const attempt = async () => {
-    setError('');
-    const ok = await biometricUnlock();
-    if (ok) {
-      router.replace('/(tabs)');
-    } else {
-      setError('Biometric authentication failed. Try again or use your password.');
+  const tryBiometric = useCallback(async () => {
+    setStatus('');
+    setBusy(true);
+    try {
+      const outcome = await biometricUnlock();
+      if (outcome.unlocked) {
+        await unlock();
+        return;
+      }
+      // Every non-success lands here, and every one of them offers the password.
+      setShowPasswordField(true);
+      setStatus(
+        outcome.reason === 'unavailable'
+          ? 'Biometrics are not available on this device. Enter your password to continue.'
+          : outcome.reason === 'lockout'
+            ? 'Too many biometric attempts. Enter your password to continue.'
+            : outcome.reason === 'cancelled'
+              ? 'Enter your password to continue.'
+              : 'We could not verify your biometrics. Enter your password to continue.',
+      );
+    } finally {
+      setBusy(false);
     }
-  };
+  }, [biometricUnlock, unlock]);
 
-  const handlePassword = async () => {
+  useEffect(() => {
+    void (async () => {
+      const avail = await checkBiometricAvailability();
+      setAvailability(avail);
+      // Only auto-prompt when biometrics can actually succeed AND the customer
+      // asked for them. Otherwise go straight to the password field rather than
+      // showing a button that cannot work.
+      if (avail.available && biometricEnabled) {
+        void tryBiometric();
+      } else {
+        setShowPasswordField(true);
+        if (!avail.available) {
+          setStatus('Enter your password to unlock.');
+        }
+      }
+    })();
+    // Intentionally runs once on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const submitPassword = useCallback(async () => {
+    if (!password || busy) return;
+    setStatus('');
+    setBusy(true);
+    try {
+      const result = await unlockWithPassword(password);
+      if (result.unlocked) {
+        setPassword('');
+        await unlock();
+        return;
+      }
+      if (result.sessionExpired) {
+        // The session died while locked. Signing out is correct here — there is no
+        // session left to unlock.
+        await logout();
+        router.replace('/(auth)/login');
+        return;
+      }
+      setStatus(
+        result.attemptsRemaining !== undefined
+          ? `${result.message} ${result.attemptsRemaining} attempt${result.attemptsRemaining === 1 ? '' : 's'} remaining.`
+          : (result.message ?? 'That password is incorrect.'),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }, [password, busy, unlockWithPassword, unlock, logout]);
+
+  const signOut = useCallback(async () => {
     await logout();
     router.replace('/(auth)/login');
-  };
+  }, [logout]);
+
+  const canUseBiometric = availability?.available === true;
+  const biometricLabel =
+    availability?.available && availability.kind === 'face'
+      ? 'Unlock with Face ID'
+      : availability?.available && availability.kind === 'fingerprint'
+        ? 'Unlock with fingerprint'
+        : 'Unlock with biometrics';
 
   return (
-    <View
-      style={[
-        styles.container,
-        {
-          backgroundColor: colors.background,
-          paddingTop: insets.top + 60,
-          paddingBottom: insets.bottom + 40,
-        },
-      ]}
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: colors.background }}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <Logo size="lg" />
+      <ScrollView
+        contentContainerStyle={[
+          styles.container,
+          { paddingTop: insets.top + 48, paddingBottom: insets.bottom + 32 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Logo size="lg" />
 
-      <View style={styles.body}>
-        <View style={[styles.iconWrap, { backgroundColor: `${colors.primary}18` }]}>
-          <Feather name="lock" size={40} color={colors.primary} />
+        <View style={styles.body}>
+          <View style={[styles.iconWrap, { backgroundColor: `${colors.primary}18` }]}>
+            <Feather name="lock" size={36} color={colors.primary} />
+          </View>
+
+          <Text
+            style={[styles.title, { color: colors.foreground }]}
+            // Respect the OS text size, but stop a huge setting from pushing the
+            // password field off screen.
+            maxFontSizeMultiplier={1.6}
+          >
+            Welcome back{user?.firstName ? `, ${user.firstName}` : ''}
+          </Text>
+          <Text
+            style={[styles.subtitle, { color: colors.mutedForeground }]}
+            maxFontSizeMultiplier={1.8}
+          >
+            Your session is locked for your security
+          </Text>
+
+          {status ? (
+            <Text
+              style={[styles.status, { color: colors.mutedForeground }]}
+              accessibilityLiveRegion="polite"
+              maxFontSizeMultiplier={1.8}
+            >
+              {status}
+            </Text>
+          ) : null}
+
+          {canUseBiometric ? (
+            <TouchableOpacity
+              style={[styles.biometricBtn, { backgroundColor: `${colors.primary}18` }]}
+              onPress={tryBiometric}
+              disabled={busy}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={biometricLabel}
+            >
+              {busy ? (
+                <ActivityIndicator color={colors.primary} />
+              ) : (
+                <Feather
+                  name={availability?.available && availability.kind === 'face' ? 'smile' : 'unlock'}
+                  size={40}
+                  color={colors.primary}
+                />
+              )}
+            </TouchableOpacity>
+          ) : null}
+
+          {showPasswordField ? (
+            <View style={styles.passwordBlock}>
+              <TextInput
+                style={[
+                  styles.input,
+                  { borderColor: colors.border, color: colors.foreground, backgroundColor: colors.card },
+                ]}
+                placeholder="Your password"
+                placeholderTextColor={colors.mutedForeground}
+                secureTextEntry
+                autoCapitalize="none"
+                autoComplete="password"
+                textContentType="password"
+                value={password}
+                onChangeText={setPassword}
+                onSubmitEditing={submitPassword}
+                returnKeyType="go"
+                editable={!busy}
+                accessibilityLabel="Password"
+              />
+              <Button
+                title={busy ? 'Unlocking…' : 'Unlock'}
+                onPress={submitPassword}
+                disabled={!password || busy}
+              />
+            </View>
+          ) : (
+            <TouchableOpacity onPress={() => setShowPasswordField(true)} accessibilityRole="button">
+              <Text style={[styles.link, { color: colors.primary }]}>Use password instead</Text>
+            </TouchableOpacity>
+          )}
         </View>
-        <Text style={[styles.title, { color: colors.foreground }]}>
-          Welcome back{user?.firstName ? `, ${user.firstName}` : ''}
-        </Text>
-        <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
-          Use biometrics to unlock your account
-        </Text>
 
-        {error ? (
-          <Text style={[styles.error, { color: colors.destructive }]}>{error}</Text>
-        ) : null}
-
-        <TouchableOpacity
-          style={[styles.biometricBtn, { backgroundColor: `${colors.primary}18`, borderRadius: 20 }]}
-          onPress={attempt}
-          activeOpacity={0.8}
-        >
-          <Feather name="cpu" size={44} color={colors.primary} />
-        </TouchableOpacity>
-        <Text style={[styles.hint, { color: colors.mutedForeground }]}>Tap to authenticate</Text>
-      </View>
-
-      <Button
-        title="Use password instead"
-        variant="ghost"
-        onPress={handlePassword}
-      />
-    </View>
+        <Button title="Sign out" variant="ghost" onPress={signOut} />
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, alignItems: 'center', paddingHorizontal: 32, gap: 40 },
-  body: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, width: '100%' },
-  iconWrap: { width: 100, height: 100, borderRadius: 30, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
+  container: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 24, gap: 28 },
+  body: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14, width: '100%' },
+  iconWrap: {
+    width: 84,
+    height: 84,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  title: { fontFamily: 'Outfit_700Bold', fontSize: 24, letterSpacing: -0.5, textAlign: 'center' },
   subtitle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },
-  error: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, textAlign: 'center' },
-  biometricBtn: { width: 100, height: 100, alignItems: 'center', justifyContent: 'center', marginTop: 8 },
-  hint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  status: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, textAlign: 'center', paddingHorizontal: 8 },
+  biometricBtn: {
+    width: 88,
+    height: 88,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 8,
+  },
+  passwordBlock: { width: '100%', gap: 12, marginTop: 8 },
+  input: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    // Generous minimum so a large system font size does not clip the text, and so
+    // the target comfortably exceeds the 44pt minimum.
+    minHeight: 52,
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 16,
+  },
+  link: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, paddingVertical: 12 },
 });

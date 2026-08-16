@@ -21,12 +21,30 @@ export default function SettingsScreen() {
   const { user, logout, biometricEnabled, enableBiometric, disableBiometric } = useAuth();
   const [biometricToggling, setBiometricToggling] = useState(false);
 
+  /**
+   * Turning biometrics on can legitimately fail — no sensor, or nothing enrolled.
+   * `enableBiometric` reports that instead of storing the preference, and the toggle
+   * has to say so. Showing "On" for something the device cannot do is how the web
+   * app's inert biometric toggle came to overstate the customer's protection.
+   */
   const handleBiometricToggle = async (value: boolean) => {
-    if (Platform.OS === 'web') return;
     setBiometricToggling(true);
     try {
-      if (value) await enableBiometric();
-      else await disableBiometric();
+      if (!value) {
+        await disableBiometric();
+        return;
+      }
+      const availability = await enableBiometric();
+      if (!availability.available) {
+        Alert.alert(
+          'Biometrics unavailable',
+          availability.reason === 'not_enrolled'
+            ? 'Set up Face ID or a fingerprint in your device settings first, then turn this on.'
+            : availability.reason === 'no_hardware'
+              ? 'This device does not have a biometric sensor. Your password will be used to unlock PulsePay.'
+              : 'We could not enable biometrics on this device. Your password will be used to unlock PulsePay.',
+        );
+      }
     } finally {
       setBiometricToggling(false);
     }

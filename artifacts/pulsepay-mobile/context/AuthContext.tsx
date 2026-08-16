@@ -1,10 +1,37 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
 import { api, ApiError, apiFetch, clearSession, getOrCreateDeviceId } from '@/lib/api';
+import {
+  attemptBiometricUnlock,
+  checkBiometricAvailability,
+  type BiometricAvailability,
+  type BiometricUnlockOutcome,
+} from '@/lib/appLock';
+import { PREFERENCE_KEYS, preferenceStore } from '@/lib/secureStorage';
 import type { User } from '@/lib/types';
 
-const BIOMETRIC_PREF_KEY = 'pulsepay_biometric_enabled';
+/** Outcome of verifying the transaction PIN, carrying the backend's security signal. */
+export interface PinVerifyResult {
+  valid: boolean;
+  /** Backend code, e.g. WRONG_PIN | ACCOUNT_LOCKED | PIN_SETUP_REQUIRED. */
+  code?: string;
+  message?: string;
+  /** Tries left before the 24-hour money-out restriction. */
+  attemptsLeft?: number;
+  locked?: boolean;
+  /** ISO timestamp the restriction lifts, when locked. */
+  restrictedUntil?: string;
+}
+
+/** Outcome of the password fallback on the lock screen. */
+export interface PasswordUnlockResult {
+  unlocked: boolean;
+  message?: string;
+  attemptsRemaining?: number;
+  /** The 24-hour sign-in lock is in force. */
+  blocked?: boolean;
+  /** The session died while locked — the customer must sign in again. */
+  sessionExpired?: boolean;
+}
 
 export type LoginResult =
   | { type: 'success' }
@@ -49,11 +76,15 @@ interface AuthContextType {
    */
   reactivate: (userId: string, otp: string) => Promise<void>;
   logout: () => Promise<void>;
-  biometricUnlock: () => Promise<boolean>;
-  enableBiometric: () => Promise<void>;
+  /** Fails closed — see lib/appLock.ts. Never returns unlocked without an OS success. */
+  biometricUnlock: () => Promise<BiometricUnlockOutcome>;
+  /** Server-verified fallback, and the only unlock path on hardware without biometrics. */
+  unlockWithPassword: (password: string) => Promise<PasswordUnlockResult>;
+  /** Returns availability so the caller can explain why it could not be enabled. */
+  enableBiometric: () => Promise<BiometricAvailability>;
   disableBiometric: () => Promise<void>;
   refreshUser: () => Promise<void>;
-  verifyPin: (pin: string) => Promise<boolean>;
+  verifyPin: (pin: string) => Promise<PinVerifyResult>;
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
@@ -71,7 +102,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const [me, bioPref] = await Promise.all([
         api.get<User>('/api/auth/me'),
-        AsyncStorage.getItem(BIOMETRIC_PREF_KEY),
+        preferenceStore.get(PREFERENCE_KEYS.biometricPreferred),
       ]);
       setUser(me);
       setBiometricEnabled(bioPref === 'true');
@@ -194,40 +225,112 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
   }, []);
 
-  const biometricUnlock = useCallback(async (): Promise<boolean> => {
-    if (Platform.OS === 'web') return true;
+  /**
+   * Ask the OS to authenticate the holder of the device.
+   *
+   * Delegates to `lib/appLock`, which fails CLOSED. The previous implementation
+   * here returned `true` — unlocked — when running on web, when the device had no
+   * enrolled biometric, and inside a bare `catch`. Any of those three defeated the
+   * lock entirely, which made the fingerprint prompt decoration rather than a
+   * control. See the docblock in lib/appLock.ts.
+   *
+   * The outcome is returned in full rather than as a boolean so the unlock screen
+   * can distinguish "cancelled, offer the password" from "no hardware, go straight
+   * to the password" and say something accurate.
+   */
+  const biometricUnlock = useCallback(async (): Promise<BiometricUnlockOutcome> => {
+    return attemptBiometricUnlock();
+  }, []);
+
+  /**
+   * Unlock with the account password.
+   *
+   * The fallback for every non-success biometric outcome, and the only unlock path
+   * that exists on hardware without biometrics. Verified by the SERVER — the
+   * device is never the judge of whether a password is correct, and the endpoint
+   * shares the account's failed-attempt counter and 24-hour lockout, so this
+   * cannot be used to brute-force around the login limiter.
+   */
+  const unlockWithPassword = useCallback(async (password: string): Promise<PasswordUnlockResult> => {
     try {
-      const LocalAuth = await import('expo-local-authentication');
-      const hasHardware = await LocalAuth.hasHardwareAsync();
-      const isEnrolled = await LocalAuth.isEnrolledAsync();
-      if (!hasHardware || !isEnrolled) return true;
-      const result = await LocalAuth.authenticateAsync({
-        promptMessage: 'Unlock PulsePay',
-        fallbackLabel: 'Use password',
-        cancelLabel: 'Cancel',
-      });
-      return result.success;
-    } catch {
-      return true;
+      const res = await api.post<{ valid?: boolean }>('/api/auth/verify-password', { password });
+      return res?.valid === true
+        ? { unlocked: true }
+        : { unlocked: false, message: 'That password is incorrect.' };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        const data = (err.data ?? {}) as Record<string, unknown>;
+        // The session died while the app was locked; the customer has to sign in
+        // again rather than being told their password is wrong.
+        if (err.status === 401 && data.code === 'SESSION_IDLE_EXPIRED') {
+          return { unlocked: false, sessionExpired: true, message: 'Your session expired. Please sign in again.' };
+        }
+        if (data.code === 'LOGIN_BLOCKED') {
+          return {
+            unlocked: false,
+            blocked: true,
+            message: typeof data.message === 'string' ? data.message : 'Too many attempts.',
+          };
+        }
+        return {
+          unlocked: false,
+          message: typeof data.message === 'string' ? data.message : err.message,
+          attemptsRemaining: typeof data.attemptsRemaining === 'number' ? data.attemptsRemaining : undefined,
+        };
+      }
+      return { unlocked: false, message: 'We could not verify your password. Check your connection.' };
     }
   }, []);
 
-  const enableBiometric = useCallback(async () => {
-    await AsyncStorage.setItem(BIOMETRIC_PREF_KEY, 'true');
+  /**
+   * Record the customer's preference for the biometric prompt.
+   *
+   * Deliberately gated on the OS actually offering biometrics. Storing `true` on a
+   * device with nothing enrolled would show a "Biometric unlock: On" row that does
+   * nothing — which is how the web app's inert toggle came to overstate the
+   * customer's security posture.
+   */
+  const enableBiometric = useCallback(async (): Promise<BiometricAvailability> => {
+    const availability = await checkBiometricAvailability();
+    if (!availability.available) return availability;
+    await preferenceStore.set(PREFERENCE_KEYS.biometricPreferred, 'true');
     setBiometricEnabled(true);
+    return availability;
   }, []);
 
   const disableBiometric = useCallback(async () => {
-    await AsyncStorage.setItem(BIOMETRIC_PREF_KEY, 'false');
+    await preferenceStore.set(PREFERENCE_KEYS.biometricPreferred, 'false');
     setBiometricEnabled(false);
   }, []);
 
-  const verifyPin = useCallback(async (pin: string): Promise<boolean> => {
+  /**
+   * Verify the transaction PIN against the backend.
+   *
+   * Returns the backend's security signal rather than collapsing it to a boolean.
+   * This used to be `catch { return false }`, which discarded `attemptsLeft` and
+   * the `ACCOUNT_LOCKED` state — so the customer could not be told how many tries
+   * remained, or that four wrong PINs had just paused their outgoing payments for
+   * 24 hours. That is exactly what the web PIN modal shows.
+   */
+  const verifyPin = useCallback(async (pin: string): Promise<PinVerifyResult> => {
     try {
       await api.post('/api/pin/verify', { pin });
-      return true;
-    } catch {
-      return false;
+      return { valid: true };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        const data = (err.data ?? {}) as Record<string, unknown>;
+        const code = typeof data.code === 'string' ? data.code : undefined;
+        return {
+          valid: false,
+          code,
+          message: typeof data.message === 'string' ? data.message : err.message,
+          attemptsLeft: typeof data.attemptsLeft === 'number' ? data.attemptsLeft : undefined,
+          locked: code === 'ACCOUNT_LOCKED',
+          restrictedUntil:
+            typeof data.transfersRestrictedUntil === 'string' ? data.transfersRestrictedUntil : undefined,
+        };
+      }
+      return { valid: false, message: 'We could not check your PIN. Check your connection and try again.' };
     }
   }, []);
 
@@ -243,6 +346,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         reactivate,
         logout,
         biometricUnlock,
+        unlockWithPassword,
         enableBiometric,
         disableBiometric,
         refreshUser,

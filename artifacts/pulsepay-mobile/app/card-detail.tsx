@@ -64,8 +64,11 @@ export default function CardDetailScreen() {
   };
 
   const handleFundPin = async (pin: string) => {
-    const valid = await verifyPin(pin);
-    if (!valid) { setPinError('Incorrect PIN'); return; }
+    const pinCheck = await verifyPin(pin);
+    if (!pinCheck.valid) {
+      setPinError(pinCheck.message ?? 'Incorrect PIN');
+      return;
+    }
     const amtNgn = parseFloat(fundAmount);
     if (!amtNgn || amtNgn <= 0) { setPinError('Enter a valid amount'); return; }
     setLoading(true);
@@ -84,8 +87,11 @@ export default function CardDetailScreen() {
   };
 
   const handleWithdrawPin = async (pin: string) => {
-    const valid = await verifyPin(pin);
-    if (!valid) { setPinError('Incorrect PIN'); return; }
+    const pinCheck = await verifyPin(pin);
+    if (!pinCheck.valid) {
+      setPinError(pinCheck.message ?? 'Incorrect PIN');
+      return;
+    }
     const amt = parseFloat(withdrawAmount);
     if (!amt || amt <= 0) { setPinError('Enter a valid amount'); return; }
     setLoading(true);
