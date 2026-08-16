@@ -117,6 +117,26 @@ DB_TRANSFER_DIR=/tmp/pulsepay-transfer-XXXX TARGET_DATABASE_URL="…" \
 
 The dump contains customer data in the clear. Delete it when you are done.
 
+## Checking the copy independently
+
+`db:transfer` verifies against its own bookkeeping. `db:compare` asks both databases
+directly, and checks two things row counts cannot tell you:
+
+```bash
+SOURCE="…" TARGET="…" pnpm --filter @workspace/api-server db:compare
+```
+
+- **The money.** Matching row counts are necessary, not sufficient — a numeric column
+  arriving truncated keeps the count and changes the balance. It compares
+  `sum(wallets.balance)`, `sum(transactions.amount)` and `sum(platform_revenue.amount)`.
+- **The ciphertext.** An md5 digest over the encrypted BVN column, ordered by id. Encrypted
+  data has to survive byte-for-byte or it will not decrypt with the same key, and a digest
+  is the only way to see that from outside.
+
+Run it **again after cutover**, where its verdict inverts: divergence on the target is now
+what you want, because it means writes are landing there. Divergence on the *source* would
+mean traffic is still reaching the old database.
+
 ## Afterwards
 
 ```bash
