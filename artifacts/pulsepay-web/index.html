@@ -16,51 +16,11 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Architects+Daughter&family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&family=Fira+Code:wght@300..700&family=Geist+Mono:wght@100..900&family=Geist:wght@100..900&family=IBM+Plex+Mono:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;1,100;1,200;1,300;1,400;1,500;1,600;1,700&family=IBM+Plex+Sans:ital,wght@0,100..700;1,100..700&family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Lora:ital,wght@0,400..700;1,400..700&family=Merriweather:ital,opsz,wght@0,18..144,300..900;1,18..144,300..900&family=Montserrat:ital,wght@0,100..900;1,100..900&family=Open+Sans:ital,wght@0,300..800;1,300..800&family=Outfit:wght@100..900&family=Oxanium:wght@200..800&family=Playfair+Display:ital,wght@0,400..900;1,400..900&family=Plus+Jakarta+Sans:ital,wght@0,200..800;1,200..800&family=Poppins:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&family=Roboto+Mono:ital,wght@0,100..700;1,100..700&family=Roboto:ital,wght@0,100..900;1,100..900&family=Source+Code+Pro:ital,wght@0,200..900;1,200..900&family=Source+Serif+4:ital,opsz,wght@0,8..60,200..900;1,8..60,200..900&family=Space+Grotesk:wght@300..700&family=Space+Mono:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet">
     <script src="/theme-init.js"></script>
-    <style>
-      #pre-loader {
-        position: fixed;
-        inset: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        /* Warm canvas + coral spinner, matching --background and --primary.
-           This was a #3b82f6 spinner on a cool #f7f9fc grey — the very first
-           thing every visitor saw, on a palette the app abandoned, and it
-           flashed cool-blue before the coral UI painted over it.
-
-           Hardcoded because it must render before any stylesheet loads; these
-           four values mirror --background/--primary/--muted-foreground in
-           src/index.css and should be updated with them. */
-        background: #FFF6F5;
-        z-index: 9999;
-        flex-direction: column;
-        gap: 16px;
-        font-family: 'Inter', system-ui, sans-serif;
-      }
-      #pre-loader .spinner {
-        width: 40px;
-        height: 40px;
-        border: 3px solid #F5DAD6;
-        border-top-color: #D86552;
-        border-radius: 50%;
-        animation: spin 0.8s linear infinite;
-      }
-      #pre-loader p {
-        color: #5F6872;
-        font-size: 14px;
-        margin: 0;
-      }
-      @keyframes spin { to { transform: rotate(360deg); } }
-      html.dark #pre-loader { background: #0F1115; }
-      html.dark #pre-loader .spinner { border-color: #2A1D1B; border-top-color: #D86552; }
-      html.dark #pre-loader p { color: #A5ACB5; }
-    </style>
+    <!--PULSEPAY_SHELL_STYLE-->
   </head>
   <body>
-    <div id="pre-loader">
-      <div class="spinner"></div>
-      <p>Loading PulsePay…</p>
-    </div>
+    <!-- Pre-React shell, injected per build target. See shell/shells.mjs. -->
+    <!--PULSEPAY_SHELL_BODY-->
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
