@@ -1,6 +1,8 @@
 import path from 'path';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+// @ts-expect-error -- plain ESM module, intentionally untyped
+import { SHELLS } from './shell/shells.mjs';
 import tailwindcss from 'tailwindcss';
 import autoprefixer from 'autoprefixer';
 
@@ -48,6 +50,55 @@ if (isBuild && !APP_TARGETS.includes(rawTarget as AppTarget)) {
 
 const appTarget: AppTarget = (rawTarget as AppTarget) ?? "customer";
 
+/**
+ * Inject the pre-React HTML shell, and emit the matching theme bootstrap.
+ *
+ * Splitting the bundles removed the customer application from the admin deployment
+ * but not the customer *shell*: `index.html` is shared, and everything in it paints
+ * before any JavaScript runs. So the admin origin still served a warm `#FFF6F5`
+ * canvas, a coral spinner and "Loading PulsePay…", and `theme-init.js` still read the
+ * customer theme key.
+ *
+ * That was most visible at the worst possible moment. After a successful second factor
+ * the console does `window.location.href = "/admin"`, a full page reload, so an
+ * administrator who had just authenticated watched a light customer-branded loading
+ * screen before the dark console appeared.
+ *
+ * `theme-init.js` is EMITTED rather than served from `public/`, for two reasons: only
+ * the correct one ships, and production CSP is `script-src 'self'` with no
+ * `'unsafe-inline'`, so it cannot be folded into the HTML no matter how much cheaper
+ * one fewer request would be.
+ */
+function shellPlugin(target: AppTarget): Plugin {
+  const shell = SHELLS[target];
+  return {
+    name: "pulsepay-shell",
+    transformIndexHtml(html) {
+      return html
+        .replace("<!--PULSEPAY_SHELL_STYLE-->", `<style>${shell.style}\n    </style>`)
+        .replace("<!--PULSEPAY_SHELL_BODY-->", shell.body.trim());
+    },
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: "theme-init.js",
+        source: shell.themeInit,
+      });
+    },
+    /*
+     * `transformIndexHtml` covers the dev server, but the dev server does not run
+     * `generateBundle`, so `/theme-init.js` would 404 there. Serving it from memory
+     * keeps `vite dev` behaving like a build.
+     */
+    configureServer(server) {
+      server.middlewares.use("/theme-init.js", (_req, res) => {
+        res.setHeader("Content-Type", "application/javascript");
+        res.end(shell.themeInit);
+      });
+    },
+  };
+}
+
 /*
  * The two aliases that make the separation an property of the artifact rather than
  * of control flow.
@@ -70,7 +121,7 @@ const targetAliases: Record<AppTarget, Record<string, string>> = {
 
 export default defineConfig({
   base: basePath,
-  plugins: [react()],
+  plugins: [react(), shellPlugin(appTarget)],
   css: {
     postcss: {
       plugins: [tailwindcss, autoprefixer],

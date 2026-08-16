@@ -33,6 +33,10 @@ interface BuiltBundle {
   js: string;
   /** Chunk file names, for asserting a chunk was not emitted at all. */
   chunkNames: string[];
+  /** The HTML shell, which paints before any JavaScript runs. */
+  html: string;
+  /** The emitted theme bootstrap, which runs before the bundle. */
+  themeInit: string;
 }
 
 const built: Partial<Record<"customer" | "admin", BuiltBundle>> = {};
@@ -56,7 +60,12 @@ function build(target: "customer" | "admin"): BuiltBundle {
   const chunkNames = readdirSync(assets).filter((f) => f.endsWith(".js"));
   const js = chunkNames.map((f) => readFileSync(join(assets, f), "utf8")).join("\n");
 
-  return { js, chunkNames };
+  return {
+    js,
+    chunkNames,
+    html: readFileSync(join(dest, "index.html"), "utf8"),
+    themeInit: readFileSync(join(dest, "theme-init.js"), "utf8"),
+  };
 }
 
 beforeAll(() => {
@@ -170,5 +179,87 @@ describe("the customer bundle is smaller for having lost the console", () => {
     // Both are real applications, so neither should be a rounding error.
     expect(totalCustomer).toBeGreaterThan(100_000);
     expect(totalAdmin).toBeGreaterThan(100_000);
+  });
+});
+
+
+/**
+ * The pre-React shell, which is where a bundle split alone is not enough.
+ *
+ * `index.html` is shared by both builds and everything in it paints BEFORE any
+ * JavaScript runs, so splitting the bundles removed the customer application from the
+ * admin deployment and left the customer *shell* behind. The admin origin served a warm
+ * `#FFF6F5` canvas, a coral spinner and the words "Loading PulsePay…", and
+ * `theme-init.js` read the customer theme key.
+ *
+ * That showed at the worst moment. After a successful second factor the console does
+ * `window.location.href = "/admin"` — a full page reload — so an administrator who had
+ * just authenticated watched a light, customer-branded loading screen before the dark
+ * console appeared. Reported as a flash of the customer app during admin login, and it
+ * was exactly that.
+ *
+ * These assertions cover the frames a bundle-content test cannot see.
+ */
+describe("the pre-React shell is per application", () => {
+  it("the admin shell paints the console's dark surface, not the customer canvas", () => {
+    expect(built.admin!.html).toContain("#0a0a12");
+    expect(built.admin!.html).not.toContain("#FFF6F5");
+  });
+
+  it("the admin shell does not name the customer product", () => {
+    expect(built.admin!.html).not.toContain("Loading PulsePay");
+    expect(built.admin!.html).toContain("Loading console");
+  });
+
+  it("the customer shell is unchanged", () => {
+    expect(built.customer!.html).toContain("#FFF6F5");
+    expect(built.customer!.html).toContain("Loading PulsePay");
+    expect(built.customer!.html).not.toContain("#0a0a12");
+  });
+
+  it("no placeholder survives into either build", () => {
+    // A missed substitution would ship an empty shell and a bare white flash.
+    for (const target of ["customer", "admin"] as const) {
+      expect(built[target]!.html, target).not.toContain("PULSEPAY_SHELL");
+    }
+  });
+
+  it("each build emits its own theme bootstrap", () => {
+    expect(built.customer!.themeInit).toContain("pulsepay-ui-theme");
+    expect(built.customer!.themeInit).not.toContain("pulsepay-admin-theme");
+
+    expect(built.admin!.themeInit).toContain("pulsepay-admin-theme");
+    expect(built.admin!.themeInit).not.toContain("pulsepay-ui-theme");
+  });
+
+  /*
+   * The customer app's light-only marketing routes are meaningless on the admin origin
+   * — none of them exist there — and carrying the list would mean the console's theme
+   * depended on paths it does not serve.
+   */
+  it("the admin theme bootstrap carries no customer route list", () => {
+    expect(built.admin!.themeInit).not.toContain("LIGHT_ONLY_PATHS");
+    expect(built.customer!.themeInit).toContain("LIGHT_ONLY_PATHS");
+  });
+
+  /*
+   * Production CSP is `script-src 'self'` with no `'unsafe-inline'`, so the bootstrap
+   * has to stay an external file however much cheaper inlining would be. If it is ever
+   * inlined, it will be silently blocked in production and every load will flash the
+   * wrong theme.
+   */
+  it("keeps the theme bootstrap external, because CSP forbids inline script", () => {
+    for (const target of ["customer", "admin"] as const) {
+      expect(built[target]!.html, target).toContain('src="/theme-init.js"');
+    }
+  });
+
+  it("still mounts React into #root", () => {
+    // The root element sits next to the injected shell; a templating mistake that
+    // removed it would leave a permanent loading spinner and nothing else.
+    for (const target of ["customer", "admin"] as const) {
+      expect(built[target]!.html, target).toContain('id="root"');
+      expect(built[target]!.html, target).toContain('id="pre-loader"');
+    }
   });
 });
