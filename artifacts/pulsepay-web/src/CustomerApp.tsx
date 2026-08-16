@@ -12,9 +12,14 @@ import Home from "@/pages/Home";
 import Login from "@/pages/Login";
 import Signup from "@/pages/Signup";
 
-// Every other route is a separate chunk, fetched on first navigation.
-// This keeps Admin.tsx (~5,000 lines) and the charting library out of the
-// bundle a customer downloads to reach their dashboard.
+// Every other route is a separate chunk, fetched on first navigation, so a
+// customer only downloads the screens they actually open.
+//
+// The admin console is not in this file, and not in this bundle. It is a separate
+// entry point (src/AdminApp.tsx) built and deployed on its own. Lazy-loading it from
+// here used to keep it out of the first chunk but not out of the deployment — around
+// five thousand lines of back-office code was still shipped to the customer origin
+// and fetchable by anyone who guessed the chunk name.
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
 const Transactions = lazy(() => import("@/pages/Transactions"));
 const Subscriptions = lazy(() => import("@/pages/Subscriptions"));
@@ -26,9 +31,6 @@ const Support = lazy(() => import("@/pages/Support"));
 const TicketDetail = lazy(() => import("@/pages/TicketDetail"));
 const ReportTransactionIssue = lazy(() => import("@/pages/ReportTransactionIssue"));
 const AddFunds = lazy(() => import("@/pages/AddFunds"));
-const Admin = lazy(() => import("@/pages/Admin"));
-const AdminLogin = lazy(() => import("@/pages/AdminLogin"));
-const AcceptAdminInvite = lazy(() => import("@/pages/AcceptAdminInvite"));
 const Profile = lazy(() => import("@/pages/Profile"));
 const ForgotPassword = lazy(() => import("@/pages/ForgotPassword"));
 const ResetPassword = lazy(() => import("@/pages/ResetPassword"));
@@ -62,6 +64,7 @@ import { useEffect, useState, useRef, useCallback, Component, lazy, Suspense } f
 import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
+import { CUSTOMER_THEME_KEY } from "@/lib/storageKeys";
 import { ShieldCheck, Loader2, Eye, EyeOff, LogOut, Pencil } from "lucide-react";
 
 import { useToast } from "@/hooks/use-toast";
@@ -502,72 +505,6 @@ function AppLockScreen({ onUnlocked, user }: Props) {
 
 // ── End App Lock ──────────────────────────────────────────────────────────────
 
-function AdminProtectedRoute({ component: Component }: { component: React.ComponentType }) {
-  // Use /api/admin/session — checks DB column (adminOtpVerifiedAt) + session + in-memory map.
-  // This is the ONLY reliable check because it works even when:
-  // - The session cookie drops (cross-origin or Railway restart)
-  // - useAuth() hasn't loaded yet
-  // - The in-memory store was cleared by a container restart
-  const [adminState, setAdminState] = useState<"checking" | "ok" | "denied">("checking");
-
-  // Hook 1 — session check on mount (always runs, unconditional)
-  useEffect(() => {
-    let cancelled = false;
-    /*
-     * Identity from the session cookie or the signed bearer token.
-     *
-     * This sent `?userId=` so the backend could look the caller up in an in-memory
-     * map. That route had no authentication at all, which made it an oracle for
-     * "is this id an admin" against any id — so the parameter is gone.
-     */
-    /*
-     * The admin session probe.
-     *
-     * The URL was hardcoded to https://pulsepay.com.ng, so a staging or preview
-     * deployment asked PRODUCTION whether the visitor was an admin — and answered its
-     * own guard from another environment's session. It now uses the same API base as
-     * every other request in the app.
-     */
-    const adminToken = sessionStorage.getItem("adminToken") || "";
-    fetch(`${API_BASE}/api/admin/session`, {
-      credentials: "include",
-      headers: adminToken ? { "X-Admin-Token": adminToken } : {},
-    })
-      .then(r => r.json())
-      .then(data => { if (!cancelled) setAdminState(data.ok ? "ok" : "denied"); })
-      .catch(() => { if (!cancelled) setAdminState("denied"); });
-    return () => { cancelled = true; };
-  }, []);
-
-  // Hook 2 — redirect on denial (MUST be before any conditional return to satisfy Rules of Hooks)
-  useEffect(() => {
-    if (adminState === "denied") {
-      // Clear the admin token too — leaving a valid bearer token in storage after
-      // access was denied would keep it usable until it expired on its own.
-      try {
-        sessionStorage.removeItem("adminUserId");
-        sessionStorage.removeItem("adminToken");
-        sessionStorage.removeItem("adminChallenge");
-        // Clear the pre-hardening localStorage copies for anyone upgrading.
-        localStorage.removeItem("adminUserId");
-        localStorage.removeItem("adminToken");
-      } catch (_) {}
-      window.location.replace("/admin-login");
-    }
-  }, [adminState]);
-
-  // Conditional UI — only after all hooks are declared
-  if (adminState === "checking" || adminState === "denied") {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-      </div>
-    );
-  }
-
-  return <Component />;
-}
-
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
   const { isAuthenticated, isLoading, user, logout } = useAuth();
   const [, navigate] = useLocation();
@@ -663,42 +600,6 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
 }
 
 /**
- * Is this build being served as the dedicated admin portal?
- *
- * ## What this used to be, and why it was wrong
- *
- * ```
- * const _isAdminHost =
- *   _hostname.endsWith(".vercel.app") ||
- *   _hostname === "admin.pulsepay.com.ng" ||
- *   import.meta.env.VITE_API_BASE_URL === "https://pulsepay.com.ng";
- * ```
- *
- * and `/` rendered a component that did `window.location.replace("/admin-login")`.
- *
- * Three problems:
- *
- *   1. **It never consulted auth state.** An anonymous visitor — a customer, a
- *      search crawler, anyone — landing on `/` was sent to the ADMIN LOGIN form.
- *      A customer app must send an unauthenticated visitor to the customer login,
- *      and must never advertise the admin console to someone who has no business
- *      knowing it exists.
- *
- *   2. **`.endsWith(".vercel.app")` matched any Vercel deployment**, including
- *      preview builds and anyone else's, so the behaviour depended on where the
- *      bundle happened to be hosted rather than on a decision we made.
- *
- *   3. **The third clause is a build-time variable about the API base**, which has
- *      nothing to do with whether this deployment is the admin portal. A consumer
- *      build that set `VITE_API_BASE_URL` turned its own landing page into an
- *      admin-login redirect.
- *
- * It is now a single explicit opt-in: `VITE_ADMIN_PORTAL=true`, set on the admin
- * deployment and nowhere else. A hostname is not a configuration decision.
- */
-const IS_ADMIN_PORTAL_BUILD = import.meta.env.VITE_ADMIN_PORTAL === "true";
-
-/**
  * Public marketing/auth routes have no dark-mode styling of their own — they
  * use the same design tokens (bg-background, text-foreground, ...) as the
  * authenticated app, and those tokens are redefined wholesale under a global
@@ -727,11 +628,6 @@ const LIGHT_ONLY_PATHS = new Set([
   "/demo",
 ]);
 
-/** Admin manages its own theme independently and is exempt from this rule. */
-function isAdminRoute(path: string): boolean {
-  return path === "/admin" || path === "/admin-login" || path.startsWith("/admin/");
-}
-
 function useEnforceLightOnPublicRoutes(path: string) {
   // "/" is dual-purpose: Home.tsx renders the light-only marketing page for a
   // signed-out visitor, but switches to <Dashboard/> (which legitimately
@@ -742,7 +638,9 @@ function useEnforceLightOnPublicRoutes(path: string) {
   const { isAuthenticated } = useAuth();
 
   useEffect(() => {
-    if (isAdminRoute(path)) return;
+    // No admin exemption is needed any more: the admin console is a separate
+    // application with its own theme storage key, and none of its routes exist in
+    // this bundle.
     if (!LIGHT_ONLY_PATHS.has(path)) return;
     if (path === "/" && isAuthenticated) return;
     const root = document.documentElement;
@@ -785,15 +683,16 @@ function Router() {
     <Suspense fallback={<RouteFallback />}>
     <Switch>
       {/*
-        * On the admin portal build, `/` shows the admin sign-in page directly.
-        *
-        * It used to `window.location.replace("/admin-login")` regardless of who was
-        * asking — so an anonymous customer landing on the root of that deployment was
-        * redirected to the admin login form. Rendering the component instead of
-        * redirecting means there is no redirect for an attacker to observe, and on
-        * every OTHER build `/` is the customer landing page, unchanged.
-        */}
-      <Route path="/" component={IS_ADMIN_PORTAL_BUILD ? AdminLogin : Home} />
+        `/` is the customer landing page, unconditionally.
+
+        This used to be a ternary on a build-time flag, so one variable decided which
+        product the whole deployment was. Set on the wrong deployment, it published
+        the internal back-office sign-in on the public customer domain — which is
+        exactly what happened. The console is now a separate entry point, so there is
+        no flag here to get wrong and no back-office component in this bundle to
+        render even if there were.
+      */}
+      <Route path="/" component={Home} />
       <Route path="/login" component={Login} />
       <Route path="/signup" component={Signup} />
       <Route path="/forgot-password" component={ForgotPassword} />
@@ -835,9 +734,6 @@ function Router() {
       <Route path="/cards"><ProtectedRoute component={VirtualCards} /></Route>
       <Route path="/vault"><ProtectedRoute component={Vault} /></Route>
       <Route path="/kyc"><ProtectedRoute component={KYC} /></Route>
-      <Route path="/admin-login" component={AdminLogin} />
-      <Route path="/admin/accept-invite" component={AcceptAdminInvite} />
-      <Route path="/admin"><AdminProtectedRoute component={Admin} /></Route>
       <Route path="/profile"><ProtectedRoute component={Profile} /></Route>
       <Route path="/settings"><ProtectedRoute component={Settings} /></Route>
       {/* Phase 3 information architecture: five primary destinations. */}
@@ -856,14 +752,16 @@ function Router() {
       <Route path="/security-center"><ProtectedRoute component={SecurityCenter} /></Route>
       <Route path="/notifications"><ProtectedRoute component={NotificationsPage} /></Route>
       {/*
-        * Anything else under /admin is Not Found, explicitly.
-        *
-        * There was no /admin/* catch-all, so an unknown admin path fell through to the
-        * consumer NotFound page — which renders the customer app's chrome and
-        * navigation. A stranger poking at /admin/users got a branded customer page,
-        * which both looks like a bug and confirms the app is one surface.
-        */}
-      <Route path="/admin/:rest*" component={NotFound} />
+        No `/admin/*` case, deliberately.
+        
+        There used to be an explicit `/admin/:rest*` route here so that an unknown
+        admin path did not render the customer app's chrome. That distinction is now
+        the opposite of what we want: `/admin` and `/admin-login` must be
+        indistinguishable from any other unknown path on this origin, or the
+        difference itself tells a scanner that an admin surface exists somewhere.
+        
+        Falling through to the same `NotFound` as `/xyzzy` is the point.
+      */}
       <Route component={NotFound} />
     </Switch>
     </Suspense>
@@ -931,7 +829,7 @@ function PushSubscriber() {
 function App() {
   return (
     <ErrorBoundary>
-      <ThemeProvider defaultTheme="light" storageKey="pulsepay-ui-theme">
+      <ThemeProvider defaultTheme="light" storageKey={CUSTOMER_THEME_KEY}>
         <QueryClientProvider client={queryClient}>
           <TooltipProvider>
             <Toaster />

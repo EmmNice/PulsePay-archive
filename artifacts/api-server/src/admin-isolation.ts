@@ -105,21 +105,37 @@ function requestHost(req: Request): string {
  * exactly as they did on `admin.pulsepay.com.ng`. The admin surface was simply part
  * of the customer app.
  *
- * Setting `ADMIN_HOST=admin.pulsepay.com.ng` makes the separation real: the customer
- * host stops acknowledging that the admin panel exists at all, and an attacker
- * scanning the app they can reach finds nothing to attack.
+ * ## What this does now
  *
- * It is opt-in because turning it on with the wrong value locks the operator out of
- * their own console, and because the admin console is currently served from the same
- * origin — so this must be enabled deliberately, once DNS and the deployment agree.
- * When unset, behaviour is unchanged and the boot log says so.
+ * One thing only: it keeps the CUSTOMER application off the admin origin. That
+ * origin is where the admin capability cookie lives, so a customer page served there
+ * would be the one page in the product with a cross-site problem reaching for the
+ * more valuable credential.
  *
- * ## What it does NOT do
+ * ## What it used to do, and why it stopped
  *
- * A Host header is client-supplied, so this is not an authentication boundary and is
- * not treated as one — every admin route still requires the admin session cookie.
- * It removes the admin surface from the customer origin; it does not replace the
- * gate behind it.
+ * It also hid the admin console from the customer host, by answering `/admin` and
+ * `/admin-login` with a bare 404. Two reasons that is gone:
+ *
+ *   1. **It did not hide anything.** Those paths returned a 61-byte unstyled 404
+ *      while every other unknown path returned the 4 KB app shell, so the difference
+ *      announced that they were specially handled.
+ *   2. **There is nothing left to hide.** The customer app and the admin console are
+ *      now separate builds from separate entry points, so the customer deployment
+ *      contains no admin code. `/admin` falls through to the customer `NotFound`,
+ *      exactly like `/xyzzy`.
+ *
+ * The admin API is also exempt, and always must be: the console is served from its
+ * own host but calls this API on the customer host, so gating `/api/admin/*` by Host
+ * made the console unreachable from everywhere and nobody could sign in.
+ *
+ * ## What it is not
+ *
+ * A Host header is client-supplied, so this was never an authentication boundary and
+ * is not treated as one. Every admin route requires the `pulse_admin_session`
+ * capability cookie alongside the customer session, naming the same person, plus a
+ * verified second factor. When `ADMIN_HOST` is unset this middleware does nothing and
+ * the boot log says so.
  */
 export function adminHostGuard(req: Request, res: Response, next: NextFunction): void {
   const adminHost = configuredAdminHost();
@@ -128,6 +144,28 @@ export function adminHostGuard(req: Request, res: Response, next: NextFunction):
   const host = requestHost(req);
   const onAdminHost = host === adminHost;
   const wantsAdmin = isAdminPath(req.path);
+
+  /*
+   * The admin console's HTML routes are no longer special-cased on the customer
+   * host, because there is no longer an admin console in the customer bundle to
+   * hide.
+   *
+   * This used to answer `/admin` and `/admin-login` with a bare 404 while every
+   * other unknown path returned the app shell. The intent was that "the customer
+   * host stops acknowledging that the admin panel exists" — but the difference in
+   * response was itself the acknowledgement. A scanner comparing `/admin` (404, 61
+   * bytes, unstyled) against `/xyzzy` (200, 4 KB, app shell) could see that those
+   * two paths were specifically handled, and conclude an admin surface existed
+   * somewhere. Hiding something by responding to it differently does not hide it.
+   *
+   * The customer and admin applications are now separate builds from separate entry
+   * points, so the customer deployment contains no admin code at all. `/admin` falls
+   * through to the SPA and renders the customer `NotFound` — byte-identical to any
+   * other unknown path, which is what actually makes it indistinguishable.
+   *
+   * The boundary this used to approximate is now enforced where it belongs: by the
+   * bundle split, and by the admin session cookie plus second factor on the API.
+   */
 
   /*
    * The admin API is NOT gated by hostname, and must not be.
@@ -157,16 +195,10 @@ export function adminHostGuard(req: Request, res: Response, next: NextFunction):
    */
   if (isAdminApiPath(req.path)) return next();
 
-  // Admin path on the wrong host: it does not exist here.
-  if (wantsAdmin && !onAdminHost) {
-    res.status(404);
-    if (req.path.startsWith("/api/")) {
-      res.json({ message: "Not found" });
-    } else {
-      res.type("html").send("<!doctype html><title>Not found</title><h1>404 Not found</h1>");
-    }
-    return;
-  }
+  // Admin console HTML on the customer host: indistinguishable from any other
+  // unknown path. The customer bundle has no admin routes, so this renders the
+  // ordinary customer NotFound page.
+  if (isAdminUiPath(req.path) && !onAdminHost) return next();
 
   /*
    * Customer path on the admin host: also nothing.

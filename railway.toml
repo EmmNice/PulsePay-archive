@@ -20,7 +20,7 @@ builder = "nixpacks"
 buildCommand = """
 pnpm install && \
 pnpm --filter @workspace/api-server run build && \
-VITE_ADMIN_PORTAL=false BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build && \
+APP_TARGET=customer BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build && \
 cp -r artifacts/pulsepay-web/dist/public artifacts/api-server/dist/public
 """
 

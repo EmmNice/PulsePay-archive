@@ -11,7 +11,9 @@
     "moduleResolution": "bundler",
     "types": ["node", "vite/client"],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@app-root": ["./src/CustomerApp.tsx"],
+      "@admin-headers": ["./src/lib/adminHeaders.admin.ts"]
     }
   },
   "references": [
