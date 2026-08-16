@@ -16,12 +16,14 @@ import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
-import { api, formatNaira } from '@/lib/api';
+import { api, formatNaira, newIdempotencyKey } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { PinPad } from '@/components/PinPad';
+import { Banner } from '@/components/StateViews';
+import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 
-type Step = 'recipient' | 'amount' | 'pin' | 'success';
+type Step = 'recipient' | 'amount' | 'pin' | 'success' | 'outcome';
 
 interface RecipientInfo {
   id: string;
@@ -48,6 +50,12 @@ export default function SendInternalScreen() {
   const [error, setError] = useState('');
   const [pinError, setPinError] = useState('');
   const [txRef, setTxRef] = useState('');
+  const [outcome, setOutcome] = useState<MoneyErrorView | null>(null);
+  const describeError = useMoneyError('transfer');
+
+  // One key per transfer intent, so a retry of this transfer cannot become a
+  // second transfer. See the note in send-external.tsx.
+  const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
 
   const handleLookup = async () => {
     if (!identifier.trim()) { setError('Enter account number, tag, or email'); return; }
@@ -73,6 +81,7 @@ export default function SendInternalScreen() {
     const num = parseFloat(amount.replace(/,/g, ''));
     if (!num || num <= 0) { setError('Enter a valid amount'); return; }
     setError('');
+    setIdempotencyKey(newIdempotencyKey());
     setStep('pin');
   };
 
@@ -90,16 +99,29 @@ export default function SendInternalScreen() {
       }
       const num = parseFloat(amount.replace(/,/g, ''));
       // Backend requires: toUserId, amount, note (opt), pin (opt)
-      await api.post('/api/transfers/internal', {
-        toUserId: recipient?.id,
-        amount: num,
-        note: narration || `Transfer to ${recipient?.name ?? recipient?.firstName}`,
-        pin,
-      });
+      await api.post(
+        '/api/transfers/internal',
+        {
+          toUserId: recipient?.id,
+          amount: num,
+          note: narration || `Transfer to ${recipient?.name ?? recipient?.firstName}`,
+          pin,
+        },
+        { idempotencyKey: idempotencyKey ?? newIdempotencyKey() },
+      );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setStep('success');
-    } catch (err: any) {
-      setPinError(err?.message || 'Transfer failed');
+    } catch (err: unknown) {
+      const view = describeError(err);
+      // A wrong PIN stays on the pad; anything else is a decision about the
+      // transfer and needs its own screen.
+      if (view.action === 'retry' || view.action === 'step-up') {
+        setPinError(view.message);
+      } else {
+        setOutcome(view);
+        setStep('outcome');
+      }
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     } finally {
       setLoading(false);
     }
@@ -175,6 +197,44 @@ export default function SendInternalScreen() {
             error={pinError}
             loading={loading}
           />
+        )}
+
+        {step === 'outcome' && outcome && (
+          <View style={styles.section}>
+            <Banner
+              tone={
+                outcome.action === 'already-done'
+                  ? 'success'
+                  : outcome.mayHaveMoved
+                    ? 'warning'
+                    : 'error'
+              }
+              title={outcome.title}
+              message={outcome.message}
+            />
+
+            {outcome.ctaLabel && outcome.onCta ? (
+              <Button title={outcome.ctaLabel} onPress={outcome.onCta} size="lg" />
+            ) : null}
+
+            {outcome.mayHaveMoved ? (
+              <Button
+                title="Back to home"
+                variant="outline"
+                onPress={() => router.replace('/(tabs)')}
+              />
+            ) : (
+              <Button
+                title="Change the details"
+                variant="ghost"
+                onPress={() => {
+                  setOutcome(null);
+                  setIdempotencyKey(null);
+                  setStep('amount');
+                }}
+              />
+            )}
+          </View>
         )}
 
         {step === 'success' && (

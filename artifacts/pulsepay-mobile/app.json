@@ -91,7 +91,8 @@
             "buildToolsVersion": "36.0.0"
           }
         }
-      ]
+      ],
+      "./plugins/withAndroidReleaseSigning"
     ],
     "experiments": {
       "typedRoutes": true,
