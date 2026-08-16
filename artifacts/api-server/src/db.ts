@@ -1,55 +1,78 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import * as schema from "@workspace/db";
+import { describeTarget, resolveDatabaseUrl, resolveSsl } from "./dbConfig";
 
 const { Pool } = pg;
 
-// PRIMARY_DATABASE_URL takes priority — it's a shared secret set to unify
-// the development and production databases into one. Falls back to DATABASE_URL.
-const connectionString = process.env.PRIMARY_DATABASE_URL || process.env.DATABASE_URL;
+/**
+ * The one database connection pool for the process.
+ *
+ * "One" is load-bearing. The session store reuses this pool rather than opening its
+ * own, because two pools against the same database previously exhausted connections and
+ * made session saves hang silently until the container crashed — see the comment in
+ * `integrations/auth/oidcAuth.ts`. It matters more on RDS than it did on Neon: an RDS
+ * instance enforces a hard `max_connections` for its instance class, whereas Neon's
+ * pooler absorbed the overflow. `lib/db` used to open a second, unused pool; it no
+ * longer does.
+ *
+ * The decisions about WHICH database and WHETHER TLS is verified live in `dbConfig.ts`
+ * as pure functions, so they can be tested without constructing a pool.
+ */
 
-if (!connectionString) {
-  throw new Error(
-    "DATABASE_URL must be set. Did you forget to provision a database?",
-  );
-}
+const { connectionString, source } = resolveDatabaseUrl(process.env);
+const { ssl, reason, warning } = resolveSsl(connectionString, process.env);
 
-// ── Production-grade pool settings ───────────────────────────────────────────
-// Tuned for a 24/7 Railway container connecting to Neon (serverless Postgres).
-// Neon closes idle connections after ~5 min; keepAlive + short idleTimeoutMillis
-// prevents the "socket hang up" errors that surface as 0/blank dashboard counts
-// after an idle period.
+if (warning) console.warn(`[DB] ${warning}`);
+console.log(
+  `[DB] ${describeTarget(connectionString)} · source=${source} · tls=${reason}`,
+);
+
 export const pool = new Pool({
   connectionString,
+  ssl,
 
-  // Connection pool size: 2 always-ready + up to 10 under load.
-  max: 10,
+  /*
+   * Pool size is bounded by the DATABASE, not by this client.
+   *
+   * An RDS instance has a hard `max_connections` derived from its instance class, and
+   * every client shares it: each Railway replica, every migration run, and anyone
+   * connected with psql. What has to hold is
+   *
+   *     max × replicas  +  headroom for migrations and manual sessions  <  max_connections
+   *
+   * Neon's pooler used to absorb overflow, so this number could be wrong without
+   * consequence. On RDS, exceeding the limit fails new connections outright with
+   * "too many clients already", which presents as the whole API failing at once.
+   */
+  max: Number(process.env.DATABASE_POOL_MAX ?? 10),
   min: 2,
 
-  // Drop a connection from the pool after 20 s of idleness so Neon's
-  // serverless idle-timeout (5 min) never catches us with a stale socket.
-  idleTimeoutMillis: 20_000,
-
-  // Fail fast if a new connection cannot be established within 10 s
-  // (surfaces DB issues as clear errors rather than silent hangs).
+  /*
+   * The previous 20 s idle timeout was tuned for Neon, which closed idle connections
+   * after about five minutes and left the pool holding dead sockets — the symptom was
+   * "socket hang up" and blank dashboard figures after a quiet period. RDS does not do
+   * that, so connections can be held a little longer, which avoids paying for a fresh
+   * TLS handshake on the first request after an idle spell.
+   *
+   * `keepAlive` stays on regardless of provider: the NAT devices between a container
+   * and the database will still drop an idle TCP flow silently.
+   */
+  idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 10_000,
-
-  // TCP keepalive packets prevent NAT/firewall devices on Railway / Neon's
-  // network from silently dropping long-lived idle connections.
   keepAlive: true,
   keepAliveInitialDelayMillis: 10_000,
 });
 
-// ── Pool-level error handler ──────────────────────────────────────────────────
-// Without this, an unhandled 'error' event on the pool crashes the Node process.
-// Log the error and let the pool's built-in reconnect logic handle recovery.
+/*
+ * Without this, an unhandled 'error' event on an idle client takes the whole process
+ * down. Log it and let the pool replace the connection.
+ */
 pool.on("error", (err: Error) => {
-  console.error("[DB Pool] Idle client error — pool will reconnect automatically:", err.message);
+  console.error("[DB Pool] Idle client error — pool will reconnect:", err.message);
 });
 
 pool.on("connect", () => {
-  // Emitted each time a new physical connection is established.
-  // Useful for diagnosing connection-count issues in Railway logs.
   if (process.env.NODE_ENV !== "production") {
     console.log("[DB Pool] New client connected");
   }
