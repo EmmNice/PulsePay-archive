@@ -85,6 +85,27 @@ const customerShellBody = `
  * an internal tool has no reason to advertise which product it belongs to.
  */
 const adminShellStyle = `
+      /*
+       * The document background, not just the loading overlay.
+       *
+       * \`src/index.css\` is shared by both applications and does
+       * \`body { @apply bg-background }\`, where --background in the light theme is the
+       * customer's warm canvas. So on the admin origin the document behind the
+       * console was the CUSTOMER canvas, and it showed through in every gap: the frame
+       * between the loading overlay being removed and React painting, the overscroll
+       * rubber-band, and anywhere a screen did not fill the viewport.
+       *
+       * Every admin screen root is already dark — bg-[#0a0a12], bg-[hsl(222,34%,8%)],
+       * bg-sidebar — so matching the document to them removes the last surface that
+       * could show a customer colour.
+       *
+       * \`html body\` rather than \`body\` on purpose: specificity (0,0,2) beats the
+       * stylesheet's (0,0,1) regardless of which order the two end up in.
+       */
+      html body {
+        background: #0a0a12;
+        color: #E5E7EB;
+      }
       #pre-loader {
         position: fixed;
         inset: 0;
