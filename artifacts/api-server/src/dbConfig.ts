@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { X509Certificate } from "node:crypto";
 import { RDS_CA_BUNDLE } from "./rds-ca-bundle";
 
 /**
@@ -16,8 +17,13 @@ export interface SslResolution {
   ssl: false | { ca?: string; rejectUnauthorized: boolean };
   /** How the decision was reached, for the boot log. */
   reason: "disabled" | "verified" | "unverified";
-  /** Which trust anchor was used, when the certificate is verified. For the boot log. */
-  caSource?: "DATABASE_CA_CERT" | "DATABASE_CA_CERT_PATH" | "bundled";
+  /** Which trust anchors were used, when the certificate is verified. For the boot log. */
+  caSource?:
+    | "DATABASE_CA_CERT"
+    | "DATABASE_CA_CERT_PATH"
+    | "bundled"
+    | "DATABASE_CA_CERT+bundled"
+    | "DATABASE_CA_CERT_PATH+bundled";
   /** Present when the operator should be told to improve the configuration. */
   warning?: string;
 }
@@ -261,12 +267,28 @@ export function normaliseCaPem(raw: string): string | null {
     }
   }
 
-  // A BEGIN with no matching END is a truncated paste, which yields no trust anchors.
-  const begins = (value.match(/-----BEGIN CERTIFICATE-----/g) ?? []).length;
-  const ends = (value.match(/-----END CERTIFICATE-----/g) ?? []).length;
-  if (begins === 0 || begins !== ends) return null;
+  /*
+   * Keep only the blocks OpenSSL can actually parse, and let it be the judge rather than a
+   * regular expression. Two reasons this matters:
+   *
+   *   - a truncated paste leaves a BEGIN with no END, or a body that is not valid DER, and
+   *     either way contributes no trust anchor while looking convincing.
+   *   - the result is concatenated with the bundled authorities for an RDS host, and a
+   *     single unparseable block in that string can cost the whole list. Dropping the bad
+   *     blocks here is what makes that concatenation safe.
+   */
+  const blocks =
+    value.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+  const usable = blocks.filter((block) => {
+    try {
+      new X509Certificate(block);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 
-  return value;
+  return usable.length ? usable.join("\n") : null;
 }
 
 /** Host, port and database only — never the credentials. For log lines. */
@@ -395,19 +417,35 @@ export function resolveSsl(
     }
   }
 
+  const isRds = rdsRegionFrom(hostFrom(url)) !== null;
+
   if (supplied !== undefined && suppliedFrom) {
     const ca = normaliseCaPem(supplied);
     if (ca) {
       /*
-       * An explicitly supplied anchor is used ALONE, not merged with the bundled ones.
-       * Someone naming a specific authority is making a statement about what they are
-       * willing to trust, and quietly widening that to 108 Amazon roots would defeat the
-       * point of saying it.
+       * For an RDS host the supplied anchors are trusted IN ADDITION to the bundled Amazon
+       * ones, not instead of them.
+       *
+       * This is not the widening it first looks like. The host is an RDS endpoint, so
+       * Amazon's RDS authorities are its legitimate issuers by definition — trusting them
+       * for it grants nothing that was not already true. What it removes is the last way
+       * this variable can still take a deployment down: a value that is a perfectly valid
+       * certificate but the WRONG one. A different region's bundle, a leftover authority
+       * from the previous provider, or only the intermediate without its root all parse
+       * cleanly, all fail verification, and all did so by refusing every connection and
+       * exiting before the healthcheck could answer.
+       *
+       * For a non-RDS host the supplied anchors are used alone, because the bundled
+       * certificates prove nothing about such a server and adding them would be noise
+       * rather than a safety net.
        */
       return {
-        ssl: { ca, rejectUnauthorized: true },
+        ssl: {
+          ca: isRds ? `${ca}\n${RDS_CA_BUNDLE.trim()}` : ca,
+          rejectUnauthorized: true,
+        },
         reason: "verified",
-        caSource: suppliedFrom,
+        caSource: isRds ? (`${suppliedFrom}+bundled` as const) : suppliedFrom,
         warning: join(),
       };
     }
@@ -427,7 +465,7 @@ export function resolveSsl(
    * connection possible without anyone configuring anything — and it is applied only to
    * RDS hostnames, because for any other server these certificates prove nothing.
    */
-  if (rdsRegionFrom(hostFrom(url))) {
+  if (isRds) {
     return {
       ssl: { ca: RDS_CA_BUNDLE, rejectUnauthorized: true },
       reason: "verified",
