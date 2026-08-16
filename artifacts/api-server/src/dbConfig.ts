@@ -170,6 +170,35 @@ export function sslModeFrom(url: string): string | null {
   }
 }
 
+/**
+ * The AWS region an RDS endpoint lives in, or null if the host is not an RDS endpoint.
+ *
+ * Taken from the hostname, which for RDS is always
+ * `<name>.<hash>.<region>.rds.amazonaws.com`. That is more reliable than reading it from
+ * the certificate: the CN there is a free-text string like
+ * "Amazon RDS us-east-1 Root CA RSA2048 G1", and the naming has changed between CA
+ * generations, so a pattern that matches today's root will silently stop matching the
+ * next one.
+ *
+ * Used to print the exact CA bundle URL, because the bundle is REGIONAL — installing
+ * another region's bundle produces a verification failure that reads like a
+ * misconfigured certificate rather than the wrong file.
+ */
+export function rdsRegionFrom(host: string): string | null {
+  const match = /^[^.]+\.[^.]+\.([a-z]{2}(?:-[a-z]+)+-\d)\.rds\.amazonaws\.com$/i.exec(
+    host.trim(),
+  );
+  return match ? match[1].toLowerCase() : null;
+}
+
+/** The regional CA bundle URL for an RDS host, or null when the host is not RDS. */
+export function rdsCaBundleUrl(host: string): string | null {
+  const region = rdsRegionFrom(host);
+  return region
+    ? `https://truststore.pki.rds.amazonaws.com/${region}/${region}-bundle.pem`
+    : null;
+}
+
 /** Host, port and database only — never the credentials. For log lines. */
 export function describeTarget(url: string): string {
   try {

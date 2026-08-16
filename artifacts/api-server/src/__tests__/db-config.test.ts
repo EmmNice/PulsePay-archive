@@ -3,6 +3,8 @@ import {
   assertParseableConnectionString,
   describeTarget,
   resolveDatabaseUrl,
+  rdsCaBundleUrl,
+  rdsRegionFrom,
   resolveSsl,
   sslModeFrom,
 } from "../dbConfig";
@@ -289,5 +291,52 @@ describe("an unparseable connection string", () => {
     const url = "postgres://admin:pass@db.eu-west-1.rds.amazonaws.com:5432/pulsepay";
     expect(() => assertParseableConnectionString(url)).not.toThrow();
     expect(() => new URL(url, "postgres://base")).not.toThrow();
+  });
+});
+
+
+describe("RDS region and CA bundle", () => {
+  /*
+   * The CA bundle is REGIONAL. Installing another region's file fails verification with
+   * an error that reads like a broken certificate rather than the wrong file, which is a
+   * genuinely confusing hour to lose — so the exact URL is derived rather than guessed.
+   *
+   * Read from the hostname, not the certificate: the CN there is free text like
+   * "Amazon RDS us-east-1 Root CA RSA2048 G1", and the naming has changed between CA
+   * generations, so a pattern matching today's root would silently stop matching the next.
+   */
+  it("reads the region from an RDS endpoint", () => {
+    expect(
+      rdsRegionFrom("database-1.cy76aqkiwhc8.us-east-1.rds.amazonaws.com"),
+    ).toBe("us-east-1");
+    expect(rdsRegionFrom("prod.abc123.eu-west-2.rds.amazonaws.com")).toBe("eu-west-2");
+    // Regions with three parts, e.g. ap-southeast-1 and the longer gov/iso names.
+    expect(rdsRegionFrom("x.y.ap-southeast-1.rds.amazonaws.com")).toBe("ap-southeast-1");
+  });
+
+  it("is case-insensitive and tolerates surrounding whitespace", () => {
+    expect(rdsRegionFrom("  DB.HASH.US-EAST-1.RDS.AMAZONAWS.COM  ")).toBe("us-east-1");
+  });
+
+  it("returns null for anything that is not an RDS endpoint", () => {
+    for (const host of [
+      "localhost",
+      "db.internal",
+      "ec2-1-2-3-4.compute-1.amazonaws.com",
+      "my.rds.amazonaws.com.evil.test",
+      "",
+    ]) {
+      expect(rdsRegionFrom(host), host).toBeNull();
+    }
+  });
+
+  it("builds the regional bundle URL", () => {
+    expect(rdsCaBundleUrl("database-1.cy76aqkiwhc8.us-east-1.rds.amazonaws.com")).toBe(
+      "https://truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem",
+    );
+  });
+
+  it("offers no URL when the host is not RDS", () => {
+    expect(rdsCaBundleUrl("localhost")).toBeNull();
   });
 });

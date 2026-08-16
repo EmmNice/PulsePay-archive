@@ -229,11 +229,22 @@ if (conn?.ok) {
   if (conn.ok) {
     line(conn.row.ssl ? WARN : BAD, conn.label);
     if (!ca) {
+      /*
+       * The bundle is REGIONAL. Installing another region's file produces a verification
+       * failure that reads like a broken certificate rather than the wrong file, so the
+       * exact URL is derived from the hostname rather than left as a placeholder.
+       */
+      const region = /^[^.]+\.[^.]+\.([a-z]{2}(?:-[a-z]+)+-\d)\.rds\.amazonaws\.com$/i.exec(
+        host,
+      )?.[1];
+      const bundle = region
+        ? `https://truststore.pki.rds.amazonaws.com/${region}/${region}-bundle.pem`
+        : "https://truststore.pki.rds.amazonaws.com/<region>/<region>-bundle.pem";
       line(
         WARN,
         "No DATABASE_CA_CERT set.",
         "Encrypted against passive capture, not against interception. Fetch the bundle:\n" +
-          "  curl -o rds-ca.pem https://truststore.pki.rds.amazonaws.com/<region>/<region>-bundle.pem\n" +
+          `  curl -o rds-ca.pem ${bundle}\n` +
           "then set its contents as DATABASE_CA_CERT.",
       );
     }
