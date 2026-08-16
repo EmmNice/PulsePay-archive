@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { RDS_CA_BUNDLE } from "./rds-ca-bundle";
 
 /**
  * Database connection configuration, as pure functions.
@@ -15,6 +16,8 @@ export interface SslResolution {
   ssl: false | { ca?: string; rejectUnauthorized: boolean };
   /** How the decision was reached, for the boot log. */
   reason: "disabled" | "verified" | "unverified";
+  /** Which trust anchor was used, when the certificate is verified. For the boot log. */
+  caSource?: "DATABASE_CA_CERT" | "DATABASE_CA_CERT_PATH" | "bundled";
   /** Present when the operator should be told to improve the configuration. */
   warning?: string;
 }
@@ -199,6 +202,73 @@ export function rdsCaBundleUrl(host: string): string | null {
     : null;
 }
 
+/** The hostname from a connection string, or an empty string when it will not parse. */
+export function hostFrom(url: string): string {
+  try {
+    return new URL(url, "postgres://base").hostname;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Make a pasted certificate usable, or report that it is not.
+ *
+ * A CA is supplied by pasting a PEM file into an environment variable, and the ways that
+ * goes wrong all end at the same place: Node builds no trust anchors from it and rejects
+ * the connection with "self-signed certificate in certificate chain". That message names
+ * neither the variable nor the mistake, and because the connection then fails on every
+ * attempt it takes the whole deployment down rather than merely warning.
+ *
+ * Three mistakes are worth correcting rather than reporting, because the intent is
+ * unambiguous in each case:
+ *
+ *   - newlines arriving as the two characters \n, which is what many deployment consoles
+ *     and .env parsers produce for a multi-line paste. This is the most common one.
+ *   - the whole value wrapped in quotes, copied along with the surrounding syntax.
+ *   - the file base64-encoded to survive transport, as several secret stores suggest.
+ *
+ * Anything still lacking a certificate block afterwards is returned as null, so the
+ * caller can say so plainly and carry on with a working trust anchor instead of failing.
+ * Verified by execution against the live RDS endpoint: a bundle whose newlines are
+ * literal \n is rejected with exactly the same error as an unrelated certificate file.
+ */
+export function normaliseCaPem(raw: string): string | null {
+  let value = raw.trim();
+  if (!value) return null;
+
+  // Copied along with its surrounding quotes.
+  if (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'"))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+
+  // Newlines that survived transport as the two characters \n. Also handles an escaped
+  // \r\n, whose trailing \n this same test matches.
+  if (!value.includes("\n") && /\\n/.test(value)) {
+    value = value.replace(/\\r\\n|\\n/g, "\n").trim();
+  }
+
+  // Base64-encoded to avoid dealing with newlines at all.
+  if (!value.includes("-----BEGIN") && /^[A-Za-z0-9+/=\s]+$/.test(value)) {
+    try {
+      const decoded = Buffer.from(value.replace(/\s+/g, ""), "base64").toString("utf8");
+      if (decoded.includes("-----BEGIN CERTIFICATE-----")) value = decoded.trim();
+    } catch {
+      // Fall through to the check below, which reports it as unusable.
+    }
+  }
+
+  // A BEGIN with no matching END is a truncated paste, which yields no trust anchors.
+  const begins = (value.match(/-----BEGIN CERTIFICATE-----/g) ?? []).length;
+  const ends = (value.match(/-----END CERTIFICATE-----/g) ?? []).length;
+  if (begins === 0 || begins !== ends) return null;
+
+  return value;
+}
+
 /** Host, port and database only — never the credentials. For log lines. */
 export function describeTarget(url: string): string {
   try {
@@ -222,19 +292,35 @@ export function describeTarget(url: string): string {
  *
  * Resolution order:
  *
- *   1. `sslmode=disable` — honoured in development, refused in production.
- *   2. A CA supplied via `DATABASE_CA_CERT` or `DATABASE_CA_CERT_PATH` — TLS with the
- *      server certificate verified. The only setting that also defends against
- *      something else answering on the database's address.
- *   3. Otherwise — TLS on, certificate not verified. Encrypted against passive capture
- *      but not against interception, and reported as a warning on every boot.
+ *   1. `sslmode=disable` — honoured in development, overridden in production.
+ *   2. A CA supplied via `DATABASE_CA_CERT` or `DATABASE_CA_CERT_PATH`, if it actually
+ *      contains a certificate — TLS with the server certificate verified against it,
+ *      and against nothing else.
+ *   3. An RDS hostname — TLS verified against the CA bundle vendored in
+ *      `rds-ca-bundle.ts`. This is the normal path and needs no configuration.
+ *   4. Anything else — TLS on, certificate not verified, and a warning every boot.
  *
- * Case 3 is allowed rather than fatal on purpose. Verification cannot be the default
- * without a CA, because Node does not trust the RDS CA out of the box and the
- * connection would be refused — verified experimentally: `ssl: true` with no CA against
- * a self-signed server is rejected with "self-signed certificate". Making that fatal
- * would take a running deployment down at the moment of deploy, which is a worse
- * outcome than an encrypted-but-unverified connection plus a loud warning.
+ * WHY THE BUNDLE IS VENDORED. Verification used to depend on an operator pasting a PEM
+ * file into an environment variable, because Node's trust store does not include
+ * Amazon's private CAs and so verification without one is impossible. That is a bad thing
+ * to depend on, and it failed exactly as you would expect: the value arrived with its
+ * newlines turned into the two characters \n, Node built no trust anchors from it, and
+ * every connection was refused with "self-signed certificate in certificate chain".
+ *
+ * The consequence was not a warning. Every startup migration failed, the process exited
+ * before its healthcheck could answer, the platform kept serving the previous release,
+ * and nothing alerted — the deployment simply had no effect. Shipping the authorities
+ * removes the human step: a verified connection is now the default, and the environment
+ * variable is only for a database that is not RDS.
+ *
+ * Case 4 remains a warning rather than a failure for the same reason. An unverified
+ * connection is encrypted against passive capture and is a far better outcome than a
+ * server that will not boot, which takes the fix down with it.
+ *
+ * Verified by execution against the live RDS endpoint: the vendored bundle handshakes
+ * with authorized=true over TLSv1.3, while Node's default store, a bundle with literal
+ * \n newlines, and an unrelated certificate are each refused with
+ * SELF_SIGNED_CERT_IN_CHAIN — the failure reported from production.
  */
 export function resolveSsl(
   url: string,
@@ -277,40 +363,215 @@ export function resolveSsl(
       "parameter group so the server refuses plaintext regardless of the client.";
   }
 
+  const warnings: string[] = [];
+  if (overrideWarning) warnings.push(overrideWarning);
+  const join = (): string | undefined =>
+    warnings.length ? warnings.join("\n      ") : undefined;
+
   const inline = env.DATABASE_CA_CERT?.trim();
   const path = env.DATABASE_CA_CERT_PATH?.trim();
 
-  let ca: string | undefined;
+  let supplied: string | undefined;
+  let suppliedFrom: "DATABASE_CA_CERT" | "DATABASE_CA_CERT_PATH" | undefined;
   if (inline) {
-    ca = inline;
+    supplied = inline;
+    suppliedFrom = "DATABASE_CA_CERT";
   } else if (path) {
+    suppliedFrom = "DATABASE_CA_CERT_PATH";
     try {
-      ca = readFile(path);
+      supplied = readFile(path);
     } catch (err) {
-      throw new Error(
+      /*
+       * Not fatal. An unreadable path is a configuration mistake, and refusing to boot
+       * over one stops the deployment that would fix it — while the bundled authorities
+       * below can still verify an RDS server perfectly well without it.
+       */
+      warnings.push(
         `DATABASE_CA_CERT_PATH is set to "${path}" but the file could not be read: ` +
-          `${(err as Error).message}`,
+          `${(err as Error).message}\n` +
+          "      Ignoring it.",
       );
+      supplied = undefined;
     }
   }
 
-  if (ca) {
+  if (supplied !== undefined && suppliedFrom) {
+    const ca = normaliseCaPem(supplied);
+    if (ca) {
+      /*
+       * An explicitly supplied anchor is used ALONE, not merged with the bundled ones.
+       * Someone naming a specific authority is making a statement about what they are
+       * willing to trust, and quietly widening that to 108 Amazon roots would defeat the
+       * point of saying it.
+       */
+      return {
+        ssl: { ca, rejectUnauthorized: true },
+        reason: "verified",
+        caSource: suppliedFrom,
+        warning: join(),
+      };
+    }
+    warnings.push(
+      `${suppliedFrom} is set but contains no usable certificate, so it has been ` +
+        "IGNORED.\n" +
+        "      It must be the PEM text itself, with real line breaks — a value whose\n" +
+        "      newlines arrived as the two characters \\n produces exactly the same\n" +
+        '      "self-signed certificate in certificate chain" failure as an empty one.\n' +
+        "      You can simply unset it: the RDS authorities are bundled with the server.",
+    );
+  }
+
+  /*
+   * No usable anchor was supplied, so fall back to the authorities bundled with the
+   * server. Node does not ship Amazon's private CAs, so this is what makes a verified RDS
+   * connection possible without anyone configuring anything — and it is applied only to
+   * RDS hostnames, because for any other server these certificates prove nothing.
+   */
+  if (rdsRegionFrom(hostFrom(url))) {
     return {
-      ssl: { ca, rejectUnauthorized: true },
+      ssl: { ca: RDS_CA_BUNDLE, rejectUnauthorized: true },
       reason: "verified",
-      warning: overrideWarning,
+      caSource: "bundled",
+      warning: join(),
     };
   }
 
-  const unverified =
+  warnings.push(
     "TLS is enabled but the server certificate is NOT verified. The connection is " +
-    "encrypted against passive capture, not against interception. Set " +
-    "DATABASE_CA_CERT (or DATABASE_CA_CERT_PATH) to the AWS RDS CA bundle for your " +
-    "region to enable verification.";
+      "encrypted against passive capture, not against interception. This host is not " +
+      "an RDS endpoint, so the bundled Amazon authorities cannot verify it — set " +
+      "DATABASE_CA_CERT (or DATABASE_CA_CERT_PATH) to its certificate authority.",
+  );
 
   return {
     ssl: { rejectUnauthorized: false },
     reason: "unverified",
-    warning: overrideWarning ? `${overrideWarning}\n      ${unverified}` : unverified,
+    warning: join(),
   };
+}
+
+
+/**
+ * Turn a startup failure into a sentence someone can act on.
+ *
+ * The boot sequence is fail-closed: if the schema migrations cannot run, the process
+ * exits before `/api/health` is registered, so the deploy fails its healthcheck and the
+ * platform keeps the previous container. Nothing is down and nothing alerts, which makes
+ * the log the only evidence — and the log was the problem. Each migration logs its own
+ * failure, so a single root cause produced a dozen lines of consequence with the cause
+ * nowhere in them. Reading it took two rounds of guessing during a real outage.
+ *
+ * PostgreSQL error codes are precise and the remedies are completely different, so they
+ * are worth separating explicitly rather than leaving to whoever reads the stack trace:
+ *
+ *   42P01 / 42703  the schema is absent or partial — a migration problem
+ *   3D000          connected to the server, but that database does not exist
+ *   28P01 / 28000  credentials
+ *   ETIMEDOUT      a firewall between here and the database
+ *   ECONNREFUSED   nothing listening on that port
+ *   ENOTFOUND      the hostname is wrong
+ *
+ * Returns null when the error is not one of these, so the caller keeps its normal
+ * reporting rather than inventing a diagnosis it cannot support.
+ */
+export function diagnoseBootFailure(err: unknown): string | null {
+  const e = (err ?? {}) as { code?: string; message?: string };
+  const code = typeof e.code === "string" ? e.code : "";
+  const message = typeof e.message === "string" ? e.message : "";
+
+  switch (code) {
+    case "42P01": // undefined_table
+    case "42703": // undefined_column
+      return (
+        "The database is reachable but its SCHEMA is missing or incomplete — a startup " +
+        "migration tried to alter a table or column that is not there.\n" +
+        "      This is what an empty or partially restored database looks like.\n\n" +
+        "      Load the schema, then redeploy:\n" +
+        "        pnpm --filter @workspace/db exec drizzle-kit push\n" +
+        "      or restore your dump:\n" +
+        '        pg_restore --no-owner --no-privileges -d "$DATABASE_URL" dump.pgdump\n\n' +
+        "      Confirm with: pnpm --filter @workspace/api-server db:doctor"
+      );
+
+    case "3D000": // invalid_catalog_name
+      return (
+        "Connected to the server, but the DATABASE named in the URL does not exist.\n" +
+        "      After a restore the database is often not the name you expect — a dump\n" +
+        "      restored into `pulsepay` is not visible to a URL ending in `/postgres`.\n" +
+        "      List them with: psql \"$DATABASE_URL\" -c '\\l'"
+      );
+
+    case "28P01": // invalid_password
+    case "28000": // invalid_authorization_specification
+      return (
+        "The database rejected the credentials.\n" +
+        "      If the password contains / ? or # it must be percent-encoded in the URL\n" +
+        "      (/ → %2F, ? → %3F, # → %23)."
+      );
+
+    case "ETIMEDOUT":
+      return (
+        "The connection timed out, which is a firewall rather than the database.\n" +
+        "      For RDS: the security group's INBOUND rule must allow TCP 5432 from\n" +
+        "      wherever this is running, and the instance must be publicly accessible\n" +
+        "      unless you have a private path to it."
+      );
+
+    case "ECONNREFUSED":
+      return (
+        "The host actively refused the connection — nothing is listening on that port.\n" +
+        "      Check the port (RDS defaults to 5432) and that the instance is Available."
+      );
+
+    case "ENOTFOUND":
+      return (
+        "The database hostname does not resolve.\n" +
+        "      Copy the endpoint from the RDS console rather than retyping it."
+      );
+
+    /*
+     * A TLS trust failure, which is the one case here that is about our own configuration
+     * rather than the database's. It reads as though the server's certificate is bad; it
+     * almost never is. Amazon's RDS authorities are not in Node's default trust store, so
+     * anything that leaves us without a usable trust anchor produces this — and until the
+     * authorities were vendored, the usual cause was a DATABASE_CA_CERT whose newlines had
+     * been turned into the two characters \n somewhere in transit.
+     *
+     * Deliberately NOT retried without verification. An automatic downgrade would mean
+     * anyone able to present a certificate we do not trust could turn verification off
+     * simply by failing it, which is precisely the attack verification exists to stop.
+     */
+    case "SELF_SIGNED_CERT_IN_CHAIN":
+    case "DEPTH_ZERO_SELF_SIGNED_CERT":
+    case "UNABLE_TO_VERIFY_LEAF_SIGNATURE":
+    case "UNABLE_TO_GET_ISSUER_CERT_LOCALLY":
+    case "CERT_HAS_EXPIRED":
+      return (
+        "TLS failed because the server's certificate could not be VERIFIED, which is\n" +
+        "      almost always a missing trust anchor here rather than a bad certificate.\n" +
+        "      Check the `ca=` field on the [DB] line above:\n" +
+        "        ca=bundled           AWS may have rotated its authorities — refresh with\n" +
+        "                             node scripts/update-rds-ca-bundle.mjs\n" +
+        "        ca=DATABASE_CA_CERT  that variable is being trusted INSTEAD of the\n" +
+        "                             bundled Amazon authorities. For an RDS database you\n" +
+        "                             can simply unset it.\n" +
+        "      Confirm with: pnpm --filter @workspace/api-server db:doctor"
+      );
+
+    default:
+      /*
+       * pg surfaces its own connection timeout as a plain Error with no code, so it has
+       * to be matched on the message. Without this the most likely failure during a
+       * provider migration would be the one case with no guidance.
+       */
+      if (/Connection terminated due to connection timeout/i.test(message)) {
+        return (
+          "The pool could not establish a connection before timing out, which is a\n" +
+          "      firewall rather than the database.\n" +
+          "      For RDS: the security group's INBOUND rule must allow TCP 5432 from\n" +
+          "      wherever this is running."
+        );
+      }
+      return null;
+  }
 }

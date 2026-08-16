@@ -34,7 +34,7 @@ const url = resolveDatabaseUrl(process.env);
  */
 assertParseableConnectionString(url.connectionString);
 
-const { ssl, reason, warning } = resolveSsl(url.connectionString, process.env);
+const { ssl, reason, caSource, warning } = resolveSsl(url.connectionString, process.env);
 
 /*
  * Nothing here refuses to start except a completely absent connection string.
@@ -49,7 +49,10 @@ const { ssl, reason, warning } = resolveSsl(url.connectionString, process.env);
 if (url.warning) console.error(`[DB] ${url.warning}`);
 if (warning) console.error(`[DB] ${warning}`);
 console.log(
-  `[DB] ${describeTarget(url.connectionString)} · source=${url.source} · tls=${reason}`,
+  `[DB] ${describeTarget(url.connectionString)} · source=${url.source} · tls=${reason}` +
+    // Naming the trust anchor distinguishes "verified because someone configured it" from
+    // "verified against the bundled Amazon authorities", which are debugged differently.
+    (caSource ? ` · ca=${caSource}` : ""),
 );
 const connectionString = url.connectionString;
 

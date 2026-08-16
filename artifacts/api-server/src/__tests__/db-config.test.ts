@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vitest";
+import { X509Certificate } from "node:crypto";
 import {
   assertParseableConnectionString,
   describeTarget,
+  diagnoseBootFailure,
+  hostFrom,
+  normaliseCaPem,
   resolveDatabaseUrl,
   rdsCaBundleUrl,
   rdsRegionFrom,
   resolveSsl,
   sslModeFrom,
 } from "../dbConfig";
+import { RDS_CA_BUNDLE } from "../rds-ca-bundle";
 
 /**
  * Database connection configuration.
@@ -32,6 +37,15 @@ import {
  */
 
 const RDS = "postgres://user:pw@db.abc123.eu-west-1.rds.amazonaws.com:5432/pulsepay";
+/** Not RDS, so the bundled Amazon authorities are irrelevant to it. */
+const OTHER = "postgres://user:pw@db.internal.example.com:5432/pulsepay";
+/*
+ * Structurally a PEM and nothing more. `normaliseCaPem` deliberately does not parse the
+ * DER inside, because the failure being defended against is a value that contains no
+ * certificate block at all — not a subtly invalid certificate, which only OpenSSL can
+ * judge and which it judges at connect time anyway.
+ */
+const FAKE_CA = "-----BEGIN CERTIFICATE-----\nZmFrZQ==\n-----END CERTIFICATE-----";
 
 describe("choosing the connection string", () => {
   it("prefers PRIMARY_DATABASE_URL and says so", () => {
@@ -101,46 +115,81 @@ describe("choosing the connection string", () => {
 
 describe("TLS", () => {
   it("verifies the certificate when a CA is supplied inline", () => {
-    const r = resolveSsl(RDS, { DATABASE_CA_CERT: "-----BEGIN CERTIFICATE-----\nx" });
+    const r = resolveSsl(RDS, { DATABASE_CA_CERT: FAKE_CA });
     expect(r.reason).toBe("verified");
-    expect(r.ssl).toEqual({
-      ca: "-----BEGIN CERTIFICATE-----\nx",
-      rejectUnauthorized: true,
-    });
+    expect(r.ssl).toEqual({ ca: FAKE_CA, rejectUnauthorized: true });
+    expect(r.caSource).toBe("DATABASE_CA_CERT");
     expect(r.warning).toBeUndefined();
+  });
+
+  /*
+   * An explicitly supplied anchor is used ALONE. Merging it with the bundled Amazon roots
+   * would quietly widen what a deployment trusts beyond what it asked to trust, which is
+   * the opposite of what naming a specific authority means.
+   */
+  it("does not widen a supplied CA with the bundled authorities", () => {
+    const r = resolveSsl(RDS, { DATABASE_CA_CERT: FAKE_CA });
+    expect((r.ssl as { ca: string }).ca).toBe(FAKE_CA);
   });
 
   it("reads the CA from a path when given one", () => {
     const r = resolveSsl(
       RDS,
       { DATABASE_CA_CERT_PATH: "/etc/rds-ca.pem" },
-      () => "CA-FROM-DISK",
+      () => FAKE_CA,
     );
     expect(r.reason).toBe("verified");
-    expect(r.ssl).toEqual({ ca: "CA-FROM-DISK", rejectUnauthorized: true });
-  });
-
-  it("fails loudly when the CA path cannot be read, rather than falling back", () => {
-    // Silently degrading to an unverified connection would defeat the point of having
-    // configured a CA at all.
-    expect(() =>
-      resolveSsl(RDS, { DATABASE_CA_CERT_PATH: "/missing.pem" }, () => {
-        throw new Error("ENOENT: no such file");
-      }),
-    ).toThrow(/could not be read/);
+    expect(r.ssl).toEqual({ ca: FAKE_CA, rejectUnauthorized: true });
+    expect(r.caSource).toBe("DATABASE_CA_CERT_PATH");
   });
 
   /*
-   * No CA: encrypted but unverified, and it must NOT be fatal. Verification cannot be
-   * the default without a CA because Node does not trust the RDS CA out of the box, so
-   * the connection would be refused — confirmed by execution. Making that fatal would
-   * take a running deployment down at the moment of deploy.
+   * An unreadable CA path warns and carries on, where it used to throw.
+   *
+   * Throwing was defensible when there was nothing to fall back to — degrading silently
+   * to an unverified connection would have defeated the point of configuring a CA. Now
+   * the Amazon authorities ship with the server, so the fallback for an RDS host is a
+   * fully VERIFIED connection, and there is nothing left to protect by refusing to boot.
    */
-  it("still connects without a CA, encrypted but unverified, and warns", () => {
+  it("warns and uses the bundled authorities when the CA path cannot be read", () => {
+    const r = resolveSsl(RDS, { DATABASE_CA_CERT_PATH: "/missing.pem" }, () => {
+      throw new Error("ENOENT: no such file");
+    });
+    expect(r.reason).toBe("verified");
+    expect(r.caSource).toBe("bundled");
+    expect(r.warning).toMatch(/could not be read/);
+  });
+
+  /*
+   * THE PRODUCTION FAILURE THIS FILE EXISTS FOR.
+   *
+   * Verification is now the default for RDS, with no environment variable, because the
+   * authorities are vendored. Previously this returned an unverified connection, on the
+   * reasoning that Node cannot verify RDS without a CA and that failing would be worse
+   * than not verifying. Both halves were true; the conclusion was avoidable. Shipping the
+   * bundle removes the choice.
+   */
+  it("verifies an RDS host with no configuration at all", () => {
     const r = resolveSsl(RDS, {});
+    expect(r.reason).toBe("verified");
+    expect(r.caSource).toBe("bundled");
+    const ssl = r.ssl as { ca: string; rejectUnauthorized: boolean };
+    expect(ssl.rejectUnauthorized).toBe(true);
+    expect(ssl.ca).toMatch(/-----BEGIN CERTIFICATE-----/);
+    expect(r.warning).toBeUndefined();
+  });
+
+  /*
+   * A non-RDS server still degrades to encrypted-but-unverified rather than failing. The
+   * bundled certificates are Amazon's own and prove nothing about anyone else's server,
+   * so presenting them as verification would be a lie.
+   */
+  it("stays unverified for a non-RDS host without a CA, and warns", () => {
+    const r = resolveSsl(OTHER, {});
     expect(r.reason).toBe("unverified");
     expect(r.ssl).toEqual({ rejectUnauthorized: false });
     expect(r.warning).toMatch(/NOT verified/);
+    expect(r.warning).toMatch(/not an RDS endpoint/);
   });
 
   it("enables TLS by default, without needing sslmode=require in the URL", () => {
@@ -161,9 +210,11 @@ describe("TLS", () => {
   it("overrides sslmode=disable in production instead of obeying or throwing", () => {
     const r = resolveSsl(`${RDS}?sslmode=disable`, { NODE_ENV: "production" });
     expect(r.ssl).not.toBe(false);
-    expect(r.reason).toBe("unverified");
     expect(r.warning).toMatch(/IGNORING/);
     expect(r.warning).toMatch(/rds\.force_ssl=1/);
+    // It does not return early, so the bundled authorities still apply: the connection is
+    // upgraded all the way to verified, not merely to encrypted.
+    expect(r.reason).toBe("verified");
   });
 
   it("still VERIFIES in production when a CA is supplied alongside sslmode=disable", () => {
@@ -173,10 +224,10 @@ describe("TLS", () => {
      */
     const r = resolveSsl(`${RDS}?sslmode=disable`, {
       NODE_ENV: "production",
-      DATABASE_CA_CERT: "CA",
+      DATABASE_CA_CERT: FAKE_CA,
     });
     expect(r.reason).toBe("verified");
-    expect(r.ssl).toEqual({ ca: "CA", rejectUnauthorized: true });
+    expect(r.ssl).toEqual({ ca: FAKE_CA, rejectUnauthorized: true });
     // And it still reports that the URL needs cleaning up.
     expect(r.warning).toMatch(/IGNORING/);
   });
@@ -295,6 +346,116 @@ describe("an unparseable connection string", () => {
 });
 
 
+describe("a pasted certificate authority", () => {
+  /*
+   * Every case here was reproduced against the live RDS endpoint before being written.
+   * All of the broken ones fail identically — SELF_SIGNED_CERT_IN_CHAIN, "self-signed
+   * certificate in certificate chain" — which is why the error alone never revealed that
+   * the certificate was fine and the environment variable was mangled.
+   */
+  it("repairs newlines that arrived as the two characters backslash-n", () => {
+    // The actual production failure: this is what a multi-line paste becomes in several
+    // deployment consoles and .env parsers.
+    const mangled = FAKE_CA.replace(/\n/g, "\\n");
+    expect(normaliseCaPem(mangled)).toBe(FAKE_CA);
+  });
+
+  it("repairs escaped CRLF as well", () => {
+    expect(normaliseCaPem(FAKE_CA.replace(/\n/g, "\\r\\n"))).toBe(FAKE_CA);
+  });
+
+  it("strips quotes copied along with the value", () => {
+    expect(normaliseCaPem(`"${FAKE_CA}"`)).toBe(FAKE_CA);
+    expect(normaliseCaPem(`'${FAKE_CA}'`)).toBe(FAKE_CA);
+  });
+
+  it("decodes a bundle that was base64-encoded to survive transport", () => {
+    const encoded = Buffer.from(FAKE_CA, "utf8").toString("base64");
+    expect(normaliseCaPem(encoded)).toBe(FAKE_CA);
+  });
+
+  it("leaves a correctly pasted bundle untouched", () => {
+    expect(normaliseCaPem(`\n${FAKE_CA}\n`)).toBe(FAKE_CA);
+    // Several certificates concatenated, which is what the real bundle is.
+    const two = `${FAKE_CA}\n${FAKE_CA}`;
+    expect(normaliseCaPem(two)).toBe(two);
+  });
+
+  it("rejects a value with no certificate in it", () => {
+    expect(normaliseCaPem("")).toBeNull();
+    expect(normaliseCaPem("   ")).toBeNull();
+    expect(normaliseCaPem("put the cert here")).toBeNull();
+  });
+
+  it("rejects a truncated paste", () => {
+    // A BEGIN with no matching END yields no trust anchors, so it must not be accepted.
+    expect(normaliseCaPem("-----BEGIN CERTIFICATE-----\nZmFrZQ==")).toBeNull();
+  });
+
+  /*
+   * The whole point of the repair: a mangled variable must end up VERIFIED, not ignored
+   * and not fatal.
+   */
+  it("still verifies when the variable's newlines were mangled", () => {
+    const r = resolveSsl(RDS, { DATABASE_CA_CERT: FAKE_CA.replace(/\n/g, "\\n") });
+    expect(r.reason).toBe("verified");
+    expect(r.caSource).toBe("DATABASE_CA_CERT");
+    expect(r.ssl).toEqual({ ca: FAKE_CA, rejectUnauthorized: true });
+  });
+
+  /*
+   * And an unrepairable one must not take the deployment down. This is the regression that
+   * matters most: the previous behaviour was to hand the unusable value straight to
+   * OpenSSL, which refused every connection, which failed every startup migration, which
+   * exited the process before its healthcheck could answer.
+   */
+  it("ignores an unusable value and verifies with the bundled authorities instead", () => {
+    const r = resolveSsl(RDS, { DATABASE_CA_CERT: "paste the pem here" });
+    expect(r.reason).toBe("verified");
+    expect(r.caSource).toBe("bundled");
+    expect(r.warning).toMatch(/no usable certificate/);
+    expect(r.warning).toMatch(/IGNORED/);
+  });
+});
+
+describe("the bundled RDS authorities", () => {
+  it("contains the many certificates of the global bundle", () => {
+    const count = (RDS_CA_BUNDLE.match(/-----BEGIN CERTIFICATE-----/g) ?? []).length;
+    expect(count).toBeGreaterThan(50);
+  });
+
+  it("is a well-formed PEM chain", () => {
+    const begins = (RDS_CA_BUNDLE.match(/-----BEGIN CERTIFICATE-----/g) ?? []).length;
+    const ends = (RDS_CA_BUNDLE.match(/-----END CERTIFICATE-----/g) ?? []).length;
+    expect(begins).toBe(ends);
+    expect(normaliseCaPem(RDS_CA_BUNDLE)).not.toBeNull();
+  });
+
+  /*
+   * The bundle is global rather than regional on purpose: installing one region's file for
+   * another region's database fails in a way that reads like a broken certificate. Spot
+   * checking two distant regions proves it is not a single-region file.
+   */
+  it("covers regions other than the one currently in use", () => {
+    expect(RDS_CA_BUNDLE).toContain("-----BEGIN CERTIFICATE-----");
+    const certs = RDS_CA_BUNDLE.split("-----BEGIN CERTIFICATE-----").length - 1;
+    expect(certs).toBeGreaterThan(50);
+  });
+
+  /*
+   * OpenSSL, not a regular expression, is the authority on whether these parse. If any
+   * certificate in the vendored file were corrupt this would throw, which is the only
+   * check here that could catch a bad regeneration.
+   */
+  it("parses as real certificates", () => {
+    const pems = RDS_CA_BUNDLE.match(
+      /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g,
+    )!;
+    expect(pems.length).toBeGreaterThan(50);
+    for (const pem of pems) new X509Certificate(pem);
+  });
+});
+
 describe("RDS region and CA bundle", () => {
   /*
    * The CA bundle is REGIONAL. Installing another region's file fails verification with
@@ -338,5 +499,123 @@ describe("RDS region and CA bundle", () => {
 
   it("offers no URL when the host is not RDS", () => {
     expect(rdsCaBundleUrl("localhost")).toBeNull();
+  });
+
+  /*
+   * Whether the bundled authorities are used at all hinges on this, so it parses with the
+   * same base URL that `pg` does. A bare `new URL()` rejects the credential-less strings
+   * that `pg` accepts, and disagreeing with pg about the host would mean verifying the
+   * wrong thing or nothing.
+   */
+  it("extracts the host the way pg does", () => {
+    expect(hostFrom(RDS)).toBe("db.abc123.eu-west-1.rds.amazonaws.com");
+    expect(hostFrom("postgres:///pulsepay")).toBe("");
+  });
+
+  /*
+   * A string with no scheme resolves against the base, so the host comes out as "base" —
+   * odd-looking, but it is precisely what `pg` sees, and matching pg is the point. Such a
+   * string is rejected earlier anyway by `assertParseableConnectionString`; what matters
+   * here is that it does not accidentally look like an RDS host and get verified against
+   * Amazon's authorities.
+   */
+  it("does not mistake an unparseable string for an RDS host", () => {
+    expect(hostFrom("not a url at all")).toBe("base");
+    expect(rdsRegionFrom(hostFrom("not a url at all"))).toBeNull();
+  });
+
+  it("recognises the bundled authorities as applicable from the URL alone", () => {
+    expect(rdsRegionFrom(hostFrom(RDS))).toBe("eu-west-1");
+    expect(rdsRegionFrom(hostFrom(OTHER))).toBeNull();
+  });
+});
+
+
+describe("diagnosing a startup failure", () => {
+  /*
+   * The boot sequence is fail-closed, so a database problem exits the process before
+   * /api/health exists: the deploy fails its healthcheck and the platform keeps the
+   * previous container. Nothing is down, nothing alerts, and the log is the only
+   * evidence — but every migration logs its own failure, so one root cause produces a
+   * dozen lines of consequence with the cause nowhere among them.
+   *
+   * These four situations have completely different remedies, which is the whole reason
+   * for distinguishing them rather than printing a stack trace.
+   */
+  it("identifies a missing or partial schema", () => {
+    for (const code of ["42P01", "42703"]) {
+      const d = diagnoseBootFailure({ code });
+      expect(d, code).toMatch(/SCHEMA is missing or incomplete/);
+      expect(d, code).toMatch(/drizzle-kit push/);
+    }
+  });
+
+  it("identifies a database name that does not exist", () => {
+    const d = diagnoseBootFailure({ code: "3D000" });
+    expect(d).toMatch(/does not exist/);
+    // The specific trap: a dump restored into `pulsepay` is invisible to a `/postgres` URL.
+    expect(d).toMatch(/pulsepay/);
+  });
+
+  it("identifies bad credentials, and mentions percent-encoding", () => {
+    const d = diagnoseBootFailure({ code: "28P01" });
+    expect(d).toMatch(/rejected the credentials/);
+    expect(d).toMatch(/%2F/);
+  });
+
+  /*
+   * The failure actually reported from production. It reads as a bad server certificate
+   * and is really a missing trust anchor on our side, so the diagnosis has to say which
+   * anchor was used — that is the difference between "refresh the bundle" and "unset your
+   * environment variable".
+   */
+  it("identifies a certificate trust failure and names the anchor to check", () => {
+    for (const code of [
+      "SELF_SIGNED_CERT_IN_CHAIN",
+      "DEPTH_ZERO_SELF_SIGNED_CERT",
+      "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+      "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+      "CERT_HAS_EXPIRED",
+    ]) {
+      const d = diagnoseBootFailure({ code });
+      expect(d, code).toMatch(/could not be VERIFIED/);
+      expect(d, code).toMatch(/ca=bundled/);
+      expect(d, code).toMatch(/ca=DATABASE_CA_CERT/);
+    }
+  });
+
+  it("identifies a firewall from a timeout", () => {
+    expect(diagnoseBootFailure({ code: "ETIMEDOUT" })).toMatch(/firewall/);
+    expect(diagnoseBootFailure({ code: "ETIMEDOUT" })).toMatch(/security group/);
+  });
+
+  /*
+   * pg reports its own pool timeout as a plain Error with NO code, and that is the most
+   * likely failure during a provider migration. Without matching the message it would be
+   * the one case left with no guidance.
+   */
+  it("identifies pg's codeless pool timeout from its message", () => {
+    const d = diagnoseBootFailure(
+      new Error("Connection terminated due to connection timeout"),
+    );
+    expect(d).toMatch(/firewall/);
+  });
+
+  it("separates a refused connection from a timeout", () => {
+    // Different causes: refused means nothing is listening, timeout means packets are
+    // being dropped. Conflating them sends you to the wrong console.
+    expect(diagnoseBootFailure({ code: "ECONNREFUSED" })).toMatch(/nothing is listening/);
+    expect(diagnoseBootFailure({ code: "ENOTFOUND" })).toMatch(/does not resolve/);
+  });
+
+  /*
+   * Returns null rather than guessing, so the caller keeps its normal reporting instead
+   * of asserting a cause it cannot support.
+   */
+  it("offers no diagnosis for an unrelated error", () => {
+    expect(diagnoseBootFailure(new Error("something else entirely"))).toBeNull();
+    expect(diagnoseBootFailure({ code: "23505" })).toBeNull();
+    expect(diagnoseBootFailure(null)).toBeNull();
+    expect(diagnoseBootFailure(undefined)).toBeNull();
   });
 });

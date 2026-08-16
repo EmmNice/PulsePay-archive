@@ -11,8 +11,8 @@ There is no Supabase in this project and never has been. If you are looking for 
 |---|---|---|
 | `DATABASE_URL` | yes | The connection string. |
 | `PRIMARY_DATABASE_URL` | no | Legacy alias, takes precedence when set. |
-| `DATABASE_CA_CERT` | strongly recommended | RDS CA bundle as PEM, enabling certificate verification. |
-| `DATABASE_CA_CERT_PATH` | alternative | Path to the same bundle on disk. |
+| `DATABASE_CA_CERT` | **no — leave unset for RDS** | Certificate authority for a non-RDS server. The RDS authorities ship with the app. |
+| `DATABASE_CA_CERT_PATH` | no | The same thing, read from a file. |
 | `DATABASE_POOL_MAX` | no | Pool size per process. Defaults to 10. |
 
 **Set only one of `DATABASE_URL` / `PRIMARY_DATABASE_URL`.** If both are set to
@@ -29,33 +29,78 @@ for you. Without configuration, the database password and every customer's finan
 data cross the network in plaintext, and nothing reports it.
 
 The connection code therefore enables TLS by default rather than waiting for
-`sslmode=require` in the URL. Three outcomes, logged on every boot as
-`tls=verified|unverified|disabled`:
+`sslmode=require` in the URL. **For an RDS database this needs no configuration at all**
+and you should expect `tls=verified · ca=bundled` in the boot log.
 
-- **`verified`** — a CA was supplied. Encrypted, and the server's identity is checked.
-  This is the target state.
-- **`unverified`** — no CA. Encrypted against passive capture but not against
-  interception. Permitted, because requiring verification without a CA would refuse the
-  connection outright and take a running deployment down. Warns loudly on every boot.
-- **`disabled`** — `sslmode=disable` in the URL. Allowed in development, refuses to
-  start in production.
+Node does not trust Amazon's RDS certificate authorities, because they are Amazon's own
+private CAs rather than public web ones. So verification is impossible without supplying
+them, and they are vendored in `artifacts/api-server/src/rds-ca-bundle.ts` — see
+[why](#why-the-authorities-are-vendored) below.
 
-### Getting to `verified`
+The boot log reports the outcome as `tls=…` plus, when verified, `ca=…` naming the trust
+anchor:
 
-Download the RDS CA bundle for your region and set it as `DATABASE_CA_CERT`:
-
-```bash
-curl -o rds-ca.pem https://truststore.pki.rds.amazonaws.com/<region>/<region>-bundle.pem
-```
-
-Node does **not** trust the Amazon RDS CA out of the box, which is why the certificate
-cannot simply be verified by default. Confirmed by execution against a TLS-enabled
-PostgreSQL: with no CA supplied, `ssl: true` is rejected with "self-signed certificate";
-with the correct CA the connection succeeds over TLSv1.3; and with an unrelated CA it is
-correctly refused, so the verification is real rather than decorative.
+- **`tls=verified · ca=bundled`** — the normal state. Verified against the vendored
+  Amazon authorities, with nothing configured.
+- **`tls=verified · ca=DATABASE_CA_CERT`** — you supplied an authority, and it is used
+  *instead of* the bundled ones, never alongside them. Naming a specific authority is a
+  statement about what you are willing to trust, and quietly widening it to 108 Amazon
+  roots would defeat the point.
+- **`tls=unverified`** — encrypted against passive capture but not against interception.
+  Only reachable for a **non-RDS** host with no CA supplied, since the bundled
+  certificates prove nothing about anyone else's server. Warns loudly on every boot.
+- **`tls=disabled`** — `sslmode=disable` in the URL. Honoured in development; in
+  production it is overridden and TLS is used anyway.
 
 Belt and braces: set `rds.force_ssl=1` in the RDS parameter group as well, so the
-**server** rejects any plaintext connection regardless of what a client asks for.
+**server** rejects any plaintext connection regardless of what a client asks for. This
+matters more if port 5432 is open to `0.0.0.0/0`.
+
+### Why the authorities are vendored
+
+Verification used to require pasting a PEM file into `DATABASE_CA_CERT`. That is a bad
+thing for security to depend on, and it broke exactly as you would expect: the value
+arrived with its newlines turned into the two characters `\n`, which several deployment
+consoles and `.env` parsers do to a multi-line paste. Node built no trust anchors from
+it and refused every connection with:
+
+```
+self-signed certificate in certificate chain
+```
+
+That message names neither the variable nor the mistake, and the certificate was fine.
+Worse, the consequence was not a warning but a dead deployment: every connection failed,
+so every startup migration failed, so the process exited before `/api/health` existed,
+so the healthcheck failed and the platform kept serving the previous release. Nothing was
+down and nothing alerted — the deploy simply had no effect.
+
+Shipping the bundle removes the human step. Verified by execution against the live
+endpoint: the vendored authorities handshake with `authorized=true` over TLSv1.3, while
+Node's default trust store, a bundle whose newlines are literal `\n`, and an unrelated
+certificate are each refused with `SELF_SIGNED_CERT_IN_CHAIN` — all three identical, which
+is why the error never revealed which one it was.
+
+A value that cannot be repaired is now **ignored with a warning** rather than being handed
+to OpenSSL, and an obvious mangling is repaired: escaped newlines, wrapping quotes, and a
+base64-encoded file.
+
+A certificate failure is deliberately **not** retried without verification. An automatic
+downgrade would let anyone able to present an untrusted certificate switch verification
+off simply by failing it, which is the attack verification exists to prevent.
+
+### Refreshing the bundle
+
+AWS rotates these — the previous generation expired in 2024. The bundle is vendored rather
+than fetched at boot, so refreshing it is a reviewable commit instead of a network
+dependency in the startup path:
+
+```bash
+cd artifacts/api-server && node scripts/update-rds-ca-bundle.mjs
+```
+
+It writes the **global** bundle, not a regional one. The regional file is smaller, but
+installing the wrong region fails in a way that reads like a broken certificate, and
+moving the database between regions is exactly the change that would forget this file.
 
 ## Connection pool sizing
 
