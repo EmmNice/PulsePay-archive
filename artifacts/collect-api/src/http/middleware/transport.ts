@@ -10,6 +10,8 @@ import type { HttpSettings } from "../../config/http.js";
 import { errors } from "../errors.js";
 import { type Middleware, type Next, type RequestContext, SECURITY_HEADERS } from "../pipeline.js";
 import { header } from "../request.js";
+import { SESSION_COOKIE_NAME } from "../../auth/sessions.js";
+import { STAFF_SESSION_COOKIE_NAME } from "../../admin/staffSessions.js";
 
 /** Methods that change state and therefore need CSRF consideration. */
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -68,7 +70,18 @@ export function transportSecurity(settings: HttpSettings): Middleware {
        * A request with a cookie, an unsafe method and either no Origin or an unlisted
        * one is refused.
        */
-      const hasSessionCookie = (header(request, "cookie") ?? "").includes("pulse_collect_session=");
+      /*
+       * BOTH cookie surfaces are covered. The staff console is the one that most
+       * needs it: a cross-site request that suspends a merchant or enables a
+       * currency is a far worse outcome than one that reads a payment, and the
+       * staff cookie is just as ambient as the merchant one. Checking only
+       * `pulse_collect_session=` would have left every admin write undefended
+       * while the code read as though CSRF were handled.
+       */
+      const cookieHeader = header(request, "cookie") ?? "";
+      const hasSessionCookie =
+        cookieHeader.includes(`${SESSION_COOKIE_NAME}=`) ||
+        cookieHeader.includes(`${STAFF_SESSION_COOKIE_NAME}=`);
       if (hasSessionCookie && UNSAFE_METHODS.has(request.method)) {
         if (!origin) {
           throw errors.authorization(

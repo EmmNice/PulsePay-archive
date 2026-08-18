@@ -15,6 +15,14 @@
  */
 import { parseBearerToken, verifyApiKey } from "../../auth/apiKeys.js";
 import { SESSION_COOKIE_NAME, actorFor, verifySession } from "../../auth/sessions.js";
+import {
+  STAFF_SESSION_COOKIE_NAME,
+  type StaffSessionFailure,
+  actorForStaff,
+  touchStaffSession,
+  verifyStaffSession,
+} from "../../admin/staffSessions.js";
+import { loadStaffMatrix } from "../../rbac/staffPermissions.js";
 import { errors } from "../errors.js";
 import type { Middleware, Next, RequestContext } from "../pipeline.js";
 import { header, headerRepeated } from "../request.js";
@@ -46,8 +54,10 @@ export const authenticate: Middleware = {
   async run(context: RequestContext, next: Next) {
     const { request, route, deps } = context;
 
+    const cookies = parseCookies(header(request, "cookie"));
     const bearer = parseBearerToken(header(request, "authorization"));
-    const sessionToken = parseCookies(header(request, "cookie")).get(SESSION_COOKIE_NAME) ?? null;
+    const sessionToken = cookies.get(SESSION_COOKIE_NAME) ?? null;
+    const staffToken = cookies.get(STAFF_SESSION_COOKIE_NAME) ?? null;
 
     if (headerRepeated(request, "authorization")) {
       // Two Authorization headers. A proxy in the path may forward either; refusing is
@@ -55,20 +65,58 @@ export const authenticate: Middleware = {
       throw errors.authentication("More than one Authorization header was presented.");
     }
 
-    if (bearer && sessionToken) {
+    /*
+     * EXACTLY ONE CREDENTIAL. Three sources now, so the rule is stated by counting
+     * rather than by a pair of comparisons that would have to be extended again for
+     * a fourth.
+     *
+     * The reason is unchanged and applies with more force to the staff cookie: if a
+     * caller presents two credentials, whichever we pick means they believe the
+     * other is in force, and the effective privilege becomes a property of our
+     * implementation order. A browser holding both a merchant session and a staff
+     * session — an operator who also has a test merchant account, which is
+     * completely normal — must not have the answer depend on which cookie we look
+     * for first.
+     */
+    const presented = [bearer, sessionToken, staffToken].filter((value) => value !== null);
+    if (presented.length > 1) {
       throw errors.authentication(
-        "Both an API key and a session cookie were presented. Use one: a server " +
-          "integration should send only the Authorization header.",
+        "More than one credential was presented. Send exactly one: an API key, a " +
+          "dashboard session, or a staff session.",
       );
     }
 
-    if (!bearer && !sessionToken) {
-      if (route.permission === null) {
+    if (presented.length === 0) {
+      if (route.permission === null && !route.staffPermission) {
         // A declared-public route. `publicReason` is mandatory on such a route, so this
         // branch cannot be reached by forgetting to set a permission.
         return next(context);
       }
-      throw errors.authentication("No API key or session was provided.");
+      throw errors.authentication("No credential was provided.");
+    }
+
+    if (staffToken) {
+      const staffSession = await verifyStaffSession(deps.db, staffToken, deps.now());
+      if (!staffSession.ok) {
+        throw errors.authentication(staffSessionFailureMessage(staffSession.reason));
+      }
+
+      /*
+       * The permission set is resolved once, here, from the matrix — so a single
+       * request cannot observe two different answers if the cache expires
+       * mid-flight, and so `authorizeStaff` stays a pure function over the actor.
+       */
+      const matrix = await loadStaffMatrix(deps.db);
+      const actor = actorForStaff(staffSession.principal, matrix);
+
+      // Idle-clock renewal, on the background queue for the same reason as
+      // `last_used_at`: session bookkeeping must not add latency to the request it
+      // describes, and must not fail it either.
+      deps.background.run(async () => {
+        await touchStaffSession(deps.db, staffSession.principal.sessionId, deps.now());
+      });
+
+      return next({ ...context, actor });
     }
 
     if (bearer) {
@@ -150,5 +198,32 @@ function sessionFailureMessage(reason: string): string {
       return "This account is disabled.";
     default:
       return "This session is not valid. Sign in again.";
+  }
+}
+
+
+/**
+ * One message per staff session failure.
+ *
+ * All of them are the same 401 to the caller; the wording differs only in what it
+ * tells the operator to do next. Nothing here discloses whether an account exists
+ * — every path a stranger can reach says the same thing — but a genuine operator
+ * whose session expired should not be left wondering whether the console is broken.
+ */
+function staffSessionFailureMessage(reason: StaffSessionFailure): string {
+  switch (reason) {
+    case "expired":
+      return "This staff session has expired. Sign in again.";
+    case "revoked":
+      return "This staff session was ended. Sign in again.";
+    case "staff_disabled":
+      return "This staff account is not active.";
+    case "password_changed":
+      return "The password for this account changed, so earlier sessions were ended. Sign in again.";
+    default:
+      // `missing` and `unknown` collapse together: an unrecognised token and an
+      // absent one must be indistinguishable, or the response confirms that a
+      // guessed token existed.
+      return "This staff session is not valid. Sign in again.";
   }
 }

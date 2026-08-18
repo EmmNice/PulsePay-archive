@@ -194,7 +194,10 @@ describe("authentication", () => {
       sessionToken: "some-session-token",
     });
     expect(response.status).toBe(401);
-    expect(JSON.stringify(response.body)).toMatch(/Use one/);
+    // The rule is now stated by counting credentials rather than comparing a pair,
+    // because there are three sources: an API key, a dashboard session, and a staff
+    // session. The refusal is unchanged.
+    expect(JSON.stringify(response.body)).toMatch(/exactly one/);
   });
 
   it("refuses two Authorization headers", async () => {

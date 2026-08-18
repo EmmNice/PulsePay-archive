@@ -74,6 +74,49 @@ export const AUDIT_ACTIONS = [
   "payout.requested",
   "payout.approved",
   "settlement.reconciled",
+
+  // -----------------------------------------------------------------------
+  // Platform staff and the admin console
+  //
+  // Separate names from the merchant equivalents above, deliberately.
+  // `auth.login_succeeded` and `staff.login_succeeded` are different events with
+  // different consequences, and collapsing them would make "show me every
+  // privileged sign-in" an unanswerable question — which is the one question an
+  // audit trail for a staff console exists to answer.
+  // -----------------------------------------------------------------------
+  "staff.login_succeeded",
+  "staff.login_failed",
+  "staff.locked_out",
+  "staff.logout",
+  "staff.mfa_enrolled",
+  "staff.mfa_verified",
+  "staff.mfa_failed",
+  "staff.mfa_replay_detected",
+  "staff.created",
+  "staff.disabled",
+  "staff.role_changed",
+  "staff.session_revoked",
+
+  // Merchant lifecycle, performed BY staff. `business.suspended` already exists
+  // above and is reused; these are the actions it had no counterpart for.
+  "merchant.restored",
+  "merchant.activated",
+  "merchant.risk_tier_changed",
+  "merchant.verification_reviewed",
+
+  // Operational resolution. None of these alter a financial figure — they record
+  // that a human looked at an exception and decided what it was.
+  "discrepancy.resolved",
+  "unattributed_inflow.resolved",
+  "webhook.delivery_retried",
+
+  // Platform configuration
+  "currency.enabled",
+  "currency.disabled",
+  "capability.enabled",
+  "capability.disabled",
+  "fee_rule.created",
+  "fee_rule.ended",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

@@ -13,6 +13,7 @@
  *     forget — and the failure mode of forgetting is an open endpoint that looks fine.
  */
 import { AuthorizationError, authorize, loadRoleMatrix } from "../../rbac/permissions.js";
+import { authorizeStaff } from "../../rbac/staffPermissions.js";
 import { errors } from "../errors.js";
 import type { Middleware, Next, RequestContext } from "../pipeline.js";
 
@@ -90,6 +91,41 @@ export const authorizeRequest: Middleware = {
   name: "authorize",
   async run(context: RequestContext, next: Next) {
     const { route, actor, deps } = context;
+
+    /*
+     * ADMIN ROUTES, CHECKED FIRST AND CHECKED SEPARATELY.
+     *
+     * A merchant credential must not reach platform tooling. That is not a
+     * hypothetical: a merchant API key is a bearer token held by a third party's
+     * server, and an admin endpoint that accepted one would hand platform-wide
+     * read access to whoever holds it. So the actor's KIND is checked before its
+     * permissions — being insufficiently privileged and being the wrong sort of
+     * caller entirely are different failures and only one of them is worth
+     * explaining.
+     */
+    if (route.staffPermission) {
+      if (!actor) {
+        throw errors.authentication("This endpoint requires a staff session.");
+      }
+      if (actor.kind !== "platform_staff") {
+        throw errors.authorization(
+          "This endpoint is for PulsePay staff. A merchant session or API key cannot be " +
+            "used to reach platform administration.",
+        );
+      }
+
+      const decision = authorizeStaff(actor, route.staffPermission);
+      if (!decision.allowed) {
+        // `mfa_required` gets its own code so the console prompts for the second
+        // factor rather than showing "permission denied" to somebody who holds the
+        // permission and simply has not finished signing in.
+        throw decision.reason === "mfa_required"
+          ? errors.mfaRequired(decision.message)
+          : errors.authorization(decision.message);
+      }
+
+      return next(context);
+    }
 
     if (route.permission === null) return next(context);
 

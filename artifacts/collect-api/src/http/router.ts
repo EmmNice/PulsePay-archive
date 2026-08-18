@@ -20,6 +20,7 @@
  * table rather than something a handler remembers to check.
  */
 import type { Permission } from "../rbac/permissions.js";
+import type { StaffPermission } from "../rbac/staffPermissions.js";
 import type { CollectRequest, HttpMethod, HttpResponse } from "./request.js";
 
 /** Everything a handler is given. Built by the pipeline, never by a handler. */
@@ -45,6 +46,19 @@ export interface RouteDefinition<C extends HandlerContext = HandlerContext> {
    * asserts the full list of public routes, so adding one is a visible decision.
    */
   readonly permission: Permission | null;
+  /**
+   * The ADMIN permission a member of PulsePay staff must hold.
+   *
+   * A separate field from `permission`, not a widening of it, because the two are
+   * checked against different matrices and satisfied by different actors. Keeping
+   * them apart means a route cannot accidentally accept either — an admin endpoint
+   * declares `staffPermission` and `permission: null`, and the authorize stage then
+   * requires a staff actor and refuses a merchant one.
+   *
+   * A route declaring this is NOT public despite `permission` being null, which is
+   * why `add()` treats it as a third guard rather than requiring a `publicReason`.
+   */
+  readonly staffPermission?: StaffPermission;
   readonly publicReason?: string;
   /**
    * Whether the route requires an `X-Idempotency-Key`.
@@ -114,12 +128,24 @@ export class Router<C extends HandlerContext = HandlerContext> {
     if (!route.path.startsWith("/")) {
       throw new Error(`Route path must start with "/": received "${route.path}".`);
     }
-    if (route.permission === null && !route.publicReason) {
+    if (route.permission === null && !route.staffPermission && !route.publicReason) {
       // Refused at construction, so an unauthenticated route cannot exist without a
       // stated reason. This throws at import time, not at request time.
       throw new Error(
-        `Route ${route.method} ${route.path} has no permission and no publicReason. ` +
-          `An unauthenticated route must say why it is unauthenticated.`,
+        `Route ${route.method} ${route.path} has no permission, no staffPermission and no ` +
+          `publicReason. An unauthenticated route must say why it is unauthenticated.`,
+      );
+    }
+    if (route.permission !== null && route.staffPermission) {
+      /*
+       * A route that declares both would be ambiguous about who may call it, and
+       * the authorize stage checks `staffPermission` first — so the merchant
+       * permission would be dead configuration that still reads as though it were
+       * enforced. Refused at import time rather than resolved by precedence.
+       */
+      throw new Error(
+        `Route ${route.method} ${route.path} declares both a merchant permission and a ` +
+          `staffPermission. An endpoint belongs to one audience.`,
       );
     }
     const duplicate = this.routes.find(

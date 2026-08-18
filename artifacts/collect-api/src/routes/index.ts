@@ -61,6 +61,7 @@ import {
   revokeApiKeyRoute,
 } from "./apiKeys.js";
 import { listCurrenciesRoute } from "./config.js";
+import { adminAuthRoutes } from "./adminAuth.js";
 
 const listQuerySchema = z
   .object({
@@ -125,6 +126,15 @@ export function buildRouter(): Router<RequestContext> {
     listApiKeysRoute,
     revokeApiKeyRoute,
     listDiscrepanciesRoute,
+
+    // -- Platform admin console --------------------------------------------
+    //
+    // A separate audience on a separate namespace. Every route below the auth
+    // ones declares a `staffPermission`, which the router requires to be
+    // mutually exclusive with `permission` — so an admin endpoint cannot be
+    // reached by a merchant credential and a merchant endpoint cannot be reached
+    // by a staff session.
+    ...adminAuthRoutes,
   ];
 
   return new Router<RequestContext>(routes);
@@ -152,4 +162,21 @@ export const EXPECTED_PUBLIC_ROUTES = [
   // Checkout: the payer holds no credential; the opaque id is the capability.
   "GET /v1/checkout/:paymentId",
   "GET /v1/links/:linkId",
+  /*
+   * Staff auth. Public for the same reason as the merchant auth routes — a route
+   * that checks a credential cannot require one to have been checked already —
+   * and, like them, each verifies the session itself.
+   *
+   * "Public" here does not mean unprotected. All four credential-checking paths
+   * are in `AUTH_LIMITED_PATHS` so they are rate-limited per IP, the MFA routes
+   * refuse without a valid half-authenticated session, and none of them can
+   * produce a session that holds a permission: only `POST /v1/admin/auth/mfa` and
+   * `.../mfa/confirm` set `mfa_satisfied`, and both require a working TOTP code.
+   */
+  "POST /v1/admin/auth/login",
+  "POST /v1/admin/auth/mfa",
+  "POST /v1/admin/auth/mfa/setup",
+  "POST /v1/admin/auth/mfa/confirm",
+  "POST /v1/admin/auth/logout",
+  "GET /v1/admin/me",
 ] as const;

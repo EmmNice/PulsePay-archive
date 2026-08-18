@@ -18,6 +18,7 @@
  *                than the session it names would live server-side anyway.
  */
 import { SESSION_COOKIE_NAME } from "../auth/sessions.js";
+import { STAFF_SESSION_COOKIE_NAME } from "../admin/staffSessions.js";
 
 export interface CookieAttributes {
   readonly secure: boolean;
@@ -44,6 +45,31 @@ export function buildSessionCookie(
  */
 export function clearSessionCookie(attributes: CookieAttributes): string {
   return serialise(SESSION_COOKIE_NAME, "", { ...attributes, maxAgeSeconds: 0 });
+}
+
+/**
+ * The staff console's cookie.
+ *
+ * A DIFFERENT NAME from the merchant dashboard's, and that matters beyond tidiness.
+ * If both surfaces used one name and were ever served under a shared parent domain,
+ * whichever cookie the browser sent would decide which product the caller was
+ * authenticated to — and the authenticate stage refuses a request presenting two
+ * credentials, so the failure would be an unexplainable intermittent 401 rather than
+ * a privilege confusion. Distinct names make the two sessions independent.
+ *
+ * It is also distinct from the consumer platform's `pulse_admin_session`: that is a
+ * different product's staff console and the two must never be interchangeable.
+ */
+export function buildStaffSessionCookie(
+  token: string,
+  maxAgeSeconds: number,
+  attributes: CookieAttributes,
+): string {
+  return serialise(STAFF_SESSION_COOKIE_NAME, token, { ...attributes, maxAgeSeconds });
+}
+
+export function clearStaffSessionCookie(attributes: CookieAttributes): string {
+  return serialise(STAFF_SESSION_COOKIE_NAME, "", { ...attributes, maxAgeSeconds: 0 });
 }
 
 function serialise(
