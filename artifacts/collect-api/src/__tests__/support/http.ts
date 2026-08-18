@@ -38,6 +38,8 @@ const sharedBackground = backgroundTasks();
 export const drainBackground = () => sharedBackground.drain();
 
 export const TEST_PEPPER = "test-pepper-at-least-16-chars";
+/** A fixed 32-byte AES key for tests. Not a real key; encryption at rest still runs. */
+export const TEST_ENCRYPTION_KEY = Buffer.from("0".repeat(64), "hex");
 export const TEST_ORIGIN = "https://dashboard.test";
 
 const ngn = (value: string) => fromDecimalString(value, "NGN");
@@ -269,6 +271,7 @@ export function createTestApp(
     provider: options.provider ?? providerDouble(),
     appEnvironment: options.appEnvironment ?? "development",
     apiKeyPepper: TEST_PEPPER,
+    encryptionKey: TEST_ENCRYPTION_KEY,
     now: options.now,
     background,
     /*

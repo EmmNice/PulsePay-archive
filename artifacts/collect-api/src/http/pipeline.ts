@@ -49,11 +49,21 @@ export interface AppDeps {
   readonly environment: DataEnvironment;
   readonly appEnvironment: AppEnvironment;
   readonly apiKeyPepper: string;
+  /**
+   * AES-256 key for data at rest, from COLLECT_ENCRYPTION_KEY.
+   *
+   * `null` when unconfigured, which is a legitimate state in development: routes that
+   * need it (MFA) fail with a named error rather than the process refusing to boot, the
+   * same posture as the unconfigured provider.
+   */
+  readonly encryptionKey: Buffer | null;
   /** Injected so tests control time rather than sleeping. */
   readonly now: () => Date;
   readonly rateLimiter: RateLimiter;
   /** Best-effort work that must not delay a response. Awaitable at shutdown. */
   readonly background: BackgroundTasks;
+  /** Attributes for the session cookie, decided once at boot from the environment. */
+  readonly cookie: { readonly secure: boolean; readonly sameSite: "lax" | "none" };
   /**
    * Where an unrecognised failure goes.
    *

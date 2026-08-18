@@ -24,6 +24,8 @@ import { readHttpSettings } from "./config/http.js";
 import { createApp } from "./app.js";
 import { serve } from "./http/server.js";
 import { startExpirySweep } from "./workers/expirySweep.js";
+import { startWebhookDispatcher } from "./webhooks/dispatcher.js";
+import { fetchWebhookTransport } from "./webhooks/transport.js";
 
 const PORT = Number(process.env.PORT ?? 8080);
 
@@ -82,6 +84,29 @@ async function main(): Promise<void> {
     },
   });
 
+  /*
+   * The outbound webhook dispatcher runs only when there is an encryption key to decrypt
+   * signing secrets with. Without it, deliveries queue but cannot be signed — so rather
+   * than fail every pass, the dispatcher simply does not start, and readiness already
+   * reports the degraded configuration.
+   */
+  const stopDispatcher = app.deps.encryptionKey
+    ? startWebhookDispatcher(
+        {
+          db,
+          transport: fetchWebhookTransport(),
+          encryptionKey: app.deps.encryptionKey,
+          now: () => new Date(),
+        },
+        {
+          onError: (error) => {
+            // eslint-disable-next-line no-console
+            console.error("collect-api webhook dispatcher failed", error);
+          },
+        },
+      )
+    : () => undefined;
+
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     // Guarded: a second SIGTERM during a slow drain must not start a second shutdown.
@@ -91,6 +116,7 @@ async function main(): Promise<void> {
     console.log(`collect-api received ${signal}, draining`);
 
     stopSweep();
+    stopDispatcher();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await app.deps.background.drain();
     await connection.close();

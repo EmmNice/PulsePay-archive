@@ -544,3 +544,43 @@ SECURITY` set, so every tenant policy would remain visible in the schema and do 
 
 Managed Postgres commonly hands out a superuser as the default user, so this is a live risk.
 See the `DB-ROLES` runbook above.
+
+
+---
+
+## Added during Phases 7–8 (checkout, sessions, outbound webhooks)
+
+No new external PROVIDER dependency. `FLW-VA-SPLIT` remains blocked and untouched. Two
+new configuration requirements and one documented residual.
+
+### Phase 7–8 environment variables
+
+| Variable | Required in | Purpose |
+|---|---|---|
+| `COLLECT_ENCRYPTION_KEY` | sandbox, production | AES-256 key (hex or base64, 32 bytes). Encrypts MFA secrets AND webhook signing secrets. **MFA and webhook registration return a named 501 without it.** In development it may be absent |
+| `COLLECT_SESSION_COOKIE_SAMESITE` | optional | `lax` (default) or `none`. `lax` is correct when the API and frontends are subdomains of one registrable domain; `none` is for a cross-domain deployment and forces `Secure` |
+
+`COLLECT_ENCRYPTION_KEY` is not new to the platform — Phase 2 reserved it — but Phase 7 is
+the first code that reads it, so a sandbox or production deployment now genuinely needs it
+set. `main.ts` reports the provider and readiness at boot; a missing key surfaces as a 501
+on the MFA and webhook-registration routes rather than a crash, matching the unconfigured-
+provider posture.
+
+### 🟡 `WEBHOOK-EGRESS-SSRF` — the outbound egress is not DNS-rebinding-proof
+
+| | |
+|---|---|
+| **What is covered now** | `assertSafeWebhookUrl` refuses, at registration, a URL whose host is a literal loopback / RFC 1918 / link-local (incl. the `169.254.169.254` cloud-metadata address) / CGNAT / IPv6 ULA address, or an internal hostname (`localhost`, `*.local`, `*.internal`). The transport also refuses redirects. |
+| **The residual** | A hostname that passes the check at registration but RESOLVES to a private address at delivery time — DNS rebinding — is not caught, because the check is on the literal host, not on the resolved address at send time. |
+| **Why it shipped anyway** | The literal-address check stops the overwhelmingly common SSRF payloads, and the residual requires either resolving-and-pinning in the transport or an egress proxy that enforces the policy at the network layer. Blocking every hostname would make webhooks useless. |
+| **Design accommodation** | `WebhookTransport` is a one-method interface. A hardened implementation (resolve, reject private results, connect to the pinned address) or a fixed-egress proxy replaces `fetchWebhookTransport` without touching the dispatcher — the same seam the payout egress uses. |
+| **Unblock steps** | Provision an egress proxy or implement a resolving transport; wire it into `startWebhookDispatcher`. No delivery-logic change. |
+| **Not blocked** | Everything else. Signing, retry, auto-disable and the registration-time refusals are complete and tested. |
+
+### Note on the two documented operational residuals
+
+`OPS-RATE-LIMIT-STORE` (per-process rate limiting) and `WEBHOOK-EGRESS-SSRF` are both
+pre-production infrastructure requirements rather than provider blockers. Neither has a
+`blockedTest` — they are limitations of an interim implementation, not capabilities that
+cannot be exercised. Each sits behind an interface (`RateLimiter`, `WebhookTransport`) so
+the production implementation is a constructor argument, not a rewrite.

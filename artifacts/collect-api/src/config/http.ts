@@ -28,6 +28,17 @@ export interface HttpSettings {
    * HTTPS guard by asserting it was already satisfied.
    */
   readonly trustProxy: boolean;
+  /**
+   * `SameSite` for the session cookie.
+   *
+   * `lax` is the default and is correct when the API and the frontends are subdomains
+   * of one registrable domain (api.pulsepay.com, dashboard.pulsepay.com) — those are
+   * same-site, so the cookie is sent on their cross-subdomain XHR and the narrower
+   * attribute holds. `none` is required only for a genuinely cross-domain deployment,
+   * and it forces `Secure`; the Origin allow-list CSRF check in the transport stage is
+   * what makes `none` safe.
+   */
+  readonly sessionCookieSameSite: "lax" | "none";
 }
 
 const DEFAULT_RATE_LIMIT_MAX = 300;
@@ -112,5 +123,14 @@ export function readHttpSettings(): HttpSettings {
       ),
     },
     trustProxy: optionalString("COLLECT_TRUST_PROXY") === "true",
+    sessionCookieSameSite: parseSameSite(optionalString("COLLECT_SESSION_COOKIE_SAMESITE")),
   };
+}
+
+function parseSameSite(raw: string | undefined): "lax" | "none" {
+  if (raw === undefined) return "lax";
+  if (raw === "lax" || raw === "none") return raw;
+  throw new ConfigError(
+    `COLLECT_SESSION_COOKIE_SAMESITE must be "lax" or "none", received "${raw}".`,
+  );
 }

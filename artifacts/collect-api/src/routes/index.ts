@@ -23,6 +23,35 @@ import {
 import { listTransactionsRoute } from "./transactions.js";
 import { healthRoute, readinessRoute } from "./health.js";
 import { providerWebhookRoute } from "./webhooks.js";
+import {
+  loginRoute,
+  logoutRoute,
+  meRoute,
+  mfaConfirmRoute,
+  mfaSetupRoute,
+  mfaVerifyRoute,
+} from "./auth.js";
+import { checkoutRoute } from "./checkout.js";
+import {
+  createCustomerRoute,
+  createCustomerSchema,
+  getCustomerRoute,
+  listCustomersRoute,
+} from "./customers.js";
+import {
+  createPaymentLinkRoute,
+  createPaymentLinkSchema,
+  getPaymentLinkRoute,
+  listPaymentLinksRoute,
+  resolvePaymentLinkRoute,
+} from "./paymentLinks.js";
+import {
+  createEndpointRoute,
+  createEndpointSchema,
+  deleteEndpointRoute,
+  listEndpointsRoute,
+  rotateEndpointSecretRoute,
+} from "./webhookEndpoints.js";
 
 const listQuerySchema = z
   .object({
@@ -40,6 +69,18 @@ export function buildRouter(): Router<RequestContext> {
     // -- Provider ingress --------------------------------------------------
     providerWebhookRoute,
 
+    // -- Session authentication (public: the cookie is the credential) -----
+    loginRoute,
+    mfaVerifyRoute,
+    mfaSetupRoute,
+    mfaConfirmRoute,
+    logoutRoute,
+    meRoute,
+
+    // -- Checkout (public: the payment id is the capability) ---------------
+    checkoutRoute,
+    resolvePaymentLinkRoute,
+
     // -- Payments ----------------------------------------------------------
     withSchemas(createPaymentRoute, { body: createPaymentSchema }),
     getPaymentRoute,
@@ -47,6 +88,22 @@ export function buildRouter(): Router<RequestContext> {
 
     // -- Transactions ------------------------------------------------------
     withSchemas(listTransactionsRoute, { query: listQuerySchema }),
+
+    // -- Customers ---------------------------------------------------------
+    withSchemas(createCustomerRoute, { body: createCustomerSchema }),
+    getCustomerRoute,
+    withSchemas(listCustomersRoute, { query: listQuerySchema }),
+
+    // -- Payment links -----------------------------------------------------
+    withSchemas(createPaymentLinkRoute, { body: createPaymentLinkSchema }),
+    getPaymentLinkRoute,
+    withSchemas(listPaymentLinksRoute, { query: listQuerySchema }),
+
+    // -- Outbound webhook endpoints ----------------------------------------
+    withSchemas(createEndpointRoute, { body: createEndpointSchema }),
+    listEndpointsRoute,
+    rotateEndpointSecretRoute,
+    deleteEndpointRoute,
   ];
 
   return new Router<RequestContext>(routes);
@@ -64,4 +121,14 @@ export const EXPECTED_PUBLIC_ROUTES = [
   "GET /v1/health",
   "GET /v1/ready",
   "POST /v1/webhooks/provider",
+  // Session auth: the cookie is the credential, so these carry no RBAC permission.
+  "POST /v1/auth/login",
+  "POST /v1/auth/mfa",
+  "POST /v1/auth/mfa/setup",
+  "POST /v1/auth/mfa/confirm",
+  "POST /v1/auth/logout",
+  "GET /v1/me",
+  // Checkout: the payer holds no credential; the opaque id is the capability.
+  "GET /v1/checkout/:paymentId",
+  "GET /v1/links/:linkId",
 ] as const;

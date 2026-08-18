@@ -38,6 +38,9 @@ import type { DataEnvironment } from "../config/env.js";
 import { type Money, fromStoredMinor, toStoredMinor } from "../money/index.js";
 import { newPublicId } from "../db/ids.js";
 import * as schema from "../db/schema/index.js";
+import { emitWebhookEvent, paymentEventPayload } from "../webhooks/events.js";
+import type { CurrencyCode } from "../money/index.js";
+import type { CollectTx } from "../db/client.js";
 import type { AttributedPayment, PaymentStore, RecordedDelivery } from "./engine.js";
 import type { EvidenceKind } from "./stateMachine.js";
 
@@ -96,6 +99,63 @@ export async function transitionWith<T>(
   return db.withTenant(target, async (scope) => {
     await declareEvidence(scope, evidence, options.actor ?? SYSTEM_ACTOR, options.reason ?? null);
     return work(scope);
+  });
+}
+
+/**
+ * Read the payment and enqueue a provider-neutral event for it.
+ *
+ * The payload is built from the payment's OWN figures — its face amount and merchant
+ * reference — not from the verified collection, because a merchant integrates against
+ * their payment, not against our view of the provider's transaction. The event id is
+ * minted here and threaded into the payload so the delivered body's `id` matches the
+ * `webhook_events` row, which is what lets a merchant deduplicate.
+ */
+async function emitPaymentEvent(
+  tx: CollectTx,
+  input: {
+    readonly businessId: number;
+    readonly environment: DataEnvironment;
+    readonly eventType: "payment.succeeded" | "payment.failed";
+    readonly paymentId: number;
+    readonly transactionId: number;
+    readonly status: string;
+  },
+): Promise<void> {
+  const rows = await tx
+    .select({
+      publicId: schema.payments.publicId,
+      reference: schema.payments.reference,
+      amountMinor: schema.payments.amountMinor,
+      currency: schema.payments.currency,
+      createdAt: schema.payments.createdAt,
+    })
+    .from(schema.payments)
+    .where(eq(schema.payments.id, input.paymentId))
+    .limit(1);
+  const payment = rows[0];
+  if (!payment) return;
+
+  const eventId = newPublicId("webhookEvent");
+  const payload = paymentEventPayload({
+    eventType: input.eventType,
+    eventId,
+    paymentPublicId: payment.publicId,
+    reference: payment.reference,
+    amountMinor: payment.amountMinor,
+    currency: payment.currency as CurrencyCode,
+    status: input.status,
+    createdAt: payment.createdAt,
+  });
+
+  await emitWebhookEvent(tx, {
+    businessId: input.businessId,
+    environment: input.environment,
+    eventType: input.eventType,
+    paymentId: input.paymentId,
+    transactionId: input.transactionId,
+    payload,
+    now: new Date(),
   });
 }
 
@@ -324,6 +384,17 @@ export function createPaymentStore(
             .update(schema.payments)
             .set({ status: "succeeded", updatedAt: new Date() })
             .where(eq(schema.payments.id, attributed.paymentId));
+
+          // Enqueued in the SAME transaction as the credit: no credit without an event,
+          // no event without a credit.
+          await emitPaymentEvent(tx, {
+            businessId: attributed.businessId,
+            environment: attributed.environment,
+            eventType: "payment.succeeded",
+            paymentId: attributed.paymentId,
+            transactionId: attributed.transactionId,
+            status: "succeeded",
+          });
         },
         { actor, reason: `Verified collection ${verified.providerTransactionId}.` },
       );
@@ -353,6 +424,15 @@ export function createPaymentStore(
             .update(schema.payments)
             .set({ status: "failed", updatedAt: new Date() })
             .where(eq(schema.payments.id, attributed.paymentId));
+
+          await emitPaymentEvent(tx, {
+            businessId: attributed.businessId,
+            environment: attributed.environment,
+            eventType: "payment.failed",
+            paymentId: attributed.paymentId,
+            transactionId: attributed.transactionId,
+            status: "failed",
+          });
         },
         { actor, reason },
       );

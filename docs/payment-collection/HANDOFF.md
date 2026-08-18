@@ -110,7 +110,15 @@ Violating any of these is a defect regardless of whether tests pass.
     `security-invariants.test.ts`, because the failure mode is a new POST route that
     passes every test and charges twice on the first client retry.
 16. **The raw request body is never re-serialised for signature verification.**
-    `JSON.stringify(parsedBody)` is a different byte sequence.
+    `JSON.stringify(parsedBody)` is a different byte sequence. This applies to OUTBOUND
+    webhooks too: we sign the exact bytes we send.
+17. **Checkout displays the fee-inclusive `amountToTransfer`, never `payment.amount`.**
+    A dynamic virtual account is quoted fee-inclusive; showing the face value underpays and
+    the provider auto-reverses it.
+18. **A webhook is enqueued in the same transaction as the state change it reports**, so a
+    credit and its notification commit or roll back together.
+19. **A merchant-supplied URL is treated as an SSRF vector.** Internal and reserved
+    addresses are refused at registration, and redirects are not followed.
 
 ---
 
@@ -378,37 +386,102 @@ array without being added to `PIPELINE_ORDER` throws at import.
 
 ---
 
-## 5. Phase 7 — exactly what to do next
+## 4e. What Phases 7–8 added
 
-**Goal:** the checkout experience and the merchant session surface — the first UI, and
-the routes it needs.
+Phase 7 built the checkout and session API; Phase 8 built outbound merchant webhooks.
+
+| File | What it is |
+|---|---|
+| `auth/mfa.ts` | begin / confirm / verify MFA. Two-step enrol; single-use codes |
+| `http/cookies.ts` | session cookie construction (HttpOnly, Secure, SameSite) |
+| `routes/auth.ts` | login, mfa, mfa/setup, mfa/confirm, logout, /v1/me |
+| `routes/checkout.ts` | public `GET /v1/checkout/:paymentId` — the fee-inclusive view |
+| `routes/customers.ts`, `routes/paymentLinks.ts` | merchant CRUD + a public link resolve |
+| `webhooks/signing.ts` | HMAC signing and the verify recipe merchants use |
+| `webhooks/policy.ts` | retry / exhaust / auto-disable rules, pure |
+| `webhooks/events.ts` | `emitWebhookEvent` — enqueue in the credit transaction |
+| `webhooks/transport.ts` | `WebhookTransport` + SSRF-refusing URL check |
+| `webhooks/dispatcher.ts` | the out-of-band delivery sweep |
+| `routes/webhookEndpoints.ts` | register / list / rotate / delete endpoints |
+
+### The checkout amount, once more, because it is the thing that costs money
+
+A payment's `amount` is its face value. `nextAction.amountToTransfer` (and the checkout
+view's `transfer.amountToTransfer`) is the **fee-inclusive** figure the provider quoted the
+payer — ₦5,000 collected as ₦5,102. Checkout displays the latter. Showing the face value
+underpays, and the provider auto-reverses an underpayment. `checkout.test.ts` asserts the
+two differ.
+
+### Six things in Phases 7–8 that are load-bearing
+
+1. **The session token rotates the moment MFA completes.** A token seen at the
+   half-authenticated stage is worthless afterwards.
+2. **A half-authenticated session has no permissions.** `/v1/me` returns an empty list, so
+   a frontend cannot render a dashboard the session cannot yet use.
+3. **Login gives one answer for a wrong password and a locked account**, so it cannot
+   enumerate accounts.
+4. **A webhook event is enqueued in the SAME transaction as the credit.** No credit without
+   an event; no event without a credit.
+5. **Delivery never blocks the payment path.** The credit only enqueues; the dispatcher
+   sweep sends, retries and exhausts out of band.
+6. **A merchant webhook URL is treated as hostile.** `assertSafeWebhookUrl` refuses internal
+   and reserved addresses at registration; the residual (DNS rebinding) is
+   `WEBHOOK-EGRESS-SSRF`, behind the `WebhookTransport` seam.
+
+---
+
+## 5. Phase 9 — exactly what to do next
+
+**Goal:** fees and the internal double-entry ledger. This is where a merchant's balance
+becomes a real, reconcilable number rather than a status on a transaction.
+
+The schema is already in place: `ledger_accounts`, `ledger_entries`, `fee_rules`,
+`transaction_fees`, and the `assert_ledger_balanced` trigger from Phase 2 that refuses an
+unbalanced posting.
 
 Steps:
 
-1. **Session routes**: `POST /v1/auth/login`, `POST /v1/auth/mfa`, `POST /v1/auth/logout`,
-   `GET /v1/me`. The machinery exists in `auth/`; these are adapters over it. The CSRF
-   defence is already in the transport stage and applies automatically to cookie writes.
-2. **`collect-checkout`** — a separate deployable app. It reads a payment by its public
-   id and renders the transfer instructions. It must display
-   `nextAction.amountToTransfer`, **not** `payment.amount`: a dynamic virtual account is
-   quoted fee-inclusive, and showing the payment amount produces an underpayment the
-   provider auto-reverses.
-3. **A return from checkout must never mark a payment successful.** Poll
-   `GET /v1/payments/:id` and render its status. The state machine already refuses
-   anything else, so an attempt fails — but do not write the attempt.
-4. **Payment links**: `POST/GET /v1/payment_links` plus a public resolve endpoint.
-   `payment_links` already has `use_count` and `max_uses`. Adding the create route means
-   adding an `idempotency` scope, or `security-invariants.test.ts` fails.
-5. **Customers**: `POST/GET /v1/customers`. Note `COLLECT-CUSTOMER-SEMANTICS` is still
-   open — store what the merchant tells us and infer nothing.
-6. **`collect-merchant`** — the dashboard shell, reading real data only. No placeholder
-   statistics; an empty state is honest and a fabricated number is not.
+1. **Fee computation.** A `fee_rules` row resolves to a fee for a transaction — percentage
+   in integer basis points, flat in minor units, or both, with a cap and floor. Provider
+   fees are recorded **as reported** (`fee_source = provider_reported`), never recomputed;
+   `FLW-LIMITS-FEES` is still open, so the platform fee is what we compute and the provider
+   fee is what the verify told us. Do not derive a net from gross minus a fee we are unsure
+   of — the normaliser already refuses that, and the ledger must too.
+2. **Ledger postings on credit.** When a collection is credited, post the double entry:
+   debit the provider-settlement asset, credit the merchant payable and the fee revenue.
+   The `assert_ledger_balanced` trigger enforces that debits equal credits — lean on it,
+   do not reimplement the check in the application.
+3. **Post inside the credit transaction**, the same discipline as the webhook event, so a
+   credit and its ledger entries commit together. A balance that can disagree with the
+   transactions that produced it is the defect the ledger exists to prevent.
+4. **Balance read.** A merchant's available balance is a query over `ledger_entries`, not a
+   stored counter that can drift. Expose `GET /v1/balance`.
+5. **Money is integer minor units throughout**, and `allocate` from the money module is how
+   a split with a remainder is divided without losing or inventing a kobo.
 
-**Verify before claiming Phase 7 complete:** checkout must show the fee-inclusive figure;
-a return URL must not change a payment's status; a logged-out session must not read any
-payment; and every new write route must carry an idempotency scope.
+**Verify before claiming Phase 9 complete:** debits equal credits for every posting (the
+trigger proves it); a merchant balance equals the sum of its ledger entries; a
+provider-reported fee is stored verbatim and never recomputed; and no float appears
+anywhere in a fee or a balance.
 
-## 5a. Phase 6's own instructions, for reference
+## 5a. Phase 7–8's own instructions, for reference
+
+**Goal:** the checkout experience, the merchant session surface, and outbound webhooks.
+
+Steps taken:
+
+1. Session routes over `auth/` (login, mfa, mfa/setup, mfa/confirm, logout, /me), all
+   `permission: null` reading the cookie directly. CSRF applies via the transport stage.
+2. Public `GET /v1/checkout/:paymentId` displaying `amountToTransfer`, never `amount`, and
+   never changing state.
+3. Payment link CRUD + a public `GET /v1/links/:linkId` resolve (create-from-link deferred:
+   a public mutation needs a non-tenant idempotency design).
+4. Customers CRUD, idempotent on email.
+5. Outbound webhooks: register endpoints (secret shown once), enqueue an event in the credit
+   transaction, sign with HMAC over `timestamp.body`, dispatch out of band with capped
+   backoff, auto-disable a dead endpoint, refuse SSRF URLs at registration.
+
+## 5b. Phase 6's own instructions, for reference
 
 **Goal:** the HTTP surface. API keys already work; this is the layer that carries them,
 plus the repository behind the engine's `PaymentStore` port.

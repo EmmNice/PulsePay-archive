@@ -1076,3 +1076,103 @@ is strictly better than unbounded. `RateLimiter` is an interface, so a shared st
 constructor argument rather than a rewrite. Per-IP limiting for unauthenticated surfaces is
 Phase 14, where the brute-force work lives; the webhook path is protected instead by a
 signature check that fails closed and a unique constraint that cannot be omitted.
+
+
+---
+
+## 21. Checkout and sessions, as built in Phase 7
+
+### 21.1 The checkout amount is the fee-inclusive one
+
+The single most consequential display decision on the payer surface. A payment's `amount`
+is its face value; the checkout `transfer.amountToTransfer` is what the provider quoted the
+payer, which for a dynamic virtual account is fee-inclusive — ₦5,000 collected as ₦5,102.
+It comes from `virtual_accounts.expected_amount_minor`, falling back to the payment amount
+only when the account carries no quote (a static account has none).
+
+Showing the face value produces an underpayment, and the provider auto-reverses an
+underpayment: the merchant sees a failed collection, the payer sees money leave and come
+back. `checkout.test.ts` asserts the displayed figure is the fee-inclusive one and that it
+differs from the face amount.
+
+### 21.2 Checkout is public and read-only
+
+A payer holds no credential, so `GET /v1/checkout/:paymentId` is unauthenticated and the
+random `pay_…` id is the capability — the same model as a hosted-checkout URL. It reads
+cross-tenant through `withService` because there is no actor to scope by, and the single
+opaque id it looks up is the authorisation. It exposes only a payer's slice — merchant
+name, amount, currency, the account to send to — and never an internal id or a provider
+reference. It changes nothing: a refresh or a redirect cannot nudge a payment forward,
+because `succeeded` comes only from a verified inflow. Once a payment leaves an open state,
+`transfer` is null, so a paid checkout cannot show account details that invite a second
+payment.
+
+### 21.3 Sessions
+
+The session routes are adapters over Phase 3's `login` and session helpers; the cookie is
+the credential, so they carry no RBAC permission and read the cookie directly.
+
+| Property | How |
+|---|---|
+| Wrong password and locked account are indistinguishable | both return one identical 401; Phase 3 verifies the password even when locked so timing does not leak either |
+| A half-authenticated session reads nothing | `/v1/me` returns no permissions until MFA is satisfied |
+| The token rotates on MFA completion | `completeMfa` issues a new token; a token observed at the half stage is worthless after |
+| MFA codes are single-use | `mfa_last_step` is advanced under a guarded UPDATE, so a raced same code is a replay |
+| Logout is effective even if the cookie is ignored | the session is revoked server-side, not merely cleared |
+| The cookie is not script-readable | HttpOnly always; Secure outside development; SameSite Lax by default, None for a cross-domain deployment (which forces Secure) |
+
+## 22. Outbound webhooks, as built in Phase 8
+
+### 22.1 Enqueue on the payment transaction, deliver out of band
+
+A payment state change enqueues a `webhook_event` and one pending `webhook_delivery` per
+subscribed active endpoint, INSIDE the transaction that made the change (`emitWebhookEvent`
+runs on the credit's `withTenant` tx). So there is no credit without an enqueued event and
+no event without a credit. Sending is a separate concern: the dispatcher is a scheduled
+sweep, out of band, so a slow or dead merchant endpoint can never delay the payment path.
+It is the outbound mirror of the expiry sweep.
+
+### 22.2 Signing, and why the timestamp is under the signature
+
+`HMAC-SHA256(secret, "${timestamp}.${body}")`, hex, in an `x-pulsepay-signature` header
+that names the scheme version. The timestamp is part of the signed payload, not a separate
+editable header, so a merchant who checks it is recent bounds the replay window — a captured
+delivery replayed later carries our real HMAC, and only the age reveals it as a replay. We
+publish `verifyWebhookSignature` so our own tests run the exact check a merchant runs, and
+so the documentation points at code rather than prose. The signing secret is treated like
+an API key: shown once at registration, stored encrypted, rotatable.
+
+### 22.3 The delivery lifecycle, one row per attempt
+
+Each attempt is its own `webhook_deliveries` row, so the full history of what we sent and
+what the merchant returned is a query. A retry does not mutate the failed attempt; it marks
+it `failed` and enqueues the next attempt with a later `next_retry_at`. Backoff is capped
+exponential (30s → 6h) with ±20% jitter so a provider-wide blip does not produce
+synchronised retry waves. After `MAX_ATTEMPTS` the delivery is `exhausted` rather than
+retried forever, because a queue that never lets go fills with one dead endpoint's backlog.
+A `410 Gone` is terminal on the first occurrence, because that is the documented "stop
+sending" signal.
+
+### 22.4 A dead endpoint is disabled, not retried forever
+
+`consecutive_failures` lives on the endpoint and is reset by any success — so an endpoint
+that fails fifteen times in a row is disabled, while one that fails fifteen times across a
+year of successes is healthy and left alone. A disabled endpoint's still-pending deliveries
+are retired rather than attempted, because there is nothing to deliver to.
+
+### 22.5 A merchant URL is an SSRF vector
+
+The destination is chosen by a merchant, so `assertSafeWebhookUrl` refuses, at registration,
+a URL pointing at loopback, RFC 1918, link-local (including the `169.254.169.254` metadata
+address), CGNAT, IPv6 ULA, or an internal hostname — and the transport does not follow
+redirects, which would otherwise be an SSRF amplifier. The residual is DNS rebinding: a
+hostname that resolves to a private address only at send time. That is `WEBHOOK-EGRESS-SSRF`,
+addressed by a resolving transport or an egress proxy behind the `WebhookTransport` seam.
+
+### 22.6 Provider-neutral by construction
+
+The event a merchant receives says `payment.succeeded`, carries a PulsePay payment id, an
+amount in minor units and a currency, and mentions no provider — not the name, not
+`flw_ref`, not a provider transaction id. A provider swap must not change a byte of what a
+merchant receives, and `security-invariants.test.ts` enforces that the webhook code names no
+provider.

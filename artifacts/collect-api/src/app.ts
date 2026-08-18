@@ -9,7 +9,15 @@
  * thing that touches a socket, so importing this module is safe from a test.
  */
 import { readHttpSettings } from "./config/http.js";
-import { type AppEnvironment, appEnvironment, dataEnvironment, requireString } from "./config/env.js";
+import {
+  type AppEnvironment,
+  appEnvironment,
+  dataEnvironment,
+  isProduction,
+  optionalString,
+  requireString,
+} from "./config/env.js";
+import { parseEncryptionKey } from "./crypto/secrets.js";
 import type { CollectDatabase } from "./db/client.js";
 import type { CollectionProvider } from "./providers/CollectionProvider.js";
 import { createCollectionProvider } from "./providers/registry.js";
@@ -44,6 +52,7 @@ export interface CreateAppOptions {
   readonly provider?: CollectionProvider;
   readonly appEnvironment?: AppEnvironment;
   readonly apiKeyPepper?: string;
+  readonly encryptionKey?: Buffer | null;
   readonly now?: () => Date;
   readonly rateLimiter?: RateLimiter;
   readonly background?: BackgroundTasks;
@@ -68,7 +77,9 @@ export function createApp(options: CreateAppOptions): CollectApp {
       "COLLECT_API_KEY_PEPPER",
       "Mixed into the API key hash so a database leak yields no usable credential.",
     ),
+    encryptionKey: options.encryptionKey ?? readEncryptionKey(environment),
     now: options.now ?? (() => new Date()),
+    cookie: { secure: settings.requireHttps, sameSite: settings.sessionCookieSameSite },
     rateLimiter:
       options.rateLimiter ?? memoryRateLimiter(settings.rateLimit.max, settings.rateLimit.windowMs),
     background:
@@ -91,4 +102,27 @@ export function createApp(options: CreateAppOptions): CollectApp {
     deps,
     handle: (request) => handleRequest(router, middleware, deps, request),
   };
+}
+
+/**
+ * Read the encryption key, or return null in development.
+ *
+ * Required outside development, because MFA and every other data-at-rest feature is
+ * inert without it and shipping a sandbox or production deployment that silently cannot
+ * encrypt is worse than refusing to start. In development it may be absent, and the
+ * routes that need it say so — the same posture the provider registry takes towards a
+ * missing credential.
+ */
+function readEncryptionKey(environment: AppEnvironment): Buffer | null {
+  const raw = optionalString("COLLECT_ENCRYPTION_KEY");
+  if (raw) return parseEncryptionKey(raw);
+  if (isProduction(environment) || environment === "sandbox") {
+    return parseEncryptionKey(
+      requireString(
+        "COLLECT_ENCRYPTION_KEY",
+        "AES-256 key for data at rest: MFA secrets, webhook signing secrets, director PII.",
+      ),
+    );
+  }
+  return null;
 }

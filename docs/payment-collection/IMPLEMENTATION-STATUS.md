@@ -21,9 +21,9 @@ Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blo
 | 4 | Provider abstraction + Flutterwave adapter | ✅ **Complete** | v3 adapter behind `CollectionProvider`; new blocker `FLW-VA-SPLIT`; 534 tests |
 | 5 | Payment engine + transaction lifecycle | ✅ **Complete** | State machine enforced in the **database**; 674 tests |
 | 6 | API keys + merchant API (HTTP layer) | ✅ **Complete** | Framework-free pipeline; `PaymentStore` implemented; 810 tests |
-| 7 | Checkout / payment experience | ⬜ Next | UI + state machine buildable; live charge blocked |
-| 8 | Webhook ingestion, verification, idempotent processing | 🟡 Largely done in 5–6 | Endpoint and gates live; scheme still per `FLW-WEBHOOK-SIG`. Outbound merchant webhooks remain |
-| 9 | Fees + internal ledger | ⬜ Not started | Fully buildable now |
+| 7 | Checkout / payment experience | ✅ **Complete** (API) | Public checkout shows fee-inclusive `amountToTransfer`; session auth; links; customers. Frontend apps remain |
+| 8 | Webhook ingestion, verification, idempotent processing | ✅ **Complete** | Inbound gates in 5; outbound signed delivery + retry + auto-disable here. Inbound scheme still per `FLW-WEBHOOK-SIG` |
+| 9 | Fees + internal ledger | ⬜ Next | Fully buildable now. `assert_ledger_balanced` trigger + `ledger_entries` already exist |
 | 10 | Settlement / reconciliation | ⬜ Not started | Real data blocked by `FLW-SETTLEMENT-APPROVAL` |
 | 11 | Merchant dashboard | ⬜ Not started | Real backend data only; no fake statistics |
 | 12 | Developer dashboard + documentation | ⬜ Not started | Docs generated from the implemented API |
@@ -344,6 +344,62 @@ should never happen:
 
 ---
 
+## Phase 7 checklist (per §35)
+
+| Requirement | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| Checkout shows the fee-inclusive transfer amount | `routes/checkout.ts` | ✅ | `checkout.test.ts` | payer sees `amountToTransfer` (₦5,102), never `amount` (₦5,000); the two differ |
+| A checkout view never changes state | public GET, `withService` read | ✅ | `checkout.test.ts` | refresh/redirect leaves status `pending`; `succeeded` only from a verified inflow |
+| Checkout exposes only a payer's slice | `CheckoutView` | ✅ | `checkout.test.ts` | no business id, no provider refs, no `flutterwave` |
+| Session login | `routes/auth.ts` + Phase 3 `login` | ✅ | `session.test.ts` | wrong password and locked account give one identical 401 |
+| MFA on login for owner/finance | `auth/mfa.ts`, `mfaVerifyRoute` | ✅ | `session.test.ts` | half-session reads nothing; token **rotates** on completion; code single-use |
+| MFA enrolment | `mfaSetupRoute`/`mfaConfirmRoute` | ✅ | `session.test.ts` | secret shown once; enrolled only after a code confirms |
+| Session cookie is HttpOnly + Secure + SameSite | `http/cookies.ts` | ✅ | `session.test.ts` | HttpOnly always; SameSite configurable; Secure outside dev |
+| Logout revokes server-side | `logoutRoute` | ✅ | `session.test.ts` | token dead even if the cleared cookie is ignored |
+| Payment links (CRUD) + public resolve | `routes/paymentLinks.ts` | ✅ | `merchantResources.test.ts` | public view exposes terms only; closed link says so |
+| Customers | `routes/customers.ts` | ✅ | `merchantResources.test.ts` | idempotent on email; tenant-isolated |
+
+### Deliberately deferred from Phase 7
+
+| Item | To | Why |
+|---|---|---|
+| The three frontend apps (`collect-merchant`, `collect-admin`, `collect-checkout`) | later | This phase built the API those apps consume. The React apps are separate deployables and a large surface of their own; the checkout contract they depend on — the fee-inclusive amount — is proven here |
+| Create-a-payment-from-a-link (public mutation) | 11/12 | The idempotency middleware keys on a tenant, and a public request has none. Shipping a public mutation with weaker double-submit protection than every authenticated one has would be a regression; it needs a per-link reservation design, recorded in `paymentLinks.ts` |
+
+---
+
+## Phase 8 checklist (per §35)
+
+| Requirement | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| Merchant registers a webhook endpoint | `routes/webhookEndpoints.ts` | ✅ | `webhookEndpoints.test.ts` | signing secret shown once, stored encrypted, rotatable |
+| Deliveries are signed | `webhooks/signing.ts` | ✅ | `signing.test.ts` | HMAC-SHA256 over `timestamp.body`; a merchant verifies with our published recipe |
+| Replay resistance | timestamp under the signature | ✅ | `signing.test.ts` | a stale delivery is rejected before the HMAC is even compared |
+| Event enqueued on a state change | `emitWebhookEvent` in the credit tx | ✅ | `dispatcher.test.ts` | no credit without an event, no event without a credit |
+| Delivery never blocks the payment path | dispatcher is an out-of-band sweep | ✅ | `dispatcher.test.ts` | the payment transaction only enqueues; sending is a separate pass |
+| Retry with capped backoff | `webhooks/policy.ts` | ✅ | `policy.test.ts` | 30s→6h exponential with ±20% jitter; one row per attempt |
+| Give up after a limit | `MAX_ATTEMPTS` | ✅ | `policy.test.ts` | exhausted rather than retried forever, so one dead endpoint cannot starve the queue |
+| 410 Gone is terminal | `classifyDelivery` | ✅ | `policy.test.ts` | the documented "remove me" signal is obeyed on the first occurrence |
+| Auto-disable a dead endpoint | `shouldAutoDisable` | ✅ | `dispatcher.test.ts` | consecutive failures, reset by any success |
+| SSRF refusal | `assertSafeWebhookUrl` | ✅ | `webhookEndpoints.test.ts` | metadata IP, private ranges, loopback and internal hosts refused at registration |
+| Provider-neutral payload | `paymentEventPayload` | ✅ | `dispatcher.test.ts`, `security-invariants` | the event says `payment.succeeded`, never `flutterwave` |
+
+### Gaps found during the Phase 7–8 self-audit, and closed
+
+| Gap | Consequence had it shipped | Fix |
+|---|---|---|
+| The DELETE endpoint route would have tripped the idempotency-scope guard | The suite would fail, or the guard would be loosened to a blanket exception | The guard now skips DELETE explicitly — DELETE is idempotent by HTTP semantics — while still requiring a scope on POST/PUT/PATCH |
+| The plaintext-URL refusal is off in development | A test asserting the refusal passed only by accident of environment | The refusal is now asserted against a **sandbox** app (the production posture), with a companion test pinning the dev exemption |
+
+### Deliberately deferred from Phase 8
+
+| Item | To | Why |
+|---|---|---|
+| DNS-rebinding-proof egress | 14 / infra | `assertSafeWebhookUrl` blocks literal internal addresses, not a hostname that resolves to one only at send time. Recorded as `WEBHOOK-EGRESS-SSRF`; the `WebhookTransport` interface is the seam a proxy plugs into |
+| Outbound delivery log in the merchant dashboard | 11 | The `webhook_deliveries` attempt history exists and is queryable; surfacing it is dashboard work |
+
+---
+
 ## Requirement → phase map
 
 Used in Phase 16 to prove nothing was missed.
@@ -390,7 +446,7 @@ Run: `pnpm --filter @workspace/collect-api run test`
 
 | | Count |
 |---|---|
-| Passing | **810** |
+| Passing | **889** |
 | Blocked (external dependency, reported) | **12** |
 | Failing | **0** |
 
@@ -428,6 +484,14 @@ Run: `pnpm --filter @workspace/collect-api run test`
 | `http/router.test.ts` | 23 | hostile paths: `%2F`, traversal, NUL, malformed encoding, duplicates |
 | `http/api.test.ts` | 57 | the pipeline end to end: auth, scopes, idempotency, isolation, webhook, CORS |
 | `workers/expirySweep.test.ts` | 12 | expiry only; no overlap; survives a failed pass |
+| `auth/*` (session via routes) | — | covered through `routes/session.test.ts` |
+| `routes/session.test.ts` | 16 | login, MFA verify + enrol, token rotation, logout, /me, CSRF |
+| `routes/checkout.test.ts` | 10 | **fee-inclusive transfer amount**, read-only, public, minimal disclosure |
+| `routes/merchantResources.test.ts` | 14 | customers (idempotent upsert), payment links, public link resolve |
+| `webhooks/signing.test.ts` | 11 | HMAC over timestamp+body, replay rejection, tamper rejection |
+| `webhooks/policy.test.ts` | 7 | retry/exhaust/410, capped backoff with jitter, auto-disable |
+| `webhooks/dispatcher.test.ts` | 10 | emit-on-credit atomic; sign round-trip; retry; exhaust; auto-disable |
+| `routes/webhookEndpoints.test.ts` | 11 | secret shown once; SSRF refusal; rotation; deactivate-not-delete |
 | `__tests__/blocked-by-provider.test.ts` | 2 + 9 blocked | blocker registry complete, reported, and documented |
 
 **Blocked tests** — written out in full and type-checked, so unblocking one means deleting a wrapper

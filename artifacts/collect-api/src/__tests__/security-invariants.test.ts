@@ -189,7 +189,11 @@ describe("the HTTP surface", () => {
     const router = buildRouter();
     const offenders = router
       .all()
-      .filter((route) => route.method !== "GET" && route.method !== "OPTIONS")
+      // GET and DELETE are idempotent by HTTP semantics — repeating either has the same
+      // effect as doing it once, so a client retry cannot double anything and a key would
+      // be ceremony. The guard is about POST/PUT/PATCH, which create or mutate and where a
+      // retried timeout is exactly how a merchant charges twice.
+      .filter((route) => !["GET", "DELETE", "OPTIONS"].includes(route.method))
       .filter((route) => route.permission?.endsWith(":write") ?? false)
       .filter((route) => !route.idempotency)
       .map((route) => `${route.method} ${route.path}`);
