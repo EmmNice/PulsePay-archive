@@ -118,3 +118,57 @@ describe("shared bundle logic is reachable from the web app", () => {
     expect(docs.idExpiryDate).toBeUndefined();
   });
 });
+
+
+/**
+ * The Pending / Approved / Declined states must be visible on the checklist.
+ *
+ * 9PSB reviews a Tier 2 upgrade asynchronously, so PENDING is a state a customer
+ * genuinely sits in for real time. This page derived the Tier 2 row from
+ * `ninVerified` alone, so an upgrade under review rendered as an untouched, tappable
+ * step — inviting a second submission of a bundle already with the provider — and a
+ * declined upgrade was indistinguishable from one never started.
+ */
+describe("web Tier 2 milestone states", () => {
+  it("derives the Tier 2 row from the shared helper, not from ninVerified alone", () => {
+    expect(kycPage).toContain("tier2MilestoneState");
+    expect(kycPage).toContain("status={tier2State}");
+    // The old derivation must not come back.
+    expect(kycPage).not.toMatch(/status=\{ninVerified \? "verified" : bvnVerified \? "action"/);
+  });
+
+  it("tells the customer a review is open, and why a decline happened", () => {
+    expect(kycPage).toContain("Under review by our banking partner");
+    expect(kycPage).toContain("kycRejectionReason");
+  });
+
+  it("renders every state the helper can return", () => {
+    // MilestoneRow must handle each one, or a state would render as nothing.
+    for (const state of ["verified", "pending", "rejected", "action", "locked"]) {
+      expect(kycPage, `MilestoneRow must handle "${state}"`).toContain(`"${state}"`);
+    }
+  });
+
+  it("keeps a pending Tier 2 non-interactive", () => {
+    // MilestoneRow only makes "action" and "rejected" clickable, so pending cannot
+    // be tapped into a duplicate submission.
+    expect(kycPage).toMatch(/status === "action" \|\| status === "rejected"/);
+  });
+
+  it("leaves Tier 3 locked until Tier 2 is actually granted", () => {
+    // Gated on ninVerified, which only the approval webhook sets — not on the
+    // submission having been made.
+    expect(kycPage).toMatch(/doc3Status === "action" \? \(ninVerified \?/);
+  });
+});
+
+describe("shared milestone helper", () => {
+  it("separates pending, rejected and verified", async () => {
+    const { tier2MilestoneState } = await import("@workspace/kyc-tier2");
+    expect(tier2MilestoneState({ kycTier: 0 })).toBe("locked");
+    expect(tier2MilestoneState({ kycTier: 1 })).toBe("action");
+    expect(tier2MilestoneState({ kycTier: 1, identityStatus: "PENDING" })).toBe("pending");
+    expect(tier2MilestoneState({ kycTier: 1, identityStatus: "FAILED" })).toBe("rejected");
+    expect(tier2MilestoneState({ kycTier: 2 })).toBe("verified");
+  });
+});

@@ -10,6 +10,7 @@ import { apiRequest, API_BASE, ApiError } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { toUserMessage } from "@/lib/errors";
 import { Tier2Wizard } from "@/features/kyc/Tier2Wizard";
+import { tier2MilestoneState } from "@workspace/kyc-tier2";
 import {
   ShieldCheck, CheckCircle2, Loader2, Clock,
   XCircle, Upload, FileText, ChevronRight, ArrowLeft,
@@ -75,6 +76,17 @@ export default function KYC() {
   });
   const idTypes = idTypeData?.idTypes ?? [];
   const defaultIdType = idTypeData?.default ?? "1";
+
+  /*
+   * Tier 2's presentation state, including the in-review and declined cases that
+   * this page previously could not express. Shared with the mobile app.
+   */
+  const tier2State = tier2MilestoneState({
+    kycTier,
+    bvnVerified,
+    ninVerified,
+    identityStatus: kycStatus?.identityStatus,
+  });
   const { data: identitySession } = useQuery<any>({
     queryKey: ["/api/kyc/identity-session"],
     enabled: !bvnVerified,
@@ -655,11 +667,26 @@ export default function KYC() {
           />
           <div className="h-px bg-border/40 mx-5" />
 
+          {/*
+            Tier 2 is reviewed asynchronously by 9PSB, so it has a real Pending
+            window and a Declined outcome. This row used to read
+            `ninVerified ? "verified" : bvnVerified ? "action" : "locked"`, which
+            showed an upgrade under review as an untouched, tappable step — inviting
+            a second submission of a bundle already with the provider — and gave a
+            declined upgrade no indication at all. Derived from the shared helper so
+            the mobile app cannot describe the same state differently.
+          */}
           <MilestoneRow
             num={2}
             label="NIN Verification"
-            sub="National Identification Number"
-            status={ninVerified ? "verified" : bvnVerified ? "action" : "locked"}
+            sub={
+              tier2State === "pending"
+                ? "Under review by our banking partner"
+                : tier2State === "rejected"
+                  ? kycStatus?.kycRejectionReason || "Not approved — please resubmit"
+                  : "National Identification Number"
+            }
+            status={tier2State}
             onAction={() => setView("nin")}
             testId="milestone-nin"
           />

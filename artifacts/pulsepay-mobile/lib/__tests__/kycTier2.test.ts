@@ -13,6 +13,7 @@ import {
   previousStep,
   requiresExpiry,
   stepNumber,
+  tier2MilestoneState,
   TIER2_IMAGE_FIELDS,
   TIER2_IMAGE_SPEC,
   TIER2_STEPS,
@@ -280,5 +281,53 @@ describe('step navigation', () => {
   it('numbers steps from 1', () => {
     expect(stepNumber('document')).toBe(1);
     expect(stepNumber('review')).toBe(TIER2_STEPS.length);
+  });
+});
+
+
+
+/**
+ * The Tier 2 milestone state.
+ *
+ * 9PSB reviews a Tier 2 upgrade asynchronously, so PENDING is a state a customer
+ * genuinely sits in. Both clients previously derived this from `ninVerified` alone
+ * and ignored `identityStatus`, so an upgrade under review looked identical to one
+ * never started — a tappable step, inviting a duplicate submission — and a declined
+ * upgrade gave no signal at all.
+ */
+describe('tier2MilestoneState', () => {
+  it('is locked until Tier 1 is done', () => {
+    expect(tier2MilestoneState({ kycTier: 0 })).toBe('locked');
+    expect(tier2MilestoneState({ kycTier: 0, identityStatus: 'PENDING' })).toBe('locked');
+    expect(tier2MilestoneState(null)).toBe('locked');
+  });
+
+  it('is actionable once the BVN is verified and nothing is in flight', () => {
+    expect(tier2MilestoneState({ kycTier: 1 })).toBe('action');
+    expect(tier2MilestoneState({ bvnVerified: true })).toBe('action');
+  });
+
+  it('is pending while the provider is reviewing', () => {
+    expect(tier2MilestoneState({ kycTier: 1, identityStatus: 'PENDING' })).toBe('pending');
+    // Case-insensitive: the column is written in a few different cases.
+    expect(tier2MilestoneState({ kycTier: 1, identityStatus: 'pending' })).toBe('pending');
+  });
+
+  it('is rejected when the provider declined', () => {
+    expect(tier2MilestoneState({ kycTier: 1, identityStatus: 'FAILED' })).toBe('rejected');
+  });
+
+  it('is verified once the tier is actually granted', () => {
+    expect(tier2MilestoneState({ kycTier: 2 })).toBe('verified');
+    expect(tier2MilestoneState({ kycTier: 1, ninVerified: true })).toBe('verified');
+    // Verified wins over a stale PENDING left on the row.
+    expect(tier2MilestoneState({ kycTier: 2, identityStatus: 'PENDING' })).toBe('verified');
+  });
+
+  it('never reports verified merely because a review is open', () => {
+    // The whole point: pending must not read as done.
+    for (const s of ['PENDING', 'pending', 'FAILED']) {
+      expect(tier2MilestoneState({ kycTier: 1, identityStatus: s })).not.toBe('verified');
+    }
   });
 });

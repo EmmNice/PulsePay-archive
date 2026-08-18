@@ -348,3 +348,56 @@ export function previousStep(step: Tier2Step): Tier2Step {
 export function stepNumber(step: Tier2Step): number {
   return TIER2_STEPS.indexOf(step) + 1;
 }
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tier 2 milestone state — shared by both clients
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** How the Tier 2 step is presented on the KYC checklist. */
+export type Tier2MilestoneState = "verified" | "pending" | "rejected" | "action" | "locked";
+
+export interface Tier2StatusLike {
+  kycTier?: number | null;
+  bvnVerified?: boolean | null;
+  ninVerified?: boolean | null;
+  /** From GET /api/kyc/status — PENDING | VERIFIED | FAILED | SIMULATED. */
+  identityStatus?: string | null;
+}
+
+/**
+ * The Tier 2 milestone's state, including the in-review and declined cases.
+ *
+ * ## Why this is shared, and why it exists at all
+ *
+ * Both clients derived this as `ninVerified ? "verified" : bvnVerified ? "action"
+ * : "locked"` and ignored `identityStatus` completely — even though
+ * `GET /api/kyc/status` returns it. 9PSB reviews a Tier 2 upgrade asynchronously, so
+ * a customer sits in PENDING for real time, and during that window both apps showed
+ * the step as an untouched, tappable "Add a valid ID". That invites a second
+ * submission of a bundle already under review. A DECLINED upgrade looked exactly the
+ * same, so the one customer who most needs to know something went wrong was told
+ * nothing.
+ *
+ * `identityStatus` is only read once Tier 1 is done. Before that it can describe the
+ * BVN identity check rather than the Tier 2 upgrade, and reading it earlier would
+ * mislabel the step.
+ *
+ * PENDING deliberately maps to a NON-interactive state in both UIs: the correct
+ * action while a review is open is to wait, and offering a button would produce a
+ * duplicate upgrade request.
+ */
+export function tier2MilestoneState(status: Tier2StatusLike | null | undefined): Tier2MilestoneState {
+  const tier = Number(status?.kycTier ?? 0);
+  const bvnVerified = status?.bvnVerified === true || tier >= 1;
+  const identityVerified = status?.ninVerified === true || tier >= 2;
+
+  if (identityVerified) return "verified";
+  if (!bvnVerified) return "locked";
+
+  const identityStatus = String(status?.identityStatus ?? "").toUpperCase();
+  if (identityStatus === "PENDING") return "pending";
+  if (identityStatus === "FAILED") return "rejected";
+
+  return "action";
+}

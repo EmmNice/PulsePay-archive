@@ -632,8 +632,33 @@ async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Pr
   // meant a genuinely completed upgrade was recorded as a FAILURE, permanently
   // freezing the user's KYC state and balance cap.
   const status = String(evt.upgradeStatus ?? "").toUpperCase();
-  const approved = ["APPROVED", "COMPLETED", "COMPLETE", "SUCCESS", "SUCCESSFUL"].includes(status);
+
+  /*
+   * "SUCCESS"/"SUCCESSFUL" are NOT upgrade outcomes.
+   *
+   * They are how 9PSB describes a successful API envelope, and `upgrade_status`
+   * returns `data.status: "Successful"` while `data.message` still reads "Pending".
+   * Counting them as approval granted Tier 2 on unreviewed upgrades. The provider's
+   * documented outcomes are Completed / Declined (v3 PDF used APPROVED), and those
+   * are the only spellings accepted here.
+   */
+  const approved = ["APPROVED", "COMPLETED", "COMPLETE"].includes(status);
   const declined = ["DECLINED", "REJECTED", "FAILED"].includes(status);
+
+  /*
+   * PENDING is a known, expected state — the upgrade is queued for review. It is
+   * neither an approval nor a decline, so the customer's KYC state is left exactly
+   * as it is, and this is not warned about: a webhook arriving while the review is
+   * still open is normal operation, not a provider surprise.
+   */
+  if (["PENDING", "IN_REVIEW", "PROCESSING", "SUCCESS", "SUCCESSFUL"].includes(status)) {
+    console.log(
+      `${tag} Upgrade for ${evt.accountNumber} is still "${evt.upgradeStatus}" — ` +
+        `no tier change. Awaiting a Completed or Declined outcome.`,
+    );
+    return;
+  }
+
   if (!approved && !declined) {
     // An unrecognised status must not be silently treated as a decline — that
     // would wrongly mark a user's identity as FAILED.
