@@ -136,3 +136,56 @@ describe("endpoints we call exist in the collection", () => {
     );
   });
 });
+
+
+/**
+ * URL composition.
+ *
+ * `waasRequest` prefixes `/waas` for the ~19 endpoints that go through it — a fix
+ * made after all of them 404'd without it. But six endpoints call `fetch` directly
+ * and bypass that helper, and five of those were still composing a bare
+ * `${psbBaseUrl()}/api/v1/...`: the Tier 3 multipart upload, the Tier 3 file upload,
+ * and all three corporate endpoints. They would 404 in exactly the same way, and
+ * silently, because none of them is on a frequently-walked path.
+ *
+ * The provider's collection settles it: `wallet_upgrade` is
+ * `{{baseUrl}}/api/v1/wallet_upgrade` and reaching it demonstrably requires
+ * `${host}/waas/api/v1/wallet_upgrade`, so `{{baseUrl}}` contains `/waas` and every
+ * sibling path rooted at `{{baseUrl}}` needs it too.
+ */
+describe("psb-waas URL composition", () => {
+  const source = readFileSync(join(ROOT, "src", "psb-waas.ts"), "utf8");
+
+  it("no fetch composes a base URL without the /waas segment", () => {
+    /*
+     * Matches `${psbBaseUrl()}/…` where the next segment is not `waas`. Comments are
+     * stripped first so the prose explaining this rule cannot trip it.
+     */
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const offenders = [...code.matchAll(/\$\{psbBaseUrl\(\)\}(\/[A-Za-z0-9_.-]*)/g)]
+      .map((m) => m[1])
+      .filter((seg) => !/^\/waas$/i.test(seg));
+
+    expect(
+      offenders,
+      `These paths are missing the /waas prefix and will 404:\n  ${offenders.join("\n  ")}`,
+    ).toEqual([]);
+  });
+
+  it("strips a trailing /waas from the configured base URL", () => {
+    // An operator pasting 9PSB's own {{baseUrl}} verbatim must not produce /waas/waas.
+    expect(source).toMatch(/replace\(\/\\\/waas\\\/\*\$\/i, ""\)/);
+  });
+
+  it("keeps the corporate endpoints on the same root as the rest of WaaS", () => {
+    for (const p of [
+      "/waas/api/v1/corporates/submit",
+      "/waas/api/v1/corporates/update",
+      "/waas/api/v1/corporates/status",
+      "/waas/api/v1/walletUpgrade-tier3-multipart",
+      "/waas/wallet_upgrade_file_upload",
+    ]) {
+      expect(source, `${p} must be the composed path`).toContain(p);
+    }
+  });
+});
