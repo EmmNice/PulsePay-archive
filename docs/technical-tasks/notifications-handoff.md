@@ -65,9 +65,27 @@ with real data, real volume, real TLS or real concurrency.
 
 ### 1.3 Verified against the real staging database
 
-**Nothing.** No staging connection string has been available in any environment this work
-was done in. §4 says what to run and what to expect; `pnpm run verify:push-schema` is
-read-only and gives a verdict in one command.
+**Done.** The full bring-up ran against the Railway staging database
+(`altaria.proxy.rlwy.net`, PostgreSQL **18.6**, confirmed empty and non-production
+beforehand):
+
+1. `db push` provisioned the full application schema — **54 tables**
+2. `migrate:push` created the three push tables and dropped `push_subscriptions`
+3. `verify:push-schema` — **13/13**, including the UNIQUE-on-token-alone constraint and
+   all three `ON DELETE CASCADE` foreign keys
+
+So the migration is no longer only rehearsed locally — it has been applied to a real
+Railway Postgres over the network, against the real 54-table schema, and verified.
+
+Two caveats that are true of this run:
+
+- **The database is empty of rows.** The schema is correct; nothing exercised it with
+  real data or volume. `verify` reported 0 devices, empty outbox, 0 receipts.
+- **TLS is unverified.** Railway's proxy is not an RDS endpoint, so the bundled Amazon
+  CAs cannot verify it, and no `DATABASE_CA_CERT` was supplied. The connection is
+  encrypted against passive capture but not against interception. Fine for a staging
+  bring-up; for anything carrying real customer data, set `DATABASE_CA_CERT` to
+  Railway's CA. The app already logs this each boot.
 
 ### 1.4 Verified on a real handset
 
