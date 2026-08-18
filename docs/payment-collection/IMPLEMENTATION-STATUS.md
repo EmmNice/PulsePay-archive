@@ -5,7 +5,7 @@
 **Enterprise UI/UX design phase** — a shared design system and all three frontend deployables.
 **Next: the platform-admin API, which is the only thing standing between the admin console and real data.**
 
-**Backend tests: 986 passing, 17 reported-blocked, 0 failing.
+**Backend tests: 998 passing, 17 reported-blocked, 0 failing.
 Frontend tests: 178 passing (collect-ui 95, collect-merchant 41, collect-checkout 29, collect-admin 13).
 Typecheck clean across collect-api, collect-merchant, collect-checkout, collect-admin and workspace libs.
 All three apps build independently.
@@ -658,10 +658,10 @@ Run: `pnpm --filter @workspace/collect-api run test`
 
 | | Count |
 |---|---|
-| Passing | **986** |
+| Passing | **998** |
 | Blocked (external dependency, reported) | **17** |
 | Failing | **0** |
-| Test files | **51** |
+| Test files | **52** |
 
 ### Frontend tests — 178 passing across four packages
 

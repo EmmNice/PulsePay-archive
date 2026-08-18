@@ -8,8 +8,8 @@ that establishes it; every gap is stated as a gap.
 
 | | |
 |---|---|
-| Backend test files | **51** |
-| Backend tests passing | **986** |
+| Backend test files | **52** |
+| Backend tests passing | **998** |
 | Backend tests blocked (external dependency, reported) | **17** |
 | Backend tests failing | **0** |
 | Merchant dashboard tests passing | **41** |
@@ -36,7 +36,7 @@ Status: ✅ complete · ⚠️ partial (scope stated) · 🔴 blocked by an exte
 |---|---|---|---|---|
 | §1 | Do not replace working systems unnecessarily | ✅ | `ARCHITECTURE.md` §2 reuse table | Consumer neobank untouched; one deliberate divergence (money module) recorded in Deviations |
 | §2 | Repository audit before building; no duplicate systems | ✅ | `ARCHITECTURE.md` §2 (counts re-derivable per `HANDOFF.md` §8) | Collect is a new service; `lib/db`, `api-server`, `pulsepay-web`, `pulsepay-mobile` never modified |
-| §3 | Separate product from the consumer app | ✅ | protected-path check returns empty; `security-invariants` | Separate schema, separate service, separate deployables |
+| §3 | Separate product from the consumer app | ✅ | **`product-separation.test.ts` (12)**, protected-path check, `security-invariants` | **Now enforced, not just intended:** no imports either direction, no Collect surfaces in the consumer app, no Collect entry in the consumer deploy files, three independently deployable apps with distinct ports/domains and no `APP_TARGET` flag. Includes a non-vacuity assertion |
 | §4 | PulsePay-branded abstraction; provider never exposed to merchants | ✅ | `security-invariants.test.ts` (24), `e2e-financial-flow.test.ts` | Outbound payload asserted free of `flutterwave`; wire vocabulary confined to the adapter directory |
 | §5 | Provider abstraction; no Wema/Providus coupling | ✅ | `registry.test.ts` (18 + 3 blocked), `security-invariants` | Only the registry may import the adapter — enforced structurally, not by convention |
 | §6 | Multi-merchant isolation, server-enforced | ✅ | `tenant-isolation.test.ts` (19), `client.test.ts` (19), `e2e-failure-modes.test.ts` | RLS + `FORCE ROW LEVEL SECURITY`; cross-tenant read/IDOR/update/delete/insert all refused; cross-tenant read answers 404 not 403 |

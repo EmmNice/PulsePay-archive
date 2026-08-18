@@ -16,7 +16,7 @@ configuration and the security/audit hardening (audit trail wired into every pri
 per-IP auth brute-force limiting, HSTS, an `api_logs` access log). The first frontend deployable,
 the merchant dashboard (`collect-merchant`), carries the developer surface (API keys, webhook
 endpoints, API reference) and reads currency availability from the backend.
-**Backend: 986 tests passing across 51 files, 17 reported-blocked, 0 failing.
+**Backend: 998 tests passing across 52 files, 17 reported-blocked, 0 failing.
 Frontend: 178 passing (collect-ui 95, collect-merchant 41, collect-checkout 29, collect-admin 13).
 Typecheck clean across all packages; all three apps build independently.**
 
@@ -33,7 +33,7 @@ cd /path/to/PulsePay
 pnpm install
 
 pnpm --filter @workspace/collect-api run typecheck
-pnpm --filter @workspace/collect-api run test      # 986 pass, 17 reported blocked
+pnpm --filter @workspace/collect-api run test      # 998 pass, 17 reported blocked
 
 # The merchant dashboard (separate deployable):
 pnpm --filter @workspace/collect-merchant run typecheck
@@ -71,11 +71,35 @@ module) and `.kiro/steering/`.
   separate `lib/db/drizzle.collect.config.ts`, removing that conflict surface.
 - Namespace any steering files as `collect-*.md`.
 
-### 1.2 This product is not the consumer banking app
+### 1.2 This product is not the consumer banking app — and that is now enforced
 
-`artifacts/api-server` + `artifacts/pulsepay-web` are the **consumer neobank**. Collect is a separate
-product. It must not read or write consumer tables. The consumer Flutterwave integration
-(`api-server/src/flutterwave.ts`, v3, wallet funding + bills) stays exactly as it is.
+`artifacts/api-server` + `artifacts/pulsepay-web` + `artifacts/pulsepay-mobile` are the **consumer
+neobank**. Collect is a separate operational product belonging to the same company. It is **not** a
+feature, module or tab of the consumer app.
+
+**Hard rules, per explicit owner instruction:**
+
+- The consumer application contains **no** Collect screens, navigation, staff tools,
+  merchant-management, settlement/reconciliation tooling or admin functionality — not even a link.
+- **No imports cross the boundary in either direction**, and no package depends on the other product.
+  Collect carries its own money module and webhook pipeline rather than reaching across; that
+  duplication is a tracked convergence, not something to fix by coupling.
+- The consumer app never reads or writes the `collect` schema.
+- `collect-merchant`, `collect-checkout` and `collect-admin` stay **independently deployable** — own
+  package, bundle, routes, permissions, staff roles, navigation, port, domain and lifecycle. Never an
+  `APP_TARGET`-style flag building several apps from one package; that pattern already put an admin
+  console on a customer domain here.
+- **Never add a Collect service to `railway.toml` or `vercel.json`.** Those deploy the consumer
+  product. Collect's configuration is `DEPLOYMENT.md`, in separate projects.
+
+**What sharing is permitted:** one Postgres instance (Collect in its own schema, roles and RLS), the
+pnpm workspace and its catalogue, and `@workspace/collect-ui` *among the three Collect apps only*.
+Shared infrastructure is not permission to merge the products, and not for convenience.
+
+**Enforced by `collect-api/src/__tests__/product-separation.test.ts`** — 12 tests that fail the build
+if the boundary is crossed, including one asserting the guard is not vacuous. If it fails, fix the
+crossing, not the test. The rule is also recorded as always-on steering in
+`.kiro/steering/collect-product-separation.md`.
 
 ### 1.3 The earlier discovery documents are superseded
 
