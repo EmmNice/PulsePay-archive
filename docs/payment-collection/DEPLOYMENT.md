@@ -22,9 +22,14 @@ would put two separate operational products behind:
 - **one set of domains and one CDN configuration** — which is exactly how an admin console became
   reachable on a customer domain in this repository before.
 
-Shared infrastructure (one Postgres instance, one pnpm workspace) is permitted where the
-architecture requires it. It is **not** a licence to merge deployments. `product-separation.test.ts`
-asserts Collect stays out of those two files, so this decision cannot be quietly reversed.
+Shared infrastructure is permitted only where the architecture requires it, and it is **not** a
+licence to merge deployments. `product-separation.test.ts` asserts Collect stays out of those two
+files, so this decision cannot be quietly reversed.
+
+**The database is the one open question, and it is not decided.** Railway's private network is scoped
+to a single project, so "separate Railway project" and "shared database over private networking" are
+mutually exclusive — see `DATABASE-ARCHITECTURE-DECISION.md`, which is **awaiting owner approval**.
+Nothing in this document assumes an outcome.
 
 ---
 
@@ -112,9 +117,15 @@ essentials:
 | `COLLECT_TRUST_PROXY` | `true` only behind a proxy we control |
 | `COLLECT_RATE_LIMIT_*`, `COLLECT_AUTH_RATE_LIMIT_*` | per-credential and per-IP limits |
 
-The database is a **shared instance with a separate `collect` schema**, its own tables, its own roles
-and its own row-level security. That is the one place infrastructure is deliberately shared, and it
-shares no tables with the consumer product.
+**Which PostgreSQL instance this points at is an open decision awaiting approval** —
+`DATABASE-ARCHITECTURE-DECISION.md` sets out the two options (Collect's own database vs controlled
+cross-project access to the consumer's) with their security, cost, backup, migration and operational
+implications, and recommends Collect's own.
+
+What is **not** in question either way: Collect uses its own `collect` schema, its own tables, its own
+`collect_app` least-privilege role and its own row-level security, and shares no tables with the
+consumer product. Those exist to isolate merchants from each other inside Collect and are unchanged by
+the instance decision.
 
 Run migrations before starting: `pnpm --filter @workspace/collect-api run db:migrate` as the **owner**
 role, while the service itself connects as `collect_app`.

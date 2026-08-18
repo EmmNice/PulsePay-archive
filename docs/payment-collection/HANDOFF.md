@@ -92,9 +92,15 @@ feature, module or tab of the consumer app.
 - **Never add a Collect service to `railway.toml` or `vercel.json`.** Those deploy the consumer
   product. Collect's configuration is `DEPLOYMENT.md`, in separate projects.
 
-**What sharing is permitted:** one Postgres instance (Collect in its own schema, roles and RLS), the
-pnpm workspace and its catalogue, and `@workspace/collect-ui` *among the three Collect apps only*.
-Shared infrastructure is not permission to merge the products, and not for convenience.
+**What sharing is permitted:** the pnpm workspace and its catalogue, and `@workspace/collect-ui`
+*among the three Collect apps only*. Shared infrastructure is not permission to merge the products,
+and not for convenience.
+
+**The database instance is an OPEN DECISION, not a settled one.** Railway's private network is scoped
+to a single project, so a separate Collect project cannot reach a database in the consumer project
+privately. `DATABASE-ARCHITECTURE-DECISION.md` documents both options and awaits owner approval — do
+not configure a connection string until it is approved. Collect's own `collect` schema,
+`collect_app` least-privilege role and RLS apply either way.
 
 **Enforced by `collect-api/src/__tests__/product-separation.test.ts`** — 12 tests that fail the build
 if the boundary is crossed, including one asserting the guard is not vacuous. If it fails, fix the

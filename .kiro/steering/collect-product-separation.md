@@ -37,9 +37,13 @@ a feature, module, tab or section of the consumer application.
 
 Only where the architecture explicitly requires it:
 
-- **One Postgres instance**, with Collect in its own `collect` schema, its own roles and its own RLS.
 - **The pnpm workspace and its dependency catalogue** — build tooling, which says nothing about
   product boundaries.
+- **The database instance is an open decision, not a permission.** Collect always has its own
+  `collect` schema, `collect_app` least-privilege role and RLS. Whether that lives on its own
+  PostgreSQL or on a shared one is pending owner approval — see
+  `docs/payment-collection/DATABASE-ARCHITECTURE-DECISION.md`. Do not assume cross-project database
+  connectivity: Railway's private network is scoped to a single project.
 - **`@workspace/collect-ui`**, shared *only among the three Collect apps*, as source. It is never
   consumed by the consumer product.
 

@@ -15,13 +15,21 @@
  *
  * WHAT IS LEGITIMATELY SHARED, and why that is not a merge:
  *
- *   · One Postgres INSTANCE, with Collect in its own `collect` schema, its own tables, its own
- *     database roles and its own row-level security. Shared infrastructure, separate data.
  *   · The pnpm workspace and its dependency catalogue — a build-tooling convenience that says
- *     nothing about product boundaries.
+ *     nothing about product boundaries. One repository, two products.
  *
- * Neither of those permits shared code, shared screens, shared navigation, shared staff tooling
- * or a shared deployment. This file draws that line precisely.
+ * WHAT IS NOT YET DECIDED, and must not be assumed by anything in this repository:
+ *
+ *   · Which Postgres INSTANCE Collect runs on. Collect owns its own `collect` schema, its own
+ *     tables, its own least-privilege role and its own row-level security either way — that data
+ *     design is settled. Whether that schema lives on a dedicated Collect database or on the
+ *     consumer's is an open infrastructure decision awaiting the owner's approval, recorded in
+ *     `docs/payment-collection/DATABASE-ARCHITECTURE-DECISION.md`. In particular, nothing here may
+ *     assume cross-project database connectivity exists.
+ *
+ * Neither the shared workspace nor any shared instance would permit shared code, shared screens,
+ * shared navigation, shared staff tooling or a shared deployment. This file draws that line
+ * precisely.
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
@@ -350,5 +358,193 @@ describe("Payment Collection is absent from the consumer deployment configuratio
     for (const app of COLLECT_DEPLOYABLES) {
       expect(contents, `DEPLOYMENT.md does not cover ${app}`).toContain(app);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. Collect carries its own deployment configuration, per service
+// ---------------------------------------------------------------------------
+
+/** Every Collect service that gets deployed, and the health endpoint each one answers on. */
+const COLLECT_SERVICES = [
+  { name: "collect-api", health: "/v1/ready", static: false },
+  { name: "collect-merchant", health: "/health", static: true },
+  { name: "collect-checkout", health: "/health", static: true },
+  { name: "collect-admin", health: "/health", static: true },
+] as const;
+
+describe("each Collect service carries its own deployment configuration", () => {
+  /*
+   * Section 4 proves Collect is ABSENT from the consumer's deploy files. That alone is satisfied by
+   * Collect having no deployment configuration at all — which is precisely the state that invites
+   * the next person to reach for the consumer's `railway.toml`, because it is the only deploy file
+   * in the repository. The boundary holds only if Collect's own configuration exists and is
+   * per-service.
+   */
+
+  it("gives every service its own railway.json, built from its own Dockerfile", () => {
+    for (const { name } of COLLECT_SERVICES) {
+      const configPath = path.join(ARTIFACTS, name, "railway.json");
+      expect(existsSync(configPath), `${name} has no railway.json`).toBe(true);
+
+      const config = JSON.parse(readFileSync(configPath, "utf8")) as {
+        build?: { builder?: string; dockerfilePath?: string; watchPatterns?: string[] };
+        deploy?: { healthcheckPath?: string };
+      };
+
+      /*
+       * An explicit Dockerfile rather than build auto-detection. Nixpacks/Railpack decide what to
+       * do by inspecting the repository, and this repository contains two products and six
+       * packages — an inference that is correct today and silently wrong after the next package is
+       * added. The build must be stated, not guessed.
+       */
+      expect(config.build?.builder, `${name} does not pin its builder`).toBe("DOCKERFILE");
+      expect(config.build?.dockerfilePath, `${name} dockerfilePath`).toBe(
+        `artifacts/${name}/Dockerfile`,
+      );
+      expect(existsSync(path.join(ARTIFACTS, name, "Dockerfile")), `${name} Dockerfile`).toBe(true);
+    }
+  });
+
+  it("gives every service its own health check, so a failed deploy is not promoted", () => {
+    for (const { name, health } of COLLECT_SERVICES) {
+      const config = JSON.parse(
+        readFileSync(path.join(ARTIFACTS, name, "railway.json"), "utf8"),
+      ) as { deploy?: { healthcheckPath?: string } };
+      expect(config.deploy?.healthcheckPath, `${name} health check`).toBe(health);
+    }
+  });
+
+  it("scopes every service's rebuild to its own files, so lifecycles stay separate", () => {
+    /*
+     * THE POINT OF THE WHOLE SECTION.
+     *
+     * "Independently deployable" is a claim about the deploy trigger, not about the folder layout.
+     * If a service watches the whole repository then a consumer-only commit redeploys Collect, and
+     * the two products share a release cadence and a blast radius no matter how separate their
+     * code is. Each service rebuilds for its own directory, its shared UI library where it uses
+     * one, and the workspace files that change its dependency graph — nothing else.
+     */
+    for (const { name, static: isStatic } of COLLECT_SERVICES) {
+      const config = JSON.parse(
+        readFileSync(path.join(ARTIFACTS, name, "railway.json"), "utf8"),
+      ) as { build?: { watchPatterns?: string[] } };
+      const patterns = config.build?.watchPatterns;
+
+      expect(patterns, `${name} watches everything — no watchPatterns`).toBeTruthy();
+      expect(patterns, `${name} does not watch its own directory`).toContain(
+        `artifacts/${name}/**`,
+      );
+
+      // Frontends share the Collect design system, so a token change must reach them.
+      if (isStatic) {
+        expect(patterns, `${name} would miss a collect-ui change`).toContain(
+          "artifacts/collect-ui/**",
+        );
+      }
+
+      // No consumer path, and no repository-wide pattern that would sweep one up.
+      for (const pattern of patterns!) {
+        expect(pattern, `${name} watches a consumer path`).not.toMatch(
+          /api-server|pulsepay-web|pulsepay-mobile/,
+        );
+        expect(pattern, `${name} watches the whole repository via ${pattern}`).not.toMatch(
+          /^(\*\*|\*\*\/\*|\.\/\*\*)$/,
+        );
+      }
+    }
+  });
+
+  it("serves each static app from its own Caddyfile, and actually serves files", () => {
+    for (const { name, static: isStatic } of COLLECT_SERVICES) {
+      if (!isStatic) continue;
+      const caddyfilePath = path.join(ARTIFACTS, name, "Caddyfile");
+      expect(existsSync(caddyfilePath), `${name} has no Caddyfile`).toBe(true);
+      const caddyfile = readFileSync(caddyfilePath, "utf8");
+
+      // Railway assigns the port; a hard-coded one binds to nothing reachable.
+      expect(caddyfile, `${name} ignores Railway's $PORT`).toMatch(/\{\$PORT/);
+
+      /*
+       * `file_server` is not boilerplate. With `try_files {path} /index.html` present and
+       * `file_server` absent, Caddy resolves every request to index.html and returns HTML with a
+       * 200 for `/assets/index-*.js` — the app loads a blank page and the browser console shows a
+       * MIME type error, with no failed health check and no failed deploy to point at it. This
+       * exact omission was hit while verifying these images.
+       */
+      expect(caddyfile, `${name} has try_files without file_server`).toMatch(/file_server/);
+      expect(caddyfile, `${name} does not fall back to index.html for SPA routes`).toMatch(
+        /try_files\s+\{path\}\s+\/index\.html/,
+      );
+      // The health check asserted above has to have something answering it.
+      expect(caddyfile, `${name} serves no /health`).toMatch(/handle\s+\/health/);
+    }
+  });
+
+  it("keeps Collect's deployment configuration out of the repository root", () => {
+    /*
+     * The root belongs to the consumer product. A `railway.json` there would be picked up for
+     * whichever service Railway builds from the root, quietly making one file govern both
+     * products — the same merge section 4 prohibits, arriving from the other direction.
+     */
+    for (const entry of readdirSync(REPO)) {
+      if (!/^railway\./.test(entry)) continue;
+      const contents = readFileSync(path.join(REPO, entry), "utf8");
+      expect(contents, `${entry} at the repo root configures a Collect service`).not.toMatch(
+        /collect-(api|merchant|checkout|admin|ui)/,
+      );
+    }
+    expect(existsSync(path.join(REPO, "railway.json")), "a railway.json appeared at the root").toBe(
+      false,
+    );
+  });
+
+  it("documents the Railway project setup, including every service and its variables", () => {
+    /*
+     * The configuration files above describe how each service BUILDS. They cannot express what a
+     * human has to create in Railway: two separate projects, the domains, and the environment
+     * variables — none of which live in the repository. Without that runbook the separation is one
+     * person's memory.
+     */
+    const setupPath = path.join(REPO, "docs/payment-collection/RAILWAY-SETUP.md");
+    expect(existsSync(setupPath), "docs/payment-collection/RAILWAY-SETUP.md is missing").toBe(true);
+    const setup = readFileSync(setupPath, "utf8");
+
+    for (const { name } of COLLECT_SERVICES) {
+      expect(setup, `RAILWAY-SETUP.md does not cover ${name}`).toContain(name);
+    }
+
+    // The secrets that cannot be defaulted: without these the API must not be deployed at all.
+    for (const variable of [
+      "COLLECT_API_KEY_PEPPER",
+      "COLLECT_ENCRYPTION_KEY",
+      "COLLECT_FLW_SECRET_KEY",
+      "COLLECT_FLW_SECRET_HASH",
+      "COLLECT_CORS_ALLOWED_ORIGINS",
+      "COLLECT_API_BASE_URL",
+    ]) {
+      expect(setup, `RAILWAY-SETUP.md does not document ${variable}`).toContain(variable);
+    }
+  });
+
+  it("leaves the database instance decision open, rather than presupposing one", () => {
+    /*
+     * The owner has not yet approved where Collect's schema lives, and an unapproved decision that
+     * is written down as settled gets implemented by whoever reads it next. The options document
+     * must exist, must present both, and must not have quietly hardened into an instruction.
+     */
+    const decisionPath = path.join(REPO, "docs/payment-collection/DATABASE-ARCHITECTURE-DECISION.md");
+    expect(existsSync(decisionPath), "DATABASE-ARCHITECTURE-DECISION.md is missing").toBe(true);
+    const decision = readFileSync(decisionPath, "utf8");
+    expect(decision, "the decision document does not present both options").toMatch(/Option A/);
+    expect(decision, "the decision document does not present both options").toMatch(/Option B/);
+    expect(decision.toLowerCase(), "the decision document does not record that it is unapproved")
+      .toMatch(/approv/);
+
+    // And no committed configuration may already point Collect at a database.
+    const setup = readFileSync(path.join(REPO, "docs/payment-collection/RAILWAY-SETUP.md"), "utf8");
+    expect(setup, "RAILWAY-SETUP.md contains a concrete Postgres connection string").not.toMatch(
+      /postgres(ql)?:\/\/[^\s`'"]*[a-z0-9]{16}/i,
+    );
   });
 });

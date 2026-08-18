@@ -1,0 +1,42 @@
+# Caddy configuration for the PulsePay Collect platform admin console.
+#
+# Directives follow Railway's SPA routing guidance
+# (https://docs.railway.com/guides/spa-routing-configuration).
+#
+# THIS CONSOLE CAN SEE ACROSS MERCHANTS, so it is the most sensitive of the three surfaces — and it
+# currently has NO application-level authentication, because the Collection API has no
+# platform-staff actor to authenticate against. Until that exists, treat this service as
+# network-restricted infrastructure: put it behind Railway's networking controls, a VPN or an
+# authenticating proxy. These headers are defence-in-depth, not access control.
+
+:{$PORT:8080} {
+	auto_https off
+	trusted_proxies static private_ranges 100.0.0.0/8
+
+	root * /srv/dist
+	encode gzip
+
+	handle /health {
+		respond "ok" 200
+	}
+
+	@assets path /assets/*
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+
+	@html path / /index.html
+	header @html Cache-Control "no-cache, no-store, must-revalidate"
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		# Being found by accident is a security problem here, not an inconvenience.
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		-Server
+	}
+
+	try_files {path} /index.html
+
+	# REQUIRED — without it, asset requests are answered with index.html.
+	file_server
+}
