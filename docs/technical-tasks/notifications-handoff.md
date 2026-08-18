@@ -1,0 +1,290 @@
+# Notifications and deep links — handoff
+
+What is implemented, what has never been executed, and exactly what to check on the
+first deployment.
+
+Companion documents: [`expo-push-transport.md`](./expo-push-transport.md) for why the
+push architecture is shaped the way it is, and
+[`../../artifacts/pulsepay-mobile/docs/building.md`](../../artifacts/pulsepay-mobile/docs/building.md)
+for the mobile build.
+
+---
+
+## 1. Status, honestly
+
+| Area | State |
+|---|---|
+| Expo push transport (server) | Implemented, unit-tested, **never run against Postgres or Expo** |
+| Database migration | Written, idempotent, **never executed** |
+| Mobile client (both platforms) | Implemented, bundles to Hermes for iOS and Android |
+| iOS `aps-environment` | Implemented and **verified in generated Xcode projects** |
+| `.well-known` deep-link route | Implemented and tested; **awaiting two values that are not ours to invent** |
+| Legacy Web Push | Removed |
+
+**Nothing here has delivered a notification.** There was no database and no Expo project
+in the environment this was built in. The SQL is asserted as text, the delivery logic is
+unit-tested, and the iOS entitlement was checked by generating real Xcode projects —
+none of which is the same as a round trip through Postgres, APNs and FCM.
+
+---
+
+## 2. Environment variables to set
+
+None of these are in the repository, and two of them cannot be, because they are issued
+by Google and Apple.
+
+| Variable | Needed for | Where to get it |
+|---|---|---|
+| `EXPO_ACCESS_TOKEN` | Authenticating push sends | Expo dashboard → Account → Access tokens |
+| `ANDROID_APP_CERT_FINGERPRINTS` | `assetlinks.json` | **Play Console → App signing → App signing key certificate → SHA-256.** See the warning below. |
+| `APPLE_APP_TEAM_ID` | `apple-app-site-association` | Apple Developer → Membership → Team ID (10 uppercase alphanumerics) |
+
+All three are reported by `GET /api/diag/readiness`, which names the missing variable and
+what it breaks. Check it after the first deploy rather than assuming.
+
+Push **sends without** `EXPO_ACCESS_TOKEN`. It should still be set: without it Expo
+accepts a send from anyone who knows a device token, and tokens are not secrets — they
+travel through our own API.
+
+### The Android fingerprint has a trap in it
+
+Use the certificate **Google Play App Signing** uses, not your upload certificate.
+
+When Play re-signs your app — which it does by default — the certificate on the device is
+Play's, not the one you uploaded with. Publishing the upload certificate's fingerprint
+produces the hardest version of this bug to notice: **App Links verify on a sideloaded
+build and fail on the store build.** Every local test passes and every real customer's
+links open a browser.
+
+Read the value from the Play Console, not from your keystore.
+
+`ANDROID_APP_CERT_FINGERPRINTS` accepts several values separated by commas, semicolons or
+whitespace, so an upload certificate and Play's can both be listed during a key rotation.
+Format is 32 colon-separated hex bytes, exactly as the Play Console prints it. Case does
+not matter; it is normalised.
+
+A value that is present but malformed is treated as **absent**, and the reason is logged.
+That is deliberate: Android caches a failed verification, so serving a wrong fingerprint
+is worse than serving none — the cached failure outlives the fix.
+
+---
+
+## 3. iOS `aps-environment` — resolved
+
+`app.config.ts` now computes the entitlement from `EAS_BUILD_PROFILE`. Verified by
+generating an Xcode project for each profile and reading
+`ios/PulsePay/PulsePay.entitlements`:
+
+| `EAS_BUILD_PROFILE` | Entitlement | Signed with |
+|---|---|---|
+| unset (local `expo run:ios`) | `development` | development profile |
+| `development` | `development` | development profile |
+| `ios-simulator` | `development` | none — inert, no push token on a simulator |
+| `preview` | **`production`** | **distribution profile (ad-hoc)** |
+| `production` | `production` | distribution profile (App Store) |
+
+The `preview` row is the one worth understanding. **Ad-hoc is a distribution profile**, so
+an internal-tester build talks to *production* APNs, exactly like a store release. Reading
+"not the production profile" as "development" is the natural assumption and it is wrong
+for two of the four profiles — it would mean push silently never arriving for internal
+testers, and TestFlight refusing the upload.
+
+`withNotificationMode` **throws** if the `expo-notifications` plugin is missing from
+`app.json`, rather than appending it or passing the list through. A silent no-op is the
+exact failure the file exists to prevent: the build succeeds, the entitlement stays at the
+plugin default, and nobody finds out until Apple rejects the upload.
+
+### One consequence of a dynamic config
+
+`app.config.ts` means `eas build:configure` **cannot write the EAS project id
+automatically** — Expo refuses to modify a dynamic config. Run `eas init` and add the id
+to `app.json` under `extra.eas.projectId`. The mobile client reads it from there
+(`lib/notifications.ts` → `Constants.expoConfig?.extra?.eas?.projectId`) and **cannot
+obtain a push token without it**, so this is a prerequisite for push working at all, not
+a tidiness step.
+
+---
+
+## 4. The migration has not been run
+
+`artifacts/api-server/src/migrate_push_devices.ts`. Registered in `app.ts` and executed at
+boot, alongside the others.
+
+Creates `push_devices`, `push_outbox`, `push_receipts`, then
+`DROP TABLE IF EXISTS push_subscriptions`.
+
+Two properties to know:
+
+- **Idempotent.** Every statement is `IF NOT EXISTS` / `IF EXISTS`, so it is safe on a
+  fresh database or one already migrated. `IF EXISTS` on the drop is not defensive
+  padding: no migration ever created `push_subscriptions`, so it exists in some
+  environments and not others.
+- **Not fatal.** Unlike the five migrations that guard money — idempotency, fraud
+  monitoring, card encryption, the biller's uniqueness index, the lockout columns — a
+  failure here logs and the server continues serving. An account that cannot send a
+  notification still holds the customer's money correctly, and refusing to boot would
+  turn a silent notification into a total outage.
+
+**Because it is not fatal, a failure is quiet.** After the first deploy, read the log for
+either of:
+
+```
+[Push] push_devices, push_outbox, push_receipts ready; push_subscriptions dropped.
+Push devices migration failed — notifications will not be delivered, continuing to serve
+```
+
+Do not assume the first one appeared.
+
+---
+
+## 5. The seven post-deployment checks
+
+In order. Checks 6 and 7 are the ones that matter most, and check 7 exercises a path the
+previous implementation never got right.
+
+### 1. The migration ran
+
+```sql
+\d push_devices
+\d push_outbox
+\d push_receipts
+SELECT to_regclass('push_subscriptions');   -- expect NULL
+```
+
+Then confirm the two indexes the application's correctness depends on:
+
+```sql
+SELECT indexname FROM pg_indexes WHERE tablename IN ('push_devices','push_outbox');
+-- expect idx_push_devices_token (UNIQUE) and idx_push_outbox_dedupe (UNIQUE)
+```
+
+### 2. Configuration is reported
+
+```bash
+curl -s https://pulsepay.com.ng/api/diag/readiness | jq '.checks.pushNotifications, .checks.androidAppLinks, .checks.appleUniversalLinks'
+```
+
+### 3. A real device registers
+
+Open the app, enable notifications in Settings, then:
+
+```sql
+SELECT user_id, platform, disabled_at FROM push_devices ORDER BY created_at DESC LIMIT 5;
+```
+
+The settings row should read **"On for this device"**. If it says "Allowed, but this
+device could not be registered", permission was granted and no token was obtained —
+usually a missing `extra.eas.projectId` (see §3) or a simulator.
+
+### 4. Shared handset — the reassignment test
+
+**The data-leak test. Do not skip it.**
+
+1. Sign in as user A on a device. Confirm one `push_devices` row owned by A.
+2. Sign out. Sign in as user B **on the same device**.
+3. Query again.
+
+```sql
+SELECT user_id, token FROM push_devices WHERE token = '<the token>';
+```
+
+**Expect exactly one row, owned by B.** Two rows, or one row still owned by A, means the
+`UNIQUE (token)` constraint is not in place — and user B's phone would be delivered user
+A's transaction alerts.
+
+Then confirm the sign-out path independently: sign out and check the row is **gone**
+(`logout` calls `DELETE /api/push/expo-token` before clearing the session).
+
+### 5. One real card spend
+
+Drive a card-spend webhook, or make a real card transaction.
+
+```sql
+SELECT id, dedupe_key, status, attempts, last_error FROM push_outbox ORDER BY id DESC LIMIT 5;
+```
+
+Expect **one** row, `status` moving `pending → sent` within about a minute (the drain runs
+every 60s), and a notification on the handset. Then:
+
+```sql
+SELECT ticket_id, token FROM push_receipts ORDER BY created_at DESC LIMIT 5;
+```
+
+A ticket should be present, and gone within ~30 minutes once its receipt resolves.
+
+### 6. Replay the same webhook — no duplicate
+
+Send the identical webhook payload again.
+
+Expect **no second `push_outbox` row** and **no second notification**. Suppression is
+enforced twice independently: `card_webhook_events` stops the handler re-running, and
+`UNIQUE (push_outbox.dedupe_key)` stops a second enqueue even if it did.
+
+Also confirm the money did not move twice — the card balance and `card_transactions`
+should be unchanged. That is pre-existing behaviour, but this is the moment to see it.
+
+### 7. Uninstall, then send — `DeviceNotRegistered`
+
+**The path the old implementation never executed correctly.** Its cleanup called
+`deletePushSubscription("")` with an empty user id against a query filtering
+`WHERE user_id = ''`, so it never deleted anything and the table only grew.
+
+1. Note the device's token.
+2. **Uninstall the app.**
+3. Trigger a notification for that user.
+4. The send will report success — this is expected, and is the whole reason receipt
+   polling exists. `DeviceNotRegistered` arrives in the *receipt*, not the send response.
+5. Wait for a receipt poll (30 min; `RECEIPT_MIN_AGE_MS` is 15 min).
+
+```sql
+SELECT token, disabled_at, disabled_reason FROM push_devices WHERE token = '<the token>';
+-- expect disabled_at set, disabled_reason = 'DeviceNotRegistered'
+```
+
+Then confirm the disabled device is excluded from the next send: trigger another
+notification and check no message is attempted for that token.
+
+### And once both deep-link values are set
+
+```bash
+curl -sI https://pulsepay.com.ng/.well-known/assetlinks.json
+curl -sI https://pulsepay.com.ng/.well-known/apple-app-site-association
+```
+
+Both must return **200** with `content-type: application/json`, and **no redirect**.
+Before the variables are set they correctly return 404 — which is the honest answer,
+meaning "this domain declares no association". What must never appear is a **200 with
+HTML**: that was the old behaviour, where `serveStatic`'s catch-all answered both URLs
+with the SPA shell and the verifiers received a success status and a non-JSON body.
+
+Then tap a real `https://pulsepay.com.ng/app/...` link on each platform and confirm it
+opens the app rather than a browser. Android verification can be inspected with:
+
+```bash
+adb shell pm get-app-links ng.com.pulsepay.app
+```
+
+---
+
+## 6. Things deliberately left alone
+
+- **The Allawee money path is unchanged.** The notification is the last statement in the
+  branch, after the idempotency gate, the balance update and the ledger insert. It is
+  `void`ed, opens no transaction, takes no lock, makes no network call, and `notifyUser`
+  cannot throw — which matters because an escaping rejection would answer 500, and Allawee
+  retries a 500, turning a notification failure into repeated webhook deliveries against
+  an already-moved balance. Five tests in
+  `notifications/__tests__/webhook-notification-isolation.test.ts` assert that
+  arrangement, because it is a property of *placement* that no unit test of `notifyUser`
+  could observe.
+- **The outbox insert stays outside the money transaction.** Inside it would be atomic,
+  but a notification failure would roll back the debit. A missed notification is possible
+  and is preferred over a failed debit.
+- **Browser push is gone and is not coming back as a parallel path.** In-app
+  notifications still work everywhere via `GET /api/notifications`. If browser push is
+  wanted again it belongs behind `notifyUser` as a second transport, which is the point of
+  routing everything through one function.
+- **`public/sw.js` is a self-unregistering stub, not deleted.** Deleting it uninstalls
+  nothing: a 404 on the script leaves the last-fetched version installed, so every past
+  visitor would keep a dead worker indefinitely. Once deployed long enough for active
+  browsers to pick it up, the file can be removed for real.

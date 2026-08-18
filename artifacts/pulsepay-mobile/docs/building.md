@@ -160,7 +160,15 @@ Two files are needed, served from the api-server ahead of the static catch-all, 
 }
 ```
 
-Neither value is in this repository:
+Both documents are now served by the api-server, from two environment variables, and
+`GET /api/diag/readiness` reports whether each is set:
+
+| Variable | Document |
+|---|---|
+| `ANDROID_APP_CERT_FINGERPRINTS` | `/.well-known/assetlinks.json` |
+| `APPLE_APP_TEAM_ID` | `/.well-known/apple-app-site-association` |
+
+Neither value is in this repository, and neither can be:
 
 - The Android fingerprint must be the certificate **Google Play App Signing** uses,
   not the upload certificate, whenever Play re-signs the app. Read it from the Play
@@ -168,17 +176,33 @@ Neither value is in this repository:
   builds while passing on sideloaded ones — the hardest version of this bug to see.
 - The Apple team id needs the Developer account.
 
-Until both are served, an `https://pulsepay.com.ng/app/...` link opens the browser
-instead of the app. The `pulsepay://` custom scheme is unaffected and works today.
-Serving a file with a wrong fingerprint is worse than serving none, because Android
-caches a failed verification.
+The two are independent on purpose, because they arrive at different times: the
+fingerprint is available as soon as the app is uploaded to Play, the team id needs an
+account that may not exist yet. Either platform can go live without the other.
+
+While a variable is unset the route answers **404**, which is the honest answer — it
+means the domain declares no association. A value that is present but malformed is
+treated as unset and the reason is logged, because serving a wrong fingerprint is worse
+than serving none: Android caches a failed verification, so the cached failure outlives
+the fix.
+
+Until each is set, an `https://pulsepay.com.ng/app/...` link opens the browser on that
+platform. The `pulsepay://` custom scheme is unaffected and works today.
+
+Setup and verification steps are in
+[`docs/technical-tasks/notifications-handoff.md`](../../../docs/technical-tasks/notifications-handoff.md).
 
 ## Notifications
 
 The client is complete on both platforms — permission handling, Android channels, the
 foreground handler, and tap routing. The server side now exists too; see
 [`docs/technical-tasks/expo-push-transport.md`](../../../docs/technical-tasks/expo-push-transport.md)
-for the architecture.
+for the architecture and
+[`docs/technical-tasks/notifications-handoff.md`](../../../docs/technical-tasks/notifications-handoff.md)
+for the environment variables and the checks to run after the first deployment.
+
+**Nothing has delivered a notification yet.** There was no database and no Expo project
+in the environment this was built in, so the migration has never been executed.
 
 ### How a device becomes reachable
 
@@ -195,26 +219,35 @@ for the architecture.
 Sending is queued, never inline: a trigger writes one row to `push_outbox` and a cron
 worker delivers it. Nothing on a money path waits for Expo.
 
-### One thing still deliberately unfinished
+### iOS `aps-environment` is computed per build profile
 
-**iOS `aps-environment` is pinned to development.**
+`app.config.ts` sits over `app.json` and sets the `expo-notifications` plugin's `mode`
+from `EAS_BUILD_PROFILE`. Verified by generating an Xcode project for each profile and
+reading the entitlements:
 
-The `expo-notifications` plugin writes this entitlement and defaults it to
-`development`. Verified in a generated project:
+| `EAS_BUILD_PROFILE` | Entitlement | Signed with |
+|---|---|---|
+| unset (local `expo run:ios`) | `development` | development profile |
+| `development` | `development` | development profile |
+| `ios-simulator` | `development` | inert — a simulator gets no push token |
+| `preview` | **`production`** | **distribution profile (ad-hoc)** |
+| `production` | `production` | distribution profile (App Store) |
 
-```xml
-<key>aps-environment</key><string>development</string>
-```
+`preview` is the row worth understanding. **Ad-hoc is a distribution profile**, so an
+internal-tester build talks to production APNs exactly like a store release. Reading
+"not the production profile" as "development" is the natural assumption and it is wrong
+for two of the four profiles — push would silently never arrive for internal testers,
+and TestFlight would refuse the upload.
 
-Development and TestFlight/App Store builds need *different* values, and `app.json`
-is static so it cannot vary per profile. Left at the default because Android is the
-near-term target and there is no Apple account yet — but **a production iOS build
-needs `mode: "production"` on the plugin**, and shipping with `development` means push
-silently fails for every App Store user.
+`withNotificationMode` throws if the plugin is missing from `app.json` rather than
+appending it, because a silent no-op is the failure this file exists to prevent: the
+build succeeds and the entitlement quietly stays at the default.
 
-The clean fix is to convert `app.json` to `app.config.ts` and drive `mode` from
-`process.env.EAS_BUILD_PROFILE`. That is a structural change and was left out on
-purpose; do it when iOS distribution becomes real.
+**A dynamic config has one consequence.** `eas build:configure` cannot write the EAS
+project id automatically, because Expo refuses to modify a dynamic config. Run
+`eas init` and put the id in `app.json` under `extra.eas.projectId`. The client reads it
+from there and **cannot obtain a push token without it**, so it is a prerequisite for
+push working at all.
 
 ### Android channels are fixed at creation
 

@@ -160,6 +160,7 @@ import {
  */
 import { notifyAllUsers, notifyUser } from "../notifications/notifyUser";
 import { isExpoPushToken, pushConfig } from "../notifications/config";
+import { deepLinkConfig } from "../deepLinks/config";
 import { isProduction as isProductionEnv, testModeAllowed, testModeRequestedButRefused } from "../env";
 import {
   enforceKycLimits,
@@ -480,6 +481,8 @@ export async function registerRoutes(
       emailProviderProblem: activeEmailProviderProblem(),
       smsConfigured,
       expoPushConfigured: pushConfig.configured,
+      androidAppLinksConfigured: deepLinkConfig.androidConfigured,
+      appleUniversalLinksConfigured: deepLinkConfig.appleConfigured,
       /*
        * The ACTIVE provider's own view of itself.
        *
