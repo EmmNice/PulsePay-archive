@@ -1,10 +1,10 @@
 import React from 'react';
-import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { VaultItem } from '@/components/VaultItem';
@@ -13,9 +13,8 @@ import type { Vault } from '@/lib/types';
 
 export default function MoreScreen() {
   const colors = useColors();
-  const insets = useSafeAreaInsets();
   const { user, logout } = useAuth();
-  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const { topPad, tabBarClearance } = useScreenLayout();
 
   const vaultQ = useQuery({
     queryKey: ['vaults'],
@@ -156,7 +155,7 @@ export default function MoreScreen() {
         <Text style={[styles.logoutText, { color: colors.destructive }]}>Sign out</Text>
       </TouchableOpacity>
 
-      <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 80 }} />
+      <View style={{ height: tabBarClearance }} />
     </ScrollView>
   );
 }

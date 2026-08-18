@@ -1,9 +1,9 @@
 import React from 'react';
-import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 
 interface Option {
   icon: keyof typeof Feather.glyphMap;
@@ -39,8 +39,7 @@ const OPTIONS: Option[] = [
 
 export default function TransferScreen() {
   const colors = useColors();
-  const insets = useSafeAreaInsets();
-  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const { topPad, tabBarClearance } = useScreenLayout();
 
   return (
     <ScrollView
@@ -73,7 +72,7 @@ export default function TransferScreen() {
         ))}
       </View>
 
-      <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 80 }} />
+      <View style={{ height: tabBarClearance }} />
     </ScrollView>
   );
 }

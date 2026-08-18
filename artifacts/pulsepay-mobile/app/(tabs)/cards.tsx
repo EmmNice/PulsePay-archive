@@ -2,7 +2,6 @@ import React from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Platform,
   RefreshControl,
   StyleSheet,
   Text,
@@ -10,18 +9,17 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
 import { CardItem } from '@/components/CardItem';
 import type { Card } from '@/lib/types';
 
 export default function CardsScreen() {
   const colors = useColors();
-  const insets = useSafeAreaInsets();
-  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const { topPad, tabBarClearance } = useScreenLayout();
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ['cards'],
@@ -81,13 +79,15 @@ export default function CardsScreen() {
           )
         }
         ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
-        contentContainerStyle={styles.list}
+        // The clearance belongs to the list's content, not to a sibling view. As
+        // a sibling it shortened the list instead of padding it, so the last card
+        // stayed underneath the absolutely-positioned tab bar.
+        contentContainerStyle={[styles.list, { paddingBottom: tabBarClearance }]}
         refreshControl={
           <RefreshControl refreshing={false} onRefresh={refetch} tintColor={colors.primary} />
         }
         showsVerticalScrollIndicator={false}
       />
-      <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom }} />
     </View>
   );
 }
@@ -98,7 +98,7 @@ const styles = StyleSheet.create({
   heading: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
   sub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
   addBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  list: { paddingHorizontal: 20, paddingBottom: 100 },
+  list: { paddingHorizontal: 20 },
   loader: { marginTop: 40 },
   empty: { alignItems: 'center', gap: 10, paddingTop: 60, paddingHorizontal: 32 },
   emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 18 },

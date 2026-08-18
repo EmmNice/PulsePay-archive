@@ -5,7 +5,7 @@ import { Feather } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
 import { Tabs } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 
 export default function TabLayout() {
   const colors = useColors();
@@ -13,7 +13,7 @@ export default function TabLayout() {
   const isDark = colorScheme === 'dark';
   const isIOS = Platform.OS === 'ios';
   const isWeb = Platform.OS === 'web';
-  const insets = useSafeAreaInsets();
+  const { tabBarHeight, bottomPad } = useScreenLayout();
 
   return (
     <Tabs
@@ -27,8 +27,11 @@ export default function TabLayout() {
           borderTopWidth: isWeb ? StyleSheet.hairlineWidth : 0,
           borderTopColor: colors.border,
           elevation: 0,
-          paddingBottom: isWeb ? 4 : insets.bottom,
-          height: isWeb ? 56 : 83,
+          // `height` is the whole bar and `paddingBottom` is reserved inside it,
+          // so the icons sit in `tabBarHeight - bottomPad` — the content row —
+          // and the inset stays clear for the home indicator or nav bar.
+          paddingBottom: isWeb ? 4 : bottomPad,
+          height: tabBarHeight,
         },
         tabBarLabelStyle: {
           fontFamily: 'PlusJakartaSans_500Medium',
