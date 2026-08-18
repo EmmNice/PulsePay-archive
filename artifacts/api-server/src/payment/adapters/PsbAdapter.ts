@@ -25,7 +25,7 @@
  */
 
 import * as psb from "../../psb-waas.js";
-import { toPsbDateOfBirth, toPsbGender } from "../../psb-format.js";
+import { toPsbDateOfBirth, toPsbGender, toPsbIdDate } from "../../psb-format.js";
 import { classifyProviderError, UnsupportedOperationError, ValidationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
 import type {
@@ -378,6 +378,26 @@ export class PsbAdapter implements IPaymentProvider {
       };
     }
 
+    /*
+     * Normalise the document dates before they reach the provider.
+     *
+     * These were the only 9PSB dates sent unvalidated — see `toPsbIdDate`. A
+     * malformed date now fails here, naming the field, instead of becoming an
+     * opaque provider rejection that looks like a KYC problem.
+     */
+    let idIssueDate: string;
+    let idExpiryDate: string | undefined;
+    try {
+      idIssueDate = toPsbIdDate(d.idIssueDate, "idIssueDate");
+      idExpiryDate = d.idExpiryDate ? toPsbIdDate(d.idExpiryDate, "idExpiryDate") : undefined;
+    } catch (e: any) {
+      return {
+        status: "FAILED",
+        message: e?.message ?? "An identity document date could not be read.",
+        meta: { field: e?.message?.startsWith("idExpiryDate") ? "idExpiryDate" : "idIssueDate" },
+      };
+    }
+
     try {
       const res = await psb.walletUpgrade({
         accountNumber: params.accountNumber,
@@ -385,12 +405,17 @@ export class PsbAdapter implements IPaymentProvider {
         nin: params.nin,
         accountName: params.accountName,
         /*
-         * `channelType` does not appear in the WaaS v3.1 §6a field list. It is our
-         * own invention, retained because removing it is a live-behaviour change
-         * that needs a sandbox run to confirm — 9PSB answers unexpected
-         * parameters with code 96 ("Invalid Operation – mostly when invalid
-         * parameters are supplied"), so it is a candidate cause of upgrade
-         * rejections and should be tested with and without.
+         * `channelType` IS part of the provider's contract.
+         *
+         * This comment previously claimed the opposite — "it is our own invention…
+         * a candidate cause of upgrade rejections" — and named it as the first
+         * thing to try removing when Tier 2 failed. That was wrong, and wrong in
+         * the expensive direction: it pointed debugging at a correct field.
+         * 9PSB's own Postman collection ("WALLET AS A SERVICE - BUEZ Final",
+         * WALLET / wallet Upgrade) lists `channelType` in the request body
+         * alongside accountNumber, bvn, nin, accountName, phoneNumber, tier and
+         * email. See docs/9psb-waas.postman.json, which is that collection
+         * committed verbatim.
          */
         channelType: "WAAS",
         phoneNumber: params.phoneNumber,
@@ -399,8 +424,8 @@ export class PsbAdapter implements IPaymentProvider {
         userPhoto: d.userPhoto,
         idType,
         idNumber: d.idNumber,
-        idIssueDate: d.idIssueDate,
-        idExpiryDate: d.idExpiryDate,
+        idIssueDate,
+        idExpiryDate,
         idCardFront: d.idCardFront,
         idCardBack: d.idCardBack,
         houseNumber: d.houseNumber,

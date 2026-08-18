@@ -105,3 +105,58 @@ export function normalizeGenderLabel(
     return null;
   }
 }
+
+
+/**
+ * Normalise an identity-document date for `wallet_upgrade` (§6a).
+ *
+ * ## Why this exists
+ *
+ * `idIssueDate` and `idExpiryDate` were the only dates in the whole 9PSB
+ * integration that reached the provider unvalidated and unconverted — passed
+ * straight from `documents.idIssueDate` through `PsbAdapter` to the wire. Its
+ * sibling `dateOfBirth` has `toPsbDateOfBirth` precisely because sending 9PSB a
+ * date in the wrong shape fails with an opaque error, and there was no reason for
+ * these two to be treated differently. A customer typing `12/2020`, or a client
+ * sending an empty string, would have been forwarded verbatim.
+ *
+ * ## About the format
+ *
+ * 9PSB's own Postman collection types these two fields as `<dateTime>`, while
+ * every date it documents with an explicit format uses one of two conventions:
+ * `open_wallet.dateOfBirth` is `dd/MM/yyyy` (§3), and the corporate endpoints
+ * (`companyRegDate`, `directors[].dateOfBirth`, `accountSignatories[].dateOfBirth`)
+ * are `yyyy-MM-dd`. The collection gives no example value for the upgrade dates,
+ * so the exact wire format is genuinely unconfirmed.
+ *
+ * `yyyy-MM-dd` is emitted because it is what both clients already send and what
+ * the provider documents for every other ISO-style date — so this is not a
+ * behaviour change, it is the missing validation plus ONE place to change if a
+ * sandbox run proves otherwise. Do not scatter this conversion at call sites.
+ *
+ * @throws when the input is absent or is not a real calendar date.
+ */
+export function toPsbIdDate(input: string | null | undefined, field = "date"): string {
+  const raw = (input ?? "").trim();
+  if (!raw) throw new Error(`${field} is required for a 9PSB wallet upgrade`);
+
+  // dd/MM/yyyy — accepted on the way in, since that is what §3 uses elsewhere.
+  const dmy = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(raw);
+  if (dmy) {
+    const [, d, m, y] = dmy;
+    assertRealDate(Number(y), Number(m), Number(d), raw);
+    return `${y}-${m}-${d}`;
+  }
+
+  // yyyy-MM-dd, optionally carrying a time component we discard.
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+  if (iso) {
+    const [, y, m, d] = iso;
+    assertRealDate(Number(y), Number(m), Number(d), raw);
+    return `${y}-${m}-${d}`;
+  }
+
+  throw new Error(
+    `${field} "${raw}" is not a recognised format — expected yyyy-MM-dd or dd/MM/yyyy`,
+  );
+}
