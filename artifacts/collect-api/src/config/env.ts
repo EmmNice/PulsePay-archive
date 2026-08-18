@@ -32,7 +32,9 @@ export const DATA_ENVIRONMENTS = ["sandbox", "production"] as const;
 export type DataEnvironment = (typeof DATA_ENVIRONMENTS)[number];
 
 export class ConfigError extends Error {
-  override readonly name = "ConfigError";
+  // Typed as `string` rather than the literal so subclasses can narrow it. A
+  // literal here makes every subclass override a TS2416 error.
+  override readonly name: string = "ConfigError";
 }
 
 function raw(name: string): string | undefined {

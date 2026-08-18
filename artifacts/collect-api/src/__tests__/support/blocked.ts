@@ -16,18 +16,30 @@
 
 import { afterAll, test } from "vitest";
 
-export type BlockerId =
-  | "FLW-CRED"
-  | "FLW-MERCHANT-STRUCTURE"
-  | "FLW-EGRESS-IP"
-  | "FLW-SETTLEMENT-APPROVAL"
-  | "FLW-METHODS"
-  | "FLW-WEBHOOK-SIG"
-  | "FLW-ACCOUNT-SEPARATION"
-  | "FLW-LIMITS-FEES"
-  | "FLW-VA-STATIC-IDENTITY"
-  | "FLW-MFB-ACCOUNT-IDENTITY"
-  | "COLLECT-CUSTOMER-SEMANTICS";
+/**
+ * Every blocker id, as data rather than as a type alone.
+ *
+ * A runtime array so the reporting test can check two things a type cannot: that no
+ * blocked test names an id that does not exist, and that every id here has a section
+ * in `docs/payment-collection/EXTERNAL-DEPENDENCIES.md`. An id with no documented
+ * unblock steps is a test that has been quietly parked rather than deferred.
+ */
+export const BLOCKER_IDS = [
+  "FLW-CRED",
+  "FLW-MERCHANT-STRUCTURE",
+  "FLW-EGRESS-IP",
+  "FLW-SETTLEMENT-APPROVAL",
+  "FLW-METHODS",
+  "FLW-WEBHOOK-SIG",
+  "FLW-ACCOUNT-SEPARATION",
+  "FLW-LIMITS-FEES",
+  "FLW-VA-STATIC-IDENTITY",
+  "FLW-MFB-ACCOUNT-IDENTITY",
+  "FLW-VA-SPLIT",
+  "COLLECT-CUSTOMER-SEMANTICS",
+] as const;
+
+export type BlockerId = (typeof BLOCKER_IDS)[number];
 
 interface BlockedEntry {
   readonly blocker: BlockerId;

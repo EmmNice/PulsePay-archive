@@ -12,9 +12,17 @@
  * Flutterwave payload, because a fixture we invented would prove only that we
  * can parse our own invention.
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type TestDatabase, createTestDatabase, seedBusiness } from "./support/database.js";
-import { blockedRegistry, blockedSummary, blockedTest } from "./support/blocked.js";
+import {
+  BLOCKER_IDS,
+  blockedRegistry,
+  blockedSummary,
+  blockedTest,
+} from "./support/blocked.js";
 
 let database: TestDatabase;
 
@@ -132,6 +140,45 @@ describe("live provider round-trips", () => {
       expect.fail("Settlement data exists only in live mode.");
     },
   );
+
+  blockedTest(
+    "FLW-VA-SPLIT",
+    "confirms whether a virtual-account inflow can be split to a collection subaccount",
+    async () => {
+      /*
+       * The blocker that decides whether `collection_subaccount_split` is viable at
+       * all for bank-transfer collections.
+       *
+       * Flutterwave documents split payments as a parameter on a CHARGE. It does not
+       * document them on `POST /v3/virtual-account-numbers`. So for the structure
+       * where merchant funds never touch a PulsePay balance, we cannot currently
+       * express the split on the one collection method the product is built around.
+       *
+       * The adapter refuses rather than guessing, and the reason is that guessing
+       * fails silently: an undocumented `subaccounts` parameter would most likely be
+       * ignored by the provider, every inflow would land in PulsePay's own balance,
+       * and our records would show each merchant as settled. That is an unfunded
+       * liability that grows with volume and is invisible until a merchant asks for
+       * money we do not have. A refusal is loud on day one.
+       *
+       * Unblock: ask Flutterwave whether a split can be attached to a virtual account
+       * (at creation, or on the resulting charge), then either enable it here or
+       * eliminate `collection_subaccount_split` from the candidate set.
+       */
+      expect.fail("Split is documented on charges only, not on virtual-account creation.");
+    },
+  );
+
+  blockedTest(
+    "FLW-LIMITS-FEES",
+    "confirms the exact fee and VAT applied to a collection and a payout",
+    async () => {
+      // Needed before any net figure is reported to a merchant. The normaliser
+      // currently refuses to derive a net amount it was not given, which is correct
+      // but means settlement reporting stays incomplete until this is answered.
+      expect.fail("Fee schedule for our account is unconfirmed.");
+    },
+  );
 });
 
 
@@ -151,19 +198,7 @@ describe("blocked-test reporting", () => {
 
     // Every blocked test must name a blocker that actually exists in the
     // dependency register. A typo would hide a test behind an id nobody tracks.
-    const known = new Set([
-      "FLW-CRED",
-      "FLW-MERCHANT-STRUCTURE",
-      "FLW-EGRESS-IP",
-      "FLW-SETTLEMENT-APPROVAL",
-      "FLW-METHODS",
-      "FLW-WEBHOOK-SIG",
-      "FLW-ACCOUNT-SEPARATION",
-      "FLW-LIMITS-FEES",
-      "FLW-VA-STATIC-IDENTITY",
-      "FLW-MFB-ACCOUNT-IDENTITY",
-      "COLLECT-CUSTOMER-SEMANTICS",
-    ]);
+    const known = new Set<string>(BLOCKER_IDS);
     for (const entry of entries) {
       expect(known.has(entry.blocker), `unknown blocker id: ${entry.blocker}`).toBe(true);
       expect(entry.description.length).toBeGreaterThan(10);
@@ -171,5 +206,29 @@ describe("blocked-test reporting", () => {
 
     // Surfaced in the run output rather than buried in a skip count.
     console.warn(blockedSummary());
+  });
+
+  it("documents unblock steps for every blocker id", () => {
+    /*
+     * The other half of the contract.
+     *
+     * `blockedTest` makes a deferred test visible in the run output. That is only
+     * useful if the id leads somewhere: an operator seeing `FLW-VA-SPLIT` needs to
+     * find what question to ask and who to ask it of. A blocker id with no section in
+     * the dependency register is a test that has been parked, not deferred, and the
+     * difference is whether anyone can act on it.
+     *
+     * This is the check that would have caught `FLW-VA-SPLIT` existing in code for a
+     * whole phase before it reached the document.
+     */
+    const register = readFileSync(
+      path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "../../../../docs/payment-collection/EXTERNAL-DEPENDENCIES.md",
+      ),
+      "utf8",
+    );
+    const undocumented = BLOCKER_IDS.filter((id) => !register.includes(id));
+    expect(undocumented, "blocker ids with no section in EXTERNAL-DEPENDENCIES.md").toEqual([]);
   });
 });

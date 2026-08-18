@@ -408,3 +408,87 @@ the **owner** password affects only the migration step.
 until it has been attributed, and reconciliation is cross-tenant by nature. It is a
 separate role precisely so that breadth is explicit and auditable rather than a
 capability quietly attached to the request path.
+
+
+---
+
+## Added during Phase 4 (provider abstraction and the Flutterwave v3 adapter)
+
+### 🔴 `FLW-VA-SPLIT` — can a virtual-account inflow be split to a collection subaccount?
+
+| | |
+|---|---|
+| **What is missing** | Confirmation of whether a split can be attached to a **virtual account**, either at creation on `POST /v3/virtual-account-numbers` or on the charge the inflow produces. |
+| **What the documentation says** | Split payments are documented as a parameter on a **charge**. They are **not** documented on virtual-account creation. |
+| **Why it matters** | Bank transfer to a virtual account is the primary collection method for this product. If a split cannot be expressed on that flow, then the `collection_subaccount_split` structure — the one where merchant funds never pass through a PulsePay balance — cannot be used for the method the product is built around. That is a structural conclusion, not a detail. |
+| **Why we did not guess** | An undocumented `subaccounts` parameter would most likely be **silently ignored**. Every inflow would land in PulsePay's own Flutterwave balance while our records showed each merchant as settled. The result is an unfunded liability that grows with volume and stays invisible until a merchant asks for money we do not hold. There is no error, no failed request, and nothing in a test suite that would catch it. |
+| **Current behaviour** | `collectionSubaccountSplitStrategy.decorateVirtualAccount()` **refuses**, returning an error naming this blocker. The refusal is loud on day one, which is the entire point. |
+| **Unblock steps** | 1. Ask Flutterwave support whether a split can be attached to a virtual account, and if so at which call. 2. If **yes**: enable the parameter in `strategies/collectionSubaccountSplit.ts` and verify against a sandbox inflow that the subaccount balance actually moves — a request that returns `success` is not evidence the split applied. 3. If **no**: remove `collection_subaccount_split` from `MERCHANT_STRUCTURES` and record that PulsePay necessarily holds merchant funds, which is the heavier regulatory posture and interacts with `LEGAL-CBN`. |
+| **Blocked** | the `collection_subaccount_split` structure for bank-transfer collections |
+| **Not blocked** | `payout_subaccount_wallet` and `platform_of_record`, which do not require a split at collection time; both are implemented and selectable |
+| **Blocked test** | `__tests__/blocked-by-provider.test.ts` → `[BLOCKED:FLW-VA-SPLIT]` |
+
+### Why this blocker exists at all
+
+It was found by writing the strategy, not by reading requirements. The
+`collection_subaccount_split` structure was the most attractive of the three on
+regulatory grounds — merchant funds never touch a PulsePay balance, so there is no
+payable to hold. Implementing it surfaced that the mechanism it depends on is
+documented on a different call from the one this product uses.
+
+That is worth stating plainly because the alternative path was available and
+comfortable: pass a `subaccounts` array to virtual-account creation, observe a
+`200`, and record the structure as working. It would have passed review.
+
+### Phase 4 environment variables
+
+| Variable | Required in | Purpose |
+|---|---|---|
+| `COLLECT_FLW_SECRET_KEY` | when the provider is wired | provider authentication. **Its prefix is asserted against `COLLECT_APP_ENV` and a mismatch refuses to serve** |
+| `COLLECT_FLW_SECRET_HASH` | before webhooks | inbound delivery authentication; without it every real delivery is rejected |
+| `COLLECT_FLW_TIMEOUT_MS` | optional | default `30000`; must be an integer in 1000–120000 |
+| `COLLECT_FLW_EGRESS_WHITELISTED` | before payouts | **operator assertion, default `false`.** There is no API that reports whether our IP is whitelisted, and the only way to discover it empirically is to attempt a real payout |
+| `COLLECT_FLW_MERCHANT_STRUCTURE` | before provisioning | **no default**; see `FLW-MERCHANT-STRUCTURE` |
+
+### The key/environment assertion, and why it is a hard refusal
+
+Flutterwave v3 serves both environments from `api.flutterwave.com`. Test mode is
+expressed **only** by which secret key you hold. Nothing about the host, the request,
+or the response reveals which one you are talking to.
+
+So a deployment holding the wrong key looks completely healthy while either:
+
+- moving **real money against test data** (live key in sandbox), or
+- accepting **payments that do not exist** (test key in production).
+
+`assertKeyMatchesEnvironment` compares the key prefix to `COLLECT_APP_ENV` and refuses.
+An unrecognisable value — a truncated paste, the public key pasted into the secret
+field — is also a refusal, never a guess: neither possible default is defensible.
+
+The registry converts that refusal into an **unconfigured provider** rather than
+letting it crash the process. Crashing would take down collections, the merchant
+dashboard, and the admin console — which is where an operator would go to find out
+what is wrong. Refusing every provider call keeps the platform serving while making
+the misconfiguration loud, specific, and impossible to transact through.
+
+### Capability gates: two of them, and both must pass
+
+| Gate | Question it answers | Where it lives |
+|---|---|---|
+| `provider.capabilities()` | Does our adapter implement a **documented** provider endpoint for this? | `providers/flutterwave/FlutterwaveProvider.ts`, backed by the endpoint inventory in `v3/endpoints.ts` |
+| `provider_capabilities` table | Is our **Flutterwave account permitted** to do this? | database, seeded **empty** on purpose |
+
+The engine must satisfy both. They are different questions: an endpoint can be
+documented and perfectly implemented while our account is not enabled for it
+(`FLW-METHODS`, `FLW-SETTLEMENT-APPROVAL`). The table stays empty until each row can
+be justified by an observed provider response, per the standing instruction not to
+seed unconfirmed capabilities.
+
+### One documented endpoint has weaker provenance than the rest
+
+`POST /v3/accounts/resolve` is recorded in `v3/endpoints.ts` with provenance
+`corroborated` rather than `documented`. It is used to confirm a destination account
+before money is sent to it, so a wrong mapping here sends a payout to an
+unverified account. It must be checked against a sandbox call before the payout path
+is enabled, and the endpoint inventory carries that provenance field precisely so the
+distinction is not lost.

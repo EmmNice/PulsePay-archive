@@ -130,15 +130,138 @@ describe("credential handling", () => {
   });
 
   it("never writes a literal credential into the source tree", () => {
-    // Catches a real key pasted into a file while debugging and left behind.
+    /*
+     * Catches a real key pasted into a file while debugging and left behind.
+     *
+     * Matches a key *body*, not the prefix. The first version of this test matched
+     * /FLWSECK[-_]/ and failed on `config/flutterwave.ts`, which names the prefixes
+     * in an error message so an operator can see which shape is expected. Naming a
+     * prefix discloses nothing; the secret is the 32-character body after it. So the
+     * pattern requires that body — a guard that fires on documentation gets deleted
+     * by whoever hits it next, and then stops guarding anything.
+     */
     const offenders: string[] = [];
     for (const file of sourceFiles(SRC)) {
       const contents = readFileSync(file, "utf8");
-      if (/FLWSECK[-_]/.test(contents)) offenders.push(path.relative(SRC, file));
+      if (/FLWSECK(_TEST)?-[0-9A-Za-z]{16,}/.test(contents)) offenders.push(path.relative(SRC, file));
+      if (/FLWPUBK(_TEST)?-[0-9A-Za-z]{16,}/.test(contents)) offenders.push(path.relative(SRC, file));
       // A live-looking key with a full 32-character body.
       if (/pp_sk_live_[0-9A-HJKMNP-TV-Z]{32}/.test(contents)) {
         offenders.push(path.relative(SRC, file));
       }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("still catches a key body wherever it is pasted", () => {
+    // Proves the loosened pattern above did not stop detecting the thing it exists
+    // for. Both of these are fabricated, hence the shape without a real value.
+    const shapes = [
+      "FLWSECK_TEST-1234567890abcdef1234567890abcdef-X",
+      "FLWSECK-abcdef1234567890abcdef1234567890-X",
+    ];
+    for (const shape of shapes) {
+      expect(/FLWSECK(_TEST)?-[0-9A-Za-z]{16,}/.test(shape), shape).toBe(true);
+    }
+    // And that the documentation shapes it must tolerate do not match.
+    for (const benign of ["FLWSECK_TEST- for sandbox", "FLWSECK- for live", "FLWSECK"]) {
+      expect(/FLWSECK(_TEST)?-[0-9A-Za-z]{16,}/.test(benign), benign).toBe(false);
+    }
+  });
+});
+
+describe("the provider boundary is structural, not a convention", () => {
+  /*
+   * The point of Phase 4 is that PulsePay core depends on `CollectionProvider` and
+   * never on Flutterwave. That is easy to state and easy to erode: one `tx_ref` in
+   * a service, one `flw_ref` in a repository, and the abstraction is decorative
+   * while still looking present. These tests make the erosion fail a build.
+   */
+  const ADAPTER_DIR = path.join(SRC, "providers/flutterwave");
+
+  /**
+   * Strip comments before scanning.
+   *
+   * Naming Flutterwave in a comment is not a leak — it is usually the explanation
+   * of *why* an abstraction exists, and the first version of this test flagged
+   * `providers/CollectionProvider.ts` for a docstring saying the merchant structure
+   * sits behind a strategy because Flutterwave has not confirmed it. Deleting that
+   * sentence to satisfy a test would make the codebase worse. What must not appear
+   * is provider vocabulary in executable code.
+   *
+   * Regex comment-stripping is approximate: a `//` inside a string literal is
+   * removed too. That errs towards false negatives on string contents, which the
+   * import-boundary test below covers structurally.
+   */
+  const code = (contents: string) =>
+    contents.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+  /** Provider wire vocabulary. These are field names on Flutterwave's JSON. */
+  const WIRE_TERMS = [/\bflw_ref\b/, /\btx_ref\b/, /\bFLWSECK\b/, /\bFLWPUBK\b/, /api\.flutterwave\.com/];
+
+  it("keeps provider wire vocabulary inside the adapter directory", () => {
+    const offenders: { file: string; term: string }[] = [];
+    for (const file of sourceFiles(SRC)) {
+      const relative = path.relative(SRC, file);
+      // The adapter owns the wire format. `config/flutterwave.ts` owns the key
+      // prefixes and the host default. The test doubles reproduce documented
+      // response bodies, which is the entire point of them.
+      if (file.startsWith(ADAPTER_DIR)) continue;
+      if (relative === "config/flutterwave.ts") continue;
+      if (relative.startsWith("__tests__")) continue;
+
+      const contents = code(readFileSync(file, "utf8"));
+      for (const term of WIRE_TERMS) {
+        if (term.test(contents)) offenders.push({ file: relative, term: String(term) });
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("lets nothing outside the registry import the adapter", () => {
+    /*
+     * The load-bearing one. Vocabulary can be renamed; a dependency cannot be
+     * talked around. If only `providers/registry.ts` imports the adapter directory,
+     * then the payment engine physically cannot call Flutterwave except through
+     * `CollectionProvider`, and a second provider is a new directory rather than an
+     * edit to the engine.
+     */
+    const offenders: string[] = [];
+    for (const file of sourceFiles(SRC)) {
+      const relative = path.relative(SRC, file);
+      if (file.startsWith(ADAPTER_DIR)) continue;
+      if (relative === "providers/registry.ts") continue;
+      if (relative.startsWith("__tests__")) continue;
+
+      const contents = readFileSync(file, "utf8");
+      if (/from\s+"[^"]*(?:providers\/)?flutterwave\//.test(contents)) offenders.push(relative);
+    }
+    expect(offenders).toEqual([]);
+
+    // And the registry does import it, so the check above is not passing because
+    // the adapter is simply unreachable from anywhere.
+    const registry = readFileSync(path.join(SRC, "providers/registry.ts"), "utf8");
+    expect(registry).toMatch(/from\s+"\.\/flutterwave\//);
+  });
+
+  it("declares no capability the adapter cannot name an endpoint for", () => {
+    // A capability is a promise that a documented endpoint exists. The endpoint
+    // inventory carries the provenance; the capability set must be backed by it.
+    const endpoints = readFileSync(path.join(ADAPTER_DIR, "v3/endpoints.ts"), "utf8");
+    // Every endpoint entry records how we know it exists.
+    const entries = endpoints.match(/provenance:/g) ?? [];
+    const paths = endpoints.match(/path:/g) ?? [];
+    expect(entries.length).toBe(paths.length);
+    expect(entries.length).toBeGreaterThan(0);
+  });
+
+  it("confines the test transport double to the test tree", () => {
+    // A double reachable from src/ is a route to a synthetic success in production.
+    const offenders: string[] = [];
+    for (const file of sourceFiles(SRC)) {
+      const relative = path.relative(SRC, file);
+      if (relative.startsWith("__tests__")) continue;
+      if (readFileSync(file, "utf8").includes("providerDouble")) offenders.push(relative);
     }
     expect(offenders).toEqual([]);
   });
