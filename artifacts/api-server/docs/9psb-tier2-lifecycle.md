@@ -70,6 +70,13 @@ live.** This is a property of the environment, not a queue we are waiting on: th
 real submitted upgrade on account `11000901xx` reports `Pending` and will report
 `Pending` indefinitely. There is no request to make and no delay to wait out.
 
+**Confirmed by 9PSB in writing**, in answer to our question "is NIN verification /
+Tier 2 supported in the sandbox?" — *"No. You can pass dummy NIN numbers."* They also
+confirmed there are no special sandbox test NIN values. So an 11-digit dummy NIN is
+the correct thing to submit here, submission is the whole of what the sandbox can
+exercise, and a `Pending` that never moves is the expected outcome rather than a
+symptom. Do not re-investigate this as a bug.
+
 Two things follow, and both matter more than the missing test.
 
 ### 1. The approval branch's first real execution will be in production
@@ -126,6 +133,35 @@ What it does **not** do is write `ninVerified` or `identityStatus`, so those col
 stay stale on an overridden account. Nothing user-facing depends on them for Tier 2,
 but do not read an overridden account as evidence about the webhook path, and do not
 use one to sanity-check compliance reporting.
+
+## What 9PSB answered, and what is still open
+
+A round of written questions to 9PSB closed most of the contract questions. Recorded
+here because several of them had been guessed at in code comments before.
+
+| Question | 9PSB's answer | Effect |
+|---|---|---|
+| Is NIN verification / Tier 2 supported in sandbox? | No — dummy NINs are fine | Confirms the section above. Sandbox proves submission only. |
+| Specific sandbox test NIN values? | No, use the number provided | No change; the diff script already uses it. |
+| Are `identity/initiate` / `identity/verify-otp` officially supported? | Answered by describing their behaviour: staging OTP is always `123456`; in production the OTP goes to the phone tied to the NIN/BVN | Settles it — they are real. Two stale comments claiming the endpoint was "invented"/"UNSUPPORTED" corrected in `kyc.ts` and `PsbAdapter.ts`. Both UIs already tell the customer the code went to their BVN-registered number, and `sandboxOtpForClient()` already returns `123456`. |
+| What causes response code `02` ("Fee debit failed")? | Asked us for the request payload | Payload prepared in `docs/9psb-response-code-02-fee-debit.md`. Still open. |
+| Exact `idType` value for NIN | "As shown in the attached screenshot" | **STILL OPEN** — see below. |
+
+### Open: the `idType` value for NIN
+
+We currently send `idType: "1"`, sourced from WaaS v3.1 §6a (`1` National ID, `2`
+Driver's Licence, `3` Voter's Card, `4` International Passport). 9PSB's answer points
+at a screenshot that has not reached us, so this is unconfirmed.
+
+If it turns out to differ, the value is defined in **two** places and both must change
+together:
+
+- `src/kyc-id-types.ts` — `KYC_ID_TYPES`, the documented single source of truth
+- `src/payment/adapters/PsbAdapter.ts` — a local `ID_TYPES` map used for validation
+
+The duplication is itself a hazard: changing one and not the other produces a request
+that passes our validation and is rejected by the provider, or vice versa. Worth
+collapsing to the single source when this is settled.
 
 ## Go-live verification checklist
 

@@ -14,9 +14,18 @@
  *   getVirtualAccount      → POST /api/v1/wallet_enquiry
  *
  * Identity:
- *   verifyBvn              → POST /api/v1/get_wallet   (§16 — existence pre-check only)
- *   verifyNin              → UNSUPPORTED (no such endpoint; NIN rides along with
- *                            open_wallet / wallet_upgrade and is validated there)
+ *   verifyBvn              → POST /api/v1/identity/initiate with `bvn` (OTP, or
+ *                            FACIAL when a selfie is supplied). This line previously
+ *                            read "POST /api/v1/get_wallet (§16 existence pre-check
+ *                            only)", which is not what the method does.
+ *   verifyNin              → POST /api/v1/identity/initiate with `nin` (implemented
+ *                            below). This line previously read "UNSUPPORTED (no such
+ *                            endpoint)" while the method underneath called it — the
+ *                            endpoint is in 9PSB's Postman collection and 9PSB have
+ *                            confirmed its OTP behaviour. NOTE: 9PSB have also
+ *                            confirmed standalone NIN verification is unavailable in
+ *                            the SANDBOX, so no customer route calls this today —
+ *                            Tier 2 rides on §6a wallet_upgrade instead.
  *
  * Inbound notifications:
  *   confirmInflow          → POST /api/v1/notification_requery (§15)
