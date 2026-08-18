@@ -261,6 +261,32 @@ export default function TransactionDetailScreen() {
             </TouchableOpacity>
           )}
         </View>
+
+        {/*
+          Report a problem — on every transaction, not only failed ones. A
+          successful-looking transfer the recipient never received is the single
+          most common complaint, so it must be reportable from here. The support
+          create screen loads and attaches the transaction itself.
+        */}
+        <TouchableOpacity
+          style={[
+            styles.reportBtn,
+            failed
+              ? { backgroundColor: colors.primaryFill }
+              : { backgroundColor: colors.card, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth },
+          ]}
+          onPress={() =>
+            router.push({ pathname: '/support/create', params: { transactionId: String(tx.id) } })
+          }
+          accessibilityRole="button"
+        >
+          <Feather name="alert-triangle" size={16} color={failed ? colors.primaryForeground : colors.foreground} />
+          <Text
+            style={[styles.actionText, { color: failed ? colors.primaryForeground : colors.foreground }]}
+          >
+            Report a problem
+          </Text>
+        </TouchableOpacity>
       </ScrollView>
     </View>
   );
@@ -357,4 +383,12 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   actionText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  reportBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    borderRadius: 14,
+  },
 });
