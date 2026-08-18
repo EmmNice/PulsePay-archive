@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExpoConfig } from 'expo/config';
 import { describe, expect, it } from 'vitest';
-import { apsEnvironmentFor, withNotificationMode } from '../../app.config';
+import configFn, { apsEnvironmentFor, withNotificationMode } from '../../app.config';
 
 type Plugins = NonNullable<ExpoConfig['plugins']>;
 
@@ -21,6 +21,54 @@ const EAS_JSON = JSON.parse(
 ) as { build: Record<string, unknown> };
 
 const PROFILES = Object.keys(EAS_JSON.build);
+
+const APP_JSON = JSON.parse(
+  readFileSync(join(__dirname, '..', '..', 'app.json'), 'utf8'),
+) as { expo: { extra?: { eas?: { projectId?: string } } } };
+
+describe('the EAS project id', () => {
+  /*
+   * Without this, `getExpoPushTokenAsync` cannot issue a token and push does not work at
+   * all — no error a customer would see, just a settings row that says the device could
+   * not be registered.
+   *
+   * It has to live in app.json and be maintained by hand: `eas build:configure` refuses
+   * to write it, because this project uses a dynamic config (app.config.ts). That makes
+   * it exactly the kind of value a future edit could drop without noticing, so it is
+   * pinned here rather than trusted.
+   */
+  it('is present in app.json where expo-constants will read it', () => {
+    expect(
+      APP_JSON.expo.extra?.eas?.projectId,
+      'expo.extra.eas.projectId is missing — push tokens cannot be issued',
+    ).toBeTruthy();
+  });
+
+  it('is a UUID, not a placeholder', () => {
+    // A plausible-looking fake would point push at nothing, or at another account.
+    expect(APP_JSON.expo.extra!.eas!.projectId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  });
+
+  it('survives the dynamic config, which is how the client receives it', () => {
+    /*
+     * app.config.ts spreads app.json, so `extra` passes through — but a future edit that
+     * rebuilt the returned object field by field would drop it silently. The client reads
+     * `Constants.expoConfig.extra.eas.projectId`, populated from the `app.config` asset
+     * that expo-constants generates during the native build.
+     */
+    const resolved = configFn({
+      config: APP_JSON.expo as never,
+      projectRoot: join(__dirname, '..', '..'),
+      staticConfigPath: join(__dirname, '..', '..', 'app.json'),
+      packageJsonPath: join(__dirname, '..', '..', 'package.json'),
+    });
+    expect(
+      (resolved as { extra?: { eas?: { projectId?: string } } }).extra?.eas?.projectId,
+    ).toBe(APP_JSON.expo.extra!.eas!.projectId);
+  });
+});
 
 describe('aps-environment per build profile', () => {
   it('covers every profile that exists in eas.json', () => {

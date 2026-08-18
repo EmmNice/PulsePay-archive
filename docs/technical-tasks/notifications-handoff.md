@@ -63,25 +63,38 @@ Nothing below is guessable, and a wrong value for any of them fails in a way tha
 like a product bug rather than a configuration one. They are listed first because three
 of them block the checks in §5.
 
-| Value | Where it goes | Blocks | Where to get it |
+| Value | Where it goes | Blocks | Status |
 |---|---|---|---|
-| **EAS project id** | `app.json` → `expo.extra.eas.projectId` | push entirely — no token can be issued | `eas init` |
-| **`EXPO_ACCESS_TOKEN`** | server environment | nothing; push sends without it, unauthenticated | Expo dashboard → Access tokens |
-| **`ANDROID_APP_CERT_FINGERPRINTS`** | server environment | Android App Links | Play Console → App signing → **App signing key** SHA-256 |
-| **`APPLE_APP_TEAM_ID`** | server environment | iOS Universal Links | Apple Developer → Membership |
+| **EAS project id** | `app.json` → `expo.extra.eas.projectId` | push entirely — no token can be issued | **set** — `2d2fbbfd-…c89c40` |
+| **`EXPO_ACCESS_TOKEN`** | server environment | nothing; push sends without it, unauthenticated | **needed** — Expo dashboard → Access tokens |
+| **`ANDROID_APP_CERT_FINGERPRINTS`** | server environment | Android App Links | **needed** — Play Console → App signing → **App signing key** SHA-256 |
+| **`APPLE_APP_TEAM_ID`** | server environment | iOS Universal Links | **needed** — Apple Developer → Membership |
 
-The EAS project id has to be added **by hand**. `eas build:configure` will not write it,
-because this app uses a dynamic config (`app.config.ts`) and Expo refuses to modify one.
-Until it is set, `getExpoPushTokenAsync` cannot issue a token; the client now logs
-exactly that rather than failing generically, and the settings row reads "Allowed, but
-this device could not be registered".
+### The EAS project id is set, and how that was checked
 
-```jsonc
-// app.json
-"extra": {
-  "eas": { "projectId": "…the id eas init prints…" }
-}
+It has to be maintained **by hand**: `eas build:configure` will not write it, because this
+app uses a dynamic config (`app.config.ts`) and Expo refuses to modify one. A future edit
+could therefore drop it silently, so three tests in `lib/__tests__/appConfig.test.ts` pin
+it — present, UUID-shaped, and surviving the dynamic config.
+
+Worth knowing where it actually travels, because it is **not** in the native projects and
+**not** in the JS bundle — looking in either and finding nothing is misleading rather than
+alarming. `expo-constants` generates a serialized `app.config` asset **during the native
+build**: on Android via the `createExpoConfig` Gradle task in
+`expo-constants/scripts/get-app-config-android.gradle`, which is marked always
+out-of-date so it regenerates every build, and on iOS via `get-app-config-ios.sh`. That
+asset is what populates `Constants.expoConfig` at runtime, and it is what
+`lib/notifications.ts` reads.
+
+Verified by running that generator directly — the same command Gradle and Xcode invoke:
+
+```bash
+node node_modules/expo-constants/scripts/getAppConfig.js "$PWD" ./out
+# out/app.config → extra.eas.projectId = 2d2fbbfd-38b4-499d-ab93-2dcae2c89c40
 ```
+
+Confirmed under both a default and a `production` profile, with the correct
+`aps-environment` in each.
 
 ## 2. Environment variables to set
 
@@ -152,11 +165,10 @@ plugin default, and nobody finds out until Apple rejects the upload.
 ### One consequence of a dynamic config
 
 `app.config.ts` means `eas build:configure` **cannot write the EAS project id
-automatically** — Expo refuses to modify a dynamic config. Run `eas init` and add the id
-to `app.json` under `extra.eas.projectId`. The mobile client reads it from there
-(`lib/notifications.ts` → `Constants.expoConfig?.extra?.eas?.projectId`) and **cannot
-obtain a push token without it**, so this is a prerequisite for push working at all, not
-a tidiness step.
+automatically** — Expo refuses to modify a dynamic config. It is therefore set by hand in
+`app.json` under `extra.eas.projectId`, and pinned by tests because a future edit could
+drop it without any visible failure. See §1a for where it travels and how that was
+verified.
 
 ---
 
@@ -244,8 +256,11 @@ SELECT user_id, platform, disabled_at FROM push_devices ORDER BY created_at DESC
 ```
 
 The settings row should read **"On for this device"**. If it says "Allowed, but this
-device could not be registered", permission was granted and no token was obtained —
-usually a missing `extra.eas.projectId` (see §3) or a simulator.
+device could not be registered", permission was granted and no token was obtained. The
+project id is set, so the likely causes now are a simulator, or push credentials not yet
+generated for the Expo project — check the device log for
+`[notifications] no EAS project id`, which would mean the config asset did not reach the
+build, versus a generic token error, which points at credentials.
 
 ### 4. Shared handset — the reassignment test
 
