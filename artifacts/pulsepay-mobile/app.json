@@ -1,7 +1,8 @@
 {
   "expo": {
     "name": "PulsePay",
-    "slug": "pulsepay-mobile",
+    "slug": "pulsepay",
+    "owner": "paypulse-ng",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
