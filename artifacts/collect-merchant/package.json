@@ -1,0 +1,30 @@
+{
+  "name": "@workspace/collect-merchant",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PulsePay Payment Collection — merchant & developer dashboard. A separate deployable from the consumer app, the checkout app, and the admin console. Reads the real Collection API only.",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "serve": "vite preview --host 0.0.0.0",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "wouter": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "vite": "catalog:",
+    "vitest": "^4.1.10"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

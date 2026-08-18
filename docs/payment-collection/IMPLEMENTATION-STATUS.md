@@ -1,10 +1,11 @@
 # PulsePay Payment Collection — Implementation Status
 
 **Living document.** Updated at the end of every phase, per prompt §35.
-**Current position:** Phase 3 complete (authentication, RBAC, tenant-scoped data layer).
-**Next: Phase 4 — provider abstraction and the Flutterwave adapter.**
+**Current position:** Phase 12 complete (merchant dashboard + developer dashboard/API keys/API reference).
+**Next: Phase 13 — currency/capability configuration; dormant USD/EUR/GBP.**
 
-**Tests: 380 passing, 7 reported-blocked, 0 failing. Typecheck clean. Workspace typecheck clean.**
+**Backend tests: 929 passing, 14 reported-blocked, 0 failing. Merchant dashboard tests: 36 passing.
+Typecheck clean (collect-api, collect-merchant, workspace libs). Merchant build succeeds.**
 
 Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blockers),
 `HANDOFF.md` (how to continue).
@@ -25,9 +26,9 @@ Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blo
 | 8 | Webhook ingestion, verification, idempotent processing | ✅ **Complete** | Inbound gates in 5; outbound signed delivery + retry + auto-disable here. Inbound scheme still per `FLW-WEBHOOK-SIG` |
 | 9 | Fees + internal ledger | ✅ **Complete** | Double-entry posting in the credit transaction; balance derived, DB-enforced; provider fee never assumed |
 | 10 | Settlement / reconciliation | ✅ **Complete** (framework) | Reconciliation classifier + run persistence; settlement recording posts only on disclosed membership. Live pulls blocked by `FLW-CRED` / `FLW-SETTLEMENT-APPROVAL` |
-| 11 | Merchant dashboard | ⬜ Next | Real backend data only; no fake statistics |
-| 12 | Developer dashboard + documentation | ⬜ Not started | Docs generated from the implemented API |
-| 13 | Currency/capability config; dormant USD/EUR/GBP | ⬜ Not started | NGN on; others present and disabled |
+| 11 | Merchant dashboard | ✅ **Complete** | `collect-merchant` app; real Collection API only; balance/payments/transactions/customers/links/discrepancies; 36 tests |
+| 12 | Developer dashboard + documentation | ✅ **Complete** | API-key CRUD (secret shown once) + webhook endpoints + API reference, folded into `collect-merchant`; backend `routes/apiKeys.ts` (7 tests) |
+| 13 | Currency/capability config; dormant USD/EUR/GBP | ⬜ Next | NGN on; others present and disabled |
 | 14 | Security hardening + audit logging | ⬜ Not started | Built per-feature throughout, audited here |
 | 15 | Integration, E2E and failure testing | ⬜ Not started | Blocked items tagged, never faked |
 | 16 | Final requirements audit | ⬜ Not started | Full matrix against every prompt requirement |
@@ -447,6 +448,61 @@ should never happen:
 
 ---
 
+## Phase 11 checklist (per §35)
+
+The merchant dashboard is a standalone deployable, `artifacts/collect-merchant`
+(React 19 + Vite + wouter, plain CSS, no framework beyond routing). It is a **separate**
+app from `collect-admin` and `collect-checkout` — the burned-once lesson that an admin
+surface must never share a bundle or a domain with a customer surface. It reads the real
+Collection API over `credentials: "include"` session cookies; there is no other data source.
+
+| Requirement (§23) | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| Dashboard shows only real backend data | `lib/api.ts` `CollectClient` | ✅ | `api.test.ts` | every page is a `useApi` read of a live endpoint; no seeded/sample statistics anywhere |
+| Balance surfaced from the ledger | `pages/Overview.tsx` → `GET /v1/balance` | ✅ | `api.test.ts`, `money.test.ts` | derived balance rendered in minor units; no client-side recomputation |
+| Money never loses precision in the browser | `lib/money.ts` `formatMinor` | ✅ | `money.test.ts` | integer-safe formatting; `parseMajorToMinor` rejects excess precision; display has no inverse |
+| Payments / transactions / customers / links | `pages/*.tsx` | ✅ | `api.test.ts` | each a tenant-scoped read; empty state distinguished from error |
+| Discrepancy queue is visible | `pages/Discrepancies.tsx` → `GET /v1/discrepancies` | ✅ | `apiReference.test.ts` | read-only surface of `payment_discrepancies`; the dashboard never resolves or moves money |
+| A pending (202) provider result is not a failure | `lib/api.ts` | ✅ | `api.test.ts` | 202 maps to `isPending`, never an error; refresh cannot mutate |
+| Session-aware navigation | `App.tsx`, `lib/session.ts` | ✅ | `session.test.ts` | a half-completed MFA session is granted no permissions; nav reflects `can(...)` |
+| Sign-in with MFA + enrolment | `pages/SignIn.tsx` | ✅ | `session.test.ts` | password → MFA challenge → enrolment path; mirrors the backend session contract |
+
+## Phase 12 checklist (per §35)
+
+The developer dashboard is **folded into `collect-merchant`** as its "Developers" and
+"API reference" sections rather than a fourth app: API keys are merchant-owned resources,
+managed from the merchant's own authenticated surface. The three deployables remain
+merchant / admin / checkout. Backend support is `routes/apiKeys.ts`.
+
+| Requirement (§24) | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| Merchant creates an API key | `createApiKeyRoute` (`POST /v1/api_keys`) | ✅ | `apiKeys.test.ts` | idempotent (`api_keys.create`); scopes validated as a subset of the API-key-permissible set |
+| The secret is shown exactly once | `createApiKeyRoute` returns `secret`; `pages/Developers.tsx` | ✅ | `apiKeys.test.ts` | stored hashed, never retrievable; the UI surfaces it as copy-now-only, same contract as a webhook secret |
+| A leaked key cannot mint keys | authorize stage refuses `api_keys:*` for an API-key actor | ✅ | `apiKeys.test.ts` | key management is session-only; `api_keys:write` is deliberately not an API-key scope |
+| List / revoke keys | `listApiKeysRoute`, `revokeApiKeyRoute` | ✅ | `apiKeys.test.ts` | only `last4` ever exposed; revoke resolves the public id inside the tenant scope, so no cross-merchant revoke |
+| Webhook endpoints managed from the dashboard | `pages/Developers.tsx` → Phase 8 routes | ✅ | (backend `webhookEndpoints.test.ts`) | register/rotate/deactivate; signing secret shown once; SSRF-refused at registration |
+| API reference generated from the real API | `lib/apiReference.ts`, `pages/ApiReference.tsx` | ✅ | `apiReference.test.ts` | reference is a data manifest of implemented endpoints; no aspirational/undocumented routes |
+| Discrepancies readable via API | `listDiscrepanciesRoute` (`GET /v1/discrepancies`) | ✅ | `apiKeys.test.ts` | `settlements:read` (a money-handling scope); read-only |
+
+### Gaps found during the Phase 11–12 self-audit, and closed
+
+| Gap | Consequence had it shipped | Fix |
+|---|---|---|
+| The API client treated only `!response.ok` as failure | A `202 Accepted` (provider result still indeterminate) would have been read as a success payload, so a still-pending payment could render as complete | `CollectClient` throws `ApiError` whenever the envelope signals an error **even when `response.ok`**, and maps `202` to an explicit `isPending` state that is never a failure |
+| A half-MFA session could expose permission-gated nav | The UI might offer a control the backend would then refuse, a confusing dead end and an information leak about what exists | `lib/session.ts` grants a half-completed session **no** permissions; `can(...)`/`canUseDeveloperTools(...)` are false until MFA completes |
+| `api_keys:*` might be requestable as an API-key scope | A leaked secret key could escalate by minting fresh keys | Verified `api_keys:*` is absent from `API_KEY_SCOPES`; the authorize stage refuses it for an API-key actor, and `apiKeys.ts` relies on that guard rather than re-checking |
+
+### Deliberately deferred from Phases 11–12
+
+| Item | To | Why |
+|---|---|---|
+| `collect-admin` and `collect-checkout` React apps | later | This batch built the merchant app and the developer surface it owns. The other two deployables are separate surfaces; the checkout contract (fee-inclusive `amountToTransfer`) is already proven in `routes/checkout.test.ts` |
+| Create-a-payment-from-a-link (public mutation) | later | Still needs the per-link reservation design recorded in `paymentLinks.ts`; a public mutation must not have weaker double-submit protection than the authenticated ones |
+| Rich charts / analytics widgets | 11-follow-up | The data is queryable; visualisation is additive and must never fabricate a statistic the backend did not return |
+| Shared money/session package extraction | after PR #191 | `collect-merchant/lib/money.ts` mirrors the backend minor-unit discipline; convergence tracked with the api-server money-module refactor |
+
+---
+
 ## Requirement → phase map
 
 Used in Phase 16 to prove nothing was missed.
@@ -493,9 +549,13 @@ Run: `pnpm --filter @workspace/collect-api run test`
 
 | | Count |
 |---|---|
-| Passing | **922** |
-| Blocked (external dependency, reported) | **12** |
+| Passing | **929** |
+| Blocked (external dependency, reported) | **14** |
 | Failing | **0** |
+
+Merchant dashboard (`pnpm --filter @workspace/collect-merchant run test`): **36 passing** across
+`money.test.ts`, `api.test.ts`, `session.test.ts`, `apiReference.test.ts` (node-env pure tests,
+no jsdom — mirrors the `pulsepay-web` convention).
 
 | Suite | Tests | What it establishes |
 |---|---|---|
@@ -541,6 +601,7 @@ Run: `pnpm --filter @workspace/collect-api run test`
 | `routes/webhookEndpoints.test.ts` | 11 | secret shown once; SSRF refusal; rotation; deactivate-not-delete |
 | `payments/ledger.test.ts` | 12 | balanced postings, provider-reported fee only, cap, DB-enforced balance, idempotent |
 | `routes/balance.test.ts` | 4 | balance derived from the ledger; finance-gated; tenant-isolated |
+| `routes/apiKeys.test.ts` | 7 | key create (session-only, idempotent)/list/revoke; `last4`-only; discrepancies read via `settlements:read` |
 | `payments/reconciliation.test.ts` | 10 | pure classifier: missing/mismatch/reversed/duplicate, signed delta |
 | `payments/reconciliationRun.test.ts` | 17 + 2 blocked | run persistence, discrepancy queue, dedup, settlement posting |
 | `__tests__/blocked-by-provider.test.ts` | 2 + 9 blocked | blocker registry complete, reported, and documented |
@@ -574,10 +635,11 @@ rather than reconstructing intent later. None fakes a provider response.
 
 ### Files touched outside `artifacts/collect-api`
 
-Exactly one: `pnpm-lock.yaml`, unavoidably, because a package was added. `artifacts/*` is already a
-workspace glob, so **`pnpm-workspace.yaml` needed no edit**, and `lib/db`, `artifacts/api-server`,
-`artifacts/pulsepay-web` and `artifacts/pulsepay-mobile` are untouched —
-`git status --short -- artifacts/api-server artifacts/pulsepay-web artifacts/pulsepay-mobile lib/`
+Phases 11–12 add a new deployable, `artifacts/collect-merchant`, and touch `pnpm-lock.yaml`
+(a package was added). `artifacts/*` is already a workspace glob, so **`pnpm-workspace.yaml`
+needed no edit**, and `lib/db`, `artifacts/api-server`, `artifacts/pulsepay-web` and
+`artifacts/pulsepay-mobile` remain untouched — the protected-path check
+`git status --short -- artifacts/api-server artifacts/pulsepay-web artifacts/pulsepay-mobile lib/ pnpm-workspace.yaml tsconfig.base.json railway.toml vercel.json`
 returns nothing.
 
 ---

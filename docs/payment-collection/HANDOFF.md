@@ -3,11 +3,14 @@
 **Written for a coding agent or engineer taking over with no prior context.** Read this file first,
 then `ARCHITECTURE.md`, then `EXTERNAL-DEPENDENCIES.md`, then `IMPLEMENTATION-STATUS.md`.
 
-**Position at handoff:** Phases 1–3 complete. The `collect` schema exists, tenant **and environment**
-isolation are enforced by row-level security and proven through the production client, and
-authentication, RBAC, sessions, MFA, API keys, KYB readiness and audit logging are in place.
-**380 tests passing, 7 reported-blocked, 0 failing. Typecheck clean.**
-**Next: Phase 4 — provider abstraction and the Flutterwave adapter.**
+**Position at handoff:** Phases 1–12 complete. The backend (`collect-api`) provides the full
+collection engine — provider abstraction, DB-enforced payment lifecycle, HTTP/API layer, checkout,
+webhooks, double-entry ledger, reconciliation and settlement — and the first frontend deployable,
+the merchant dashboard (`collect-merchant`, which also carries the developer surface: API keys,
+webhook endpoints, API reference).
+**Backend: 929 tests passing, 14 reported-blocked, 0 failing. Merchant dashboard: 36 passing.
+Typecheck clean (collect-api, collect-merchant, workspace libs); merchant build succeeds.**
+**Next: Phase 13 — currency/capability configuration; dormant USD/EUR/GBP.**
 
 ## 0. Running it
 
@@ -19,7 +22,13 @@ cd /path/to/PulsePay
 pnpm install
 
 pnpm --filter @workspace/collect-api run typecheck
-pnpm --filter @workspace/collect-api run test      # 144 pass, 7 reported blocked
+pnpm --filter @workspace/collect-api run test      # 929 pass, 14 reported blocked
+
+# The merchant dashboard (separate deployable):
+pnpm --filter @workspace/collect-merchant run typecheck
+pnpm --filter @workspace/collect-merchant run test          # 36 pass
+COLLECT_API_BASE_URL=https://collect-api.example.com \
+  pnpm --filter @workspace/collect-merchant run build       # build requires the API base URL
 
 # Against a real database:
 export COLLECT_APP_ENV=development
@@ -465,34 +474,90 @@ settlement recording.
 
 ---
 
-## 5. Phase 11 — exactly what to do next
+## 4g. What Phases 11–12 added
 
-**Goal:** the merchant dashboard — the first frontend that reads all of this. Real data
-only; an empty state is honest and a fabricated statistic is not.
+Phase 11 built the merchant dashboard; Phase 12 built the developer surface (API keys,
+webhook endpoints, API reference) and folded it into the same app — API keys are
+merchant-owned resources, so they belong on the merchant's own authenticated surface, not
+in a fourth deployable. The three apps remain **merchant / admin / checkout**.
 
-`collect-merchant` is a separate deployable app (Vite/React, per the repo's frontend
-convention). It consumes the API built in Phases 6–10. The API surface it needs already
-exists: sessions (`/v1/me`, login/mfa/logout), payments and transactions, balance,
-customers, payment links, webhook endpoints. If the dashboard needs a new read, add it as
-a tenant-scoped `GET` route — never widen an existing one.
+| File | What it is |
+|---|---|
+| `collect-api/src/routes/apiKeys.ts` | `POST/GET/DELETE /v1/api_keys` (session-only) + `GET /v1/discrepancies` (`settlements:read`) |
+| `collect-api/src/routes/apiKeys.test.ts` | 7 tests: key create (idempotent)/list/revoke, `last4`-only, discrepancy read |
+| `collect-merchant/` | new deployable: React 19 + Vite + wouter, plain CSS, node-env pure tests |
+| `collect-merchant/src/lib/api.ts` | `CollectClient`; `credentials: "include"`; throws on the error envelope even at `response.ok`; `202` ⇒ `isPending` |
+| `collect-merchant/src/lib/money.ts` | integer-safe `formatMinor`; `parseMajorToMinor` rejects excess precision; display has no inverse |
+| `collect-merchant/src/lib/session.ts` | `viewFromMe`/`can`/`canUseDeveloperTools`; a half-MFA session gets **no** permissions |
+| `collect-merchant/src/lib/apiReference.ts` | the API reference as a data manifest of implemented endpoints |
+| `collect-merchant/src/pages/*.tsx` | SignIn, Overview, Payments, Transactions, Customers, PaymentLinks, Discrepancies, Developers, ApiReference |
+
+### Six things in Phases 11–12 that are load-bearing
+
+1. **The dashboard is a separate deployable from admin and checkout.** No shared bundle, no
+   shared domain. This is the burned-once rule: an admin surface must never be reachable on
+   a customer domain. `collect-merchant` builds independently; `COLLECT_API_BASE_URL` is a
+   **required** build-time variable so a bundle can never ship pointed at the wrong API.
+2. **Every page reads the real API.** There is no seeded data, no sample statistic. An
+   empty state is rendered as empty; a fabricated chart would be a defect.
+3. **The API client throws on the error envelope even when `response.ok`.** A `202 Accepted`
+   (provider result still indeterminate) maps to an explicit `isPending`, never a success
+   payload — so a still-pending payment can never render as complete.
+4. **A half-completed MFA session is granted no permissions.** `can(...)` and
+   `canUseDeveloperTools(...)` are false until MFA finishes, so the UI never offers a
+   control the backend would refuse.
+5. **API-key management is session-only.** `api_keys:write` is deliberately not an API-key
+   scope; the authorize stage refuses `api_keys:*` for an API-key actor, so a leaked secret
+   key cannot mint more keys. The secret is shown exactly once at creation and stored hashed.
+6. **Money never round-trips through a float in the browser.** `formatMinor` is integer-safe
+   and display-only; amounts sent to the API are composed in minor units directly.
+
+---
+
+## 5. Phase 13 — exactly what to do next
+
+**Goal:** currency and capability configuration. NGN stays enabled; USD/EUR/GBP are
+**represented but disabled**, activated by configuration rather than a code branch. No
+provider capability is seeded until Flutterwave confirms it.
+
+The schema already carries the seams: `currency_config` (NGN enabled; USD/EUR/GBP present,
+disabled — Phase 2) and `provider_capabilities` (seeded **empty** — none confirmed). The
+API already refuses a disabled currency with a reason read from `currency_config`
+(`assertCurrencyEnabled`, proven in `http/api.test.ts`).
 
 Steps:
 
-1. **Session-cookie auth in the browser client**, using the Phase 7 routes. The token
-   rotates on MFA; store nothing in JS-readable storage (the cookie is HttpOnly by design).
-2. **Dashboard reads only.** Payments, transactions, balance, settlements, discrepancies —
-   each already a tenant-scoped endpoint or a small addition. Show an empty state where a
-   merchant has no data; do not invent a zero-filled chart.
-3. **Settlement and discrepancy views** surface the `webhook_deliveries`, `settlements` and
-   `payment_discrepancies` that Phases 8–10 populate. The data is real or absent, never
-   mocked.
-4. **The dashboard never moves money by itself.** A payout request (a future phase) is a
-   permission-gated `:write` route with an idempotency scope; the dashboard calls it, it
-   does not reimplement it.
+1. **Currency configuration surface.** A service-role/admin path to enable or disable a
+   currency by writing `currency_config`, never a hardcoded allow-list. A merchant-facing
+   read exposes which currencies are live.
+2. **Capability-driven methods.** Payment methods offered to a merchant come from
+   `provider_capabilities`; an absent capability means the method is not offered. Do **not**
+   seed a capability Flutterwave has not confirmed — that is `FLW-METHODS` / `FLW-VA-SPLIT`
+   territory and must stay blocked, not faked.
+3. **Dormant currencies stay dormant honestly.** USD/EUR/GBP appear in configuration as
+   disabled; enabling one is a configuration change plus, where money movement is involved,
+   confirmed provider support. Payout subaccount wallets are NGN-only (recorded in Phase 1),
+   so a non-NGN settlement path is not implied by merely enabling a display currency.
 
-**Verify before claiming Phase 11 complete:** the dashboard renders only data returned by
-the tenant-scoped API; a logged-out or half-authenticated session sees nothing; and no
-statistic is computed in the browser from anything other than a real API response.
+**Verify before claiming Phase 13 complete:** enabling/disabling a currency is a
+`currency_config` write with no code branch; a method is offered only when a
+`provider_capabilities` row exists; and no unconfirmed provider capability was seeded.
+
+## 5-0. Phase 11–12's own instructions, for reference
+
+**Goal:** the merchant dashboard (Phase 11) and the developer dashboard + documentation
+(Phase 12), on the real Collection API, with merchant/admin/checkout kept as separate
+deployables.
+
+Steps taken: a standalone `collect-merchant` app (React 19 + Vite + wouter, plain CSS) that
+reads only the tenant-scoped API over HttpOnly session cookies; balance/payments/
+transactions/customers/links/discrepancies pages, each a real read with an honest empty
+state; the developer surface folded in (API-key CRUD with the secret shown once, webhook
+endpoint management, an API reference generated from the implemented endpoints); backend
+`routes/apiKeys.ts` for key CRUD (session-only) and `GET /v1/discrepancies`
+(`settlements:read`). Provider fees stayed provider-reported, reconciliation stayed a
+detector, and the blocked Flutterwave dependencies stayed blocked — no provider data was
+faked to build a screen.
 
 ## 5a. Phase 9's own instructions, for reference
 

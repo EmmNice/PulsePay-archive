@@ -627,3 +627,55 @@ The reconciliation classifier and its persistence are complete and tested with i
 provider listings. Reading the real listing needs sandbox credentials, so the live pull is
 the existing `FLW-CRED` blocker. The framework — detection of missing, duplicated, reversed
 and mismatched transactions — is in place and does not itself wait on credentials.
+
+
+---
+
+## Added during Phases 11–12 (merchant dashboard, developer surface)
+
+**No new external PROVIDER dependency.** All the blocked Flutterwave items remain blocked and
+untouched: nothing in the dashboard fabricates provider data to fill a screen. A balance,
+a settlement figure, a discrepancy or a fee shown to a merchant is whatever the backend
+returned — and the backend still refuses to invent a provider fee (`FLW-LIMITS-FEES`), to
+attribute an undisclosed settlement (`FLW-SETTLEMENT-APPROVAL`), or to offer an unconfirmed
+method (`FLW-METHODS` / `FLW-VA-SPLIT`). The frontend cannot and does not paper over any of
+these; where there is no data it renders an honest empty state.
+
+This batch adds one **build-time** configuration requirement (a new deployable) and records
+the frontend's session/CSRF posture. It introduces no new blocker id.
+
+### `collect-merchant` build/runtime configuration
+
+| Variable | Required in | Purpose |
+|---|---|---|
+| `COLLECT_API_BASE_URL` | **build** (all non-dev builds) | The origin the dashboard's `CollectClient` calls. The Vite build **fails without it**, so a bundle can never be produced pointing at the wrong or an unset API origin. In dev, a `/api` proxy (configured in `vite.config.ts`) stands in and the variable is not required. |
+
+There is no secret in the frontend build. The dashboard authenticates with the **HttpOnly
+session cookie** issued by the API (Phase 7); nothing is stored in JS-readable storage, and
+there is no API key or provider credential embedded in the bundle. `COLLECT_API_BASE_URL` is
+the only build input the app needs.
+
+### Session-cookie and CSRF posture the deployment must satisfy
+
+The dashboard relies on the API's existing transport controls; the deployment topology has
+to be consistent with them:
+
+- **Cookies travel via `credentials: "include"`.** The API's CORS is fail-closed and a
+  cookie-writing request needs an allow-listed `Origin` (Phase 6 transport stage). The
+  dashboard origin (`COLLECT_API_BASE_URL`'s counterpart) must be in the API's allow-list, or
+  login is refused — by design, not by accident.
+- **`COLLECT_SESSION_COOKIE_SAMESITE` must match the topology.** `lax` (default) is correct
+  when the API and the dashboard are subdomains of one registrable domain; `none` (which
+  forces `Secure`) is required for a cross-domain deployment. This is the same Phase 7
+  variable — Phase 11 is simply the first consumer that makes the choice observable in a
+  browser.
+- **CSRF is the API's, unchanged.** The dashboard performs no CSRF bypass; state-changing
+  calls go through the same allow-listed-Origin gate every other authenticated caller uses.
+
+### The developer surface adds no provider credential path
+
+API-key management (`routes/apiKeys.ts`) issues **PulsePay** keys for a merchant to call our
+API; it is not a path to Flutterwave credentials and does not surface any (`FLW-CRED` is
+unaffected). Keys are session-managed only, the secret is shown once and stored hashed, and
+`api_keys:*` is not an API-key scope — so this surface widens no external dependency and
+opens no new credential-handling requirement beyond the encryption key already recorded.

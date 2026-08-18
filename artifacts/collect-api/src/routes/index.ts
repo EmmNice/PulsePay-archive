@@ -53,6 +53,13 @@ import {
   listEndpointsRoute,
   rotateEndpointSecretRoute,
 } from "./webhookEndpoints.js";
+import {
+  createApiKeyRoute,
+  createApiKeySchema,
+  listApiKeysRoute,
+  listDiscrepanciesRoute,
+  revokeApiKeyRoute,
+} from "./apiKeys.js";
 
 const listQuerySchema = z
   .object({
@@ -108,6 +115,12 @@ export function buildRouter(): Router<RequestContext> {
     listEndpointsRoute,
     rotateEndpointSecretRoute,
     deleteEndpointRoute,
+
+    // -- Developer: API keys, and the merchant discrepancy queue -----------
+    withSchemas(createApiKeyRoute, { body: createApiKeySchema }),
+    listApiKeysRoute,
+    revokeApiKeyRoute,
+    listDiscrepanciesRoute,
   ];
 
   return new Router<RequestContext>(routes);

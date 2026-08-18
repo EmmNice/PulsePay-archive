@@ -1279,3 +1279,120 @@ lump to merchants without the provider telling us how would assume a settlement 
 have not confirmed (`FLW-SETTLEMENT-APPROVAL`). Real settlement data exists only in live mode,
 so the posting shape is exercised with a constructed settlement and the live path is
 `[BLOCKED:FLW-SETTLEMENT-APPROVAL]`.
+
+
+---
+
+## 25. The merchant dashboard, as built in Phase 11
+
+`artifacts/collect-merchant` is the first frontend deployable: React 19 + Vite + wouter,
+plain CSS, node-env pure tests (no jsdom/testing-library — the same convention `pulsepay-web`
+uses). It is deliberately **not** a heavyweight design-system app; routing plus a small set
+of primitives (`ui.tsx`: `Money`, `Card`, `Loaded`, `EmptyState`) is enough to render the
+API honestly, and a small dependency surface is a smaller install-and-supply-chain risk.
+
+### 25.1 Three apps, three deployables — still
+
+The merchant dashboard is a separate build from `collect-admin` and `collect-checkout`. It
+does not share a bundle or a domain with either. This is not a preference; it is the
+response to a real incident where an admin surface became reachable on a customer domain
+through a shared single-bundle `APP_TARGET` split. `collect-merchant` builds on its own, and
+`COLLECT_API_BASE_URL` is a **required** build-time variable — the build fails without it —
+so a bundle can never be produced pointing at the wrong API origin.
+
+### 25.2 Real data only
+
+Every page is a read of a live, tenant-scoped endpoint through `CollectClient`:
+
+| Page | Reads |
+|---|---|
+| Overview | `GET /v1/balance` (the ledger-derived balance) |
+| Payments / Transactions | the tenant-scoped payment and transaction reads |
+| Customers | `GET /v1/customers` |
+| Payment links | `GET /v1/links` |
+| Discrepancies | `GET /v1/discrepancies` (read-only view of the reconciliation queue) |
+
+There is no seeded data and no client-computed statistic. Where a merchant has no data the
+page renders an explicit empty state (`EmptyState`), distinct from an error state — a
+zero-filled chart that looked like data would be a lie.
+
+### 25.3 The client contract
+
+`CollectClient` (`lib/api.ts`) sends `credentials: "include"` so the HttpOnly session cookie
+travels; nothing is kept in JS-readable storage. Two rules make it safe:
+
+1. It **throws `ApiError` on the backend error envelope even when `response.ok`** — some
+   error envelopes arrive with a 200-class status, and treating HTTP status alone as success
+   would surface an error body as data.
+2. A **`202 Accepted` maps to an explicit `isPending`**, never a failure and never a
+   success. A provider result that is still indeterminate must render as pending; a refresh
+   is a pure read and cannot move it.
+
+### 25.4 Money in the browser
+
+`lib/money.ts` `formatMinor` formats integer minor units for display and is integer-safe;
+`parseMajorToMinor` rejects input with more precision than the currency allows. Display is a
+dead end — there is no inverse that turns a rendered string back into an amount — and any
+amount sent to the API is composed in minor units directly, so a float never enters a money
+path even client-side.
+
+### 25.5 Session-aware navigation
+
+`lib/session.ts` derives a view from `GET /v1/me` (and from a login response). A session that
+has authenticated a password but not completed MFA is a **half-session**: it is granted no
+permissions at all, so `can(...)` is false across the board and the navigation offers
+nothing the backend would then refuse. `SignIn.tsx` walks password → MFA challenge →
+enrolment, mirroring the backend session contract exactly, and the token rotates on MFA
+completion (Phase 7).
+
+---
+
+## 26. The developer dashboard, API keys and documentation, as built in Phase 12
+
+The developer surface is **folded into `collect-merchant`** as its "Developers" and "API
+reference" sections rather than shipped as a fourth app. API keys are merchant-owned
+resources; the natural place to manage them is the merchant's own authenticated dashboard.
+The deployable count stays three: merchant / admin / checkout.
+
+### 26.1 API-key management is session-only
+
+Backend support is `routes/apiKeys.ts`: `POST /v1/api_keys` (create), `GET /v1/api_keys`
+(list), `DELETE /v1/api_keys/:keyId` (revoke). All three require `api_keys:write`/`:read`,
+and `api_keys:*` is deliberately **not** in the set an API key can hold (Phase 3). So these
+routes are reachable only by a signed-in user: the authorize stage refuses `api_keys:*` for
+an API-key actor automatically, which means a **leaked secret key cannot mint itself more
+keys**. `apiKeys.ts` relies on that guard rather than re-checking it.
+
+Other invariants:
+
+- **The secret is shown exactly once**, in the create response, as `issueApiKey` returns it.
+  It is stored hashed with only `last4` retained; a lost key is rotated, not recovered — the
+  same contract as a webhook signing secret. `Developers.tsx` surfaces it as copy-now-only.
+- **Create is idempotent** (`idempotency: { scope: "api_keys.create" }`), so a double-submit
+  does not mint two keys. `DELETE` carries no idempotency scope — it is idempotent by HTTP
+  semantics, and the Phase 8 guard exempts DELETE explicitly.
+- **Scopes are validated as a subset** of the API-key-permissible set by a zod enum, so a
+  dashboard bug cannot request a scope a key may never hold.
+- **Revoke resolves the public id inside the tenant scope**, so one merchant cannot revoke
+  another's key even by guessing an internal id.
+
+### 26.2 Webhook endpoints
+
+The "Developers" section also manages webhook endpoints over the Phase 8 routes: register
+(signing secret shown once, stored encrypted), rotate the secret, and deactivate (never hard
+delete). SSRF-unsafe URLs are refused at registration, and a dead endpoint auto-disables —
+all enforced server-side; the dashboard only drives it.
+
+### 26.3 The API reference is generated from the implemented API
+
+`lib/apiReference.ts` is a data manifest of the endpoints that actually exist, rendered by
+`ApiReference.tsx`. It is not an aspirational spec: an endpoint appears because it is
+implemented, and the manifest is what a test asserts against. Documentation that described a
+route the server does not serve would be exactly the kind of fabrication the prompt forbids.
+
+### 26.4 Discrepancies over the API
+
+`GET /v1/discrepancies` (`listDiscrepanciesRoute`) exposes the reconciliation queue under
+`settlements:read` — a discrepancy is a money-handling concern, so it sits behind the finance
+scope. It is read-only: surfacing a discrepancy never resolves it or moves money, preserving
+the Phase 10 rule that reconciliation detects and classifies but never settles by itself.
