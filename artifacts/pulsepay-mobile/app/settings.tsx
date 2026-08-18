@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -14,12 +15,79 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
+import { enablePush, getPushState } from '@/lib/notifications';
+import { describePushState, type PushState } from '@/lib/notificationsLogic';
 
 export default function SettingsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { user, logout, biometricEnabled, enableBiometric, disableBiometric } = useAuth();
   const [biometricToggling, setBiometricToggling] = useState(false);
+  const [push, setPush] = useState<PushState | null>(null);
+  const [pushToggling, setPushToggling] = useState(false);
+
+  // Read the live OS permission rather than a stored preference. A preference goes
+  // stale the moment notifications are turned off in system settings, and the stale
+  // value is the one that reads "On".
+  useEffect(() => {
+    let cancelled = false;
+    void getPushState().then((state) => {
+      if (!cancelled) setPush(state);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /**
+   * The switch reflects the OS, and the OS is the only thing that can revoke it.
+   *
+   * There is no API to withdraw notification permission from inside the app, so a
+   * toggle that simply flipped itself off would be describing a state that had not
+   * changed — the same overstatement the biometric comment above is about, pointed
+   * the other way. Turning it off therefore offers system settings, which is where
+   * it can actually be done, and the row keeps showing what the OS reports.
+   */
+  const handlePushToggle = async (value: boolean) => {
+    setPushToggling(true);
+    try {
+      if (!value) {
+        Alert.alert(
+          'Turn off notifications',
+          'Notifications are controlled by your device settings. Open settings to turn them off for PulsePay.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open settings', onPress: () => void Linking.openSettings() },
+          ],
+        );
+        return;
+      }
+
+      const next = await enablePush();
+      setPush(next);
+
+      if (next.enabled) return;
+
+      if (next.reason === 'blocked') {
+        Alert.alert(
+          'Notifications are blocked',
+          'PulsePay cannot ask again. Allow notifications for PulsePay in your device settings to be told about transactions.',
+          [
+            { text: 'Not now', style: 'cancel' },
+            { text: 'Open settings', onPress: () => void Linking.openSettings() },
+          ],
+        );
+      } else if (next.reason === 'no_token') {
+        // Permission granted and still unreachable. Says so rather than showing On.
+        Alert.alert(
+          'Could not register this device',
+          'You allowed notifications, but this device could not be registered for delivery. This is expected on a simulator.',
+        );
+      }
+    } finally {
+      setPushToggling(false);
+    }
+  };
 
   /**
    * Turning biometrics on can legitimately fail — no sensor, or nothing enrolled.
@@ -130,6 +198,36 @@ export default function SettingsScreen() {
           </View>
         </View>
 
+        {/* Notifications */}
+        {Platform.OS !== 'web' && (
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>NOTIFICATIONS</Text>
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+              <View style={styles.row}>
+                <View style={[styles.rowIcon, { backgroundColor: `${colors.success}18` }]}>
+                  <Feather name="bell" size={18} color={colors.success} />
+                </View>
+                <View style={styles.rowText}>
+                  <Text style={[styles.rowLabel, { color: colors.foreground }]}>
+                    Transaction alerts
+                  </Text>
+                  <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                    {push ? describePushState(push) : 'Checking…'}
+                  </Text>
+                </View>
+                <Switch
+                  value={push?.enabled ?? false}
+                  onValueChange={handlePushToggle}
+                  trackColor={{ false: colors.border, true: `${colors.primary}80` }}
+                  thumbColor={push?.enabled ? colors.primary : colors.mutedForeground}
+                  // Nothing to toggle where push cannot work at all.
+                  disabled={pushToggling || !push || (!push.enabled && push.reason === 'unsupported')}
+                />
+              </View>
+            </View>
+          </View>
+        )}
+
         {/* Account info */}
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>ACCOUNT</Text>
@@ -187,6 +285,8 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', padding: 14, gap: 12 },
   rowIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   rowLabel: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
+  rowText: { flex: 1 },
+  rowHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
   logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 14 },
   logoutText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
 });

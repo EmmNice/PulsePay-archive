@@ -53,6 +53,14 @@ Sizes are expressed as the fraction of the canvas height the mark should occupy:
   favicon.png           0.66  Mirrors public/favicon.svg, rounded tile included,
                               for the react-native-web target.
 
+  notification-icon.png 0.90  Android status bar icon, 96x96. Android discards the
+                              colour entirely and renders the alpha channel as a
+                              silhouette, tinted by `color` in the app.json plugin
+                              options — so this must be white on transparent with no
+                              internal detail that depends on hue. The fold's 0.85
+                              opacity is dropped for that reason: a partially
+                              transparent plane becomes a grey wash in a silhouette.
+
 The knockout treatment follows public/favicon.svg: the bowl at full white, the
 left face and descender at 0.85, which keeps the fold legible without the gradient
 that turns to mud at small sizes.
@@ -158,6 +166,9 @@ def main() -> None:
     write("favicon.png", 64,
           f'<rect width="64" height="64" rx="14" fill="{CORAL}"/>'
           + mark(64, 0.66, fold=True), opaque=True)
+
+    # Android status bar. Solid, because Android reads only the alpha channel.
+    write("notification-icon.png", 96, mark(96, 0.90, fold=False), opaque=False)
 
 
 if __name__ == "__main__":

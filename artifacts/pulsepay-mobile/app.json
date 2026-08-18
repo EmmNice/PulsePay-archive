@@ -96,6 +96,14 @@
         }
       ],
       [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/notification-icon.png",
+          "color": "#D86552",
+          "defaultChannel": "transactions"
+        }
+      ],
+      [
         "expo-build-properties",
         {
           "android": {

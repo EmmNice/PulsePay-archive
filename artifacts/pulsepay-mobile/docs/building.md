@@ -173,6 +173,67 @@ instead of the app. The `pulsepay://` custom scheme is unaffected and works toda
 Serving a file with a wrong fingerprint is worse than serving none, because Android
 caches a failed verification.
 
+## Notifications: two things are deliberately unfinished
+
+The client is complete on both platforms — permission handling, Android channels, the
+foreground handler, and tap routing. Two pieces are not, and both are visible rather
+than papered over.
+
+### The server cannot send to a device yet
+
+`registerPushToken` in `lib/notifications.ts` posts to `POST /api/push/expo-token`,
+**which does not exist**. It returns `unavailable` on a 404, which is today's expected
+answer, and the settings row says "could not be registered" rather than "On".
+
+The server's existing push path is Web Push only: `push_subscriptions` stores
+`{ endpoint, p256dh, auth }`, and `sendWebPush` in `routes/routes.ts` is the whole of
+the sending abstraction. **Do not route Expo tokens through
+`POST /api/push/subscribe`.** An Expo token is not a browser endpoint; storing one in
+that table makes `web-push` fail on every send to it, and because the trigger sites
+are fire-and-forget (`.catch(() => {})`) that failure would be silent.
+
+What the server side needs:
+
+1. A table for device tokens — `push_subscriptions` has no `token`, `platform` or
+   `deviceId` column and there is no `devices` table. It also needs adding to the
+   account-deletion sweep in `routes.ts`, which currently purges `pushSubscriptions`.
+2. `POST /api/push/expo-token` accepting `{ token, platform, deviceId }`.
+3. A send path. The idiomatic shape for this repo is a transport port plus registry
+   mirroring `src/email/`, which would also fix the existing bug where the 410/404
+   cleanup calls `deletePushSubscription("")` with an empty user id and so never
+   deletes anything.
+4. A `pushNotifications`-style capability entry in `src/readiness.ts`, as every other
+   silently-degradable transport has.
+
+Until then the app will display notifications it is sent; nothing sends them.
+
+### iOS `aps-environment` is pinned to development
+
+The `expo-notifications` plugin writes this entitlement and defaults it to
+`development`. Verified in a generated project:
+
+```xml
+<key>aps-environment</key><string>development</string>
+```
+
+Development and TestFlight/App Store builds need *different* values, and `app.json`
+is static so it cannot vary per profile. Left at the default because Android is the
+near-term target and there is no Apple account yet — but **a production iOS build
+needs `mode: "production"` on the plugin**, and shipping with `development` means push
+silently fails for every App Store user.
+
+The clean fix is to convert `app.json` to `app.config.ts` and drive `mode` from
+`process.env.EAS_BUILD_PROFILE`. That is a structural change and was left out on
+purpose; do it when iOS distribution becomes real.
+
+### Android channels are fixed at creation
+
+`lib/notificationsLogic.ts` defines three channels. A channel's importance cannot be
+raised after Android has created it, so a channel shipped too quiet can only be fixed
+by shipping a new channel id. `defaultChannel` is `transactions` — the highest
+importance — because a customer must not miss a debit; once the server can send, it
+should set a channel id per notification so marketing does not inherit that.
+
 ## Regenerating the icons
 
 `assets/images/*.png` are exported from the official mark at
