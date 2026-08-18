@@ -110,7 +110,6 @@ const CUSTOMER_ONLY_MARKERS = [
   "Open Your Free Account",
   "/api/transfers/internal",
   "/api/onboarding/status",
-  "/api/push/subscribe",
   "/api/kyc/tier1",
 ];
 

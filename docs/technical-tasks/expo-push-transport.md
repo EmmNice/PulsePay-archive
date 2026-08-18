@@ -1,7 +1,18 @@
-# Replacing Web Push with Expo push — proposed scope
+# Replacing Web Push with Expo push
 
-Status: **proposal, nothing implemented.** Written for review before any code changes,
-specifically before the Allawee webhook is touched.
+Status: **implemented.** This document was written and reviewed as a proposal first;
+the sections below describe what was built. The five open questions at the end were
+answered before implementation and their answers are recorded there.
+
+Verified: api-server 1879 tests across 97 files, mobile 129 across 10, web 126 across
+7, typecheck clean in all six workspace projects, and the mobile app still bundles to
+valid Hermes bytecode for both platforms.
+
+**Not verified:** no database was available in the environment this was built in, so
+the migration has not been executed and no notification has been delivered end to end.
+The SQL is asserted as text and the logic is unit-tested; neither is the same as a
+round trip through Postgres and Expo. See "What still needs a live environment" at the
+end.
 
 ## What exists today
 
@@ -320,16 +331,44 @@ The same treatment applies to the other three sites:
 Existing suites to re-run: api-server 1809 tests, and `bundle-separation.test.ts`
 whose allowlist changes.
 
-## Open questions before I start
+## Decisions, as taken
 
-1. **`expo-server-sdk` or the hand-rolled client?** I recommend hand-rolled, given
-   `p-limit` and `p-retry` are already present. Reversible either way.
-2. **Drop `push_subscriptions` in the same migration**, or leave it orphaned for a
-   release? Dropping is clean and you have said the data is test-only; leaving it is
-   the reversible option.
-3. **Receipt poll interval.** Expo asks for ≥15 minutes. Proposing a 30-minute cron
-   and a 72-hour retention on `push_receipts`.
-4. **Abandon threshold.** Proposing 5 attempts with exponential backoff
-   (1m, 5m, 25m, 2h, 10h), then `abandoned`.
-5. **Should `logout` unregister the device?** I think yes, and it is a small mobile
-   change.
+1. **Hand-rolled client, no `expo-server-sdk`.** `p-limit` and `p-retry` were already
+   dependencies and Node 22 has native `fetch`, so the SDK would have added `undici@^7`,
+   `promise-limit` and `promise-retry` for primitives already present. Nothing in the
+   protocol turned out to need it.
+2. **`push_subscriptions` dropped in the same migration**, after verifying no remaining
+   reader. `DROP TABLE IF EXISTS`, because no migration ever created it — it came from a
+   `drizzle push` or by hand, so it is present in some environments and absent in others.
+3. **30-minute receipt polling, 72-hour retention.**
+4. **5 attempts: 1m, 5m, 25m, 2h, 10h**, then `abandoned` with the final failure kept in
+   `last_error`. Abandoned rows are never pruned — they are the record of a notification
+   a customer did not receive.
+5. **`logout` unregisters the device**, before the session is cleared, since the endpoint
+   is authenticated.
+
+One change beyond the proposal: `routes.ts` already had a local function called
+`notifyUser`, which sent **email** and nothing else. It is now `emailUser`. Two
+differently-behaved functions both called "notify user" is the same ambiguity that let
+the card-spend in-app text and its push text drift apart, and the import would not have
+compiled alongside it. 10 call sites, mechanical.
+
+## What still needs a live environment
+
+Everything below is unverifiable here and should be checked on the first deploy.
+
+1. **Run the migration.** It is idempotent and non-fatal, so a failure logs and the
+   server still serves — check the log line rather than assuming. Confirm
+   `push_subscriptions` is gone and the two unique indexes exist.
+2. **Set `EXPO_ACCESS_TOKEN`.** Sending works without it, but so would a send from
+   anyone who learns a device token. `/api/diag/readiness` reports it.
+3. **Register one real device** and confirm a row appears in `push_devices` with the
+   right `platform`.
+4. **Confirm reassignment on a shared handset:** sign in as A, then as B on the same
+   device, and check there is exactly one row and it belongs to B.
+5. **Drive one card-spend webhook** and confirm exactly one `push_outbox` row, one
+   notification delivered, and a ticket that later resolves to a receipt.
+6. **Replay the same webhook** and confirm no second row and no second notification.
+7. **Uninstall the app, then send.** The receipt should come back
+   `DeviceNotRegistered` and the row should end up with `disabled_at` set — this is the
+   path the old implementation never exercised correctly.

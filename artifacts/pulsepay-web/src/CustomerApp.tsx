@@ -794,37 +794,22 @@ function GlobalProviders({ children }: { children: ReactNode }) {
   );
 }
 
-function PushSubscriber() {
-  const { isAuthenticated } = useAuth();
-  useEffect(() => {
-    if (!isAuthenticated || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const reg = await navigator.serviceWorker.register("/sw.js");
-        const vapidRes = await fetch(`${API_BASE}/api/push/vapid-key`);
-        const { publicKey } = await vapidRes.json();
-        if (!publicKey || cancelled) return;
-        const existing = await reg.pushManager.getSubscription();
-        if (existing) return;
-        const permission = await Notification.requestPermission();
-        if (permission !== "granted" || cancelled) return;
-        const sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: publicKey,
-        });
-        await fetch(`${API_BASE}/api/push/subscribe`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "include",
-          body: JSON.stringify(sub.toJSON()),
-        });
-      } catch {}
-    })();
-    return () => { cancelled = true; };
-  }, [isAuthenticated]);
-  return null;
-}
+/*
+ * `PushSubscriber` was here: it registered /sw.js, fetched a VAPID key and subscribed
+ * the browser to Web Push.
+ *
+ * Removed with the Web Push transport it depended on. That implementation was a test
+ * scaffold and never worked in a way anyone could rely on — with no VAPID keys set the
+ * server generated an ephemeral pair on every boot, so every subscription it stored was
+ * invalidated by the next deploy.
+ *
+ * In-app notifications are unaffected: GET /api/notifications still backs the
+ * notification list on every platform. What is gone is the browser banner.
+ *
+ * If browser push is wanted again, it should be a second transport behind
+ * ../notifications/notifyUser on the server rather than a parallel path — that is the
+ * whole point of routing every notification through one function.
+ */
 
 function App() {
   return (
@@ -834,7 +819,7 @@ function App() {
           <TooltipProvider>
             <Toaster />
             <GlobalProviders>
-              <PushSubscriber />
+
               <Router />
             </GlobalProviders>
           </TooltipProvider>

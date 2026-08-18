@@ -219,21 +219,19 @@ export async function enablePush(): Promise<PushState> {
 /**
  * Outcome of handing a token to the server.
  *
- * `unavailable` is deliberately distinct from `failed`: the backend has no endpoint
- * for Expo tokens yet — `push_subscriptions` stores the browser Web Push shape
- * (endpoint/p256dh/auth) and nothing else — so a 404 here is the expected answer
- * today, not a fault to alarm anyone about. It must not be reported as success
- * either, because until the server stores the token it cannot reach the device.
+ * `unavailable` is distinct from `failed` so an older server — one deployed before
+ * `/api/push/expo-token` existed — reads as "not yet", not as a fault. It must not be
+ * reported as success either: until the server has the token it cannot reach the
+ * device, and the settings row would otherwise claim push was on.
  */
 export type TokenRegistration = 'stored' | 'unavailable' | 'failed';
 
 /**
  * Send the token to the server.
  *
- * Note for whoever adds the server side: do NOT route this into
- * `POST /api/push/subscribe`. That endpoint and the `push_subscriptions` table are
- * Web Push specific, and `sendWebPush` would then try to deliver to an Expo token as
- * though it were a browser endpoint and fail on every send.
+ * The server stores it in `push_devices` keyed uniquely on the token, so registering a
+ * token that another account previously used reassigns it to this user rather than
+ * leaving both rows live.
  */
 export async function registerPushToken(
   token: string,
@@ -288,5 +286,25 @@ export async function subscribeToNotificationTaps(
   } catch (err) {
     console.warn('[notifications] could not subscribe to taps', err);
     return () => {};
+  }
+}
+
+
+/**
+ * The push token for this device, or null, without prompting for anything.
+ *
+ * Used on sign-out to tell the server which device to unregister. Returns null rather
+ * than throwing on every failure path — a revoked permission, a simulator, an
+ * unlinked EAS project — because none of those should be able to block signing out.
+ */
+export async function getCachedPushToken(): Promise<string | null> {
+  const { Platform } = await import('react-native');
+  if (Platform.OS === 'web') return null;
+  try {
+    const { permission } = await readPermission();
+    if (permission !== 'granted') return null;
+    return await readToken();
+  } catch {
+    return null;
   }
 }

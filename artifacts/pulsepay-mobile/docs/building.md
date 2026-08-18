@@ -173,41 +173,31 @@ instead of the app. The `pulsepay://` custom scheme is unaffected and works toda
 Serving a file with a wrong fingerprint is worse than serving none, because Android
 caches a failed verification.
 
-## Notifications: two things are deliberately unfinished
+## Notifications
 
 The client is complete on both platforms — permission handling, Android channels, the
-foreground handler, and tap routing. Two pieces are not, and both are visible rather
-than papered over.
+foreground handler, and tap routing. The server side now exists too; see
+[`docs/technical-tasks/expo-push-transport.md`](../../../docs/technical-tasks/expo-push-transport.md)
+for the architecture.
 
-### The server cannot send to a device yet
+### How a device becomes reachable
 
-`registerPushToken` in `lib/notifications.ts` posts to `POST /api/push/expo-token`,
-**which does not exist**. It returns `unavailable` on a 404, which is today's expected
-answer, and the settings row says "could not be registered" rather than "On".
+1. `enablePush()` requests permission and obtains an Expo token.
+2. `registerPushToken()` posts it to `POST /api/push/expo-token` with
+   `{ token, platform, deviceId }`.
+3. The server stores it in `push_devices`, keyed `UNIQUE (token)` — so signing in on a
+   handset that already has a token **moves** it to the new user rather than leaving two
+   rows. Without that, the previous customer's transaction alerts would keep arriving on
+   a phone somebody else is now using.
+4. `logout` calls `DELETE /api/push/expo-token` before clearing the session, while the
+   cookie is still valid.
 
-The server's existing push path is Web Push only: `push_subscriptions` stores
-`{ endpoint, p256dh, auth }`, and `sendWebPush` in `routes/routes.ts` is the whole of
-the sending abstraction. **Do not route Expo tokens through
-`POST /api/push/subscribe`.** An Expo token is not a browser endpoint; storing one in
-that table makes `web-push` fail on every send to it, and because the trigger sites
-are fire-and-forget (`.catch(() => {})`) that failure would be silent.
+Sending is queued, never inline: a trigger writes one row to `push_outbox` and a cron
+worker delivers it. Nothing on a money path waits for Expo.
 
-What the server side needs:
+### One thing still deliberately unfinished
 
-1. A table for device tokens — `push_subscriptions` has no `token`, `platform` or
-   `deviceId` column and there is no `devices` table. It also needs adding to the
-   account-deletion sweep in `routes.ts`, which currently purges `pushSubscriptions`.
-2. `POST /api/push/expo-token` accepting `{ token, platform, deviceId }`.
-3. A send path. The idiomatic shape for this repo is a transport port plus registry
-   mirroring `src/email/`, which would also fix the existing bug where the 410/404
-   cleanup calls `deletePushSubscription("")` with an empty user id and so never
-   deletes anything.
-4. A `pushNotifications`-style capability entry in `src/readiness.ts`, as every other
-   silently-degradable transport has.
-
-Until then the app will display notifications it is sent; nothing sends them.
-
-### iOS `aps-environment` is pinned to development
+**iOS `aps-environment` is pinned to development.**
 
 The `expo-notifications` plugin writes this entitlement and defaults it to
 `development`. Verified in a generated project:
@@ -228,11 +218,14 @@ purpose; do it when iOS distribution becomes real.
 
 ### Android channels are fixed at creation
 
-`lib/notificationsLogic.ts` defines three channels. A channel's importance cannot be
-raised after Android has created it, so a channel shipped too quiet can only be fixed
-by shipping a new channel id. `defaultChannel` is `transactions` — the highest
-importance — because a customer must not miss a debit; once the server can send, it
-should set a channel id per notification so marketing does not inherit that.
+`lib/notificationsLogic.ts` defines three channels — `transactions`, `security` and
+`general` — and the server picks one per notification via `notifyUser`'s `channelId`.
+A channel's importance cannot be raised after Android has created it, so a channel
+shipped too quiet can only be fixed by shipping a new channel id.
+
+`defaultChannel` in `app.json` is `transactions`, the highest importance, and applies
+only to a notification that arrives without a channel id. That is the safe default for
+a bank: a customer must not miss a debit because the fallback was quiet.
 
 ## Regenerating the icons
 
