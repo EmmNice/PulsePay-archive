@@ -67,14 +67,15 @@ Reported during the work:
 
 ## Verified (test-proven, in this environment)
 
-- **Mobile unit tests:** 278 pass across 20 files (`pnpm --filter @workspace/pulsepay-mobile test`),
-  including `routes.test.ts` which asserts every literal navigation target resolves to a real route file.
+- **Mobile unit tests:** 309 pass across 21 files (`pnpm --filter @workspace/pulsepay-mobile test`),
+  including `routes.test.ts` which asserts every literal navigation target resolves to a real route file,
+  and `kycTier2.test.ts` which asserts the 9PSB bundle against the provider adapter's own requirement list.
 - **Mobile typecheck:** clean (`tsc --noEmit`).
 - **Mobile bundles:** `expo export --platform all` produces android + ios + web
   bundles; both `.hbc` files carry the valid Hermes magic `c61fbc03c103191f`.
 - **Mobile native projects:** `expo prebuild` succeeds for both android and ios (`--no-install`).
 - **api-server:** typecheck clean; 56 onboarding/authorisation tests pass.
-- **web:** typecheck clean; 126 tests pass; full `vite build` (APP_TARGET=customer) succeeds.
+- **web:** typecheck clean; 135 tests pass; full `vite build` (APP_TARGET=customer) succeeds.
 
 ## NOT verified — blocked by account / infrastructure access
 
@@ -86,15 +87,63 @@ Reported during the work:
   spent). Run `eas build -p android --profile preview` when ready.
 - **iOS delivery.** Blocked — no Apple Developer account. The codebase builds for iOS
   (prebuild + Hermes export succeed) but cannot be signed/submitted.
-- **NIN Tier-2 verification.** Still blocked at the provider. `POST /api/kyc/nin` →
-  `PsbAdapter.upgradeWalletTier` requires the full 9PSB WaaS §6a document bundle
-  (photo, ID card front/back, issue date, address parts, PEP declaration, signature,
-  utility bill, nearest landmark), while the web `KYC.tsx` submits only `{ nin }` — so
-  the request fails with "Missing required document fields". This was left untouched:
-  a real fix needs a full document-collection KYC UI **and** a live 9PSB sandbox run
-  to confirm the provider accepts the bundle (`channelType`/`idType` are flagged in the
-  adapter as candidate rejection causes). Shipping that blind into a payments/compliance
-  path would be reckless.
+- **Tier 2 against the real 9PSB sandbox.** The client side is now built and tested on
+  both apps (see "KYC Tier 2" below), but no request has been made to 9PSB from here.
+  What remains unproven is the provider's own acceptance of the bundle: the adapter
+  flags `channelType` (our own invention, not in the §6a field list) and the `idType`
+  code as candidate causes of a code-96 rejection. That needs one sandbox run.
+
+## KYC Tier 2 — the 9PSB document bundle
+
+Tier 2 could not succeed from **either** client. There is no standalone NIN lookup at
+9PSB (`PsbAdapter.verifyNin` → UNSUPPORTED), so Tier 2 rides on `wallet_upgrade`
+(WaaS v3.1 §6a), and `PsbAdapter.upgradeWalletTier` refuses the call *locally* unless
+the whole bundle is present. Both apps sent only the ID number, so the adapter's
+`missing` list was never empty and the request never reached the provider — which
+presented to customers as "NIN verification is broken".
+
+Fixed by collecting what §6a actually mandates:
+
+- Five base64 images: `userPhoto`, `idCardFront`, `idCardBack`, `customerSignature`,
+  `utilityBill`
+- Text: `idNumber`, `idIssueDate`, `idExpiryDate` (all types except NIN, which does not
+  expire), `houseNumber`, `streetName`, `state`, `city`, `localGovernment`, `pep`,
+  `nearestLandmark`, optional `placeOfBirth`
+
+| Piece | Location |
+|-------|----------|
+| Field list, validation, payload builder, size budget | `lib/kyc-tier2` (shared workspace package) |
+| Mobile wizard | `artifacts/pulsepay-mobile/app/kyc/identity.tsx` |
+| Mobile capture (camera/library → base64) | `artifacts/pulsepay-mobile/components/DocumentCapture.tsx` |
+| Web wizard | `artifacts/pulsepay-web/src/features/kyc/Tier2Wizard.tsx` |
+| Web upload (canvas downscale → JPEG → base64) | `artifacts/pulsepay-web/src/features/kyc/DocumentUpload.tsx` |
+
+Both clients import the **same** package, because two copies of that field list is how
+they drifted from the provider in the first place. Both send raw base64 with no `data:`
+prefix. Five images share one request against the server's 12 MB JSON limit, so each is
+downscaled and budgeted (1.6 MB per image, 6 MB total).
+
+Guard rails:
+- A mobile test reads `PsbAdapter.ts` and asserts the built bundle satisfies the
+  adapter's own `required` list — add a mandatory field server-side and the mobile
+  suite fails instead of the provider silently rejecting.
+- A web test fails if the one-field `{ nin }` call ever returns, and asserts the web
+  strips the `data:` prefix so both clients send an identical shape.
+
+A 202 from the provider is treated as **pending**, not success — the §9b
+account-upgrade webhook settles it. If the adapter reports `missing`, the UI names
+those fields rather than showing a bare failure.
+
+Tier 3 is unchanged: it is an internal compliance review
+(`/api/kyc/address` + `/api/kyc/address/upload`), not a 9PSB call.
+
+### Business / corporate accounts
+
+The backend exists (`GET`/`POST /api/business/verification`, requiring Tier 2, plus an
+admin submit-to-provider path). There is **no web UI for it at all**, so nothing was
+mirrored on mobile — building one would have invented a flow the web does not have.
+Consistent with 9PSB contacting you directly for that registration. Flagged as a
+product decision, not an oversight.
 
 ## To run locally
 
