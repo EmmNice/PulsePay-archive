@@ -77,6 +77,7 @@
     "zod": "catalog:"
   },
   "dependencies": {
+    "@workspace/kyc-tier2": "workspace:*",
     "@workspace/nigeria": "workspace:*",
     "success": "^0.1.0"
   },

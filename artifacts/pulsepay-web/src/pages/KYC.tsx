@@ -9,6 +9,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, API_BASE, ApiError } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { toUserMessage } from "@/lib/errors";
+import { Tier2Wizard } from "@/features/kyc/Tier2Wizard";
 import {
   ShieldCheck, CheckCircle2, Loader2, Clock,
   XCircle, Upload, FileText, ChevronRight, ArrowLeft,
@@ -37,7 +38,7 @@ export default function KYC() {
   // returns it on the verified BVN record, so this is not asked for as a
   // required field.
   const [gender, setGender] = useState("");
-  const [nin, setNin] = useState("");
+  // Tier 2 state lives inside Tier2Wizard — it is a five-step draft, not one field.
   const [address, setAddress] = useState("");
   const [city, setCity] = useState("");
   const [state, setState] = useState("");
@@ -61,6 +62,19 @@ export default function KYC() {
   const ninVerified = (user as any)?.ninVerified ?? false;
 
   const { data: kycStatus } = useQuery<any>({ queryKey: ["/api/kyc/status"] });
+  /*
+   * The accepted ID types come from the server rather than being hardcoded here.
+   * The backend has accepted four document types for a while (NIN, driver's
+   * licence, voter's card, passport) while this page only ever asked for a NIN, so
+   * a customer without a NIN could not reach Tier 2 at all. Fetching the list also
+   * means the server decides which types need an expiry date.
+   */
+  const { data: idTypeData } = useQuery<{ idTypes: any[]; default: string }>({
+    queryKey: ["/api/kyc/id-types"],
+    staleTime: 60 * 60 * 1000,
+  });
+  const idTypes = idTypeData?.idTypes ?? [];
+  const defaultIdType = idTypeData?.default ?? "1";
   const { data: identitySession } = useQuery<any>({
     queryKey: ["/api/kyc/identity-session"],
     enabled: !bvnVerified,
@@ -225,21 +239,13 @@ export default function KYC() {
     },
   });
 
-  const ninMutation = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/kyc/nin", { nin });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Verification failed");
-      return data;
-    },
-    onSuccess: () => {
-      invalidate();
-      toast({ title: "NIN Verified", description: "Identity confirmed. Tier 2 is now active." });
-      setNin("");
-      setView("checklist");
-    },
-    onError: (e: any) => toast({ title: "Verification failed", description: toUserMessage(e, "kyc"), variant: "destructive" }),
-  });
+  /*
+   * There is deliberately no `ninMutation` here any more.
+   *
+   * It posted `{ nin }` to /api/kyc/nin, which the provider adapter always rejected
+   * for a missing document bundle. `Tier2Wizard` owns that submission now, and
+   * keeping a one-field version around would invite someone to wire it back up.
+   */
 
   const tier3Mutation = useMutation({
     mutationFn: async () => {
@@ -484,27 +490,36 @@ export default function KYC() {
     );
   }
 
+  /*
+   * Tier 2 is the 9PSB wallet upgrade, not a NIN lookup.
+   *
+   * This view used to be a single 11-digit NIN field posting `{ nin }`, which could
+   * never succeed: `PsbAdapter.upgradeWalletTier` requires the full WaaS §6a
+   * document bundle and rejects the call locally without it, so every attempt came
+   * back "Missing required document fields" and rendered as "Verification failed".
+   * The wizard collects the bundle the provider actually asks for, using the same
+   * shared logic as the mobile app (`@workspace/kyc-tier2`).
+   */
   if (view === "nin") {
     return (
       <Layout>
-        <div className="max-w-md mx-auto select-none">
-          {/* Layout header back arrow handles navigation */}
-          <h2 className="text-xl font-bold mb-1">NIN Verification</h2>
-          <p className="text-sm text-muted-foreground mb-6">Provide your National Identification Number to unlock USD cards and increased daily limits.</p>
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium">National Identification Number (NIN)</Label>
-              <Input placeholder="Enter your 11-digit NIN" maxLength={11} value={nin} onChange={(e) => setNin(e.target.value.replace(/\D/g, ""))} className="h-11" data-testid="input-nin" />
-            </div>
-            <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-muted/60 text-xs text-muted-foreground">
-              <ShieldCheck className="w-4 h-4 shrink-0 text-primary/70" />
-              <span>Your information is encrypted and processed securely. We never store sensitive identity data.</span>
-            </div>
-            <Button className="w-full h-11 font-semibold" disabled={nin.length !== 11 || ninMutation.isPending} onClick={() => ninMutation.mutate()} data-testid="button-verify-nin">
-              {ninMutation.isPending ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Verifying Identity...</> : <><ShieldCheck className="w-4 h-4 mr-2" /> Verify NIN</>}
-            </Button>
-          </div>
-        </div>
+        <Tier2Wizard
+          idTypes={idTypes}
+          defaultIdType={defaultIdType}
+          onCancel={() => setView("checklist")}
+          onSubmitted={({ pending, message }) => {
+            invalidate();
+            toast({
+              title: pending ? "Submitted for verification" : "Identity verified",
+              description:
+                message ??
+                (pending
+                  ? "Our banking partner is reviewing your documents. We'll update your tier as soon as it completes."
+                  : "Tier 2 is now active."),
+            });
+            setView("checklist");
+          }}
+        />
       </Layout>
     );
   }
