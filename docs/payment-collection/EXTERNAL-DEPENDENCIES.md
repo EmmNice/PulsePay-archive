@@ -584,3 +584,46 @@ pre-production infrastructure requirements rather than provider blockers. Neithe
 `blockedTest` — they are limitations of an interim implementation, not capabilities that
 cannot be exercised. Each sits behind an interface (`RateLimiter`, `WebhookTransport`) so
 the production implementation is a constructor argument, not a rewrite.
+
+
+---
+
+## Reaffirmed in Phases 9–10 (fees, ledger, reconciliation, settlement)
+
+No new external provider dependency. Two existing blockers are now load-bearing for the
+financial layer, and one behaviour is worth recording explicitly.
+
+### `FLW-LIMITS-FEES` — the provider fee is used only as reported, never computed
+
+Phase 9 is where a provider fee could have crept into a merchant's financial record as an
+assumption, and it does not. The ledger uses **only** `verified.providerFee` — the figure
+the provider reported on the verify. If the provider reported none, none is posted, the
+credit is flagged, and the true fee is reconciled at settlement rather than guessed. The
+platform fee is a separate thing entirely — it is ours, comes from a configured `fee_rules`
+row, and defaults to **zero** when no rule applies. Nothing in a merchant's balance is a
+hard-coded or inferred provider fee. This blocker stays open until Flutterwave confirms the
+fee schedule for our account; nothing in the platform waits on it, because the design does
+not depend on knowing it in advance.
+
+### `FLW-SETTLEMENT-APPROVAL` — settlement posting is gated on disclosed membership
+
+Settlement recording is built and tested, but the ledger movement is posted only for the
+transactions a settlement **discloses membership for**. A settlement with no membership is
+stored and left un-posted, because attributing a lump to individual merchants without the
+provider disclosing how would assume a settlement structure we have not confirmed. Real
+settlement data exists only in live mode, so the live path is blocked; the posting shape is
+proven with a constructed settlement.
+
+| | |
+|---|---|
+| **What is missing** | Confirmed settlement structure for our account, and whether membership (which transactions a settlement covers) is disclosed. |
+| **Current behaviour** | `recordSettlement` stores every settlement; posts `provider_clearing → settled_cash` per disclosed member; does not post or attribute an aggregate with no membership. |
+| **Unblock steps** | Confirm the settlement report shape and membership disclosure in live mode, then either rely on membership or add a confirmed aggregate-attribution rule. |
+| **Not blocked** | The double-entry shape, the fee-expense posting, and the merchant balance — none of which depend on settlement timing. |
+
+### Reconciliation is built; the live pull is `FLW-CRED`
+
+The reconciliation classifier and its persistence are complete and tested with injected
+provider listings. Reading the real listing needs sandbox credentials, so the live pull is
+the existing `FLW-CRED` blocker. The framework — detection of missing, duplicated, reversed
+and mismatched transactions — is in place and does not itself wait on credentials.

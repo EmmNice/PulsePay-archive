@@ -23,9 +23,9 @@ Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blo
 | 6 | API keys + merchant API (HTTP layer) | ✅ **Complete** | Framework-free pipeline; `PaymentStore` implemented; 810 tests |
 | 7 | Checkout / payment experience | ✅ **Complete** (API) | Public checkout shows fee-inclusive `amountToTransfer`; session auth; links; customers. Frontend apps remain |
 | 8 | Webhook ingestion, verification, idempotent processing | ✅ **Complete** | Inbound gates in 5; outbound signed delivery + retry + auto-disable here. Inbound scheme still per `FLW-WEBHOOK-SIG` |
-| 9 | Fees + internal ledger | ⬜ Next | Fully buildable now. `assert_ledger_balanced` trigger + `ledger_entries` already exist |
-| 10 | Settlement / reconciliation | ⬜ Not started | Real data blocked by `FLW-SETTLEMENT-APPROVAL` |
-| 11 | Merchant dashboard | ⬜ Not started | Real backend data only; no fake statistics |
+| 9 | Fees + internal ledger | ✅ **Complete** | Double-entry posting in the credit transaction; balance derived, DB-enforced; provider fee never assumed |
+| 10 | Settlement / reconciliation | ✅ **Complete** (framework) | Reconciliation classifier + run persistence; settlement recording posts only on disclosed membership. Live pulls blocked by `FLW-CRED` / `FLW-SETTLEMENT-APPROVAL` |
+| 11 | Merchant dashboard | ⬜ Next | Real backend data only; no fake statistics |
 | 12 | Developer dashboard + documentation | ⬜ Not started | Docs generated from the implemented API |
 | 13 | Currency/capability config; dormant USD/EUR/GBP | ⬜ Not started | NGN on; others present and disabled |
 | 14 | Security hardening + audit logging | ⬜ Not started | Built per-feature throughout, audited here |
@@ -400,6 +400,53 @@ should never happen:
 
 ---
 
+## Phase 9 checklist (per §35)
+
+| Requirement | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| §20 double-entry ledger | `payments/ledger.ts` | ✅ | `ledger.test.ts` | every posting is a balanced group; balance derived, never stored |
+| §20 ledger written in the financial transaction | `postCollectionCredit` in `creditCollection`'s tx | ✅ | `ledger.test.ts` | credit and its entries commit or roll back together |
+| §20 balance is database-enforced | `assert_ledger_balanced` deferred trigger | ✅ | `ledger.test.ts` | an unbalanced group is refused at commit even when the app tries |
+| §18 platform fee from configured rules | `computePlatformFee` | ✅ | `ledger.test.ts` | basis points + flat + cap/floor; **zero when no rule** — never a guessed rate |
+| `FLW-LIMITS-FEES` — provider fee never assumed | provider-reported only | ✅ | `ledger.test.ts` | uses `verified.providerFee`; none reported ⇒ none posted, flagged for settlement |
+| Merchant balance | `merchantBalance` + `GET /v1/balance` | ✅ | `balance.test.ts` | sum over the merchant's payable entries; finance-gated; tenant-isolated |
+| Money is integer minor units | throughout | ✅ | `ledger.test.ts` | basis points and minor units; no float in a fee or balance |
+
+## Phase 10 checklist (per §35)
+
+| Requirement | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| §19 detect missing / duplicated / reversed / mismatched | `reconcile()` | ✅ | `reconciliation.test.ts` | five finding kinds, exact minor-unit comparison, signed delta |
+| §19 reconciliation is safe to re-run | `recordReconciliationRun` | ✅ | `reconciliationRun.test.ts` | moves no money; dedups open discrepancies across re-runs |
+| §19 findings become an actionable queue | `payment_discrepancies` | ✅ | `reconciliationRun.test.ts` | attributable findings queued; unattributable money stays in the run record |
+| Settlement recorded and reconciled | `recordSettlement` | ✅ | `reconciliationRun.test.ts` | posts asset movement per disclosed member; balance-enforced |
+| Do not assume settlement structure | membership-gated posting | ✅ | `reconciliationRun.test.ts` | no membership ⇒ stored but nothing posted or attributed |
+| Live provider/settlement pulls | `listCollections` / settlements | 🔴 blocked | `[BLOCKED:FLW-CRED]`, `[BLOCKED:FLW-SETTLEMENT-APPROVAL]` | classifier and posting proven with doubles; live reads await credentials |
+
+### Two decisions in Phases 9–10 worth stating
+
+1. **Per-merchant ledger accounts, not platform-NULL ones.** The ledger tables are
+   tenant-scoped by RLS, so a NULL-`business_id` account is invisible to the `collect_app`
+   role that runs the credit. Making every account per-merchant keeps the credit under
+   `collect_app` with RLS intact and makes a balance a naturally isolated query. Platform
+   revenue is a service-role aggregate, an admin concern.
+2. **Settlement never touches the merchant payable.** What we owe a merchant is accrued at
+   collection. Settlement is our own asset moving from `provider_clearing` to
+   `settled_cash`, and the point at which the provider's fee — left unreconciled because we
+   do not assume it — is finally revealed and posted as an expense. Getting settlement
+   wrong cannot misstate a merchant's balance.
+
+### Deliberately deferred from Phases 9–10
+
+| Item | To | Why |
+|---|---|---|
+| Platform-default fee rules (business-agnostic) | later | A NULL-business `fee_rules` row needs service-role resolution; today only merchant-specific rules apply and the default is zero |
+| Aggregate settlement attribution without membership | when confirmed | Attributing a lump settlement to merchants without the provider disclosing membership would assume structure we have not confirmed (`FLW-SETTLEMENT-APPROVAL`) |
+| Scheduled reconciliation worker | 14 | The run function exists and is tested; the scheduler and the live provider pull belong with the ops/credentials work |
+| Settlement + reconciliation dashboards | 11 | Data and queries exist; surfacing them is dashboard work |
+
+---
+
 ## Requirement → phase map
 
 Used in Phase 16 to prove nothing was missed.
@@ -446,7 +493,7 @@ Run: `pnpm --filter @workspace/collect-api run test`
 
 | | Count |
 |---|---|
-| Passing | **889** |
+| Passing | **922** |
 | Blocked (external dependency, reported) | **12** |
 | Failing | **0** |
 
@@ -492,6 +539,10 @@ Run: `pnpm --filter @workspace/collect-api run test`
 | `webhooks/policy.test.ts` | 7 | retry/exhaust/410, capped backoff with jitter, auto-disable |
 | `webhooks/dispatcher.test.ts` | 10 | emit-on-credit atomic; sign round-trip; retry; exhaust; auto-disable |
 | `routes/webhookEndpoints.test.ts` | 11 | secret shown once; SSRF refusal; rotation; deactivate-not-delete |
+| `payments/ledger.test.ts` | 12 | balanced postings, provider-reported fee only, cap, DB-enforced balance, idempotent |
+| `routes/balance.test.ts` | 4 | balance derived from the ledger; finance-gated; tenant-isolated |
+| `payments/reconciliation.test.ts` | 10 | pure classifier: missing/mismatch/reversed/duplicate, signed delta |
+| `payments/reconciliationRun.test.ts` | 17 + 2 blocked | run persistence, discrepancy queue, dedup, settlement posting |
 | `__tests__/blocked-by-provider.test.ts` | 2 + 9 blocked | blocker registry complete, reported, and documented |
 
 **Blocked tests** — written out in full and type-checked, so unblocking one means deleting a wrapper

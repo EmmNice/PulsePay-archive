@@ -39,6 +39,7 @@ import { type Money, fromStoredMinor, toStoredMinor } from "../money/index.js";
 import { newPublicId } from "../db/ids.js";
 import * as schema from "../db/schema/index.js";
 import { emitWebhookEvent, paymentEventPayload } from "../webhooks/events.js";
+import { postCollectionCredit } from "./ledger.js";
 import type { CurrencyCode } from "../money/index.js";
 import type { CollectTx } from "../db/client.js";
 import type { AttributedPayment, PaymentStore, RecordedDelivery } from "./engine.js";
@@ -361,7 +362,7 @@ export function createPaymentStore(
         { businessId: attributed.businessId, environment: attributed.environment },
         evidence,
         async ({ tx }) => {
-          await tx
+          const updatedTxn = await tx
             .update(schema.transactions)
             .set({
               status: "successful",
@@ -372,18 +373,42 @@ export function createPaymentStore(
               providerReference: verified.reference,
               providerSessionRef: verified.providerSessionRef,
               // Provider-reported, never recomputed. `fee_source` on the fee rows carries
-              // that distinction; the platform's own fee is applied in Phase 9.
+              // that distinction.
               providerFeeMinor: verified.providerFee ? toStoredMinor(verified.providerFee) : 0,
               paymentMethodCode: verified.method,
               settlementStatus: "awaiting_settlement",
               updatedAt: new Date(),
             })
-            .where(eq(schema.transactions.id, attributed.transactionId));
+            .where(eq(schema.transactions.id, attributed.transactionId))
+            .returning({ provider: schema.transactions.provider });
+          // The provider name is read from the record rather than named here, so the store
+          // stays provider-agnostic — it never hard-codes which provider a transaction used.
+          const providerName = updatedTxn[0]?.provider ?? "unknown";
 
           await tx
             .update(schema.payments)
             .set({ status: "succeeded", updatedAt: new Date() })
             .where(eq(schema.payments.id, attributed.paymentId));
+
+          /*
+           * The double-entry posting, in the SAME transaction as the credit. A merchant's
+           * balance and the transaction that produced it commit together or not at all —
+           * the deferred balance trigger refuses the group if it does not sum to zero, so
+           * a bug here cannot commit an unbalanced ledger. The provider fee used is the
+           * one the provider REPORTED; none is invented (`FLW-LIMITS-FEES`).
+           */
+          await postCollectionCredit(tx, {
+            businessId: attributed.businessId,
+            environment: attributed.environment,
+            transactionId: attributed.transactionId,
+            provider: providerName,
+            gross: verified.amount,
+            providerFeeReported: verified.providerFee,
+            method: verified.method,
+            providerReference: verified.reference,
+            providerSessionRef: verified.providerSessionRef,
+            now: new Date(),
+          });
 
           // Enqueued in the SAME transaction as the credit: no credit without an event,
           // no event without a credit.

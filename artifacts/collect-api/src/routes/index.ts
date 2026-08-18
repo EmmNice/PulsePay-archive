@@ -21,6 +21,7 @@ import {
   listPaymentsRoute,
 } from "./payments.js";
 import { listTransactionsRoute } from "./transactions.js";
+import { getBalanceRoute } from "./balance.js";
 import { healthRoute, readinessRoute } from "./health.js";
 import { providerWebhookRoute } from "./webhooks.js";
 import {
@@ -88,6 +89,9 @@ export function buildRouter(): Router<RequestContext> {
 
     // -- Transactions ------------------------------------------------------
     withSchemas(listTransactionsRoute, { query: listQuerySchema }),
+
+    // -- Balance (derived from the ledger) ---------------------------------
+    getBalanceRoute,
 
     // -- Customers ---------------------------------------------------------
     withSchemas(createCustomerRoute, { body: createCustomerSchema }),

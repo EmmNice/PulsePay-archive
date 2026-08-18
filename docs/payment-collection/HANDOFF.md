@@ -430,41 +430,92 @@ two differ.
 
 ---
 
-## 5. Phase 9 — exactly what to do next
+## 4f. What Phases 9–10 added
 
-**Goal:** fees and the internal double-entry ledger. This is where a merchant's balance
-becomes a real, reconcilable number rather than a status on a transaction.
+Phase 9 built fees and the double-entry ledger; Phase 10 built reconciliation and
+settlement recording.
 
-The schema is already in place: `ledger_accounts`, `ledger_entries`, `fee_rules`,
-`transaction_fees`, and the `assert_ledger_balanced` trigger from Phase 2 that refuses an
-unbalanced posting.
+| File | What it is |
+|---|---|
+| `payments/ledger.ts` | fee computation, `postCollectionCredit`, `postSettlementForTransaction`, `merchantBalance` |
+| `routes/balance.ts` | `GET /v1/balance`, derived from the ledger |
+| `payments/reconciliation.ts` | the pure classifier — five kinds of disagreement |
+| `payments/reconciliationRun.ts` | reads local records, classifies, persists the run + discrepancies |
+| `payments/settlement.ts` | stores a settlement and posts the asset movement per disclosed member |
+
+### Five things in Phases 9–10 that are load-bearing
+
+1. **The ledger posting is in the credit transaction.** `postCollectionCredit` runs inside
+   `creditCollection`'s `withTenant` tx, so a merchant's balance and the transaction that
+   produced it commit or roll back together. The deferred `assert_ledger_balanced` trigger
+   refuses an unbalanced group at commit, so a bug here cannot commit a wrong ledger.
+2. **The balance is derived, never stored.** `merchantBalance` sums the merchant's payable
+   entries. There is no balance column to drift.
+3. **The provider fee is never assumed.** Only `verified.providerFee` — the provider's own
+   reported figure — is used. If the provider reported none, none is posted and the credit
+   is flagged, so settlement reconciles it later. The platform fee comes from a configured
+   `fee_rules` row and is **zero** when none applies. Nothing is guessed (`FLW-LIMITS-FEES`).
+4. **Accounts are per-merchant.** The ledger tables are tenant-scoped by RLS, so a
+   NULL-business platform account is invisible to `collect_app`. Per-merchant accounts keep
+   the credit under `collect_app` and make a balance a naturally isolated query.
+5. **Settlement never touches the merchant payable, and does not assume structure.** It
+   moves our own asset (`provider_clearing` → `settled_cash`) and reveals the provider fee.
+   A settlement with no disclosed membership is stored but not posted — attributing a lump
+   without the provider telling us how would assume a structure we have not confirmed.
+
+---
+
+## 5. Phase 11 — exactly what to do next
+
+**Goal:** the merchant dashboard — the first frontend that reads all of this. Real data
+only; an empty state is honest and a fabricated statistic is not.
+
+`collect-merchant` is a separate deployable app (Vite/React, per the repo's frontend
+convention). It consumes the API built in Phases 6–10. The API surface it needs already
+exists: sessions (`/v1/me`, login/mfa/logout), payments and transactions, balance,
+customers, payment links, webhook endpoints. If the dashboard needs a new read, add it as
+a tenant-scoped `GET` route — never widen an existing one.
 
 Steps:
 
-1. **Fee computation.** A `fee_rules` row resolves to a fee for a transaction — percentage
-   in integer basis points, flat in minor units, or both, with a cap and floor. Provider
-   fees are recorded **as reported** (`fee_source = provider_reported`), never recomputed;
-   `FLW-LIMITS-FEES` is still open, so the platform fee is what we compute and the provider
-   fee is what the verify told us. Do not derive a net from gross minus a fee we are unsure
-   of — the normaliser already refuses that, and the ledger must too.
-2. **Ledger postings on credit.** When a collection is credited, post the double entry:
-   debit the provider-settlement asset, credit the merchant payable and the fee revenue.
-   The `assert_ledger_balanced` trigger enforces that debits equal credits — lean on it,
-   do not reimplement the check in the application.
-3. **Post inside the credit transaction**, the same discipline as the webhook event, so a
-   credit and its ledger entries commit together. A balance that can disagree with the
-   transactions that produced it is the defect the ledger exists to prevent.
-4. **Balance read.** A merchant's available balance is a query over `ledger_entries`, not a
-   stored counter that can drift. Expose `GET /v1/balance`.
-5. **Money is integer minor units throughout**, and `allocate` from the money module is how
-   a split with a remainder is divided without losing or inventing a kobo.
+1. **Session-cookie auth in the browser client**, using the Phase 7 routes. The token
+   rotates on MFA; store nothing in JS-readable storage (the cookie is HttpOnly by design).
+2. **Dashboard reads only.** Payments, transactions, balance, settlements, discrepancies —
+   each already a tenant-scoped endpoint or a small addition. Show an empty state where a
+   merchant has no data; do not invent a zero-filled chart.
+3. **Settlement and discrepancy views** surface the `webhook_deliveries`, `settlements` and
+   `payment_discrepancies` that Phases 8–10 populate. The data is real or absent, never
+   mocked.
+4. **The dashboard never moves money by itself.** A payout request (a future phase) is a
+   permission-gated `:write` route with an idempotency scope; the dashboard calls it, it
+   does not reimplement it.
 
-**Verify before claiming Phase 9 complete:** debits equal credits for every posting (the
-trigger proves it); a merchant balance equals the sum of its ledger entries; a
-provider-reported fee is stored verbatim and never recomputed; and no float appears
-anywhere in a fee or a balance.
+**Verify before claiming Phase 11 complete:** the dashboard renders only data returned by
+the tenant-scoped API; a logged-out or half-authenticated session sees nothing; and no
+statistic is computed in the browser from anything other than a real API response.
 
-## 5a. Phase 7–8's own instructions, for reference
+## 5a. Phase 9's own instructions, for reference
+
+**Goal:** fees and the internal double-entry ledger.
+
+Steps taken: fee computation from `fee_rules` (default zero, never guessed); provider fee
+used only as provider-reported; `postCollectionCredit` posts Dr `provider_clearing` /
+Cr `platform_fee_revenue` / Cr `merchant_payable` inside the credit transaction; balance
+derived via `merchantBalance` and exposed at `GET /v1/balance`; the deferred
+`assert_ledger_balanced` trigger is the enforcement, not an application check.
+
+## 5b. Phase 10's own instructions, for reference
+
+**Goal:** reconciliation and settlement.
+
+Steps taken: a pure `reconcile()` classifier (missing_locally, missing_at_provider,
+amount_mismatch, reversed, duplicate); `recordReconciliationRun` persists a run and queues
+attributable findings (unattributable money stays in the run record); `recordSettlement`
+stores a settlement and posts `provider_clearing` → `settled_cash` per disclosed member,
+storing-but-not-posting when membership is absent. Live provider/settlement reads are
+`[BLOCKED:FLW-CRED]` / `[BLOCKED:FLW-SETTLEMENT-APPROVAL]`.
+
+## 5c. Phase 7–8's own instructions, for reference
 
 **Goal:** the checkout experience, the merchant session surface, and outbound webhooks.
 
@@ -481,7 +532,7 @@ Steps taken:
    transaction, sign with HMAC over `timestamp.body`, dispatch out of band with capped
    backoff, auto-disable a dead endpoint, refuse SSRF URLs at registration.
 
-## 5b. Phase 6's own instructions, for reference
+## 5d. Phase 6's own instructions, for reference
 
 **Goal:** the HTTP surface. API keys already work; this is the layer that carries them,
 plus the repository behind the engine's `PaymentStore` port.
@@ -519,7 +570,7 @@ acknowledged and must persist nothing; a replayed request with a different body 
 409; an interrupted money-moving request must leave an `indeterminate` record that a
 retry cannot execute; and a `viewer` must be unable to reach any write route.
 
-## 5b. Phase 4's own instructions, for reference
+## 5e. Phase 4's own instructions, for reference
 
 **Goal:** PulsePay's own provider interface, and a Flutterwave adapter behind it, with
 every capability declared rather than assumed.
@@ -556,7 +607,7 @@ must yield `501` and not a silent failure; the adapter must refuse to construct 
 key whose prefix contradicts `COLLECT_APP_ENV`; and no Flutterwave-specific string may
 appear outside `providers/flutterwave/`.
 
-## 5c. Phase 3's own instructions, for reference
+## 5f. Phase 3's own instructions, for reference
 
 **Goal:** merchant authentication, the permission matrix, and the tenant-scoped data-access layer that
 every later phase builds on.

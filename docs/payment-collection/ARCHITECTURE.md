@@ -1176,3 +1176,106 @@ amount in minor units and a currency, and mentions no provider — not the name,
 `flw_ref`, not a provider transaction id. A provider swap must not change a byte of what a
 merchant receives, and `security-invariants.test.ts` enforces that the webhook code names no
 provider.
+
+
+---
+
+## 23. Fees and the ledger, as built in Phase 9
+
+### 23.1 The balance is derived, not stored
+
+There is no balance column anywhere. A merchant's available balance is the sum of their
+`merchant_payable` ledger entries — credits (collections) minus debits (future payouts and
+refunds). A stored balance can drift from the entries that are supposed to justify it, and
+then neither can be trusted; a derived one cannot.
+
+### 23.2 The posting is in the credit transaction, and the database enforces balance
+
+`postCollectionCredit` runs inside the same `withTenant` transaction as the status change
+in `creditCollection`. So a credit and its ledger entries commit or roll back together —
+there is no window in which a payment is successful but unposted. The double-entry balance
+is enforced by the deferred `assert_ledger_balanced` trigger from Phase 2, which sums a
+group at commit and refuses it if debits do not equal credits. That is the enforcement;
+the application does not re-check it, it relies on it.
+
+The group for a verified collection:
+
+```
+Dr provider_clearing      gross − providerFee     (what the provider will settle to us)
+Cr platform_fee_revenue   platformFee
+Cr merchant_payable       gross − providerFee − platformFee
+```
+
+`provider_clearing` is what we expect the provider to actually hand over — gross minus the
+provider's own reported fee — so at settlement the sum of these debits is what the
+provider's net is checked against.
+
+### 23.3 Two fees, handled differently, and neither invented
+
+| Fee | Source | Rule |
+|---|---|---|
+| Platform fee | our configured `fee_rules` (basis points, flat, cap, floor) | computed; **zero when no rule applies** — never a guessed rate |
+| Provider fee | `verified.providerFee`, the provider's reported figure | used as reported; if the provider reported none, none is posted and the credit is flagged for settlement to reconcile |
+
+This is the concrete meaning of `FLW-LIMITS-FEES` in the ledger: we never compute or assume
+a provider fee. The only provider-fee number that enters a merchant's financial record is
+one the provider itself reported.
+
+### 23.4 Accounts are per-merchant, for a row-level-security reason
+
+`ledger_accounts`, `ledger_entries` and the rest are tenant tables, so a row with a
+NULL `business_id` — a platform-wide account — is invisible to the `collect_app` role that
+runs the credit. Rather than run the credit as the service role and lose RLS as a backstop,
+every account is per-merchant. A merchant's balance is then a naturally tenant-isolated
+query, and platform-wide revenue is a service-role aggregate across merchants, which is an
+admin concern rather than something the credit path needs.
+
+## 24. Reconciliation and settlement, as built in Phase 10
+
+### 24.1 Reconciliation detects; it never moves money
+
+The core is a pure classifier, `reconcile()`, that compares what the provider says exists
+in a window against what we hold, keyed on the provider transaction id and comparing exact
+minor-unit amounts. It produces findings and changes nothing, so it is safe to run
+repeatedly and can never itself be the thing that credits or reverses.
+
+| Finding | Meaning |
+|---|---|
+| `missing_locally` | the provider has a success we have no successful record of — money arrived and was not credited |
+| `missing_at_provider` | we hold a success the provider does not confirm — we may have credited something that did not happen |
+| `amount_mismatch` | matched id, different amount |
+| `reversed` | the provider now reports reversed/failed for something we hold successful |
+| `duplicate` | the provider listed one id more than once |
+
+`recordReconciliationRun` persists a `reconciliation_runs` summary and turns each
+attributable finding into a `payment_discrepancies` queue item, deduplicated so re-running a
+window does not stack copies. Money the provider has that we cannot attribute to a merchant
+stays in the run's findings JSON, because a discrepancy row needs a business and there is
+none to name — inventing one would be worse than leaving it in the run record.
+
+The live provider listing is read via `listCollections`, which needs credentials, so the
+live pull is `[BLOCKED:FLW-CRED]`; the classifier and persistence are proven with an
+injected listing.
+
+### 24.2 Settlement is our own bookkeeping, and does not assume structure
+
+Recording a settlement moves our asset from `provider_clearing` to `settled_cash` and
+reveals the provider's fee, posting it as an expense:
+
+```
+Dr settled_cash          net       (what the provider actually settled)
+Dr provider_fee_expense  fee       (the provider's fee, now revealed)
+Cr provider_clearing     net + fee
+```
+
+It never touches `merchant_payable`: what we owe a merchant was accrued at collection, so a
+settlement getting posted wrong cannot misstate a merchant's balance. The figures are the
+settlement's own provider-reported values.
+
+Crucially, the movement is posted **only per transaction the settlement discloses membership
+for**. A settlement with no disclosed membership is stored — so it is not lost, and a bank
+reconciliation can still use it — but nothing is posted or attributed, because attributing a
+lump to merchants without the provider telling us how would assume a settlement structure we
+have not confirmed (`FLW-SETTLEMENT-APPROVAL`). Real settlement data exists only in live mode,
+so the posting shape is exercised with a constructed settlement and the live path is
+`[BLOCKED:FLW-SETTLEMENT-APPROVAL]`.
