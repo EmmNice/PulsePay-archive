@@ -86,6 +86,32 @@ import {
   adminSettlementQuerySchema,
 } from "./admin/operations.js";
 import {
+  activateMerchantSchema,
+  adminActivateMerchantRoute,
+  adminRestoreMerchantRoute,
+  adminReviewVerificationRoute,
+  adminSetRiskTierRoute,
+  adminSuspendMerchantRoute,
+  restoreMerchantSchema,
+  riskTierSchema,
+  suspendMerchantSchema,
+  verificationReviewSchema,
+} from "./admin/merchantActions.js";
+import {
+  adminResolveDiscrepancyRoute,
+  adminResolveInflowRoute,
+  adminRetryDeliveryRoute,
+  resolveDiscrepancySchema,
+  resolveInflowSchema,
+  retryDeliverySchema,
+} from "./admin/operationsActions.js";
+import {
+  adminSetCapabilityRoute,
+  adminSetCurrencyRoute,
+  capabilitySchema,
+  currencyToggleSchema,
+} from "./admin/configActions.js";
+import {
   adminApiActivityRoute,
   adminAuditQuerySchema,
   adminListAuditRoute,
@@ -190,6 +216,25 @@ export function buildRouter(): Router<RequestContext> {
     adminListComplianceRoute,
     adminListCustomersRoute,
     adminListStaffRoute,
+
+    /*
+     * Privileged admin WRITES.
+     *
+     * None declares an `idempotency` scope: that middleware stores its record under a
+     * tenant and a staff request has none. Each is instead a guarded state transition,
+     * so a repeat is a reported no-op rather than a second effect — a stronger property,
+     * because it also holds for two operators acting at once.
+     */
+    withSchemas(adminSuspendMerchantRoute, { body: suspendMerchantSchema }),
+    withSchemas(adminRestoreMerchantRoute, { body: restoreMerchantSchema }),
+    withSchemas(adminActivateMerchantRoute, { body: activateMerchantSchema }),
+    withSchemas(adminSetRiskTierRoute, { body: riskTierSchema }),
+    withSchemas(adminReviewVerificationRoute, { body: verificationReviewSchema }),
+    withSchemas(adminResolveDiscrepancyRoute, { body: resolveDiscrepancySchema }),
+    withSchemas(adminResolveInflowRoute, { body: resolveInflowSchema }),
+    withSchemas(adminRetryDeliveryRoute, { body: retryDeliverySchema }),
+    withSchemas(adminSetCurrencyRoute, { body: currencyToggleSchema }),
+    withSchemas(adminSetCapabilityRoute, { body: capabilitySchema }),
   ];
 
   return new Router<RequestContext>(routes);
