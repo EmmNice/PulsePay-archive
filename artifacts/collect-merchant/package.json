@@ -12,6 +12,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@workspace/collect-ui": "workspace:*",
+    "lucide-react": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "wouter": "catalog:"

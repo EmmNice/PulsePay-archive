@@ -1,0 +1,32 @@
+{
+  "name": "@workspace/collect-admin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PulsePay Payment Collection — platform admin console. A separate deployable from the merchant dashboard, the checkout and the consumer app, and NEVER served on a customer domain. Design-complete; its data surfaces await platform-admin endpoints, which it declares rather than simulating.",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "serve": "vite preview --host 0.0.0.0",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@workspace/collect-ui": "workspace:*",
+    "lucide-react": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "wouter": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "vite": "catalog:",
+    "vitest": "^4.1.10"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

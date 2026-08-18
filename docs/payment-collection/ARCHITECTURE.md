@@ -1583,3 +1583,74 @@ The three live-provider E2E paths use the same `blockedTest` harness as the rest
 their bodies written out, and the file carries an **active** reporting test — because Vitest skips a
 file whose every test is skipped, hooks included, so a suite made only of blocked tests would report
 nothing exactly when reporting matters most.
+
+
+---
+
+## 30. Frontend topology, as built in the Enterprise UI/UX phase
+
+Design detail lives in `DESIGN-SYSTEM.md`. What belongs here is the *architecture*: how four packages
+produce three deployables without letting them share a bundle or drift apart.
+
+### 30.1 Four packages, three artifacts
+
+```
+artifacts/collect-ui         design system — SOURCE ONLY, no build, no artifact
+   │  exports: "." → src/index.ts · ./tokens.css · ./base.css · ./components.css
+   ├──> artifacts/collect-merchant   → its own bundle   (port 3100)
+   ├──> artifacts/collect-checkout   → its own bundle   (port 3200)
+   └──> artifacts/collect-admin      → its own bundle   (port 3300)
+```
+
+`collect-ui` has no build step and produces no artifact of its own. Each app compiles the source into
+its bundle, so the three remain physically separate applications — separate packages, separate
+bundles, separate domains — while sharing one design language. This is the resolution of a genuine
+tension: the three-deployable rule exists because an admin console once became reachable on a customer
+domain, and three hand-maintained stylesheets is how a product stops looking like one product.
+
+`artifacts/*` is already a pnpm workspace glob, so this required no change to `pnpm-workspace.yaml`,
+and nothing was added to `tsconfig.base.json`.
+
+### 30.2 The dual-React hazard, and why `dedupe` is not optional
+
+A linked workspace package that carries its own React for type-checking can be resolved twice by the
+bundler — once from the app's `node_modules` and once from the package's. Two React copies mean two
+hook dispatchers, and every component in the design system throws "invalid hook call" at runtime while
+the build succeeds silently.
+
+Every app therefore sets `resolve.dedupe: ["react", "react-dom"]`. It was verified rather than
+trusted: both packages resolve to the identical pnpm store path, and `collect-ui` is a symlink rather
+than a copy.
+
+### 30.3 Configuration posture, identical across all three
+
+Each app requires `COLLECT_API_BASE_URL` **at build time** and refuses to build without it, so a
+bundle can never ship pointing at the wrong API. In development a Vite `/api` proxy makes the app and
+the API same-origin, which keeps the session cookie first-party and lets `SameSite=Lax` work. No app
+embeds a secret; the dashboard authenticates with the HttpOnly session cookie, checkout sends no
+credentials at all, and the admin console has no credential to send yet.
+
+### 30.4 Where money is formatted
+
+Exactly one place: `collect-ui/src/lib/money.ts`. All three apps render amounts through the `Money`
+primitive, which reads that module — so a figure in the dashboard and the same figure at checkout
+cannot disagree about rounding or grouping. `Intl.NumberFormat` appears nowhere else in the frontend,
+which a grep confirms.
+
+The module deliberately offers **no inverse**, and a test asserts its exported surface to keep it that
+way: display is a dead end, so a grouped, rounded string can never re-enter arithmetic. The one place
+a typed amount must become minor units — a merchant filling in a form — lives in
+`collect-merchant/src/lib/money.ts` as `parseMajorToMinor`, which validates rather than rounds and
+returns `null` on excess precision.
+
+### 30.5 The admin console's relationship to the API
+
+It has none yet, and that is recorded in code rather than in a comment. `collect-admin/src/lib/
+surfaces.ts` is a manifest of seven surfaces, each declaring the endpoint, actor kind and provider
+confirmation it needs; all seven are `awaiting_backend` because the pipeline has no platform-staff
+actor and no cross-tenant read exists. Its test suite enforces the honesty — a surface cannot claim
+availability without naming an endpoint — so the console cannot begin displaying empty screens as
+though they were real platform data.
+
+That is the same discipline the backend applied to Flutterwave: a dependency that is absent is
+declared and reported, never simulated.

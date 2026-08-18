@@ -1,60 +1,72 @@
 /**
- * Small shared UI pieces.
+ * The dashboard's thin adapter over the design system.
  *
- * Kept intentionally minimal — the dashboard's job is to render real API data honestly, so
- * these focus on the three states every data view must handle (loading, error, empty) and
- * on displaying money through the one formatter. There is no chart library and no
- * fabricated statistic anywhere.
+ * Everything visual now comes from `@workspace/collect-ui`. What lives here is the one piece
+ * that is specific to this app: turning a `QueryState` into the right one of the three states
+ * every data view must handle, so a page CANNOT read data that is not there.
+ *
+ * `Loaded` takes a `skeleton` so a table can show a shaped placeholder rather than a spinner —
+ * the layout does not jump when the data lands — and an `empty` predicate so an honest empty
+ * state is the default rather than something each page remembers.
  */
 import type { ReactNode } from "react";
-import { ApiError } from "./lib/api.js";
-import { formatMinor } from "./lib/money.js";
+import { EmptyState, ErrorState, SkeletonBlock, SkeletonTable } from "@workspace/collect-ui";
 import type { QueryState } from "./lib/useApi.js";
 
-export function Money({ minor, currency }: { minor: number; currency: string }): ReactNode {
-  return <span className="money">{formatMinor(minor, currency)}</span>;
+export { Money, Card, StatCard, StatusBadge, Badge, Table, CellCode, CellMeta } from "@workspace/collect-ui";
+
+export interface LoadedProps<T> {
+  readonly state: QueryState<T> & { readonly reload: () => void };
+  /** True when the response is well-formed but carries nothing. */
+  readonly empty?: (data: T) => boolean;
+  /** What the empty state says. Written per page, because "nothing here" is not useful. */
+  readonly emptyTitle?: string;
+  readonly emptyDescription?: ReactNode;
+  readonly emptyAction?: ReactNode;
+  /** The loading shape. `table` matches a table's rows so nothing shifts on arrival. */
+  readonly skeleton?: "table" | "block" | "none";
+  readonly skeletonRows?: number;
+  readonly skeletonColumns?: number;
+  readonly children: (data: T) => ReactNode;
 }
 
-export function Card({ title, children }: { title?: string; children: ReactNode }): ReactNode {
-  return (
-    <section className="card">
-      {title ? <h2 className="card-title">{title}</h2> : null}
-      {children}
-    </section>
-  );
-}
-
-export function EmptyState({ message }: { message: string }): ReactNode {
-  // An honest empty state. A merchant with no data sees this, never a zero-filled table
-  // or a placeholder chart — an invented number is worse than an empty one.
-  return <p className="empty">{message}</p>;
-}
-
-export function ErrorNote({ error }: { error: ApiError }): ReactNode {
-  return (
-    <p className="error" role="alert">
-      {error.message}
-    </p>
-  );
-}
-
-/**
- * Render the three states of a query, so no page reads data that is not there.
- *
- * A component passes what to render when ready; loading and error are handled uniformly,
- * and there is no code path on which a page reads `.data` before it exists.
- */
 export function Loaded<T>({
   state,
   empty,
+  emptyTitle = "Nothing here yet",
+  emptyDescription,
+  emptyAction,
+  skeleton = "block",
+  skeletonRows = 5,
+  skeletonColumns = 4,
   children,
-}: {
-  state: QueryState<T>;
-  empty?: (data: T) => boolean;
-  children: (data: T) => ReactNode;
-}): ReactNode {
-  if (state.status === "loading") return <p className="loading">Loading…</p>;
-  if (state.status === "error") return <ErrorNote error={state.error} />;
-  if (empty?.(state.data)) return <EmptyState message="Nothing here yet." />;
+}: LoadedProps<T>): ReactNode {
+  if (state.status === "loading") {
+    if (skeleton === "none") return null;
+    return skeleton === "table" ? (
+      <SkeletonTable rows={skeletonRows} columns={skeletonColumns} />
+    ) : (
+      <SkeletonBlock lines={3} />
+    );
+  }
+
+  if (state.status === "error") {
+    return (
+      <ErrorState
+        message={state.error.message}
+        // The client reports a transport failure as code `network_error`, which is a
+        // different problem from "the API said no" and deserves a different explanation.
+        kind={state.error.code === "network_error" ? "network" : "request"}
+        onRetry={state.reload}
+      />
+    );
+  }
+
+  if (empty?.(state.data)) {
+    return (
+      <EmptyState title={emptyTitle} description={emptyDescription} action={emptyAction} />
+    );
+  }
+
   return <>{children(state.data)}</>;
 }

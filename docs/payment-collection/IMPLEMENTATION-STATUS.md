@@ -1,16 +1,19 @@
 # PulsePay Payment Collection — Implementation Status
 
 **Living document.** Updated at the end of every phase, per prompt §35.
-**Current position:** Phase 16 complete — the integration/E2E + failure-testing gate has PASSED and
-the full requirements audit is recorded in `REQUIREMENTS-AUDIT.md`.
-**Next: the Enterprise UI/UX design phase for `collect-merchant`, `collect-checkout` and `collect-admin`.**
+**Current position:** Phases 1–16 complete (gate PASSED, audit in `REQUIREMENTS-AUDIT.md`), plus the
+**Enterprise UI/UX design phase** — a shared design system and all three frontend deployables.
+**Next: the platform-admin API, which is the only thing standing between the admin console and real data.**
 
-**Backend tests: 986 passing, 17 reported-blocked, 0 failing. Merchant dashboard tests: 41 passing.
-Typecheck clean (collect-api, collect-merchant, workspace libs). Merchant build succeeds.
-Phase 15 found and fixed 2 defects — see "Defects found by Phase 15" below.**
+**Backend tests: 986 passing, 17 reported-blocked, 0 failing.
+Frontend tests: 178 passing (collect-ui 95, collect-merchant 41, collect-checkout 29, collect-admin 13).
+Typecheck clean across collect-api, collect-merchant, collect-checkout, collect-admin and workspace libs.
+All three apps build independently.
+Defects found and fixed: 2 in Phase 15, 6 in the UI/UX accessibility pass — both sets recorded below.**
 
 Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blockers),
-`HANDOFF.md` (how to continue), `REQUIREMENTS-AUDIT.md` (the Phase 16 audit).
+`HANDOFF.md` (how to continue), `REQUIREMENTS-AUDIT.md` (the Phase 16 audit),
+`DESIGN-SYSTEM.md` (the UI/UX phase).
 
 ---
 
@@ -34,6 +37,7 @@ Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blo
 | 14 | Security hardening + audit logging | ✅ **Complete** | `recordAudit` wired into every privileged action; per-IP auth brute-force limit; HSTS; `api_logs` access log |
 | 15 | Integration, E2E and failure testing | ✅ **Complete** | Full flow proven end to end; 23 deliberate failure cases; ledger-consistency sweeps; **2 defects found and fixed**; 17 blocked tests reported, none faked |
 | 16 | Final requirements audit | ✅ **Complete** | `REQUIREMENTS-AUDIT.md` — §-by-§ matrix, evidence per requirement, blockers, limitations, gaps, defects |
+| — | **Enterprise UI/UX design phase** | ✅ **Complete** | `collect-ui` design system + all three deployables built; 6 accessibility defects found and fixed; admin console design-complete but data-blocked on the platform-admin API |
 
 Legend: ✅ complete · 🟡 in progress · ⬜ not started · 🔴 blocked
 
@@ -659,9 +663,17 @@ Run: `pnpm --filter @workspace/collect-api run test`
 | Failing | **0** |
 | Test files | **51** |
 
-Merchant dashboard (`pnpm --filter @workspace/collect-merchant run test`): **41 passing** across
-`money.test.ts`, `api.test.ts`, `session.test.ts`, `apiReference.test.ts`, `currencies.test.ts`
-(node-env pure tests, no jsdom — mirrors the `pulsepay-web` convention).
+### Frontend tests — 178 passing across four packages
+
+All node-env pure tests, no jsdom, mirroring the `pulsepay-web` convention. Full detail in
+`DESIGN-SYSTEM.md`.
+
+| Package | Tests | What they establish |
+|---|---|---|
+| `collect-ui` | **95** | class/variant composition; the single money formatter (integer-exact, and asserted to export **no** inverse); the status→tone table (indeterminate is never a warning); theme resolution (`system` writes no attribute); nav activation; **and 23 WCAG contrast pairings measured in both themes** |
+| `collect-merchant` | **41** | API client (202 ⇒ pending), money input parsing, session gating, API-reference manifest, currency availability |
+| `collect-checkout` | **29** | `amountToSend` returns the fee-inclusive figure and never the order total; five payer phases with `verifying` distinct from failed; unknown status fails closed; poll back-off; **and that the client exposes only `get`** |
+| `collect-admin` | **13** | the surface manifest cannot claim availability without naming an endpoint, and must declare what each blocked surface waits for |
 
 | Suite | Tests | What it establishes |
 |---|---|---|

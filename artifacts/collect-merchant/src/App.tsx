@@ -2,16 +2,34 @@
  * The application shell.
  *
  * On mount it asks `/v1/me` who the session belongs to, and renders exactly one of: the
- * sign-in flow, the MFA screen, or the dashboard. A half-authenticated session never
- * reaches the dashboard — `viewFromMe` decides, mirroring the backend, which returns no
- * permissions until the second factor is satisfied.
+ * sign-in flow, the MFA screen, or the dashboard. A half-authenticated session never reaches
+ * the dashboard — `viewFromMe` decides, mirroring the backend, which returns no permissions
+ * until the second factor is satisfied.
  *
- * The nav shows only sections the user can use: the developer tools are hidden from a role
- * that cannot manage keys or webhooks. That is courtesy, not security — the server
+ * The nav shows only sections the user can use. That is courtesy, not security: the server
  * enforces every permission regardless of what the dashboard renders.
  */
 import { useCallback, useEffect, useState } from "react";
 import { Link, Route, Switch, useLocation } from "wouter";
+import {
+  AppShell,
+  Button,
+  EnvironmentBadge,
+  type NavSection,
+  ThemeToggle,
+  ToastProvider,
+} from "@workspace/collect-ui";
+import {
+  AlertTriangle,
+  BookOpen,
+  CreditCard,
+  KeyRound,
+  Link2,
+  LogOut,
+  Receipt,
+  Users,
+  Wallet,
+} from "lucide-react";
 import { ApiError } from "./lib/api.js";
 import { client } from "./lib/client.js";
 import { type Me, type SessionView, canUseDeveloperTools, viewFromMe } from "./lib/session.js";
@@ -39,11 +57,8 @@ export function App() {
     } catch (error) {
       // 401 is the expected not-signed-in case; anything else also lands on sign-in, since
       // without a known session there is nothing else to show.
-      if (error instanceof ApiError && error.isUnauthenticated) {
-        setBoot({ status: "resolved", me: null });
-      } else {
-        setBoot({ status: "resolved", me: null });
-      }
+      void (error instanceof ApiError);
+      setBoot({ status: "resolved", me: null });
     }
   }, []);
 
@@ -52,26 +67,70 @@ export function App() {
   }, [loadMe]);
 
   if (boot.status === "loading") {
-    return <div className="app-loading">Loading…</div>;
+    // A full-page spinner is right here and nowhere else: nothing about the page is known
+    // yet, so there is no shape to lay out a skeleton against.
+    return (
+      <div className="app-boot" role="status" aria-live="polite">
+        <span className="app-boot__mark" aria-hidden="true" />
+        <p>Loading PulsePay Collect…</p>
+      </div>
+    );
   }
 
   const view: SessionView = viewFromMe(boot.me);
 
-  if (view !== "signed_in") {
-    return <SignIn view={view} onAuthenticated={() => void loadMe()} />;
-  }
+  return (
+    <ToastProvider>
+      {view === "signed_in" ? (
+        <Dashboard
+          me={boot.me!}
+          onSignedOut={() => setBoot({ status: "resolved", me: null })}
+        />
+      ) : (
+        <SignIn view={view} onAuthenticated={() => void loadMe()} />
+      )}
+    </ToastProvider>
+  );
+}
 
-  return <Dashboard me={boot.me!} onSignedOut={() => setBoot({ status: "resolved", me: null })} />;
+/** The nav, derived from what this user may actually do. */
+function sectionsFor(me: Me): NavSection[] {
+  const sections: NavSection[] = [
+    {
+      items: [
+        { href: "/", label: "Overview", icon: <Wallet size={16} /> },
+        { href: "/payments", label: "Payments", icon: <CreditCard size={16} /> },
+        { href: "/transactions", label: "Transactions", icon: <Receipt size={16} /> },
+      ],
+    },
+    {
+      title: "Manage",
+      items: [
+        { href: "/customers", label: "Customers", icon: <Users size={16} /> },
+        { href: "/links", label: "Payment links", icon: <Link2 size={16} /> },
+        { href: "/discrepancies", label: "Discrepancies", icon: <AlertTriangle size={16} /> },
+      ],
+    },
+  ];
+
+  const developer = [
+    ...(canUseDeveloperTools(me)
+      ? [{ href: "/developers", label: "API keys & webhooks", icon: <KeyRound size={16} /> }]
+      : []),
+    { href: "/reference", label: "API reference", icon: <BookOpen size={16} /> },
+  ];
+  sections.push({ title: "Developers", items: developer });
+
+  return sections;
 }
 
 function Dashboard({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
-  const [, navigate] = useLocation();
+  const [location, navigate] = useLocation();
 
   const signOut = async () => {
     try {
-      await client.post("/v1/auth/logout", undefined, {
-        // The transport CSRF check wants an Origin on a cookie write; the browser sets it.
-      });
+      // The transport CSRF check wants an Origin on a cookie write; the browser sets it.
+      await client.post("/v1/auth/logout");
     } finally {
       onSignedOut();
       navigate("/");
@@ -79,57 +138,89 @@ function Dashboard({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
   };
 
   return (
-    <div className="shell">
-      <nav className="nav">
-        <div className="brand">PulsePay Collect</div>
-        <NavLink to="/" label="Overview" />
-        <NavLink to="/payments" label="Payments" />
-        <NavLink to="/transactions" label="Transactions" />
-        <NavLink to="/customers" label="Customers" />
-        <NavLink to="/links" label="Payment links" />
-        <NavLink to="/discrepancies" label="Discrepancies" />
-        {canUseDeveloperTools(me) ? <NavLink to="/developers" label="Developers" /> : null}
-        <NavLink to="/reference" label="API reference" />
-        <div className="nav-spacer" />
-        <div className="nav-user">
-          <span>{me.email}</span>
-          <span className={me.liveEnabled ? "env env-live" : "env env-sandbox"}>
-            {me.liveEnabled ? "LIVE" : "SANDBOX"}
+    <AppShell
+      brand={
+        <>
+          <span className="brand-mark" aria-hidden="true" />
+          <span>PulsePay Collect</span>
+        </>
+      }
+      sections={sectionsFor(me)}
+      currentPath={location}
+      renderLink={(item, props) => (
+        <Link
+          href={item.href}
+          className={props.className}
+          aria-current={props["aria-current"]}
+          onClick={props.onNavigate}
+        >
+          {item.icon ? (
+            <span className="pp-nav__icon" aria-hidden="true">
+              {item.icon}
+            </span>
+          ) : null}
+          <span>{item.label}</span>
+        </Link>
+      )}
+      topBarActions={
+        <>
+          {/*
+            The environment badge is deliberately prominent and always visible. A merchant
+            must never confuse test money with real money, and the one place that confusion
+            is fatal is when they think sandbox figures are their actual balance.
+          */}
+          <EnvironmentBadge live={me.liveEnabled} />
+          <ThemeToggle />
+          <span className="topbar-user" title={me.email}>
+            {me.email}
           </span>
-          <button type="button" onClick={() => void signOut()}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void signOut()}
+            leadingIcon={<LogOut size={15} />}
+          >
             Sign out
-          </button>
-        </div>
-      </nav>
-      <main className="content">
-        <Switch>
-          <Route path="/" component={Overview} />
-          <Route path="/payments" component={Payments} />
-          <Route path="/transactions" component={Transactions} />
-          <Route path="/customers" component={Customers} />
-          <Route path="/links" component={PaymentLinks} />
-          <Route path="/discrepancies" component={Discrepancies} />
-          <Route path="/developers">{canUseDeveloperTools(me) ? <Developers /> : <Forbidden />}</Route>
-          <Route path="/reference" component={ApiReference} />
-          <Route>
-            <p className="empty">Not found.</p>
-          </Route>
-        </Switch>
-      </main>
-    </div>
-  );
-}
-
-function NavLink({ to, label }: { to: string; label: string }) {
-  const [location] = useLocation();
-  const active = location === to;
-  return (
-    <Link href={to} className={active ? "nav-link active" : "nav-link"}>
-      {label}
-    </Link>
+          </Button>
+        </>
+      }
+    >
+      <Switch>
+        <Route path="/" component={Overview} />
+        <Route path="/payments" component={Payments} />
+        <Route path="/transactions" component={Transactions} />
+        <Route path="/customers" component={Customers} />
+        <Route path="/links" component={PaymentLinks} />
+        <Route path="/discrepancies" component={Discrepancies} />
+        <Route path="/developers">
+          {canUseDeveloperTools(me) ? <Developers /> : <Forbidden />}
+        </Route>
+        <Route path="/reference" component={ApiReference} />
+        <Route>
+          <NotFound />
+        </Route>
+      </Switch>
+    </AppShell>
   );
 }
 
 function Forbidden() {
-  return <p className="empty">You do not have access to the developer tools.</p>;
+  return (
+    <div className="pp-stack">
+      <h1 className="pp-page-title">Not available</h1>
+      <p className="page-lede">
+        Your role does not include access to API keys or webhook endpoints. An owner or admin
+        can change that from your team settings.
+      </p>
+    </div>
+  );
+}
+
+function NotFound() {
+  return (
+    <div className="pp-stack">
+      <h1 className="pp-page-title">Page not found</h1>
+      <p className="page-lede">That page does not exist. Use the navigation to continue.</p>
+    </div>
+  );
 }

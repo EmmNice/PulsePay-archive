@@ -29,7 +29,19 @@ if (isBuild && !apiBaseUrl) {
 
 export default defineConfig({
   plugins: [react()],
-  resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
+  resolve: {
+    alias: { "@": path.resolve(import.meta.dirname, "src") },
+    /*
+     * ONE React instance, always.
+     *
+     * `@workspace/collect-ui` is a linked workspace package consumed as source, and it
+     * carries its own React for its own type-checking. Without deduping, Vite would resolve
+     * `react` from the design system's `node_modules` when bundling its files and from this
+     * app's when bundling ours — two copies, two hook dispatchers, and every component in
+     * the design system throwing "invalid hook call" at runtime.
+     */
+    dedupe: ["react", "react-dom"],
+  },
   define: {
     // Empty string in dev → the client uses the same-origin `/api` proxy below.
     "import.meta.env.COLLECT_API_BASE_URL": JSON.stringify(apiBaseUrl),

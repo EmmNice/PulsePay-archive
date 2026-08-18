@@ -16,8 +16,12 @@ configuration and the security/audit hardening (audit trail wired into every pri
 per-IP auth brute-force limiting, HSTS, an `api_logs` access log). The first frontend deployable,
 the merchant dashboard (`collect-merchant`), carries the developer surface (API keys, webhook
 endpoints, API reference) and reads currency availability from the backend.
-**Backend: 986 tests passing across 51 files, 17 reported-blocked, 0 failing. Merchant dashboard:
-41 passing. Typecheck clean (collect-api, collect-merchant, workspace libs); merchant build succeeds.**
+**Backend: 986 tests passing across 51 files, 17 reported-blocked, 0 failing.
+Frontend: 178 passing (collect-ui 95, collect-merchant 41, collect-checkout 29, collect-admin 13).
+Typecheck clean across all packages; all three apps build independently.**
+
+**The Enterprise UI/UX design phase is also complete** — a shared design system (`collect-ui`) and
+all three deployables. Read `DESIGN-SYSTEM.md` before touching any frontend.
 
 ## 0. Running it
 
@@ -595,36 +599,77 @@ Phase 15 built the end-to-end and failure suites; Phase 16 is the audit
 
 ---
 
-## 5. The Enterprise UI/UX design phase — exactly what to do next
+## 4j. What the Enterprise UI/UX phase added
 
-**Goal:** a genuine production design pass across all three deployables, not cosmetic styling. The
-backend gate has passed, so this is now the highest-value work.
+A shared design system and all three frontend deployables. Full detail in `DESIGN-SYSTEM.md`; read
+that before touching any frontend.
 
-`collect-merchant` exists and is functionally correct but visually plain. `collect-checkout` and
-`collect-admin` **do not exist yet** — their APIs do (`checkout.test.ts` proves the checkout
-contract, including that the payer must be shown `nextAction.amountToTransfer`).
+| Package | What it is |
+|---|---|
+| `artifacts/collect-ui` | The design system: tokens, base layer, primitives, and the tested logic they rest on. **Source-only** — no build step |
+| `artifacts/collect-merchant` | The merchant dashboard, rebuilt on the system |
+| `artifacts/collect-checkout` | The payer checkout — **new** |
+| `artifacts/collect-admin` | The platform console — **new**, design-complete and data-blocked |
 
-Scope, per the owner's instruction:
+### Six things in this phase that are load-bearing
 
-1. **Design system / tokens** — colour, typography scale, spacing scale, radii, elevation, motion.
-   One shared source, not three divergent stylesheets.
-2. **Navigation and layout** — responsive from phone to desktop.
-3. **Tables and forms** — the dashboard is mostly both; they carry most of the perceived quality.
-4. **Financial displays** — amounts must stay integer-minor-unit formatted (`lib/money.ts`), right
-   aligned, currency explicit. Never introduce a float or a display-to-amount inverse.
-5. **State coverage** — loading/skeleton, empty, error, confirmation. The honest-empty-state rule
-   from Phase 11 is a design requirement, not a placeholder: never render a fabricated number.
-6. **Accessibility** — semantic markup, focus order, contrast, keyboard paths, ARIA where needed.
-7. **Dark mode** where appropriate, and consistent PulsePay branding across all three.
+1. **One design language, three bundles.** `collect-ui` is consumed as SOURCE through `exports`, so
+   each app compiles its own artifact. The apps never share a bundle or a domain — that constraint is
+   why the admin-on-a-customer-domain incident cannot recur — but they cannot drift apart visually
+   either.
+2. **`resolve.dedupe: ["react", "react-dom"]` in every app.** A linked workspace package with its own
+   React resolves twice otherwise: two hook dispatchers and "invalid hook call" from every
+   design-system component. Verified by checking both packages resolve to the same pnpm store path.
+3. **Tokens are two layers.** Components may only use semantic tokens (`--pp-surface`), never
+   primitives (`--pp-blue-600`). Dark mode is therefore a remap of ~40 semantics, not an audit of
+   every component.
+4. **Accessibility is enforced by types and tests, not by review.** An icon-only `Button` without
+   `aria-label` does not compile. `StatusBadge` will not accept a tone. And `contrast.test.ts` parses
+   the token file and measures 23 pairings in both themes — it found five real contrast failures on
+   its first run, including form borders at 1.47:1.
+5. **Checkout is read-only by construction.** Its client exposes exactly one method, `get`, with
+   `method: "GET"` hard-coded; a test asserts the prototype has nothing else, so a future page cannot
+   casually add a mutation. It shows `transfer.amountToTransfer` and **never** falls back to the order
+   total — the fallback is the underpayment bug.
+6. **The admin console tells the truth about itself.** All seven surfaces are blocked on a
+   platform-admin API that does not exist, and each declares its required endpoint and actor kind as
+   tested data. Nothing is simulated: a plausible figure on an admin screen is worse than no figure,
+   because that is the screen someone uses to decide whether merchant money is safe.
 
-**Hard constraints that do not change:** three separate deployables (no shared bundle, no shared
-domain — the admin-on-a-customer-domain incident is why); `COLLECT_API_BASE_URL` stays a required
-build variable; checkout stays read-only and must display the fee-inclusive transfer amount; the
-half-MFA session is granted no permissions.
+---
 
-**Verify before claiming the UI/UX phase complete:** every state (loading/empty/error) is designed
-rather than defaulted; no amount is formatted by anything but the money module; the three apps still
-build independently; and no fabricated statistic appears anywhere.
+## 5. The platform-admin API — exactly what to do next
+
+**Goal:** the one thing standing between the admin console and real data. `collect-admin` is built,
+navigable and accessible; all seven of its surfaces are blocked on backend work that does not exist,
+and each declares exactly what it needs in `collect-admin/src/lib/surfaces.ts`.
+
+What is missing, verified against the API rather than assumed:
+
+1. **A platform-staff actor kind.** The pipeline's `Actor` union is `business_user | api_key` only
+   (`rbac/permissions.ts`). `platform_staff` exists solely as a value in the audit `actor_type` enum,
+   so there is nothing to authenticate a platform operator as. This is the shared root cause of all
+   seven blocked surfaces and the first thing to build.
+2. **Service-scoped read endpoints.** Every current route is public or scoped to ONE merchant by RLS.
+   A platform queue is a different, cross-tenant read: `GET /v1/admin/discrepancies`,
+   `/unattributed_inflows`, `/settlements`, `/businesses`, `/audit_logs`, and a ledger position
+   aggregate. The tables all exist and are populated; nothing reads them across tenants.
+3. **Currency and capability mutation.** `PATCH /v1/admin/currencies/:code` and a
+   `provider_capabilities` write. A capability may only be recorded as enabled once Flutterwave has
+   actually confirmed it (`FLW-METHODS`) — the table is seeded empty and must stay that way until
+   then. Enabling a currency stays a configuration write, never a code change.
+
+**Do not** unblock a surface by pointing it at a merchant-scoped endpoint: that would show one
+merchant's data on a platform screen. `surfaces.test.ts` refuses a surface that claims availability
+without naming an endpoint, so flipping the flag requires the endpoint to exist.
+
+Also outstanding, and larger: refunds, payouts, disputes, team management and KYB have **no API and
+therefore no UI** — seven permissions still have no route (`REQUIREMENTS-AUDIT.md` §5).
+
+**Verify before claiming this complete:** a platform operator authenticates as a platform actor and
+not as a merchant user; every admin read is service-scoped and cannot be satisfied by a tenant
+client; no `provider_capabilities` row is enabled without a recorded confirmation; and every surface
+flipped to `available` names the endpoint it reads.
 
 ## 5-0000. Phase 15–16's own instructions, for reference
 

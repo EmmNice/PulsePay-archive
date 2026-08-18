@@ -1,0 +1,70 @@
+/**
+ * Admin console — app-specific styles.
+ *
+ * Small on purpose: the shell, tables, cards and notices all come from the design system, so what
+ * remains is this app's brand mark and the few treatments unique to a manifest-driven surface.
+ * Semantic tokens only; the `ad-` prefix keeps these clear of the design system's `pp-`.
+ */
+
+.brand-mark {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: var(--pp-radius-sm);
+  /*
+   * A distinct mark from the merchant dashboard's blue gradient.
+   *
+   * Deliberate: an operator with both consoles open in adjacent tabs must be able to tell at a
+   * glance which one they are typing into. Same shape, different hue.
+   */
+  background: linear-gradient(135deg, var(--pp-violet-500), var(--pp-blue-700));
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16);
+}
+
+.pp-nav__icon {
+  display: inline-flex;
+  width: 16px;
+  flex: none;
+  color: currentColor;
+}
+
+/*
+ * The readiness line, above every screen.
+ *
+ * Stated once from the manifest so it can never disagree with the surfaces it describes.
+ */
+.ad-readiness {
+  margin-bottom: var(--pp-space-5);
+  padding: var(--pp-space-2) var(--pp-space-3);
+  border: 1px dashed var(--pp-border-strong);
+  border-radius: var(--pp-radius-md);
+  background: var(--pp-surface-sunken);
+  font-size: var(--pp-text-xs);
+  color: var(--pp-text-secondary);
+}
+
+.ad-header { display: flex; flex-direction: column; gap: var(--pp-space-2); }
+
+.ad-purpose {
+  max-width: var(--pp-prose-max);
+  font-size: var(--pp-text-base);
+  color: var(--pp-text-muted);
+  line-height: var(--pp-leading-relaxed);
+}
+
+.ad-requires { list-style: none; display: flex; flex-direction: column; gap: var(--pp-space-3); }
+
+.ad-requires__item {
+  display: flex;
+  gap: var(--pp-space-3);
+  font-size: var(--pp-text-sm);
+  color: var(--pp-text-secondary);
+  line-height: var(--pp-leading-relaxed);
+}
+
+.ad-requires__marker {
+  display: inline-flex;
+  flex: none;
+  margin-top: 3px;
+  color: var(--pp-text-muted);
+}

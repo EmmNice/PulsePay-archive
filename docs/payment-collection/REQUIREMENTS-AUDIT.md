@@ -212,6 +212,26 @@ non-injectable clock — is recorded as a limitation above.
 - **No load or performance characteristics are established.** No load test was run.
 - **No production deployment is validated.** `DB-ROLES` provisioning, egress, secrets and domains
   are documented runbooks, not exercised infrastructure.
-- **The frontend is verified functionally, not visually.** The merchant dashboard's 41 tests cover
-  the API client, money formatting, session gating and the reference manifest — not layout,
-  accessibility or responsive behaviour. That is the Enterprise UI/UX phase.
+- **The frontend is verified functionally and by token arithmetic, not visually.** At the time of this
+  audit the merchant dashboard had 41 tests covering the API client, money formatting, session gating
+  and the reference manifest. The subsequent Enterprise UI/UX phase raised the frontend total to 178
+  and added measured WCAG contrast assertions (`DESIGN-SYSTEM.md` §5) — but there is still **no visual
+  regression baseline and no run in a real browser or on a real device**. Layout is verified by
+  construction and review, not by rendering.
+
+### Update after the Enterprise UI/UX phase
+
+Two audit rows above have moved, and one gap has partly closed:
+
+| Requirement | Then | Now |
+|---|---|---|
+| §21 Checkout | ⚠️ API complete, app not built | ✅ `collect-checkout` built — read-only by construction, displays the fee-inclusive transfer amount |
+| §23 Merchant dashboard | ✅ functional | ✅ rebuilt on the design system, with designed loading/empty/error states throughout |
+| §25 Security (frontend) | — | Admin console carries no login form, because there is no platform-staff actor to authenticate against |
+| §28 Observability | ⚠️ no exporter | unchanged |
+
+**The `collect-admin` gap has changed shape rather than closed.** The app now exists and is
+design-complete, but every one of its seven surfaces is blocked on a platform-admin API — a
+platform-staff actor kind, service-scoped cross-tenant reads, and currency/capability mutation. Those
+are named per surface in `collect-admin/src/lib/surfaces.ts` and enforced by its tests. The seven
+route-less permissions in §5 above are unchanged.
