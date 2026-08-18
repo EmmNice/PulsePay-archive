@@ -225,3 +225,33 @@ export const authTokenPurposeEnum = collect.enum("auth_token_purpose", [
   "password_reset",
   "mfa_reset",
 ]);
+
+
+/**
+ * What justifies a status change. Mirrors migration 0005.
+ *
+ * `provider_accepted` is the one most easily misread: it means the provider
+ * acknowledged a request, which is a statement about a request and not about
+ * money. Only `provider_verified` and `reconciliation` may reach a success.
+ */
+export const transitionEvidenceEnum = collect.enum("transition_evidence", [
+  "merchant_intent",
+  "provider_accepted",
+  "provider_verified",
+  "reconciliation",
+  "expiry_sweep",
+  "admin_action",
+]);
+
+export const discrepancyKindEnum = collect.enum("discrepancy_kind", [
+  "underpaid",
+  "overpaid",
+  "currency_mismatch",
+  "environment_mismatch",
+  "webhook_amount_disagrees_with_verify",
+  "charged_amount_exceeds_amount",
+  "provider_contradiction",
+  "duplicate_provider_transaction",
+  "missing_locally",
+  "missing_at_provider",
+]);

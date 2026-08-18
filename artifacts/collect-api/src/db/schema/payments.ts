@@ -12,6 +12,7 @@ import {
   char,
   integer,
   jsonb,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -21,6 +22,7 @@ import { apiKeys, businessUsers, businesses } from "./merchant.js";
 import {
   collect,
   createdViaEnum,
+  discrepancyKindEnum,
   environmentEnum,
   feeBearerEnum,
   feeCalculationEnum,
@@ -31,6 +33,8 @@ import {
   settlementDestinationEnum,
   settlementStatusEnum,
   transactionStatusEnum,
+  transitionEvidenceEnum,
+  unattributedStateEnum,
   virtualAccountKindEnum,
   virtualAccountStatusEnum,
 } from "./enums.js";
@@ -399,3 +403,71 @@ export const transactionFees = collect.table(
   },
   (t) => [unique().on(t.transactionId, t.feeType, t.source)],
 );
+
+
+/**
+ * The state machines, as data.
+ *
+ * Platform-owned: no `business_id`, and `collect_app` holds SELECT only. A tenant
+ * connection able to INSERT here could add an edge to the machine that governs it,
+ * which is a privilege escalation dressed as a configuration change.
+ *
+ * Mirrors `src/payments/stateMachine.ts`. `payments/dbRules.test.ts` reads this
+ * table out of a real database and asserts the two agree edge for edge, because two
+ * definitions of the same rules will otherwise drift.
+ */
+export const statusTransitionRules = collect.table(
+  "status_transition_rules",
+  {
+    machine: text("machine").notNull(),
+    fromStatus: text("from_status").notNull(),
+    toStatus: text("to_status").notNull(),
+    evidence: transitionEvidenceEnum("evidence").notNull(),
+    note: text("note").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.machine, t.fromStatus, t.toStatus, t.evidence] })],
+);
+
+/**
+ * Holds and recorded disagreements from the verification gates.
+ *
+ * A hold has to be a row rather than a log line. An overpayment is a payer's money
+ * sitting in our balance with nobody's name on it, and the only acceptable
+ * resolution is a human choosing between refund and credit — a log line is not a
+ * queue, does not reach the admin panel, and is nobody's responsibility to clear.
+ *
+ * Both the expected and the actual amount are stored. A record holding only the
+ * difference cannot be re-derived once the expectation changes, and the difference
+ * is the least useful of the three figures when reconstructing what happened.
+ */
+export const paymentDiscrepancies = collect.table("payment_discrepancies", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  publicId: text("public_id").notNull().unique(),
+  businessId: bigint("business_id", { mode: "number" })
+    .notNull()
+    .references(() => businesses.id, { onDelete: "cascade" }),
+  environment: environmentEnum("environment").notNull(),
+  paymentId: bigint("payment_id", { mode: "number" }).references(() => payments.id, {
+    onDelete: "set null",
+  }),
+  transactionId: bigint("transaction_id", { mode: "number" }).references(() => transactions.id, {
+    onDelete: "set null",
+  }),
+  provider: text("provider").notNull(),
+  providerTransactionId: text("provider_transaction_id"),
+  kind: discrepancyKindEnum("kind").notNull(),
+  expectedAmountMinor: bigint("expected_amount_minor", { mode: "number" }),
+  actualAmountMinor: bigint("actual_amount_minor", { mode: "number" }),
+  currency: char("currency", { length: 3 })
+    .notNull()
+    .references(() => currencyConfig.currency),
+  detail: text("detail").notNull(),
+  /** Shares `unattributed_state` so the two admin queues speak one vocabulary. */
+  state: unattributedStateEnum("state").notNull().default("open"),
+  resolutionNote: text("resolution_note"),
+  resolvedBy: text("resolved_by"),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  payload: jsonb("payload").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

@@ -18,9 +18,9 @@ Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blo
 | 1 | Repository audit + architecture plan | ✅ **Complete** | This document set. Superseded `docs/discovery/` (PR #26) |
 | 2 | Database / domain model + migrations | ✅ **Complete** | 37 tables, RLS enforced and proven, money module, 144 tests |
 | 3 | Auth, authorization, merchant isolation, RBAC | ✅ **Complete** | Environment isolation moved into RLS; 380 tests |
-| 4 | Provider abstraction + Flutterwave adapter | ⬜ Next | Partly blocked: `FLW-CRED`, `FLW-MERCHANT-STRUCTURE` |
-| 5 | Payment engine + transaction lifecycle | ⬜ Not started | Testable against a boundary double |
-| 6 | API keys + merchant API | ⬜ Not started | Fully buildable now |
+| 4 | Provider abstraction + Flutterwave adapter | ✅ **Complete** | v3 adapter behind `CollectionProvider`; new blocker `FLW-VA-SPLIT`; 534 tests |
+| 5 | Payment engine + transaction lifecycle | ✅ **Complete** | State machine enforced in the **database**; 674 tests |
+| 6 | API keys + merchant API | ⬜ Next | Fully buildable now. Engine port `PaymentStore` needs its repository |
 | 7 | Checkout / payment experience | ⬜ Not started | UI + state machine buildable; live charge blocked |
 | 8 | Webhook ingestion, verification, idempotent processing | ⬜ Not started | Scheme selectable per `FLW-WEBHOOK-SIG` |
 | 9 | Fees + internal ledger | ⬜ Not started | Fully buildable now |
@@ -222,6 +222,73 @@ Legend: ✅ complete · 🟡 in progress · ⬜ not started · 🔴 blocked
 
 ---
 
+## Phase 4 checklist (per §35)
+
+| Requirement | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| §4 provider abstraction; no Flutterwave leaked to core | `providers/CollectionProvider.ts` | ✅ | `security-invariants` | only the registry may import the adapter; wire vocabulary confined |
+| §7 platform subaccount structure kept configurable | `providers/flutterwave/strategies/*` | ✅ | `adapter.test.ts` | all three candidates representable; no migration to switch |
+| §7 no default merchant structure | `config/flutterwave.ts` `merchantStructure()` | ✅ | `flutterwave.test.ts`, `registry.test.ts` | unset ⇒ refusing provider naming the blocker |
+| §14 test/live cannot be confused | `assertKeyMatchesEnvironment` | ✅ | `flutterwave.test.ts` | live key in sandbox refuses to serve; unrecognisable key also refuses |
+| §14 credentials only from env vars | `readFlutterwaveConfig` | ✅ | `security-invariants` | no key body anywhere in the tree; settings carry no secret |
+| §8 capabilities declared, never inferred | `capabilities()` + `v3/endpoints.ts` | ✅ | `adapter.test.ts` | every endpoint carries a provenance field |
+| §8 `provider_capabilities` seeded empty | migration 0001 | ✅ | `schema-invariants` | asserted empty; a row needs an observed provider response |
+| §10 payouts behind a service boundary | `providers/flutterwave/egress/transport.ts` | ✅ | `registry.test.ts` | availability checked before calling; default not ready |
+| §10 blocked payout is parked, not failed | `payoutAvailability()` + `blocked_infrastructure` | ✅ | `schema-constraints` | named reason, resumable |
+| §12 timeouts never reported as failures | `ProviderResult` + request `semantics` | ✅ | `client.test.ts` | money-moving timeout ⇒ `indeterminate` |
+| Money parsed exactly or not at all | `v3/normalise.ts` `moneyFromProvider` | ✅ | `normalise.test.ts` | `100.505` ⇒ `null`, never rounded, never zero |
+
+### Gaps found during Phase 4 self-audit, and closed
+
+| Gap | Consequence had it shipped | Fix |
+|---|---|---|
+| Webhook classifier matched `bank_transfer_transaction` as a substring, missing `BankTransfer_transaction` — the spelling v3 uses in its `event.type` field | A real bank transfer classified `ignored` and **never credited**, with nothing logged as an error. Silent non-credit | `classifyEventName` strips separators before matching |
+| `collectionSubaccountSplitStrategy` had no documented way to attach a split to a virtual account | An undocumented `subaccounts` parameter would most likely be ignored: every inflow into PulsePay's balance while our records showed merchants as settled — an unfunded liability invisible until a merchant asked for money | Strategy **refuses**; recorded as `FLW-VA-SPLIT` |
+| Credential scanner matched `/FLWSECK[-_]/`, firing on the config module's own error message | A guard that fires on documentation gets relaxed by whoever hits it next, and then guards nothing | Pattern requires a 16+ character key **body**; a second test proves it still catches real key shapes |
+| Blocker ids existed in code with no entry in `EXTERNAL-DEPENDENCIES.md` | An operator seeing `FLW-VA-SPLIT` in test output has nowhere to go, so the test is parked rather than deferred | `BLOCKER_IDS` is a runtime array; a test asserts every id appears in the register |
+
+---
+
+## Phase 5 checklist (per §35)
+
+| Requirement | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| §9 `succeeded` only from a provider-verified signal | `stateMachine.ts` + migration 0005 | ✅ | `stateMachine`, `dbRules` | admin/merchant/clock/`provider_accepted` all refused, in both layers |
+| §9 explicit state machine, illegal transitions impossible | rule table + trigger | ✅ | `dbRules.test.ts` | undeclared edge ⇒ `23514`, and the error names the admissible evidence |
+| §9 full transition audit trail | `record_status_transition()` trigger | ✅ | `dbRules.test.ts` | written by the **database**; an ad-hoc `UPDATE` is logged too |
+| §9 balance never credited from an unverified response | `matchVerifiedCollection` | ✅ | `verification`, `engine` | delivery claiming ₦900,000 against a verified ₦5,000 credits ₦5,000 |
+| §12 idempotent processing | `idempotency.ts` | ✅ | `idempotency.test.ts` | replay returns the stored response; different body ⇒ 409 |
+| §12 indeterminate never re-executed | `decideIdempotency` + trigger | ✅ | `idempotency`, `dbRules` | not released by TTL, by a changed body, or by the reclamation sweep |
+| §12 every inflow linked to the intended merchant | engine attribution | ✅ | `engine.test.ts` | reference then destination account; unattributable ⇒ queue row |
+| §12 detect missing / duplicated / reversed | discrepancy queue + `reversed` state | ✅ | `dbRules`, `engine` | duplicate provider txn ⇒ `23505`; reversal is its own state |
+| §12 webhook verified before processing | gate order in `engine.ts` | ✅ | `engine.test.ts` | unauthenticated ⇒ nothing persisted, nothing verified, **not acknowledged** |
+| Exact minor-unit match, no tolerance | `matchVerifiedCollection` | ✅ | `verification.test.ts` | a one-kobo difference is held exactly as firmly as a large one |
+
+### Five things in Phase 5 that are load-bearing
+
+1. **The rules exist twice, and the drift is tested.** `stateMachine.ts` is where they are authored; migration 0005 repeats them as a table and a trigger. The application check protects the application path — not the psql session, the backfill, or the endpoint written by somebody who has not read the module. `dbRules.test.ts` compares the two edge for edge in both directions.
+
+2. **The audit trail is written by the database.** A transition log the application maintains eventually has gaps. In the trigger, there is no way to change a status without recording it.
+
+3. **`expired` is not terminal.** A payer initiates at 14:59, the sweep expires at 15:00, the transfer settles at 15:04. Without `expired → succeeded` the money would be in our account with no payment to attach it to, and the payer would hold a debit and no receipt.
+
+4. **A webhook that disagrees with the verify does NOT withhold the credit.** It records a discrepancy. Withholding would let anyone able to send an authenticated-looking delivery stop a merchant being paid — "fail closed" applied to a non-authoritative input builds a denial-of-settlement attack.
+
+5. **An `indeterminate` idempotency record is not reclaimable by TTL.** The thing that would release it is not the request path but the reclamation job, whose whole purpose is deleting expired rows. One `DELETE WHERE expires_at < now()` and the double-charge guard is gone for every key at once. A trigger refuses the delete.
+
+### Deliberately deferred from Phase 5
+
+| Item | To phase | Why |
+|---|---|---|
+| The `PaymentStore` repository (SQL behind the engine port) | 6 | Needs the HTTP layer's transaction scoping; the port is defined and the DB rules it must satisfy are already enforced and tested |
+| Reconciliation sweep | 10 | Depends on `listCollections` against real provider data; the `reconciliation` evidence kind and the `missing_locally` / `missing_at_provider` discrepancy kinds are in place |
+| Fee computation into `transaction_fees` | 9 | Fee schedule unconfirmed (`FLW-LIMITS-FEES`); the normaliser refuses to derive a net it was not given |
+| Ledger postings on credit | 9 | `assert_ledger_balanced` trigger already exists; the engine records the transaction, not the double entry |
+| Expiry sweep worker | 6 | `expiry_sweep` evidence and the `payments_nonterminal_idx` index exist; the scheduler does not |
+| Settlement status machine | 10 | `settlement_status` is a separate dimension and belongs with settlement |
+
+---
+
 ## Requirement → phase map
 
 Used in Phase 16 to prove nothing was missed.
@@ -268,8 +335,8 @@ Run: `pnpm --filter @workspace/collect-api run test`
 
 | | Count |
 |---|---|
-| Passing | **380** |
-| Blocked (external dependency, reported) | **7** |
+| Passing | **674** |
+| Blocked (external dependency, reported) | **12** |
 | Failing | **0** |
 
 | Suite | Tests | What it establishes |
@@ -290,8 +357,18 @@ Run: `pnpm --filter @workspace/collect-api run test`
 | `__tests__/schema-invariants.test.ts` | 16 | RLS coverage, money representation, environment columns, currency config |
 | `__tests__/tenant-isolation.test.ts` | 19 | the cross-tenant security proof, in raw SQL |
 | `__tests__/schema-constraints.test.ts` | 33 | constraints and triggers, including ledger balance and append-only |
-| `__tests__/security-invariants.test.ts` | 14 | source-level guards: `sql.raw`, migration coverage, error taxonomy |
-| `__tests__/blocked-by-provider.test.ts` | 1 + 7 blocked | blocker registry is complete and reported |
+| `__tests__/security-invariants.test.ts` | 19 | source-level guards: `sql.raw`, migration coverage, error taxonomy, **provider boundary** |
+| `config/flutterwave.test.ts` | 23 | key/environment assertion, unconfigured state, no default structure |
+| `providers/flutterwave/v3/client.test.ts` | 21 | HTTP, error classification, timeout → indeterminate on money-moving calls |
+| `providers/flutterwave/v3/normalise.test.ts` | 47 | exact money parsing, status mapping, both webhook event spellings |
+| `providers/flutterwave/adapter.test.ts` | 42 | capabilities, strategies, split refusal, unconfigured provider |
+| `providers/registry.test.ts` | 15 + 3 blocked | fails closed in every direction; no default anywhere |
+| `payments/stateMachine.test.ts` | 27 | evidence rules, late arrivals, reversal, table-wide invariants |
+| `payments/verification.test.ts` | 24 | the five gates; webhook can never credit; over/underpayment held |
+| `payments/idempotency.test.ts` | 31 | `indeterminate` never released, not even by TTL; fingerprinting |
+| `payments/dbRules.test.ts` | 32 | SQL and TypeScript rule tables agree; triggers and constraints |
+| `payments/engine.test.ts` | 25 | gate ORDER, and every call the engine must refrain from making |
+| `__tests__/blocked-by-provider.test.ts` | 2 + 9 blocked | blocker registry complete, reported, and documented |
 
 **Blocked tests** — written out in full and type-checked, so unblocking one means deleting a wrapper
 rather than reconstructing intent later. None fakes a provider response.
@@ -305,6 +382,11 @@ rather than reconstructing intent later. None fakes a provider response.
 | authenticates a real inbound webhook delivery | `FLW-WEBHOOK-SIG` |
 | submits a payout that actually leaves our network | `FLW-EGRESS-IP` |
 | reads a real settlement and reconciles it | `FLW-SETTLEMENT-APPROVAL` |
+| confirms whether a virtual-account inflow can be split | `FLW-VA-SPLIT` |
+| confirms the exact fee and VAT on a collection and a payout | `FLW-LIMITS-FEES` |
+| a real sandbox key builds a provider that reaches the API | `FLW-CRED` |
+| the confirmed structure provisions a merchant | `FLW-MERCHANT-STRUCTURE` |
+| a payout from the whitelisted address is not IP-rejected | `FLW-EGRESS-IP` |
 
 ---
 

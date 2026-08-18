@@ -773,3 +773,157 @@ behind `main` and contain three material errors:
 
 They also under-reported the size of `api-server` (~25k lines claimed; ~59.4k actual non-test),
 which strengthens rather than weakens the case for a separate service.
+
+
+---
+
+## 19. The payment lifecycle, as built in Phase 5
+
+Sections 8 and 9 describe the intent. This section describes what exists.
+
+### 19.1 Evidence is part of a transition
+
+A transition is not `(from, to)`. It is `(from, to, evidence)`, where evidence comes from a
+closed set:
+
+| Evidence | Means | Can it reach a success? |
+|---|---|---|
+| `merchant_intent` | a merchant or their API key asked | no |
+| `provider_accepted` | the provider acknowledged a **request** | no |
+| `provider_verified` | a server-to-server verify returned a definite status | **yes** |
+| `reconciliation` | the sweep found provider truth we had not seen | **yes** |
+| `expiry_sweep` | our clock, on an intent nobody acted on | no — and only to `expired` |
+| `admin_action` | a human, with a recorded reason | no |
+
+`provider_accepted` is the one most easily misread. v3 answers `NEW` to a successful
+`POST /v3/transfers`, meaning accepted for processing. Reading that as an outcome reports a
+payout as paid the instant it is queued.
+
+`admin_action` cannot reach a success or a reversal. That is deliberate: a support tool able
+to mark a payment paid is a fraud vector with a friendly UI, and the audit trail it leaves
+looks like ordinary support work.
+
+### 19.2 The rules exist in two places on purpose
+
+`src/payments/stateMachine.ts` is where they are authored and read. Migration 0005 repeats
+them as `collect.status_transition_rules` plus a trigger.
+
+The duplication buys coverage of the paths the application does not own: a psql session, a
+backfill script, an endpoint written by somebody who has not read the module. Each of those
+can set a payment to `succeeded` with no provider evidence, and `stateMachine.ts` will never
+be consulted.
+
+The cost is drift, and `src/payments/dbRules.test.ts` pays it down: it reads the SQL table out
+of a real Postgres and compares it to the TypeScript table edge for edge, in both directions.
+A rule only in SQL means the application refuses something the database allows, which is
+merely annoying. A rule only in TypeScript means the application permits something the
+database will reject at runtime — a 500 on the webhook path, which makes the provider retry
+forever.
+
+### 19.3 `expired` is not a terminal state
+
+It reads terminal and is not, because bank transfers arrive late. A payer initiates at 14:59,
+the sweep expires the payment at 15:00, the transfer settles at 15:04. The money is in our
+account.
+
+If `expired` were terminal, that inflow could never be attached to the payment it belongs to:
+it would sit in `unattributed_inflows` while the payer holds a debit and no receipt. So
+`expired → succeeded` exists, on authoritative evidence only.
+
+The terminal states are derived from the rule table rather than listed, so adding an edge
+cannot leave a hand-maintained list claiming a state is closed when it is not. Today:
+payments `{succeeded, cancelled}`, transactions `{cancelled, reversed}`.
+
+### 19.4 Reversal is recorded on the financial record, not on the intent
+
+`payments` is the merchant's intent; `transactions` is the authoritative financial record. A
+settled inflow clawed back by the sending bank did happen and was then undone, so the payment
+stays `succeeded` and the transaction becomes `reversed`. Recording it as `failed` would be a
+false statement, and the ledger needs both facts — the credit and the reversal — not one fact
+overwritten.
+
+### 19.5 The five gates
+
+```
+1. AUTHENTICATE   delivery signed by the provider              adapter, fails closed
+2. DEDUPE         provider's PER-TRANSACTION id                database UNIQUE constraint
+3. ACKNOWLEDGE    persist raw body, then answer the provider   engine
+4. VERIFY         server-to-server                             the only authority on an amount
+5. MATCH          exact agreement, then ONE transition         verification.ts
+```
+
+Gate 3 precedes gate 4 deliberately. A provider that is not acknowledged promptly retries, and
+retries arriving mid-verify turn one inflow into several concurrent credit attempts. Persisting
+first means the acknowledgement never loses information: if the process dies immediately after,
+the sweep still finds the delivery.
+
+Gate 2 keys on the provider's per-transaction id, **never** the merchant reference. On a static
+virtual account the provider returns the same reference on every inflow, so deduplicating on
+that would treat a merchant's second genuine payment as a replay of the first and drop it
+silently — money received and never credited, with no error anywhere.
+
+### 19.6 What gate 5 decides
+
+`matchVerifiedCollection` returns one of three things, and only one moves money.
+
+| Outcome | When | Effect |
+|---|---|---|
+| `credit` | status successful, currency and amount exact, environment agrees | one locked transition |
+| `hold` | under/overpaid, currency mismatch, environment mismatch | a row in `payment_discrepancies`; the payment is **left where it is** |
+| `reject` | provider declined, or provider still pending | a decline is recorded; a pending payment writes **nothing** |
+
+There is no tolerance parameter. A tolerance is a systematic leak: every payment inside the
+band silently loses or gains the difference, it accrues in one party's favour, and nothing
+reports it because nothing considers it an error. Amounts are integer minor units, and
+`moneyFromProvider` has already refused anything it could not represent exactly.
+
+**Overpayment is held, not trimmed.** Crediting only the expected amount leaves the surplus in
+our balance with no record. That is keeping a payer's money, it reconciles against nothing, and
+it is invisible because every individual payment looks correct.
+
+**A webhook that disagrees with the verify does not withhold the credit.** It records a
+discrepancy. If a disagreement blocked the credit, anyone able to guess a reference could stop
+a merchant being paid by sending a wrong-amount delivery. Denial of settlement is a real
+attack, and "fail closed" applied to a non-authoritative input creates it.
+
+### 19.7 `indeterminate` is never released
+
+When a provider call may or may not have moved money, the idempotency record is marked
+`indeterminate` and the key is held. A retry is told the outcome is unknown and is being
+verified — a 202 whose message contains no word implying failure, so it neither tells the
+merchant it did not happen nor invites the automatic retry that charges twice.
+
+Three things could release such a key, and all three are blocked:
+
+| Release path | Why it is tempting | How it is blocked |
+|---|---|---|
+| the TTL reclamation sweep | its whole purpose is deleting expired rows | trigger refuses `DELETE` on an `indeterminate` row |
+| a retry with a slightly different body | the fingerprint check would 409 first | `indeterminate` is checked **before** the fingerprint |
+| the expiry check in the decision function | the record is stale | `indeterminate` is checked **before** expiry |
+
+The reclamation sweep is the dangerous one. One `DELETE ... WHERE expires_at < now()` without
+an extra predicate and the guard is gone, silently, for every key at once.
+
+### 19.8 A success must carry its evidence, structurally
+
+| Constraint | What it prevents |
+|---|---|
+| `transactions_successful_needs_provider_id` | a row asserting a merchant was paid with nothing identifying the payment at the provider — unreconcilable, and exactly what a manual fix produces |
+| `transactions_reversed_needs_timestamp` | a reversal with no date |
+| `transactions_failed_needs_reason` | an unexplained failure nobody can answer for |
+| `UNIQUE (provider, environment, provider_transaction_id)` | one provider payment credited twice, even if every application dedupe is bypassed |
+| `idempotency_keys_completed_has_response` | a record that is neither replayable nor re-executable |
+| `idempotency_keys_indeterminate_has_reason` | a held key nobody can resolve |
+
+### 19.9 The engine depends on two ports, not on infrastructure
+
+`processInboundCollection` takes a `CollectionProvider` and a `PaymentStore`. It knows the
+order of the gates and what each outcome means, and nothing about Flutterwave or SQL.
+
+`PaymentStore` is deliberately narrow: each method is one thing the engine must be able to do,
+so a capability absent from the interface is one the engine does not have. It cannot delete a
+delivery or edit an amount.
+
+The repository implementing that port lands in Phase 6. It must set
+`app.transition_evidence` inside the same transaction as every status update, or migration
+0005 refuses the write.

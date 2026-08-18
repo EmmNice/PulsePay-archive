@@ -92,6 +92,17 @@ Violating any of these is a defect regardless of whether tests pass.
 9. **Secrets are never logged, never in error messages, never in API responses, never in the browser.**
 10. **A test is never marked passing when its dependency is missing.** It is tagged
     `BLOCKED:<id>` and reported in the blocked summary.
+11. **No human can mark a payment succeeded.** Support may cancel, may fail, may annotate.
+    A support tool that can mark a payment paid is a fraud vector with a friendly UI: it
+    needs no provider compromise, the audit trail looks like ordinary support work, and the
+    money it credits does not exist. Enforced in `stateMachine.ts` **and** in migration 0005.
+12. **A non-authoritative disagreement must not withhold a credit.** A webhook whose amount
+    contradicts the verify records a discrepancy; it does not block the payment. Blocking
+    would let anyone able to send an authenticated-looking delivery stop a merchant being
+    paid — "fail closed" applied to the wrong input builds a denial-of-settlement attack.
+13. **A status change must state what justifies it.** `SET LOCAL app.transition_evidence`
+    inside the same transaction, or the database refuses the write. This is what stops the
+    3am `UPDATE ... SET status = 'succeeded'` in a psql session.
 
 ---
 
@@ -224,7 +235,109 @@ src/
    privilege on `role_permissions`, so a wrong-role read fails loudly instead of
    returning an empty set that reads as "this role can do nothing".
 
-## 5. Phase 4 — exactly what to do next
+## 4b. What Phase 4 added
+
+`providers/` — PulsePay's provider interface and a Flutterwave v3 adapter behind it.
+
+| File | What it is |
+|---|---|
+| `providers/CollectionProvider.ts` | the interface the platform depends on. No Flutterwave anything |
+| `providers/types.ts` | `ProviderResult` union, `Capability` list, domain DTOs |
+| `providers/registry.ts` | the ONLY place a concrete provider is chosen |
+| `providers/flutterwave/FlutterwaveProvider.ts` | the adapter, plus `UnconfiguredFlutterwaveProvider` |
+| `providers/flutterwave/v3/endpoints.ts` | endpoint inventory, each with a `provenance` field |
+| `providers/flutterwave/v3/client.ts` | HTTP, error classification, request `semantics` |
+| `providers/flutterwave/v3/normalise.ts` | the only file allowed to know Flutterwave's field names |
+| `providers/flutterwave/strategies/` | one per candidate merchant structure |
+| `providers/flutterwave/egress/transport.ts` | the payout egress boundary |
+| `config/flutterwave.ts` | `COLLECT_FLW_*` parsing and the key/environment assertion |
+
+**Built on v3, not v4.** v4 is better in several ways — OAuth, a separate sandbox host,
+native idempotency keys — but has no documented subaccount products, and the platform
+model this product needs is v3-only. The version is confined to the adapter directory.
+
+## 4c. What Phase 5 added
+
+`payments/` — the lifecycle, and migration 0005, which enforces it in the database.
+
+| File | What it is |
+|---|---|
+| `payments/stateMachine.ts` | the rule table: (from, to, **evidence**). Pure |
+| `payments/verification.ts` | the five gates. Pure |
+| `payments/idempotency.ts` | decision function; `indeterminate` is never released |
+| `payments/engine.ts` | gate ORDER, over a `CollectionProvider` and a `PaymentStore` port |
+| `migrations/0005_collect_payment_engine.sql` | the same rules as a table + trigger, `payment_discrepancies`, idempotency guards |
+
+### The five gates, in order
+
+```
+1. AUTHENTICATE   delivery is signed by the provider          adapter
+2. DEDUPE         on the provider's PER-TRANSACTION id        database constraint
+3. ACKNOWLEDGE    persist raw, then answer 200                engine
+4. VERIFY         server-to-server; the only authority        engine
+5. MATCH          exact agreement, then ONE transition        verification.ts
+```
+
+Gate 3 sits before gate 4 deliberately. A provider that is not acknowledged retries, and
+retries arriving mid-verify turn one inflow into several concurrent credit attempts.
+
+### Six things in Phases 4–5 that are load-bearing
+
+1. **Only the registry imports the adapter.** `security-invariants.test.ts` enforces it.
+   A second provider is a new directory, not an edit to the engine.
+2. **No default merchant structure.** Unset ⇒ a provider that refuses every call. The
+   choice decides whether PulsePay holds merchant funds.
+3. **The state machine exists twice, and the drift is tested.** TypeScript for reading,
+   SQL for enforcing. `payments/dbRules.test.ts` compares them edge for edge.
+4. **A status change must declare its evidence.** `SET LOCAL app.transition_evidence`
+   before the `UPDATE`, or the trigger refuses. Only `provider_verified` and
+   `reconciliation` reach a success — not an admin, not a merchant, not the clock.
+5. **The transition audit trail is written by the trigger,** so it cannot have gaps.
+6. **A `transaction` cannot be `successful` without a `provider_transaction_id`.** The
+   verified-signal rule as a CHECK constraint. There is also a UNIQUE on that column, so
+   one provider payment cannot be credited twice even if every application check is bypassed.
+
+---
+
+## 5. Phase 6 — exactly what to do next
+
+**Goal:** the HTTP surface. API keys already work; this is the layer that carries them,
+plus the repository behind the engine's `PaymentStore` port.
+
+Steps:
+
+1. **`PaymentStore` repository.** Implement the port in `payments/engine.ts` over
+   `withTenant` / `withService`. Inbound webhook ingestion is **service-scoped** — a
+   delivery has no merchant until it has been attributed. The credit itself is
+   tenant-scoped once attribution has resolved the business.
+   Every status update must `SET LOCAL app.transition_evidence` (and
+   `app.actor_type` / `app.actor_id` where an actor exists) inside the same transaction,
+   or migration 0005's trigger refuses the write. `app.transition_reason` is optional and
+   ends up in the audit row.
+2. **Express app + middleware**, wiring Phase 3's decisions: API key verification,
+   session cookies, CSRF on the cookie surface, per-route permission declarations,
+   `errors.ts` → response mapping. Nothing checked inside a handler where it can be
+   forgotten.
+3. **Idempotency middleware** using `payments/idempotency.ts`. Scope per route.
+   `fingerprintRequest(method, path, body)` for the fingerprint. On an unrecognised
+   failure after an outbound call, record `indeterminate` — never release.
+4. **Webhook endpoint.** Call `processInboundCollection` and answer
+   `provider.acknowledgeWebhook()` when `result.acknowledge` is true, and a 4xx when it
+   is false. Do **not** acknowledge an unauthenticated delivery: if the cause is our own
+   misconfigured secret, the provider's retries are what let a real payment through once
+   it is fixed.
+5. **Merchant API**: payments, virtual accounts, customers, payment links, transactions.
+   Every route tenant-scoped, every write permission-gated.
+6. **Expiry sweep worker** using the `expiry_sweep` evidence kind and
+   `payments_nonterminal_idx`. It may only write `expired` — migration 0005 refuses
+   anything else from that evidence.
+
+**Verify before claiming Phase 6 complete:** an unauthenticated webhook must not be
+acknowledged and must persist nothing; a replayed request with a different body must be
+409; an interrupted money-moving request must leave an `indeterminate` record that a
+retry cannot execute; and a `viewer` must be unable to reach any write route.
+
+## 5a. Phase 4's own instructions, for reference
 
 **Goal:** PulsePay's own provider interface, and a Flutterwave adapter behind it, with
 every capability declared rather than assumed.
@@ -297,7 +410,7 @@ write route; and a cross-tenant read must return 404 rather than 403.
 
 ---
 
-## 5. Blocked areas and the exact unblock step
+## 6. Blocked areas and the exact unblock step
 
 Full detail in `EXTERNAL-DEPENDENCIES.md`. Summary:
 
@@ -320,7 +433,7 @@ default, and fails closed with a named error.
 
 ---
 
-## 6. Open questions the owner must answer
+## 7. Open questions the owner must answer
 
 Settled since Phase 1:
 - **"Customer" means the merchant** in the virtual-account flow. Dynamic VAs are the default; static
@@ -348,7 +461,7 @@ Still open:
 
 ---
 
-## 7. How to verify the current state yourself
+## 8. How to verify the current state yourself
 
 ```bash
 export PATH="/root/.nvm/versions/node/v22.23.2/bin:$PATH"
@@ -369,6 +482,13 @@ grep -rE 'app\.(get|post|put|patch|delete)\("/' artifacts/api-server/src | wc -l
 grep -rE 'app\.(get|post|put|patch|delete)\("/v1' artifacts/api-server/src | wc -l # 0
 ```
 
+To confirm the payment lifecycle rules the same way, read `src/payments/dbRules.test.ts`. It
+asserts, against a real Postgres, that the SQL and TypeScript rule tables agree edge for
+edge, that a status change with no declared evidence is refused, that an admin cannot mark
+a payment succeeded while it can cancel one, that a `successful` transaction without a
+provider transaction id is refused, and that an `indeterminate` idempotency record survives
+a `DELETE ... WHERE expires_at < now()`.
+
 To confirm tenant isolation yourself rather than trusting this document, read
 `src/__tests__/tenant-isolation.test.ts`. It asserts, through the application's own database role,
 that an unfiltered `SELECT` returns only one merchant's rows, that another merchant's row addressed by
@@ -377,7 +497,7 @@ delete, insert and reassignment are all refused.
 
 ---
 
-## 8. Conventions to follow
+## 9. Conventions to follow
 
 - **TypeScript**, ESM, Node ≥20.19, pnpm only (a `preinstall` hook rejects npm/yarn).
 - **Express 5** and **Drizzle**, matching the existing backend.
@@ -390,7 +510,7 @@ delete, insert and reassignment are all refused.
 
 ---
 
-## 9. Definition of done for any phase
+## 10. Definition of done for any phase
 
 A requirement is complete only when it is **implemented + connected + functional + tested**.
 

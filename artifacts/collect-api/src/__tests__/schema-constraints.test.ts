@@ -307,8 +307,16 @@ describe("append-only financial history", () => {
   });
 
   it("still allows transactions to progress, since status legitimately changes", async () => {
-    // Append-only applies to history, not to the current-state rows that are
-    // meant to move through a lifecycle.
+    /*
+     * Append-only applies to history, not to the current-state rows that are meant to
+     * move through a lifecycle.
+     *
+     * TIGHTENED IN PHASE 5. This test used to be a bare `UPDATE ... SET status =
+     * 'successful'`, and migration 0005 now refuses that: a status change must declare
+     * its evidence, and a success must carry the provider transaction id and completion
+     * timestamp that prove it. The test failing was the guard working — the shape of
+     * the old statement is exactly the 3am manual fix the guard exists to stop.
+     */
     const payment = await database.query<{ id: string }>(
       `SELECT id FROM collect.payments WHERE business_id = $1 LIMIT 1`,
       [alice],
@@ -320,13 +328,48 @@ describe("append-only financial history", () => {
        VALUES ('txn_progress', $1, 'sandbox', $2, 'PPC-TXN-1', 'NGN', 250000, 'flutterwave')`,
       [alice, payment[0]!.id],
     );
+
+    await database.exec("BEGIN");
+    await database.exec("SET LOCAL app.transition_evidence = 'provider_verified'");
     await database.query(
-      `UPDATE collect.transactions SET status = 'successful' WHERE public_id = 'txn_progress'`,
+      `UPDATE collect.transactions
+          SET status = 'successful',
+              provider_transaction_id = 'flw_progress_1',
+              completed_at = now()
+        WHERE public_id = 'txn_progress'`,
     );
+    await database.exec("COMMIT");
+
     const rows = await database.query<{ status: string }>(
       `SELECT status FROM collect.transactions WHERE public_id = 'txn_progress'`,
     );
     expect(rows[0]!.status).toBe("successful");
+  });
+
+  it("refuses the same progression without declared evidence", async () => {
+    // The complement of the test above, so the tightening is pinned rather than
+    // implied. A bare status UPDATE is the shape of an ad-hoc fix in psql.
+    const payment = await database.query<{ id: string }>(
+      `SELECT id FROM collect.payments WHERE business_id = $1 LIMIT 1`,
+      [alice],
+    );
+    await database.query(
+      `INSERT INTO collect.transactions
+         (public_id, business_id, environment, payment_id, pulsepay_reference,
+          currency, gross_amount_minor, provider)
+       VALUES ('txn_noevidence', $1, 'sandbox', $2, 'PPC-TXN-2', 'NGN', 250000, 'flutterwave')`,
+      [alice, payment[0]!.id],
+    );
+    const result = await captureError(() =>
+      database.query(
+        `UPDATE collect.transactions
+            SET status = 'successful',
+                provider_transaction_id = 'flw_noevidence_1',
+                completed_at = now()
+          WHERE public_id = 'txn_noevidence'`,
+      ),
+    );
+    expect(result.message).toMatch(/app\.transition_evidence/);
   });
 });
 
