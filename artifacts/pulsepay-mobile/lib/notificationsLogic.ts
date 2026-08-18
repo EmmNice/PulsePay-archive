@@ -198,3 +198,104 @@ export const ANDROID_CHANNELS: readonly AndroidChannel[] = [
     vibrate: false,
   },
 ];
+
+
+// ── In-app notification inbox ────────────────────────────────────────────────
+//
+// The list backed by GET /api/notifications. Distinct from the push types above:
+// a push carries a `data.url` for routing (resolveNotificationRoute), whereas an
+// in-app row carries a free-string `type` that has to be mapped to a category and a
+// destination. The backend caps the list at 50, newest first, and does not send an
+// unread count — it is derived here.
+
+/** One row from GET /api/notifications. `body`/`type` are non-null in the DB. */
+export interface InboxNotification {
+  id: number;
+  title: string;
+  body: string;
+  type: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export type NotificationCategory = 'financial' | 'security' | 'account' | 'product';
+
+/**
+ * Category for a notification `type`, mirroring the web Notifications page so the two
+ * clients group the same events the same way. Unknown types fall to `account` — the
+ * neutral bucket — rather than being dropped.
+ */
+const CATEGORY_BY_TYPE: Readonly<Record<string, NotificationCategory>> = {
+  credit: 'financial',
+  debit: 'financial',
+  transfer: 'financial',
+  topup: 'financial',
+  funding: 'financial',
+  wallet_funded: 'financial',
+  card_funding: 'financial',
+  card_spend: 'financial',
+  airtime: 'financial',
+  data: 'financial',
+  electricity: 'financial',
+  cable: 'financial',
+  bill: 'financial',
+  subscription: 'financial',
+
+  security: 'security',
+  pin: 'security',
+  login: 'security',
+  alert: 'security',
+
+  kyc: 'account',
+  info: 'account',
+  success: 'account',
+  warning: 'account',
+
+  product: 'product',
+  promo: 'product',
+};
+
+export function categorizeNotification(type: string | null | undefined): NotificationCategory {
+  if (!type) return 'account';
+  return CATEGORY_BY_TYPE[type.toLowerCase()] ?? 'account';
+}
+
+/**
+ * Where tapping a notification of this `type` should land.
+ *
+ * Every value is an existing Expo Router path — a route that does not exist is a
+ * runtime crash, which is why `lib/__tests__/notificationsInbox.test.ts` asserts each
+ * destination against the real file tree, the same guard `routes.test.ts` applies to
+ * `router.push` call sites. Card events go to the cards tab, bill events to bills,
+ * everything financial or unrecognised to the dashboard.
+ */
+const ROUTE_BY_TYPE: Readonly<Record<string, string>> = {
+  card_spend: '/(tabs)/cards',
+  card_funding: '/(tabs)/cards',
+  airtime: '/(tabs)/bills',
+  data: '/(tabs)/bills',
+  electricity: '/(tabs)/bills',
+  cable: '/(tabs)/bills',
+  bill: '/(tabs)/bills',
+  kyc: '/kyc',
+  subscription: '/(tabs)/more',
+};
+
+export const NOTIFICATION_INBOX_FALLBACK_ROUTE = '/(tabs)';
+
+export function notificationRouteForType(type: string | null | undefined): string {
+  if (!type) return NOTIFICATION_INBOX_FALLBACK_ROUTE;
+  return ROUTE_BY_TYPE[type.toLowerCase()] ?? NOTIFICATION_INBOX_FALLBACK_ROUTE;
+}
+
+/** Unread count, derived — the backend has no count endpoint. */
+export function unreadCount(items: readonly InboxNotification[]): number {
+  return items.reduce((n, item) => (item.isRead ? n : n + 1), 0);
+}
+
+export const NOTIFICATION_CATEGORY_LABELS: Readonly<Record<NotificationCategory, string>> = {
+  financial: 'Money',
+  security: 'Security',
+  account: 'Account',
+  product: 'News',
+};

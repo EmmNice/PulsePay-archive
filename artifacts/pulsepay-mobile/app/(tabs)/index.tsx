@@ -17,6 +17,7 @@ import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { BalanceCard } from '@/components/BalanceCard';
 import { TransactionItem } from '@/components/TransactionItem';
+import { unreadCount, type InboxNotification } from '@/lib/notificationsLogic';
 import type { Transaction, Wallet } from '@/lib/types';
 
 interface QuickAction {
@@ -43,6 +44,17 @@ export default function HomeScreen() {
     queryFn: () => api.get<Transaction[]>('/api/transactions'),
     retry: 1,
   });
+
+  // Drives the unread badge on the bell. The backend has no count endpoint, so the
+  // list is fetched and counted; a short stale window keeps the dashboard from
+  // refetching it on every focus.
+  const notifQ = useQuery({
+    queryKey: ['notifications'],
+    queryFn: () => api.get<InboxNotification[]>('/api/notifications'),
+    retry: 1,
+    staleTime: 30_000,
+  });
+  const unread = unreadCount(notifQ.data ?? []);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -78,12 +90,31 @@ export default function HomeScreen() {
             {user?.firstName} {user?.lastName}
           </Text>
         </View>
-        <TouchableOpacity
-          style={[styles.notifBtn, { backgroundColor: colors.muted, borderRadius: 12 }]}
-          onPress={() => router.push('/settings')}
-        >
-          <Feather name="settings" size={20} color={colors.mutedForeground} />
-        </TouchableOpacity>
+        <View style={styles.headerBtns}>
+          <TouchableOpacity
+            style={[styles.notifBtn, { backgroundColor: colors.muted, borderRadius: 12 }]}
+            onPress={() => router.push('/notifications')}
+            accessibilityRole="button"
+            accessibilityLabel={
+              unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'
+            }
+          >
+            <Feather name="bell" size={20} color={colors.mutedForeground} />
+            {unread > 0 && (
+              <View style={[styles.badge, { backgroundColor: colors.primary, borderColor: colors.background }]}>
+                <Text style={styles.badgeText}>{unread > 9 ? '9+' : unread}</Text>
+              </View>
+            )}
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.notifBtn, { backgroundColor: colors.muted, borderRadius: 12 }]}
+            onPress={() => router.push('/settings')}
+            accessibilityRole="button"
+            accessibilityLabel="Settings"
+          >
+            <Feather name="settings" size={20} color={colors.mutedForeground} />
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Balance card */}
@@ -161,7 +192,21 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   greeting: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   name: { fontFamily: 'Outfit_700Bold', fontSize: 22, letterSpacing: -0.3 },
+  headerBtns: { flexDirection: 'row', gap: 10 },
   notifBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  badge: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    paddingHorizontal: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, color: '#fff' },
   balanceSkeleton: { height: 160 },
   actions: { flexDirection: 'row', justifyContent: 'space-between' },
   actionItem: { alignItems: 'center', gap: 8 },
