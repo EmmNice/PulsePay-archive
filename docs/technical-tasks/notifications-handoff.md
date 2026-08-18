@@ -103,23 +103,33 @@ than the stub the integration suite uses:
 - **The project is real and matches.** The token sees `@paypulse-ng/pulsepay`, id
   `2d2fbbfd-…c89c40`, which is the id in `app.json`.
 
-**Delivery to a device is still impossible, for two independent reasons:**
+**Android push credentials are now configured on the Expo project.** The FCM V1
+service-account key (`firebase-adminsdk-fbsvc@pulsepay-9b2e2…`, key id `44edc731-…`) was
+registered and attached to the `ng.com.pulsepay.app` Android app credentials, verified
+from a fresh read. With `google-services.json` wired into the build, the Android
+delivery path is complete on the credential and configuration side.
 
-1. **No physical device.** Checks 3, 5 and 7 need a handset running the app; there is none
-   in any environment this was done in.
-2. **No push credentials on the project.** Queried directly: iOS `pushKey` is `[]` and
-   Android `androidAppCredentials` is `[]`. Even with a device, a send would not be
-   delivered — Android needs FCM configured, iOS needs an APNs key.
+**A notification still has not reached an Android device**, because delivery additionally
+needs all three of:
 
-So checks 3, 5 and 7 remain untested on hardware, and cannot be attempted until the
-credentials in §1.5 exist.
+1. **An installable build.** `eas build -p android --profile preview` produces an APK
+   that includes `google-services.json` and `expo-notifications`. Not yet run — it spends
+   EAS build credits, so it is held for an explicit go-ahead.
+2. **A physical device** to install it on and drive checks 3, 5 and 7.
+3. **The api-server running on staging** — this branch's code, reachable by the device,
+   pointed at the migrated database. That is a Railway deploy, not something doable from
+   here.
+
+**iOS delivery is still fully blocked**: the project has no APNs push key (`pushKey: []`)
+and one needs an Apple Developer account.
 
 ### 1.5 Blocked by account or infrastructure access
 
 | Blocked | Needs | Consequence while blocked |
 |---|---|---|
 | ~~Migration against staging~~ | ~~a reachable staging `DATABASE_URL`~~ | **DONE — see §1.3** |
-| Android delivery (checks 3, 5, 7 on Android) | a Firebase project for `ng.com.pulsepay.app`, its service-account key uploaded to the Expo project (`eas credentials` → Android → FCM V1), and `google-services.json` in the build | the project has no FCM credentials (`androidAppCredentials: []`), so an Android send is accepted by Expo and never delivered |
+| ~~Android FCM credentials~~ | ~~Firebase project + service-account key on Expo + `google-services.json`~~ | **DONE — FCM V1 key `44edc731-…` registered, `google-services.json` wired** |
+| Android delivery (checks 3, 5, 7 on Android) | an EAS build installed on a device, plus the api-server running on staging | credentials are ready; only a build + device + running server remain |
 | iOS delivery (checks 3, 5, 7 on iOS) | an Apple Developer account → APNs key on the Expo project, plus the Team ID for Universal Links | the project has no iOS push key (`pushKey: []`) |
 | A physical handset | any real device running a dev/preview build | checks 3, 5, 7 are hardware-only and cannot be simulated |
 | Authenticated sends from the server | `EXPO_ACCESS_TOKEN` set on the api-server service | sends work, but anyone who learns a token could also send. (The token has been proven valid for sending — it just needs to live in the server's environment, which cannot be set from here.) |
