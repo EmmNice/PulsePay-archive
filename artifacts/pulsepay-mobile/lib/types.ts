@@ -2,13 +2,23 @@ export interface User {
   id: number;
   email: string;
   firstName: string;
+  middleName?: string;
   lastName: string;
   accountNumber: string;
   tag?: string;
   kycTier: number;
   referralCode?: string;
   pinSet?: boolean;
+  /** Present when the customer has set a transfer PIN (drives Security Center). */
+  transferPinHash?: string | null;
   walletBalance?: number;
+  phone?: string;
+  phoneVerified?: boolean;
+  dateOfBirth?: string;
+  /** Avatar: a DiceBear URL or a base64 data URL. */
+  profileImageUrl?: string | null;
+  /** A one-time name edit granted by support; names are editable only when true. */
+  allowNameEdit?: boolean;
   createdAt?: string;
 }
 

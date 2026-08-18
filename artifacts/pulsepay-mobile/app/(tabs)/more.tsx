@@ -42,6 +42,7 @@ export default function MoreScreen() {
       route: '/kyc',
       color: colors.primary,
     },
+    { icon: 'user', label: 'Personal details', route: '/profile', color: colors.primary },
     { icon: 'list', label: 'Transactions', route: '/transactions', color: colors.primary },
     { icon: 'repeat', label: 'Subscriptions', route: '/subscriptions', color: colors.primary },
     { icon: 'zap', label: 'Ask Fin (Money AI)', route: '/money-ai', color: colors.primary },
@@ -63,7 +64,13 @@ export default function MoreScreen() {
       showsVerticalScrollIndicator={false}
     >
       {/* Profile chip */}
-      <View style={[styles.profileCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+      <TouchableOpacity
+        style={[styles.profileCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
+        onPress={() => router.push('/profile')}
+        activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel="View personal details"
+      >
         <View style={[styles.avatar, { backgroundColor: `${colors.primary}20` }]}>
           <Text style={[styles.avatarText, { color: colors.primary }]}>
             {(user?.firstName?.[0] ?? '') + (user?.lastName?.[0] ?? '')}
@@ -90,7 +97,7 @@ export default function MoreScreen() {
             </Text>
           </TouchableOpacity>
         </View>
-      </View>
+      </TouchableOpacity>
 
       {/* Pulse Vault */}
       <View style={styles.section}>

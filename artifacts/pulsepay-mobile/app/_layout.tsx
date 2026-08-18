@@ -69,6 +69,7 @@ function RootLayoutNav() {
       <Stack.Screen name="subscriptions" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="subscription-detail" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="money-ai" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="profile" options={{ headerShown: false, presentation: 'modal' }} />
       {/*
         KYC is a card stack rather than a modal: it is a multi-step flow that a
         customer can be pushed into from a blocked action, and a modal presentation
