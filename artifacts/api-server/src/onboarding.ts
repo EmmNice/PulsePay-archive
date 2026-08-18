@@ -30,6 +30,7 @@ import { logSecurityEvent, getClientIp } from "./securityTelemetry.js";
 import { normalizeGenderLabel } from "./psb-format.js";
 import { phoneVerificationEnforced } from "./contactVerification.js";
 import { internalError } from "./http-errors";
+import { sendEmail, welcomeEmailHtml } from "./email";
 
 /** In order. A customer's position is an index into this. */
 /**
@@ -362,6 +363,20 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
           ? "Profile saved; onboarding complete; BVN date of birth preserved"
           : "Profile saved; onboarding complete",
       });
+
+      /*
+       * Welcome email fires HERE, and only here — the one point where onboarding
+       * reaches COMPLETE. Moved out of the email-verify handler, which sent it the
+       * moment the email was confirmed and so told customers their account was
+       * ready while they were still mid-signup. `sendEmail` never throws.
+       */
+      if (updated?.email) {
+        sendEmail({
+          to: updated.email,
+          subject: "Welcome to PulsePay!",
+          html: welcomeEmailHtml(updated.firstName || "there"),
+        }).catch(() => {});
+      }
 
       res.json({
         success: true,
