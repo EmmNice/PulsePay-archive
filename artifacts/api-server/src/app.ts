@@ -4,6 +4,7 @@ import { createServer } from "http";
 import fs from "fs";
 import path from "path";
 import { logger } from "./lib/logger";
+import { registerWellKnownRoutes } from "./deepLinks/wellKnownRoute";
 import { registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
 import {
@@ -528,6 +529,14 @@ app.use("/api/", generalApiLimiter);
     throw e;
   }
   await registerRoutes(httpServer, app);
+
+  // ── Deep-link association documents — MUST stay above serveStatic ───────────
+  // The mobile app claims https://pulsepay.com.ng/app on both platforms, and each
+  // claim needs a document served from this domain to verify. serveStatic()'s
+  // catch-all was answering both URLs with index.html at status 200, so the
+  // verifiers got HTML instead of JSON and neither platform's links ever verified.
+  // Order is the whole point: below serveStatic this route is unreachable.
+  registerWellKnownRoutes(app);
 
   // ── Unmatched /api/* must fail as JSON, never as the SPA HTML shell ─────────
   // serveStatic() installs a catch-all that returns index.html for ANY unhandled
