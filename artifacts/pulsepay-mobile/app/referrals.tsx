@@ -1,72 +1,139 @@
 import React, { useState } from 'react';
-import { Platform, ScrollView, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { router } from 'expo-router';
+import { useQuery } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
+import { api } from '@/lib/api';
+import {
+  referralDisplay,
+  referralShareLink,
+  referralShareMessage,
+  rewardsEarnedLabel,
+  tokensLabel,
+  type ReferralInfo,
+} from '@/lib/referralsLogic';
 
 export default function ReferralsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user } = useAuth();
   const [copied, setCopied] = useState(false);
 
-  const code = user?.referralCode ?? '';
-  const link = `https://pulsepay.com.ng/signup?ref=${code}`;
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['referral'],
+    queryFn: () => api.get<ReferralInfo>('/api/user/referral'),
+    retry: 1,
+    staleTime: 30_000,
+  });
+
+  const info = referralDisplay(data);
+  const link = referralShareLink(data, info.code);
 
   const handleCopy = async () => {
-    try {
-      const Clipboard = await import('expo-clipboard');
-      await Clipboard.setStringAsync(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {}
+    if (!info.code) return;
+    await Clipboard.setStringAsync(info.code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   const handleShare = async () => {
+    if (!info.code) return;
     try {
-      await Share.share({
-        message: `Join me on PulsePay — Nigeria's modern digital wallet! Sign up with my referral code ${code}: ${link}`,
-        title: 'Join PulsePay',
-      });
-    } catch {}
+      await Share.share({ message: referralShareMessage(info.code, link), title: 'Join PulsePay' });
+    } catch {
+      // User dismissed the sheet — not an error.
+    }
   };
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.back}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.back} accessibilityLabel="Close">
           <Feather name="x" size={22} color={colors.foreground} />
         </TouchableOpacity>
         <Text style={[styles.headerTitle, { color: colors.foreground }]}>Refer & Earn</Text>
         <View style={{ width: 32 }} />
       </View>
 
-      <ScrollView contentContainerStyle={[styles.content, { paddingTop: 32 }]} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingTop: 28 }]} showsVerticalScrollIndicator={false}>
         {/* Hero */}
         <View style={styles.hero}>
           <View style={[styles.heroIcon, { backgroundColor: `${colors.primary}18` }]}>
-            <Feather name="gift" size={48} color={colors.primary} />
+            <Feather name="gift" size={44} color={colors.primary} />
           </View>
           <Text style={[styles.heroTitle, { color: colors.foreground }]}>Invite friends, earn rewards</Text>
           <Text style={[styles.heroSub, { color: colors.mutedForeground }]}>
-            Share your referral code with friends. When they sign up and transact, you both earn.
+            Share your code. When a friend verifies their BVN and funds their wallet, you both earn.
           </Text>
         </View>
 
-        {/* Code */}
-        {code ? (
+        {isLoading ? (
+          <ActivityIndicator style={{ marginTop: 20 }} color={colors.primary} />
+        ) : isError ? (
+          <View style={styles.errorBlock}>
+            <Feather name="wifi-off" size={36} color={colors.mutedForeground} />
+            <Text style={[styles.errorText, { color: colors.foreground }]}>Couldn't load your rewards</Text>
+            <TouchableOpacity onPress={() => refetch()}>
+              <Text style={[styles.retry, { color: colors.primary }]}>Try again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : !info.hasCode ? (
+          <Text style={[styles.noCode, { color: colors.mutedForeground }]}>No referral code found.</Text>
+        ) : (
           <>
-            <View style={[styles.codeBox, { backgroundColor: `${colors.primary}10`, borderColor: colors.primary, borderRadius: colors.radius }]}>
+            {/* Stats: tokens balance + rewards earned + pending */}
+            <View style={styles.statsRow}>
+              <StatCard
+                icon="award"
+                value={String(info.tokens)}
+                label={info.tokens === 1 ? 'Free transfer' : 'Free transfers'}
+                tint={colors.success}
+                colors={colors}
+              />
+              <StatCard
+                icon="users"
+                value={String(info.completed)}
+                label={info.completed === 1 ? 'Reward earned' : 'Rewards earned'}
+                tint={colors.primary}
+                colors={colors}
+              />
+              <StatCard
+                icon="clock"
+                value={String(info.pending)}
+                label="Pending"
+                tint={colors.warning}
+                colors={colors}
+              />
+            </View>
+
+            {/* Code */}
+            <View style={[styles.codeBox, { backgroundColor: `${colors.primary}10`, borderColor: colors.primary }]}>
               <Text style={[styles.codeLabel, { color: colors.mutedForeground }]}>Your referral code</Text>
-              <Text style={[styles.code, { color: colors.primary }]}>{code}</Text>
+              <Text style={[styles.code, { color: colors.primary }]}>{info.code}</Text>
+              {info.tokens > 0 && (
+                <View style={[styles.tokenPill, { backgroundColor: `${colors.success}18` }]}>
+                  <Text style={[styles.tokenPillText, { color: colors.success }]}>
+                    {tokensLabel(info.tokens)} available
+                  </Text>
+                </View>
+              )}
             </View>
 
             <View style={styles.btns}>
               <Button
-                title={copied ? 'Copied!' : 'Copy Code'}
+                title={copied ? 'Copied!' : 'Copy code'}
                 variant="outline"
                 style={styles.halfBtn}
                 icon={<Feather name={copied ? 'check' : 'copy'} size={16} color={colors.primary} />}
@@ -75,19 +142,22 @@ export default function ReferralsScreen() {
               <Button
                 title="Share"
                 style={styles.halfBtn}
-                icon={<Feather name="share-2" size={16} color="#fff" />}
+                icon={<Feather name="share-2" size={16} color={colors.primaryForeground} />}
                 onPress={handleShare}
               />
             </View>
 
-            {/* Referral link */}
-            <View style={[styles.linkBox, { backgroundColor: colors.muted, borderRadius: colors.radius }]}>
+            {/* Link */}
+            <View style={[styles.linkBox, { backgroundColor: colors.muted }]}>
               <Text style={[styles.linkLabel, { color: colors.mutedForeground }]}>Referral link</Text>
               <Text style={[styles.link, { color: colors.primary }]} numberOfLines={1}>{link}</Text>
             </View>
+
+            <Text style={[styles.rewardsNote, { color: colors.mutedForeground }]}>
+              {rewardsEarnedLabel(info.completed)} · rewards are credited automatically once your friend
+              verifies their BVN and funds their wallet.
+            </Text>
           </>
-        ) : (
-          <Text style={[styles.noCode, { color: colors.mutedForeground }]}>No referral code found.</Text>
         )}
 
         {/* How it works */}
@@ -95,12 +165,12 @@ export default function ReferralsScreen() {
           <Text style={[styles.howTitle, { color: colors.foreground }]}>How it works</Text>
           {[
             { n: '1', text: 'Share your code with friends' },
-            { n: '2', text: 'They sign up using your code' },
-            { n: '3', text: 'Rewards are credited automatically' },
+            { n: '2', text: 'They sign up, verify BVN and fund their wallet' },
+            { n: '3', text: 'Free transfers are credited to you automatically' },
           ].map((s) => (
             <View key={s.n} style={styles.step}>
-              <View style={[styles.stepNum, { backgroundColor: colors.primary }]}>
-                <Text style={styles.stepNumText}>{s.n}</Text>
+              <View style={[styles.stepNum, { backgroundColor: colors.primaryFill }]}>
+                <Text style={[styles.stepNumText, { color: colors.primaryForeground }]}>{s.n}</Text>
               </View>
               <Text style={[styles.stepText, { color: colors.foreground }]}>{s.text}</Text>
             </View>
@@ -113,29 +183,64 @@ export default function ReferralsScreen() {
   );
 }
 
+function StatCard({
+  icon,
+  value,
+  label,
+  tint,
+  colors,
+}: {
+  icon: keyof typeof Feather.glyphMap;
+  value: string;
+  label: string;
+  tint: string;
+  colors: ReturnType<typeof useColors>;
+}) {
+  return (
+    <View style={[styles.statCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      <View style={[styles.statIcon, { backgroundColor: `${tint}18` }]}>
+        <Feather name={icon} size={15} color={tint} />
+      </View>
+      <Text style={[styles.statValue, { color: colors.foreground }]}>{value}</Text>
+      <Text style={[styles.statLabel, { color: colors.mutedForeground }]} numberOfLines={2}>{label}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  content: { paddingHorizontal: 24, gap: 24 },
-  hero: { alignItems: 'center', gap: 12 },
-  heroIcon: { width: 100, height: 100, borderRadius: 30, alignItems: 'center', justifyContent: 'center' },
-  heroTitle: { fontFamily: 'Outfit_700Bold', fontSize: 22, letterSpacing: -0.5, textAlign: 'center' },
+  content: { paddingHorizontal: 24, gap: 22 },
+  hero: { alignItems: 'center', gap: 10 },
+  heroIcon: { width: 92, height: 92, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
+  heroTitle: { fontFamily: 'Outfit_700Bold', fontSize: 21, letterSpacing: -0.5, textAlign: 'center' },
   heroSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
-  codeBox: { alignItems: 'center', padding: 20, borderWidth: 1.5, gap: 6 },
+  errorBlock: { alignItems: 'center', gap: 8, paddingVertical: 20 },
+  errorText: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  retry: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, marginTop: 2 },
+  statsRow: { flexDirection: 'row', gap: 10 },
+  statCard: { flex: 1, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 12, alignItems: 'center', gap: 6 },
+  statIcon: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  statValue: { fontFamily: 'Outfit_700Bold', fontSize: 20 },
+  statLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11, textAlign: 'center', lineHeight: 14 },
+  codeBox: { alignItems: 'center', padding: 20, borderWidth: 1.5, borderRadius: 16, gap: 6 },
   codeLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   code: { fontFamily: 'Outfit_700Bold', fontSize: 28, letterSpacing: 4 },
+  tokenPill: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: 20, marginTop: 4 },
+  tokenPillText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
   btns: { flexDirection: 'row', gap: 12 },
   halfBtn: { flex: 1 },
-  linkBox: { padding: 12, gap: 4 },
+  linkBox: { padding: 12, gap: 4, borderRadius: 12 },
   linkLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
   link: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
+  rewardsNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, textAlign: 'center' },
   noCode: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center' },
   howSection: { gap: 12 },
   howTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
   step: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  stepNum: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  stepNumText: { fontFamily: 'Outfit_700Bold', fontSize: 15, color: '#fff' },
+  stepNum: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  stepNumText: { fontFamily: 'Outfit_700Bold', fontSize: 14 },
   stepText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, flex: 1 },
 });
