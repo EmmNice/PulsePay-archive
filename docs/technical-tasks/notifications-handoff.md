@@ -89,21 +89,40 @@ Two caveats that are true of this run:
 
 ### 1.4 Verified on a real handset
 
-**Nothing.** No notification has been delivered to a device, and no device has obtained a
-push token.
+**Nothing has reached a device.** But with the account token (`EXPO_TOKEN`, user
+`emmynice`) two things were established against the **real Expo API**, which is stronger
+than the stub the integration suite uses:
 
-This needs **APNs/FCM credentials generated for the Expo project**, which requires signing
-in to the Expo account. Checks 3, 5 and 7 in §5 are untested on hardware. 5 and 7 have
-been shown against a database with a *stubbed* Expo endpoint, which is a strictly weaker
-claim than a notification arriving.
+- **The send transport is real-API-correct.** `sendPushNotifications` from
+  `expoPushClient.ts` was pointed at the actual `exp.host` with the account token and sent
+  to a well-formed but unregistered token. Expo authenticated the send, accepted the
+  request shape, and returned a genuine `DeviceNotRegistered` — which `dispositionForCode`
+  mapped to `disable_token`, exactly as the unit tests assert against synthetic data. So
+  the auth header, the request format, and the error taxonomy are confirmed against
+  production Expo, not just a local stub.
+- **The project is real and matches.** The token sees `@paypulse-ng/pulsepay`, id
+  `2d2fbbfd-…c89c40`, which is the id in `app.json`.
+
+**Delivery to a device is still impossible, for two independent reasons:**
+
+1. **No physical device.** Checks 3, 5 and 7 need a handset running the app; there is none
+   in any environment this was done in.
+2. **No push credentials on the project.** Queried directly: iOS `pushKey` is `[]` and
+   Android `androidAppCredentials` is `[]`. Even with a device, a send would not be
+   delivered — Android needs FCM configured, iOS needs an APNs key.
+
+So checks 3, 5 and 7 remain untested on hardware, and cannot be attempted until the
+credentials in §1.5 exist.
 
 ### 1.5 Blocked by account or infrastructure access
 
 | Blocked | Needs | Consequence while blocked |
 |---|---|---|
-| Migration against staging | a reachable staging `DATABASE_URL` | the schema is unproven on your data |
-| Real-device push (checks 3, 5, 7) | APNs key + FCM credentials on the Expo project | no device can be issued a token, so nothing is delivered |
-| Authenticated sends | `EXPO_ACCESS_TOKEN` | sends work, but anyone who learns a token could also send |
+| ~~Migration against staging~~ | ~~a reachable staging `DATABASE_URL`~~ | **DONE — see §1.3** |
+| Android delivery (checks 3, 5, 7 on Android) | a Firebase project for `ng.com.pulsepay.app`, its service-account key uploaded to the Expo project (`eas credentials` → Android → FCM V1), and `google-services.json` in the build | the project has no FCM credentials (`androidAppCredentials: []`), so an Android send is accepted by Expo and never delivered |
+| iOS delivery (checks 3, 5, 7 on iOS) | an Apple Developer account → APNs key on the Expo project, plus the Team ID for Universal Links | the project has no iOS push key (`pushKey: []`) |
+| A physical handset | any real device running a dev/preview build | checks 3, 5, 7 are hardware-only and cannot be simulated |
+| Authenticated sends from the server | `EXPO_ACCESS_TOKEN` set on the api-server service | sends work, but anyone who learns a token could also send. (The token has been proven valid for sending — it just needs to live in the server's environment, which cannot be set from here.) |
 | Android App Links | Play App Signing SHA-256 | `assetlinks.json` answers 404; links open the browser |
 | iOS Universal Links | Apple Team ID | `apple-app-site-association` answers 404; links open Safari |
 
