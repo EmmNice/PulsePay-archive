@@ -103,6 +103,14 @@ Violating any of these is a defect regardless of whether tests pass.
 13. **A status change must state what justifies it.** `SET LOCAL app.transition_evidence`
     inside the same transaction, or the database refuses the write. This is what stops the
     3am `UPDATE ... SET status = 'succeeded'` in a psql session.
+14. **An unauthenticated webhook delivery is never acknowledged.** A 401 keeps the
+    provider retrying, which is what lets a real payment through once a misconfigured
+    secret is fixed. Acknowledging would discard a genuine inflow permanently.
+15. **Every route that can move money declares an idempotency scope.** Enforced by
+    `security-invariants.test.ts`, because the failure mode is a new POST route that
+    passes every test and charges twice on the first client retry.
+16. **The raw request body is never re-serialised for signature verification.**
+    `JSON.stringify(parsedBody)` is a different byte sequence.
 
 ---
 
@@ -299,7 +307,108 @@ retries arriving mid-verify turn one inflow into several concurrent credit attem
 
 ---
 
-## 5. Phase 6 — exactly what to do next
+## 4d. What Phase 6 added
+
+The HTTP layer, the repository behind the engine port, and the expiry worker.
+
+| File | What it is |
+|---|---|
+| `http/request.ts` | `CollectRequest` / `HttpResponse`. **`rawBody` is part of the type** |
+| `http/router.ts` | exact-segment matcher with `:param`. No regex, no wildcards |
+| `http/pipeline.ts` | the runner, `AppDeps`, security headers, error mapping, `BackgroundTasks` |
+| `http/middleware/index.ts` | **`PIPELINE_ORDER`** — the order as one literal list |
+| `http/middleware/transport.ts` | HTTPS, CORS, CSRF for the cookie surface |
+| `http/middleware/authenticate.ts` | API key **or** session → `Actor`. Never both |
+| `http/middleware/authorize.ts` | tenant scope, then the route's declared permission |
+| `http/middleware/rateLimit.ts` | per-credential, in-memory (see the limitation below) |
+| `http/middleware/idempotency.ts` | the only writer of `idempotency_keys` |
+| `http/middleware/validate.ts` | zod at the edge, `.strict()` |
+| `http/server.ts` | the `node:http` adapter. The only file that touches a socket |
+| `routes/` | the route table, payments, transactions, webhooks, health |
+| `payments/store.ts` | the `PaymentStore` implementation and `transitionWith` |
+| `payments/collection.ts` | creating and reading a payment |
+| `workers/expirySweep.ts` | the sweep loop |
+| `app.ts` / `main.ts` | assembly, and the process entrypoint |
+
+### Why this is not Express, and what that costs
+
+Express 5 is in this monorepo and `artifacts/api-server` uses it, so the divergence is a
+choice. **The cost is real: two HTTP styles in one repository.** Three things bought it.
+
+1. **The raw body cannot go missing.** `InboundWebhookContext` requires `rawBody`, and
+   `FLW-WEBHOOK-SIG` is still open — the confirmed scheme may be an HMAC over the exact
+   bytes. `express.json()` consumes the stream; the usual workaround is a `verify`
+   callback that stashes the buffer, which works and is invisible in review. The day
+   somebody adds a second body parser, `rawBody` becomes `undefined` and the likely
+   "fix" is to verify against re-serialised JSON — different bytes, silently wrong.
+2. **Handlers are functions.** `app.handle(request)` in a test: no port, no supertest.
+   `api.test.ts` runs 57 end-to-end cases in about three seconds.
+3. **The middleware order is a literal array.** It is the security boundary, so it is one
+   reviewable list rather than `app.use()` calls whose order depends on import order.
+
+Putting Express in front later is an adapter change: only `http/server.ts` knows about
+sockets.
+
+### The pipeline
+
+```
+transport → authenticate → tenantScope → authorize → rateLimit → idempotency → validate
+```
+
+Asserted in `api.test.ts` AND checked inside `buildPipeline`, so a stage added to the
+array without being added to `PIPELINE_ORDER` throws at import.
+
+### Five things in Phase 6 that are load-bearing
+
+1. **`declareEvidence` runs inside `withTenant`'s transaction.** `app.transition_evidence`
+   is transaction-local, so setting it anywhere else does not work. `store.test.ts` proves
+   both directions: the store's writes succeed, and a caller that skips it fails.
+2. **Inbound ingestion is service-scoped; the credit is tenant-scoped.** A delivery has no
+   merchant until attributed. `provider_webhook_events` and `unattributed_inflows` have
+   privileges revoked from `collect_app` so this cannot be done from a tenant connection.
+3. **An unauthenticated delivery is not acknowledged.** 401 keeps the provider retrying;
+   if the cause is our own misconfigured secret, those retries are what let a real payment
+   through once it is fixed.
+4. **A `:write` route without an idempotency scope fails a security test.** The most
+   likely future mistake in this layer is a new POST route that works in every test and
+   charges twice on the first client retry.
+5. **Rate limiting is per process.** Across N instances the effective limit is N × max.
+   Stated here and in `IMPLEMENTATION-STATUS.md` rather than left for a load test.
+   `RateLimiter` is an interface; a shared store is a constructor argument.
+
+---
+
+## 5. Phase 7 — exactly what to do next
+
+**Goal:** the checkout experience and the merchant session surface — the first UI, and
+the routes it needs.
+
+Steps:
+
+1. **Session routes**: `POST /v1/auth/login`, `POST /v1/auth/mfa`, `POST /v1/auth/logout`,
+   `GET /v1/me`. The machinery exists in `auth/`; these are adapters over it. The CSRF
+   defence is already in the transport stage and applies automatically to cookie writes.
+2. **`collect-checkout`** — a separate deployable app. It reads a payment by its public
+   id and renders the transfer instructions. It must display
+   `nextAction.amountToTransfer`, **not** `payment.amount`: a dynamic virtual account is
+   quoted fee-inclusive, and showing the payment amount produces an underpayment the
+   provider auto-reverses.
+3. **A return from checkout must never mark a payment successful.** Poll
+   `GET /v1/payments/:id` and render its status. The state machine already refuses
+   anything else, so an attempt fails — but do not write the attempt.
+4. **Payment links**: `POST/GET /v1/payment_links` plus a public resolve endpoint.
+   `payment_links` already has `use_count` and `max_uses`. Adding the create route means
+   adding an `idempotency` scope, or `security-invariants.test.ts` fails.
+5. **Customers**: `POST/GET /v1/customers`. Note `COLLECT-CUSTOMER-SEMANTICS` is still
+   open — store what the merchant tells us and infer nothing.
+6. **`collect-merchant`** — the dashboard shell, reading real data only. No placeholder
+   statistics; an empty state is honest and a fabricated number is not.
+
+**Verify before claiming Phase 7 complete:** checkout must show the fee-inclusive figure;
+a return URL must not change a payment's status; a logged-out session must not read any
+payment; and every new write route must carry an idempotency scope.
+
+## 5a. Phase 6's own instructions, for reference
 
 **Goal:** the HTTP surface. API keys already work; this is the layer that carries them,
 plus the repository behind the engine's `PaymentStore` port.
@@ -337,7 +446,7 @@ acknowledged and must persist nothing; a replayed request with a different body 
 409; an interrupted money-moving request must leave an `indeterminate` record that a
 retry cannot execute; and a `viewer` must be unable to reach any write route.
 
-## 5a. Phase 4's own instructions, for reference
+## 5b. Phase 4's own instructions, for reference
 
 **Goal:** PulsePay's own provider interface, and a Flutterwave adapter behind it, with
 every capability declared rather than assumed.
@@ -374,7 +483,7 @@ must yield `501` and not a silent failure; the adapter must refuse to construct 
 key whose prefix contradicts `COLLECT_APP_ENV`; and no Flutterwave-specific string may
 appear outside `providers/flutterwave/`.
 
-## 5b. Phase 3's own instructions, for reference
+## 5c. Phase 3's own instructions, for reference
 
 **Goal:** merchant authentication, the permission matrix, and the tenant-scoped data-access layer that
 every later phase builds on.

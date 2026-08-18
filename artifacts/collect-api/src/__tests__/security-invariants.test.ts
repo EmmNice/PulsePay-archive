@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 import { SESSION_COOKIE_NAME } from "../auth/sessions.js";
 import { BCRYPT_COST } from "../auth/password.js";
 import { ApiError, errors } from "../http/errors.js";
+import { EXPECTED_PUBLIC_ROUTES, buildRouter } from "../routes/index.js";
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MIGRATIONS = path.resolve(SRC, "../migrations");
@@ -167,6 +168,88 @@ describe("credential handling", () => {
     for (const benign of ["FLWSECK_TEST- for sandbox", "FLWSECK- for live", "FLWSECK"]) {
       expect(/FLWSECK(_TEST)?-[0-9A-Za-z]{16,}/.test(benign), benign).toBe(false);
     }
+  });
+});
+
+describe("the HTTP surface", () => {
+  it("declares idempotency on every route that can move money", () => {
+    /*
+     * THE MOST LIKELY FUTURE MISTAKE IN THIS LAYER.
+     *
+     * A new POST route — refunds, payouts, a capture — added without an idempotency
+     * scope works perfectly in every test and then charges twice the first time a
+     * merchant's HTTP client retries a timeout. Nothing about the code looks wrong;
+     * there is simply an absent declaration.
+     *
+     * So the rule is structural: any non-GET route holding a `:write` permission must
+     * declare a scope. Read routes are exempt because replaying a read is harmless, and
+     * forcing callers to invent keys for reads teaches them to generate them carelessly
+     * for the writes that matter.
+     */
+    const router = buildRouter();
+    const offenders = router
+      .all()
+      .filter((route) => route.method !== "GET" && route.method !== "OPTIONS")
+      .filter((route) => route.permission?.endsWith(":write") ?? false)
+      .filter((route) => !route.idempotency)
+      .map((route) => `${route.method} ${route.path}`);
+    expect(offenders).toEqual([]);
+  });
+
+  it("gives every idempotency scope a distinct name", () => {
+    // Two routes sharing a scope means one merchant's key on route A replays route B's
+    // stored response — which is a cross-endpoint replay, not idempotency.
+    const scopes = buildRouter()
+      .all()
+      .map((route) => route.idempotency?.scope)
+      .filter((scope): scope is string => Boolean(scope));
+    expect(scopes.length).toBe(new Set(scopes).size);
+  });
+
+  it("exposes only the public routes that have been agreed", () => {
+    // Duplicated deliberately from `api.test.ts`: that file proves the running app, this
+    // one fails even if the app cannot be constructed.
+    const declared = buildRouter()
+      .all()
+      .filter((route) => route.permission === null)
+      .map((route) => `${route.method} ${route.path}`)
+      .sort();
+    expect(declared).toEqual([...EXPECTED_PUBLIC_ROUTES].sort());
+  });
+
+  it("keeps route handlers out of the environment", () => {
+    /*
+     * A route reading `process.env` directly bypasses the config layer, which is where
+     * values are validated, trimmed and fail closed. The specific harm: a route reading
+     * `process.env.COLLECT_APP_ENV` gets an untrimmed string, and `"production "` with a
+     * trailing space once silently disabled CORS, cookie `Secure` and HSTS in this
+     * repository.
+     */
+    const offenders: string[] = [];
+    for (const file of sourceFiles(path.join(SRC, "routes"))) {
+      if (readFileSync(file, "utf8").includes("process.env")) {
+        offenders.push(path.relative(SRC, file));
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("writes idempotency records from one place only", () => {
+    /*
+     * The release rules are subtle — `indeterminate` must never be freed — and a second
+     * writer would inevitably implement a simpler version of them. One writer means one
+     * set of rules.
+     */
+    const writers: string[] = [];
+    for (const file of sourceFiles(SRC)) {
+      const relative = path.relative(SRC, file);
+      if (relative.startsWith("__tests__")) continue;
+      // Matches the access pattern every consumer uses, rather than the declaration in
+      // `db/schema/ops.ts`. A convoluted pattern here would be a maintenance hazard in a
+      // test whose whole job is to be trustworthy.
+      if (readFileSync(file, "utf8").includes("schema.idempotencyKeys")) writers.push(relative);
+    }
+    expect(writers.sort()).toEqual(["http/middleware/idempotency.ts"]);
   });
 });
 

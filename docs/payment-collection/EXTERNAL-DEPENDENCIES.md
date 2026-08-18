@@ -492,3 +492,55 @@ before money is sent to it, so a wrong mapping here sends a payout to an
 unverified account. It must be checked against a sandbox call before the payout path
 is enabled, and the endpoint inventory carries that provenance field precisely so the
 distinction is not lost.
+
+
+---
+
+## Added during Phase 6 (HTTP/API layer)
+
+No new external provider dependency. `FLW-VA-SPLIT` remains **blocked and unchanged**: the
+API surfaces the strategy's refusal as a `501` naming the blocker rather than issuing a
+virtual account that would collect into PulsePay's balance while our records showed the
+merchant as settled.
+
+### Phase 6 environment variables
+
+| Variable | Required in | Purpose |
+|---|---|---|
+| `PORT` | all | listen port; defaults to 8080 |
+| `COLLECT_CORS_ALLOWED_ORIGINS` | all | **fails closed.** Comma-separated exact origins. Unset allows no browser origin; `*` is refused at configuration time |
+| `COLLECT_REQUIRE_HTTPS` | optional | defaults to true in production. Plaintext is refused without reading the credential |
+| `COLLECT_TRUST_PROXY` | when behind a proxy we control | permits `X-Forwarded-Proto` and `X-Forwarded-For` to be believed. **Leave false on a directly exposed service** |
+| `COLLECT_RATE_LIMIT_MAX` | optional | default 300 per credential per window |
+| `COLLECT_RATE_LIMIT_WINDOW_MS` | optional | default 60000 |
+
+### `COLLECT_TRUST_PROXY` is a security control, not a convenience
+
+`X-Forwarded-Proto` is client-settable. Trusting it on a directly exposed service lets any
+caller defeat the HTTPS guard by asserting the guard has already been satisfied — which is
+worse than not having the guard, because the deployment looks protected. The same applies to
+`X-Forwarded-For` and the client address we record.
+
+Set it to `true` only when every request genuinely passes through a proxy that overwrites
+those headers.
+
+### 🟡 `OPS-RATE-LIMIT-STORE` — the rate limiter is per process
+
+| | |
+|---|---|
+| **What is missing** | A shared counter store (Redis, or a Postgres table with a short TTL). |
+| **Current behaviour** | In-memory fixed window, per process. Across N instances the effective limit is **N × max**. |
+| **Why it shipped anyway** | The alternative is no limit at all until the store exists, and N × max is strictly better than unbounded. |
+| **Design accommodation** | `RateLimiter` is an interface with one method. A shared store is a constructor argument to `createApp`, not a rewrite. |
+| **Unblock steps** | Provision a shared store, implement `RateLimiter` against it, pass it to `createApp`. No route or middleware changes. |
+| **Not blocked** | Everything else. Per-account lockout for authentication already exists from Phase 3 and is unaffected. |
+
+### Deployment note: run migrations before starting
+
+`main.ts` calls `connection.verify()` at boot, which **refuses to continue if the runtime
+connection is a superuser**. That is the single most consequential misconfiguration
+available: row-level security does not apply to a superuser even with `FORCE ROW LEVEL
+SECURITY` set, so every tenant policy would remain visible in the schema and do nothing.
+
+Managed Postgres commonly hands out a superuser as the default user, so this is a live risk.
+See the `DB-ROLES` runbook above.

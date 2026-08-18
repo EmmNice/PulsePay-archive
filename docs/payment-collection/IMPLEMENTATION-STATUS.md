@@ -20,9 +20,9 @@ Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blo
 | 3 | Auth, authorization, merchant isolation, RBAC | ✅ **Complete** | Environment isolation moved into RLS; 380 tests |
 | 4 | Provider abstraction + Flutterwave adapter | ✅ **Complete** | v3 adapter behind `CollectionProvider`; new blocker `FLW-VA-SPLIT`; 534 tests |
 | 5 | Payment engine + transaction lifecycle | ✅ **Complete** | State machine enforced in the **database**; 674 tests |
-| 6 | API keys + merchant API | ⬜ Next | Fully buildable now. Engine port `PaymentStore` needs its repository |
-| 7 | Checkout / payment experience | ⬜ Not started | UI + state machine buildable; live charge blocked |
-| 8 | Webhook ingestion, verification, idempotent processing | ⬜ Not started | Scheme selectable per `FLW-WEBHOOK-SIG` |
+| 6 | API keys + merchant API (HTTP layer) | ✅ **Complete** | Framework-free pipeline; `PaymentStore` implemented; 810 tests |
+| 7 | Checkout / payment experience | ⬜ Next | UI + state machine buildable; live charge blocked |
+| 8 | Webhook ingestion, verification, idempotent processing | 🟡 Largely done in 5–6 | Endpoint and gates live; scheme still per `FLW-WEBHOOK-SIG`. Outbound merchant webhooks remain |
 | 9 | Fees + internal ledger | ⬜ Not started | Fully buildable now |
 | 10 | Settlement / reconciliation | ⬜ Not started | Real data blocked by `FLW-SETTLEMENT-APPROVAL` |
 | 11 | Merchant dashboard | ⬜ Not started | Real backend data only; no fake statistics |
@@ -289,6 +289,61 @@ Legend: ✅ complete · 🟡 in progress · ⬜ not started · 🔴 blocked
 
 ---
 
+## Phase 6 checklist (per §35)
+
+| Requirement | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| §7 `/v1` versioning from day one | `routes/index.ts` | ✅ | `router.test.ts` | every route is `/v1/...` |
+| §7.2 documented middleware order | `http/middleware/index.ts` `PIPELINE_ORDER` | ✅ | `api.test.ts` | asserted as a list, and checked again at construction |
+| §6 API key verification carried to the edge | `middleware/authenticate.ts` | ✅ | `api.test.ts` | malformed key costs no query; live key on sandbox is its own error code |
+| §6 permissions declared per route | `RouteDefinition.permission` | ✅ | `api.test.ts` | read-only key refused a write, and told which scope it lacks |
+| §6 no permission check inside a handler | route table + `authorize` stage | ✅ | `security-invariants` | public routes are an asserted list, each with a stated reason |
+| §8 idempotency at the API layer | `middleware/idempotency.ts` | ✅ | `api.test.ts` | replay returns stored response; different body ⇒ 409 |
+| §8 `indeterminate` never released | Phase 5 decision + DB trigger | ✅ | `api.test.ts` | provider timeout ⇒ 202, key held, retry does not execute |
+| §9 status changes carry evidence in-transaction | `payments/store.ts` `declareEvidence` | ✅ | `store.test.ts` | a caller that skips it fails with `app.transition_evidence` |
+| §12 webhook verified before processing | `routes/webhooks.ts` → engine | ✅ | `api.test.ts` | unauthenticated ⇒ nothing persisted and **not acknowledged** |
+| §12 every inflow linked to a merchant | `findPaymentForCollection` | ✅ | `store.test.ts` | reference then destination account; unattributable ⇒ queue row |
+| §14 test/live separation at the edge | `tenantScope` | ✅ | `api.test.ts` | environment comes from the credential; a header may not override it |
+| §16 disabled currencies refused | `assertCurrencyEnabled` | ✅ | `api.test.ts` | USD rejected with a reason, read from `currency_config` |
+| §25 fail-closed CORS and CSRF | `middleware/transport.ts` | ✅ | `api.test.ts` | unset origin list allows none; cookie write needs an allow-listed Origin |
+| §27 error taxonomy on the wire | `respondWithError` | ✅ | `api.test.ts` | no driver error, no SQL, no stack in any body |
+| Expiry sweep may only expire | `workers/expirySweep.ts` | ✅ | `store.test.ts`, `expirySweep.test.ts` | `expiry_sweep` evidence on any other target is refused by the database |
+
+### Gaps found during Phase 6 self-audit, and closed
+
+| Gap | Consequence had it shipped | Fix |
+|---|---|---|
+| A CORS preflight was answered `405` because routing ran before the transport stage, and no route declares `OPTIONS` | **Every browser frontend broken.** All three of them — dashboard, admin, checkout — and the transport middleware handled preflight correctly the whole time, so the bug was invisible in unit tests | Preflight is answered before routing, and only for a path that matches a route |
+| `last_used_at` was written as a floating `void promise` | The test suite hung at teardown because the connection closed under an in-flight write; in production a deploy would drop the write and log an alarming error every time | `BackgroundTasks` tracks the work; `drain()` is awaited on SIGTERM and in tests |
+| An unrecognised failure returned 500 and logged **nothing** | The response body is deliberately generic — a driver error quotes SQL and connection details — so the original existed nowhere. An outage nobody could diagnose | `AppDeps.onInternalError`, called with the request id that the caller was given |
+| `classifyFailure` returned `WorkOutcome<never>`, which admits a `completed` variant it can never produce | Every caller had to narrow away an impossible value before reading `.reason`, and the compiler correctly refused otherwise | Narrowed to `FailureClassification` |
+
+### Two defects the schema caught, not the tests
+
+Both surfaced as 500s from the API and both were the database refusing something that
+should never happen:
+
+1. `virtual_accounts_number_key` and `virtual_accounts_tx_ref_key` are unique. The test
+   double returned a constant account number and provider reference, so every payment
+   after the first failed — and attribution picked whichever payment shared the number.
+   The constants were the lie; a real dynamic account is distinct.
+2. A duplicate merchant reference is refused by `UNIQUE (business_id, environment,
+   reference)`. The response correctly leaked no driver detail, which is why a separate
+   test asserts the absence of `duplicate key`, `constraint` and the table name in the body.
+
+### Deliberately deferred from Phase 6
+
+| Item | To phase | Why |
+|---|---|---|
+| Session login/logout endpoints | 7 | The session machinery and CSRF defence exist; the routes belong with the dashboard that uses them |
+| Refunds, payouts, customers, payment-link routes | 7, 9, 10 | The pipeline and the idempotency invariant are in place, and `security-invariants.test.ts` now REFUSES a `:write` route without an idempotency scope — so adding one cannot forget it |
+| Outbound merchant webhooks | 8 | `webhook_endpoints` / `webhook_deliveries` exist; signing and retry policy belong together |
+| Shared-store rate limiting | 14 | In-memory is per process, so across N instances the effective limit is N × max. Recorded rather than hidden; `RateLimiter` is an interface so a shared store is a constructor argument |
+| Per-IP limiting for unauthenticated surfaces | 14 | Belongs with the brute-force work; the webhook path is protected by signature + unique constraint instead |
+| `api_logs` request/response recording | 14 | Masking rules are the hard part and belong with the audit work |
+
+---
+
 ## Requirement → phase map
 
 Used in Phase 16 to prove nothing was missed.
@@ -335,7 +390,7 @@ Run: `pnpm --filter @workspace/collect-api run test`
 
 | | Count |
 |---|---|
-| Passing | **674** |
+| Passing | **810** |
 | Blocked (external dependency, reported) | **12** |
 | Failing | **0** |
 
@@ -368,6 +423,11 @@ Run: `pnpm --filter @workspace/collect-api run test`
 | `payments/idempotency.test.ts` | 31 | `indeterminate` never released, not even by TTL; fingerprinting |
 | `payments/dbRules.test.ts` | 32 | SQL and TypeScript rule tables agree; triggers and constraints |
 | `payments/engine.test.ts` | 25 | gate ORDER, and every call the engine must refrain from making |
+| `payments/store.test.ts` | 38 | evidence supplied in-transaction; scope split; attribution; sweep |
+| `payments/collection.test.ts` | — | covered through `http/api.test.ts` |
+| `http/router.test.ts` | 23 | hostile paths: `%2F`, traversal, NUL, malformed encoding, duplicates |
+| `http/api.test.ts` | 57 | the pipeline end to end: auth, scopes, idempotency, isolation, webhook, CORS |
+| `workers/expirySweep.test.ts` | 12 | expiry only; no overlap; survives a failed pass |
 | `__tests__/blocked-by-provider.test.ts` | 2 + 9 blocked | blocker registry complete, reported, and documented |
 
 **Blocked tests** — written out in full and type-checked, so unblocking one means deleting a wrapper

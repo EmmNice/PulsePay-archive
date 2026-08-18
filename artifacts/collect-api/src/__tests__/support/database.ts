@@ -129,15 +129,39 @@ export async function createTestDatabase(): Promise<TestDatabase> {
   };
 }
 
-/** Capture a rejection so its Postgres error code can be asserted. */
+/**
+ * Capture a rejection so its Postgres error code and message can be asserted.
+ *
+ * WALKS THE CAUSE CHAIN, and has to. Drizzle wraps a driver error in its own
+ * `Failed query: update "collect"."transactions" ...` message and hangs the real
+ * one off `cause` — so a test asserting on the message alone would see only the
+ * SQL it already knew it sent. The database's explanation of *why* it refused,
+ * which is the thing worth asserting, is one or more levels down.
+ *
+ * The chain is flattened into `message` rather than returning only the innermost,
+ * because Drizzle's own wrapper is occasionally the useful part and discarding it
+ * would trade one blind spot for another.
+ */
 export async function captureError(
   work: () => Promise<unknown>,
 ): Promise<{ code?: string; message: string }> {
   try {
     await work();
   } catch (error: unknown) {
-    const e = error as { code?: string; message?: string; cause?: { code?: string } };
-    return { code: e.code ?? e.cause?.code, message: e.message ?? String(error) };
+    const messages: string[] = [];
+    let code: string | undefined;
+    let current: unknown = error;
+    // Bounded, so a self-referential cause cannot spin forever.
+    for (let depth = 0; current && depth < 8; depth += 1) {
+      const link = current as { code?: string; message?: string; cause?: unknown };
+      if (code === undefined && typeof link.code === "string") code = link.code;
+      if (typeof link.message === "string") messages.push(link.message);
+      current = link.cause;
+    }
+    return {
+      code,
+      message: messages.length > 0 ? messages.join(" | ") : String(error),
+    };
   }
   throw new Error("Expected the operation to fail, but it succeeded.");
 }

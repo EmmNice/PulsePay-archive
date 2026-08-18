@@ -207,6 +207,20 @@ export type WorkOutcome<T> =
   | { readonly kind: "indeterminate"; readonly reason: string };
 
 /**
+ * What `classifyFailure` can conclude.
+ *
+ * A narrower type than `WorkOutcome` on purpose. Classifying a FAILURE can never
+ * produce `completed`, and the first version of this reused `WorkOutcome<never>`,
+ * which meant every caller had to narrow away a variant that could not occur — and
+ * the compiler correctly refused to let them read `.reason` without doing so. A
+ * signature that admits impossible values makes the caller do work to rule them out.
+ */
+export type FailureClassification =
+  | { readonly kind: "indeterminate"; readonly reason: string }
+  /** The request provably did nothing. The key may be reused. */
+  | { readonly kind: "release" };
+
+/**
  * Classify a thrown error into an outcome.
  *
  * THE DEFAULT IS `indeterminate`, and that is the whole point. An unrecognised
@@ -218,10 +232,7 @@ export type WorkOutcome<T> =
  * whether the work had reached the provider yet. A validation error raised before any
  * outbound call genuinely did nothing; the same error class raised after does not.
  */
-export function classifyFailure(
-  error: unknown,
-  safeToRetry: boolean,
-): WorkOutcome<never> | { readonly kind: "release" } {
+export function classifyFailure(error: unknown, safeToRetry: boolean): FailureClassification {
   if (safeToRetry) {
     // Nothing reached the provider, so the key may be released and the caller may
     // retry freely. Used for request validation and authorisation failures.

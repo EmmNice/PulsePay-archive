@@ -53,6 +53,7 @@ export const ID_PREFIXES = {
   complianceEvent: "cmp",
   unattributedInflow: "uni",
   reconciliationRun: "rcn",
+  discrepancy: "dsc",
 } as const;
 
 export type ResourceKind = keyof typeof ID_PREFIXES;

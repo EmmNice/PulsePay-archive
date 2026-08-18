@@ -8,6 +8,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
     "db:migrate": "tsx src/db/cli/migrate.ts",
     "db:status": "tsx src/db/cli/status.ts"
   },

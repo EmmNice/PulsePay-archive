@@ -1,0 +1,125 @@
+/**
+ * Payment routes.
+ *
+ * Thin adapters over `payments/collection.ts`. A route parses, calls, and serialises;
+ * anything else belongs in the service, because logic in a route is reachable only
+ * through HTTP and therefore testable only through HTTP.
+ */
+import {
+  type CreatePaymentInput,
+  createPayment,
+  listPayments,
+  readPayment,
+} from "../payments/collection.js";
+import type { TransitionActor } from "../payments/store.js";
+import { errors } from "../http/errors.js";
+import { type RequestContext, created, ok, requireActor } from "../http/pipeline.js";
+import type { RouteDefinition } from "../http/router.js";
+
+/**
+ * Who to record against a transition.
+ *
+ * An API key is `api_key` with the key's id; a signed-in user is `business_user` with
+ * theirs. Both are recorded, because "which key created this payment" is the first
+ * question asked when a merchant reports one they did not expect.
+ */
+function transitionActorFor(context: RequestContext): TransitionActor {
+  const { actor } = requireActor(context);
+  return actor.kind === "api_key"
+    ? { actorType: "api_key", actorId: String(actor.apiKeyId) }
+    : { actorType: "business_user", actorId: String(actor.businessUserId) };
+}
+
+function apiKeyIdOf(context: RequestContext): number | null {
+  const { actor } = requireActor(context);
+  return actor.kind === "api_key" ? actor.apiKeyId : null;
+}
+
+export const createPaymentRoute: RouteDefinition<RequestContext> = {
+  method: "POST",
+  path: "/v1/payments",
+  permission: "payments:write",
+  /*
+   * Idempotency is REQUIRED here.
+   *
+   * This is the route that creates a collection instrument, and a retried POST without
+   * a key would create a second payment and a second virtual account for the same
+   * order — so the payer could be shown two sets of transfer details and pay twice.
+   */
+  idempotency: { scope: "payments.create" },
+  async handler(context) {
+    const { tenant } = requireActor(context);
+    const input = context.body as CreatePaymentInput;
+
+    const payment = await createPayment(
+      {
+        db: context.deps.db,
+        provider: context.deps.provider,
+        environment: context.deps.environment,
+        now: context.deps.now,
+      },
+      tenant,
+      input,
+      transitionActorFor(context),
+      apiKeyIdOf(context),
+    );
+
+    return created({ payment });
+  },
+};
+
+export const getPaymentRoute: RouteDefinition<RequestContext> = {
+  method: "GET",
+  path: "/v1/payments/:paymentId",
+  permission: "payments:read",
+  async handler(context) {
+    const { tenant } = requireActor(context);
+    const payment = await readPayment(
+      {
+        db: context.deps.db,
+        provider: context.deps.provider,
+        environment: context.deps.environment,
+        now: context.deps.now,
+      },
+      tenant,
+      context.params.paymentId!,
+    );
+
+    /*
+     * `not_found`, never `forbidden`, for another merchant's payment.
+     *
+     * A 403 would confirm the id exists, which is a disclosure on its own — an id is
+     * guessable enough to enumerate. Row-level security makes this the honest answer
+     * anyway: the query genuinely returned nothing, so we cannot distinguish "not yours"
+     * from "not there" and neither can the response.
+     */
+    if (!payment) throw errors.notFound("Payment");
+    return ok({ payment });
+  },
+};
+
+export const listPaymentsRoute: RouteDefinition<RequestContext> = {
+  method: "GET",
+  path: "/v1/payments",
+  permission: "payments:read",
+  async handler(context) {
+    const { tenant } = requireActor(context);
+    const rawLimit = context.request.query.get("limit");
+    // Bounded and defaulted. An unbounded list endpoint on a table that grows per
+    // payment is a way for one request to read a merchant's entire history into memory.
+    const limit = rawLimit ? Math.min(Math.max(Number(rawLimit), 1), 100) : 25;
+    const status = context.request.query.get("status") ?? undefined;
+
+    const payments = await listPayments(
+      {
+        db: context.deps.db,
+        provider: context.deps.provider,
+        environment: context.deps.environment,
+        now: context.deps.now,
+      },
+      tenant,
+      { limit, status },
+    );
+    return ok({ payments, hasMore: payments.length === limit });
+  },
+};

@@ -927,3 +927,152 @@ delivery or edit an amount.
 The repository implementing that port lands in Phase 6. It must set
 `app.transition_evidence` inside the same transaction as every status update, or migration
 0005 refuses the write.
+
+
+---
+
+## 20. The HTTP layer, as built in Phase 6
+
+Section 7 describes the intent. This section describes what exists, and the one place it
+deviates.
+
+### 20.1 It is not Express, and that was a choice
+
+Express 5 is already a dependency of `artifacts/api-server` and is in the pnpm store, so
+this is a deliberate divergence rather than an unavailable dependency.
+
+**The cost is real and should be stated first:** a developer moving between `api-server`
+and `collect-api` meets two different HTTP styles. That is a genuine tax on a small team.
+
+Three things bought it.
+
+| Reason | Why it mattered enough |
+|---|---|
+| The raw body is part of the request type | `InboundWebhookContext` requires `rawBody`, and `FLW-WEBHOOK-SIG` is unresolved — the confirmed scheme may be an HMAC over the exact bytes. `express.json()` consumes the stream, and the usual `verify`-callback workaround is invisible in review. When it breaks, the natural "fix" is to verify against re-serialised JSON, which is a different byte sequence and silently wrong |
+| Handlers are functions | `app.handle(request)` needs no port and no supertest. `http/api.test.ts` runs 57 end-to-end cases in about three seconds, which is why they are end-to-end at all |
+| The middleware order is a literal array | It is the security boundary. One reviewable list beats `app.use()` calls whose effective order depends on import order and router mounting |
+
+Only `http/server.ts` touches a socket, so putting Express or a different runtime in front
+later is an adapter change rather than a rewrite.
+
+### 20.2 The router is deliberately the least clever component
+
+Exact segment matching with `:name` placeholders. No wildcards, no regular expressions,
+no optional segments, no nested mounting. Every feature added to a matcher is another way
+for a request to reach a handler its author did not expect, and a hand-written router's
+characteristic bug is exactly that.
+
+The path is split **before** any percent-decoding, which is what makes the following true:
+
+| Input | Result | Why it matters |
+|---|---|---|
+| `/v1/payments/a%2F..%2Fb` | rejected | `%2F` cannot create a segment, so this is one parameter containing a slash — refused rather than traversed |
+| `/v1/payments/../health` | rejected | traversal segment |
+| `/v1/payments/%2e%2e` | rejected | encoded traversal, caught after decoding |
+| `/v1/payments/%` | rejected | `decodeURIComponent` throws; unhandled this is a trivially reachable 500 |
+| `/v1/payments/abc%00def` | rejected | a NUL truncates strings in several C-backed layers |
+| `/v1/payments//events/x` | not found | an empty segment does not satisfy a placeholder |
+| `/v1/Payments` | not found | literals are case-sensitive, so a path-based control elsewhere cannot be bypassed by re-casing |
+
+### 20.3 The pipeline order, and why each adjacency
+
+```
+transport → authenticate → tenantScope → authorize → rateLimit → idempotency → validate
+```
+
+| Adjacency | Reason |
+|---|---|
+| transport **before** authenticate | A credential sent over plaintext is already disclosed. Refuse without reading it, and without a lookup that would confirm to an observer that it was valid |
+| authenticate **before** tenantScope | The actor is where the merchant and environment come from |
+| tenantScope **before** authorize | An environment mismatch is a different, more specific answer than a permission denial |
+| authorize **before** rateLimit | An unauthorized caller must not be able to consume a merchant's rate budget |
+| rateLimit **before** idempotency | A flood must not create idempotency rows |
+| idempotency **before** validate | A replay must return the stored response without re-running validation whose rules may since have changed. The caller must get what they got before |
+
+Asserted in `api.test.ts` and checked again inside `buildPipeline`, so a stage added to the
+array without being added to `PIPELINE_ORDER` throws at import rather than at request time.
+
+A CORS preflight is answered **before** routing. No route declares `OPTIONS`, so the router
+correctly answers 405 — and returning that to a browser fails the preflight and breaks
+every frontend. The path must still match a route, so we do not advertise a CORS policy on
+endpoints that do not exist.
+
+### 20.4 The environment comes from the credential, never from the request
+
+A sandbox key on a production deployment is rejected at authentication. A
+`X-Collect-Environment` header that disagrees with the credential is **rejected rather than
+ignored**: a caller who sends it believes it took effect, and silently ignoring it means
+they think they are testing against sandbox while writing production data.
+
+### 20.5 CSRF applies to the cookie surface only
+
+A session cookie is an ambient credential — the browser attaches it to any request to this
+origin, including one triggered by a page the merchant did not expect. An API key is not
+ambient, so requiring a CSRF defence of it would break every server integration for no gain.
+
+The check is an `Origin` allow-list rather than a synchroniser token: `Origin` is set by the
+browser and cannot be forged by page script, it is present on every cross-origin
+state-changing request, and it needs no server-side token store. A request with a session
+cookie, an unsafe method, and either no `Origin` or an unlisted one is refused.
+
+`COLLECT_CORS_ALLOWED_ORIGINS` **fails closed** — unset allows no browser origin — and `*`
+is refused outright at configuration time rather than honoured. A wildcard on a credentialed
+API that returns payment data is a hole, not a loosening.
+
+### 20.6 Money crosses the API as integer minor units
+
+`{ "amount": 500000, "currency": "NGN" }` is ₦5,000.00.
+
+A JSON number is an IEEE-754 double, so `5000.15` is already not exactly 5000.15 by the time
+it arrives, and the error is silent. Integer minor units are exact in every JSON
+implementation and are what the ledger stores, so nothing converts in between. The cost is
+that integrators multiply by 100 — a documented, testable inconvenience — and the
+alternative is unexplainable one-kobo discrepancies in a settlement report.
+
+**A payment's `amount` and its `nextAction.amountToTransfer` are different numbers, on
+purpose.** A dynamic virtual account is quoted fee-inclusive by the provider: a ₦5,000
+payment is collected as ₦5,102. Checkout must display `amountToTransfer`; showing the
+payment amount produces an underpayment, which the provider auto-reverses — so the merchant
+sees a failed collection and the payer sees money leave and come back.
+
+### 20.7 What the repository does with scope, and why it is not uniform
+
+| Operation | Scope | Why |
+|---|---|---|
+| `recordDelivery`, `findPaymentForCollection`, `recordUnattributedInflow`, `markDeliveryProcessed` | service | A webhook has no merchant until it has been attributed. `provider_webhook_events` and `unattributed_inflows` are platform tables with privileges revoked from `collect_app` precisely so this cannot be done from a tenant connection |
+| `creditCollection`, `recordDecline`, `recordDiscrepancy` | tenant | Once we know whose money it is, row-level security is the enforcement and a repository bug returns nothing rather than another merchant's payment |
+
+The asymmetry is the point. One "does everything" scope would mean the credit path ran with
+cross-tenant privileges it does not need.
+
+`declareEvidence` sets `app.transition_evidence`, `app.actor_type`, `app.actor_id` and
+`app.transition_reason` **inside** the transaction `withTenant` opened. These are
+transaction-local by construction, so setting them anywhere else does not work — and
+`store.test.ts` proves both directions.
+
+### 20.8 Background work is tracked, not floating
+
+`last_used_at` on an API key must not add latency to every authenticated request, and its
+failure must never fail a payment. The first version was a bare `void promise`, which meant
+the process held an in-flight write nobody awaited: the test suite hung at teardown because
+the connection closed under it, and a production shutdown would have dropped the write and
+logged an error at every deploy.
+
+`BackgroundTasks.drain()` is awaited on SIGTERM and in tests.
+
+### 20.9 A 500 always logs
+
+`AppDeps.onInternalError` receives the original and the request id the caller was given.
+The response body is deliberately generic — a driver error quotes SQL and connection
+details, a stack trace names file paths — so without this hook the original would exist
+nowhere and a 500 would be undiagnosable.
+
+### 20.10 The known weakness: rate limiting is per process
+
+The default limiter is in-memory, so across N instances the effective limit is N × max.
+
+Shipped anyway, because the alternative is no limit at all until Redis exists, and N × max
+is strictly better than unbounded. `RateLimiter` is an interface, so a shared store is a
+constructor argument rather than a rewrite. Per-IP limiting for unauthenticated surfaces is
+Phase 14, where the brute-force work lives; the webhook path is protected instead by a
+signature check that fails closed and a unique constraint that cannot be omitted.
