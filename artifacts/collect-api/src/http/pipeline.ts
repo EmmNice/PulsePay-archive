@@ -36,7 +36,7 @@
 import type { CollectDatabase } from "../db/client.js";
 import type { CollectionProvider } from "../providers/CollectionProvider.js";
 import type { AppEnvironment, DataEnvironment } from "../config/env.js";
-import type { Actor, RoleMatrix } from "../rbac/permissions.js";
+import type { Actor, PlatformStaffActor, RoleMatrix } from "../rbac/permissions.js";
 import { ApiError, errors } from "./errors.js";
 import type { HandlerContext, RouteDefinition, Router } from "./router.js";
 import { type CollectRequest, type HttpResponse, json } from "./request.js";
@@ -184,6 +184,30 @@ export function requireActor(context: RequestContext): {
     );
   }
   return { actor: context.actor, tenant: context.tenant };
+}
+
+/**
+ * Narrow a context that must have an authenticated MEMBER OF STAFF.
+ *
+ * A separate helper from `requireActor`, and not a variant of it, because the two
+ * narrow to incompatible shapes. `requireActor` also demands a `tenant`, which a
+ * staff request deliberately never has — so an admin handler calling it would get a
+ * 500 rather than the actor it wanted, and an admin handler that "fixed" that by
+ * loosening `requireActor` would silently let merchant handlers run without a
+ * tenant. Two helpers, each with one job.
+ *
+ * Reaching this without a staff actor means the route declared no
+ * `staffPermission`, because the authorize stage refuses any other actor kind for
+ * one that does. That is a wiring defect, so it throws rather than returning null.
+ */
+export function requireStaffActor(context: RequestContext): PlatformStaffActor {
+  if (context.actor?.kind !== "platform_staff") {
+    throw errors.internal(
+      "An admin handler was reached without a staff actor. The route is missing a " +
+        "staffPermission declaration.",
+    );
+  }
+  return context.actor;
 }
 
 /**

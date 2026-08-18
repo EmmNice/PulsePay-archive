@@ -213,9 +213,14 @@ describe("the HTTP surface", () => {
   it("exposes only the public routes that have been agreed", () => {
     // Duplicated deliberately from `api.test.ts`: that file proves the running app, this
     // one fails even if the app cannot be constructed.
+    /*
+     * `permission === null && !staffPermission` — an admin route carries a null merchant
+     * permission and is guarded by `staffPermission` instead, so testing only the first
+     * half would silently classify every admin endpoint as agreed-public.
+     */
     const declared = buildRouter()
       .all()
-      .filter((route) => route.permission === null)
+      .filter((route) => route.permission === null && !route.staffPermission)
       .map((route) => `${route.method} ${route.path}`)
       .sort();
     expect(declared).toEqual([...EXPECTED_PUBLIC_ROUTES].sort());

@@ -153,6 +153,22 @@ export interface PaymentStore {
     readonly providerEventId: string;
     readonly status: string;
     readonly failureReason: string | null;
+    /**
+     * The transaction this delivery was attributed to, once it is known.
+     *
+     * Set for every outcome that reached attribution — credited, held, declined,
+     * already-credited — and left undefined for the ones that did not, because an
+     * unattributed inflow genuinely has no transaction and writing a guess would be
+     * worse than writing nothing.
+     *
+     * Without this the inbound event and the transaction it credited share no key at
+     * all: the delivery row is written BEFORE attribution, so `transaction_id` was
+     * always null and the only remaining link was the provider-shaped `payload` blob.
+     * That made "which webhook credited this payment?" unanswerable except by parsing
+     * a provider's JSON shape in a query — which is exactly the kind of coupling the
+     * provider abstraction exists to prevent.
+     */
+    readonly transactionId?: number;
   }): Promise<void>;
 }
 
@@ -456,6 +472,7 @@ export async function processInboundCollection(
     providerEventId: event.providerEventId,
     status: "credited",
     failureReason: null,
+    transactionId: attributed.transactionId,
   });
 
   return {

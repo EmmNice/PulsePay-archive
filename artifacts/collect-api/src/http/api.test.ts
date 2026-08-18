@@ -250,10 +250,17 @@ describe("public routes", () => {
      * Asserted as a list, so adding a public route means changing a security test on
      * purpose. "It needs to be public" should be argued once and recorded, not decided in
      * a route file.
+     *
+     * PUBLIC means no guard at all. `permission === null` alone is no longer sufficient
+     * to say that: an admin route also carries `permission: null`, and its guard is
+     * `staffPermission`. Filtering on the first condition only would have quietly
+     * enrolled every admin endpoint into the agreed-public list — turning the test that
+     * exists to catch an accidentally-public route into the thing that blessed twenty of
+     * them.
      */
     const declared = app.app.router
       .all()
-      .filter((route) => route.permission === null)
+      .filter((route) => route.permission === null && !route.staffPermission)
       .map((route) => `${route.method} ${route.path}`)
       .sort();
     expect(declared).toEqual([...EXPECTED_PUBLIC_ROUTES].sort());
@@ -261,9 +268,35 @@ describe("public routes", () => {
 
   it("each state why they are public", () => {
     for (const route of app.app.router.all()) {
-      if (route.permission !== null) continue;
+      if (route.permission !== null || route.staffPermission) continue;
       expect(route.publicReason, `${route.method} ${route.path}`).toBeTruthy();
       expect(route.publicReason!.length).toBeGreaterThan(20);
+    }
+  });
+
+  it("counts a staff-guarded route as guarded, not as public", () => {
+    /*
+     * The inverse of the test above, stated separately because the two would otherwise
+     * both pass if `staffPermission` were ignored everywhere. Every admin route must be
+     * guarded by exactly one of the two mechanisms, and the router refuses both at once.
+     */
+    const adminRoutes = app.app.router
+      .all()
+      .filter((route) => route.path.startsWith("/v1/admin/"));
+
+    expect(adminRoutes.length).toBeGreaterThan(15);
+
+    for (const route of adminRoutes) {
+      const guarded = Boolean(route.staffPermission);
+      const publiclyDeclared = route.permission === null && !route.staffPermission;
+      const label = `${route.method} ${route.path}`;
+      // Either it is guarded by a staff permission, or it is one of the auth routes
+      // that is recorded in EXPECTED_PUBLIC_ROUTES with a stated reason.
+      expect(
+        guarded || EXPECTED_PUBLIC_ROUTES.includes(label as (typeof EXPECTED_PUBLIC_ROUTES)[number]),
+        `${label} is neither staff-guarded nor an agreed public route`,
+      ).toBe(true);
+      if (publiclyDeclared) expect(route.publicReason, label).toBeTruthy();
     }
   });
 

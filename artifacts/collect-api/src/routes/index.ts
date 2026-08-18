@@ -62,6 +62,41 @@ import {
 } from "./apiKeys.js";
 import { listCurrenciesRoute } from "./config.js";
 import { adminAuthRoutes } from "./adminAuth.js";
+import { adminDashboardRoute } from "./admin/dashboard.js";
+import {
+  adminGetMerchantRoute,
+  adminListMerchantsRoute,
+  adminMerchantListQuerySchema,
+} from "./admin/merchants.js";
+import {
+  adminListTransactionsRoute,
+  adminTraceTransactionRoute,
+  adminTransactionQuerySchema,
+} from "./admin/transactions.js";
+import {
+  adminDiscrepancyQuerySchema,
+  adminInboundWebhookQuerySchema,
+  adminListDiscrepanciesRoute,
+  adminListInboundWebhooksRoute,
+  adminListOutboundWebhooksRoute,
+  adminListReconciliationRunsRoute,
+  adminListSettlementsRoute,
+  adminListUnattributedRoute,
+  adminOutboundWebhookQuerySchema,
+  adminSettlementQuerySchema,
+} from "./admin/operations.js";
+import {
+  adminApiActivityRoute,
+  adminAuditQuerySchema,
+  adminListAuditRoute,
+  adminListCapabilitiesRoute,
+  adminListComplianceRoute,
+  adminListCurrenciesRoute,
+  adminListCustomersRoute,
+  adminListFeeRulesRoute,
+  adminListStaffRoute,
+  adminProviderHealthRoute,
+} from "./admin/platform.js";
 
 const listQuerySchema = z
   .object({
@@ -135,6 +170,26 @@ export function buildRouter(): Router<RequestContext> {
     // reached by a merchant credential and a merchant endpoint cannot be reached
     // by a staff session.
     ...adminAuthRoutes,
+    adminDashboardRoute,
+    withSchemas(adminListMerchantsRoute, { query: adminMerchantListQuerySchema }),
+    adminGetMerchantRoute,
+    withSchemas(adminListTransactionsRoute, { query: adminTransactionQuerySchema }),
+    adminTraceTransactionRoute,
+    withSchemas(adminListInboundWebhooksRoute, { query: adminInboundWebhookQuerySchema }),
+    withSchemas(adminListOutboundWebhooksRoute, { query: adminOutboundWebhookQuerySchema }),
+    withSchemas(adminListSettlementsRoute, { query: adminSettlementQuerySchema }),
+    adminListReconciliationRunsRoute,
+    withSchemas(adminListDiscrepanciesRoute, { query: adminDiscrepancyQuerySchema }),
+    adminListUnattributedRoute,
+    adminListCurrenciesRoute,
+    adminListCapabilitiesRoute,
+    adminListFeeRulesRoute,
+    adminProviderHealthRoute,
+    adminApiActivityRoute,
+    withSchemas(adminListAuditRoute, { query: adminAuditQuerySchema }),
+    adminListComplianceRoute,
+    adminListCustomersRoute,
+    adminListStaffRoute,
   ];
 
   return new Router<RequestContext>(routes);

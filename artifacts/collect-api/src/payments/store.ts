@@ -554,6 +554,14 @@ export function createPaymentStore(
             failureReason: input.failureReason,
             processedAt: new Date(),
             attempts: sql`${schema.providerWebhookEvents.attempts} + 1`,
+            /*
+             * Only ever SET, never cleared. `input.transactionId` is undefined for an
+             * outcome that never reached attribution, and spreading undefined here would
+             * be a no-op in Drizzle — but writing `?? null` would actively erase a link
+             * established by an earlier delivery of the same event, which is precisely
+             * the row a redelivery touches.
+             */
+            ...(input.transactionId === undefined ? {} : { transactionId: input.transactionId }),
           })
           .where(
             and(
