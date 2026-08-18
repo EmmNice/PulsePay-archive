@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "PulsePay Payment Collection — platform admin console. A separate deployable from the merchant dashboard, the checkout and the consumer app, and NEVER served on a customer domain. Design-complete; its data surfaces await platform-admin endpoints, which it declares rather than simulating.",
+  "description": "PulsePay Payment Collection — platform admin console. A separate deployable from the merchant dashboard, the checkout and the consumer app, and NEVER served on a customer domain. Reads and acts through the /v1/admin API using a staff session; every permission is enforced server-side, and any capability the platform cannot honestly provide is reported by its blocker id rather than simulated.",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",

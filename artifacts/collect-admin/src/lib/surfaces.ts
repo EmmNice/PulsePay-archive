@@ -1,165 +1,223 @@
 /**
- * The admin console's surface manifest — and an honest record of what it cannot do yet.
+ * The console's surfaces, and the permission each one needs.
  *
- * WHY THIS FILE EXISTS
+ * WHAT CHANGED, AND WHY THIS FILE STILL EXISTS
  *
- *   The Collection API today has NO platform-admin surface. Verified, not assumed: the
- *   pipeline's `Actor` union is `business_user | api_key` only, `platform_staff` exists solely
- *   as a value in the audit `actor_type` enum, and every route is either public or scoped to a
- *   single merchant by a merchant permission. There is no cross-tenant read, no platform-staff
- *   authentication, and no currency/capability mutation endpoint.
+ * This manifest used to record that every screen was DATA-BLOCKED: the API had no
+ * platform-staff actor, so the console declared what it needed rather than inventing
+ * numbers. Those endpoints now exist, so `endpoint` names a real path and `permission`
+ * names the real `staffPermission` that path declares.
  *
- *   So this console is DESIGN-COMPLETE and DATA-BLOCKED. Every screen below is built, laid out
- *   and accessible; none of them invents a number. Each declares the exact endpoint, actor type
- *   and permission it needs, and renders an explicit "awaiting backend" state naming that work
- *   until it exists.
+ * The manifest survives because it still earns its place: navigation, routing and
+ * permission gating are all derived from it, so the nav cannot list a screen that has no
+ * route, a route cannot exist without a permission, and a screen cannot be drawn for a
+ * role that would get a 403 from its own endpoint. A test asserts each of those.
  *
- *   That is the same discipline the backend applied to Flutterwave: a dependency that is not
- *   there is declared and reported, never simulated. An admin console showing plausible
- *   platform totals it had invented would be the single worst thing in this repository — it is
- *   the screen someone would use to decide whether merchant money is safe.
+ * PERMISSION HERE IS FOR DRAWING, NOT FOR ALLOWING
  *
- * HOW A SURFACE GETS UNBLOCKED
- *
- *   Build the endpoint, then change `availability` to `"available"` and point `endpoint` at it.
- *   The page already renders; only the data source changes. `surfaces.test.ts` asserts that a
- *   surface claiming to be available also names an endpoint, so the flag cannot be flipped
- *   without one.
+ * Hiding a nav item is a courtesy — it stops an operator opening a screen that cannot
+ * load. It is not a control: the endpoint re-checks on every request, so a hand-typed URL
+ * reaches a page that renders an explicit denial rather than data.
  */
-
-export type Availability = "available" | "awaiting_backend";
 
 export interface AdminSurface {
   readonly id: string;
   /** Route path in this app. */
   readonly path: string;
   readonly label: string;
-  /** One line a platform operator reads to know what the screen is for. */
+  /** One line an operator reads to know what the screen is for. */
   readonly purpose: string;
-  readonly availability: Availability;
-  /** The API endpoint this surface consumes, once it exists. */
-  readonly endpoint: string | null;
-  /** What must be built before this surface can show real data. */
-  readonly requires: readonly string[];
+  /** The `staffPermission` the backing endpoint declares. */
+  readonly permission: string;
+  /** The primary endpoint this surface reads. */
+  readonly endpoint: string;
+  /** Which nav group it belongs to. */
+  readonly group: "overview" | "attention" | "money" | "integration" | "platform";
 }
 
-/**
- * Every surface, in navigation order.
- *
- * Ordered by how an operator actually works: what needs attention first (discrepancies), then
- * money movement (settlements), then configuration, then the record (audit).
- */
 export const ADMIN_SURFACES: readonly AdminSurface[] = [
   {
-    id: "overview",
+    id: "dashboard",
     path: "/",
-    label: "Platform overview",
+    label: "Overview",
     purpose:
-      "Platform-wide position: total merchant payable, provider clearing, and settled cash, " +
-      "read from the ledger across all merchants.",
-    availability: "awaiting_backend",
-    endpoint: null,
-    requires: [
-      "A platform-staff actor kind in the authentication pipeline (today: business_user | api_key only).",
-      "A service-scoped ledger aggregate endpoint, e.g. GET /v1/admin/ledger/position.",
-    ],
+      "Platform position: merchants, transaction volume, settlement state, open exceptions and " +
+      "provider health, every figure read from the database.",
+    permission: "admin:dashboard:read",
+    endpoint: "/v1/admin/dashboard",
+    group: "overview",
   },
+
+  // Ordered by how an operator works: what needs attention first.
   {
     id: "discrepancies",
     path: "/discrepancies",
-    label: "Discrepancy queue",
+    label: "Discrepancies",
     purpose:
-      "Every open reconciliation finding across all merchants, so a human can review money " +
-      "the provider and our records disagree about.",
-    availability: "awaiting_backend",
-    // The tenant-scoped version exists at GET /v1/discrepancies, but it is scoped to ONE
-    // merchant by RLS. A platform queue is a different, cross-tenant read.
-    endpoint: null,
-    requires: [
-      "A platform-staff actor kind.",
-      "A cross-tenant discrepancy read, e.g. GET /v1/admin/discrepancies (service-scoped).",
-      "A resolution endpoint, if resolving is to be possible here at all — and resolving must " +
-        "remain a recorded decision that never silently moves money.",
-    ],
+      "Payments where our record and the provider's disagree. Resolving one records a " +
+      "conclusion; it never edits an amount.",
+    permission: "admin:reconciliation:read",
+    endpoint: "/v1/admin/reconciliation/discrepancies",
+    group: "attention",
   },
   {
     id: "unattributed",
     path: "/unattributed",
-    label: "Unattributed inflows",
+    label: "Unattributed money",
+    purpose: "Money that arrived and could not be matched to a payment. Never discarded.",
+    permission: "admin:reconciliation:read",
+    endpoint: "/v1/admin/reconciliation/unattributed",
+    group: "attention",
+  },
+  {
+    id: "compliance",
+    path: "/compliance",
+    label: "Compliance events",
+    purpose: "Unresolved risk and compliance signals, by severity.",
+    permission: "admin:compliance:read",
+    endpoint: "/v1/admin/compliance/events",
+    group: "attention",
+  },
+
+  {
+    id: "transactions",
+    path: "/transactions",
+    label: "Transactions",
     purpose:
-      "Money that arrived which we could not attribute to any merchant. It sits here rather " +
-      "than being guessed at, and only a human can assign it.",
-    availability: "awaiting_backend",
-    endpoint: null,
-    requires: [
-      "A platform-staff actor kind.",
-      "GET /v1/admin/unattributed_inflows (the table exists and is populated by the engine).",
-      "An attribution endpoint that records who assigned the inflow and why.",
-    ],
+      "The authoritative financial records. Search by our reference or the provider's, and open " +
+      "one for the full trace.",
+    permission: "admin:transactions:read",
+    endpoint: "/v1/admin/transactions",
+    group: "money",
   },
   {
     id: "settlements",
     path: "/settlements",
     label: "Settlements",
-    purpose:
-      "Settlements the provider has reported, and whether each one disclosed the transactions " +
-      "it covers. An undisclosed aggregate is stored but never attributed.",
-    availability: "awaiting_backend",
-    endpoint: null,
-    requires: [
-      "A platform-staff actor kind.",
-      "GET /v1/admin/settlements (the settlements + settlement_items tables exist).",
-      "Live settlement reads remain blocked upstream by FLW-SETTLEMENT-APPROVAL regardless of " +
-        "this console.",
-    ],
+    purpose: "What the provider says it has paid out, and which transactions it covered.",
+    permission: "admin:settlements:read",
+    endpoint: "/v1/admin/settlements",
+    group: "money",
   },
   {
-    id: "currencies",
-    path: "/currencies",
-    label: "Currencies & capabilities",
-    purpose:
-      "Which currencies are enabled, and which provider capabilities have been confirmed. " +
-      "Enabling a currency is a configuration write, never a code change.",
-    availability: "awaiting_backend",
-    endpoint: null,
-    requires: [
-      "A platform-staff actor kind.",
-      "A currency_config mutation endpoint, e.g. PATCH /v1/admin/currencies/:code.",
-      "A provider_capabilities mutation endpoint. A capability may only be recorded as enabled " +
-        "when Flutterwave has actually confirmed it (FLW-METHODS); the table is seeded empty " +
-        "and must stay that way until then.",
-    ],
+    id: "reconciliation",
+    path: "/reconciliation",
+    label: "Reconciliation runs",
+    purpose: "Each comparison of our records against the provider's, and what it found.",
+    permission: "admin:reconciliation:read",
+    endpoint: "/v1/admin/reconciliation/runs",
+    group: "money",
   },
+  {
+    id: "fees",
+    path: "/fees",
+    label: "Fees",
+    purpose: "Fee rules by merchant and currency, and what has actually been charged.",
+    permission: "admin:fees:read",
+    endpoint: "/v1/admin/fees/rules",
+    group: "money",
+  },
+
+  {
+    id: "webhooks-inbound",
+    path: "/webhooks/inbound",
+    label: "Inbound webhooks",
+    purpose:
+      "Provider events we received. A failure here can mean a payment was made and never " +
+      "credited.",
+    permission: "admin:webhooks:read",
+    endpoint: "/v1/admin/webhooks/inbound",
+    group: "integration",
+  },
+  {
+    id: "webhooks-outbound",
+    path: "/webhooks/deliveries",
+    label: "Outbound deliveries",
+    purpose: "Notifications to merchants, one row per attempt, with a safe retry.",
+    permission: "admin:webhooks:read",
+    endpoint: "/v1/admin/webhooks/deliveries",
+    group: "integration",
+  },
+  {
+    id: "provider",
+    path: "/provider",
+    label: "Provider health",
+    purpose:
+      "Flutterwave integration state: what the adapter can do, what is blocked, and recent " +
+      "errors.",
+    permission: "admin:provider:read",
+    endpoint: "/v1/admin/provider/health",
+    group: "integration",
+  },
+  {
+    id: "api",
+    path: "/api-activity",
+    label: "API activity",
+    purpose: "Merchant API traffic, error rates, authentication failures and key usage.",
+    permission: "admin:api:read",
+    endpoint: "/v1/admin/api/activity",
+    group: "integration",
+  },
+
   {
     id: "merchants",
     path: "/merchants",
     label: "Merchants",
+    purpose: "Search, inspect and act on merchants.",
+    permission: "admin:merchants:read",
+    endpoint: "/v1/admin/merchants",
+    group: "platform",
+  },
+  {
+    id: "customers",
+    path: "/customers",
+    label: "Customers",
+    purpose: "Payers, for support investigation. Holds email, name and phone only.",
+    permission: "admin:customers:read",
+    endpoint: "/v1/admin/customers",
+    group: "platform",
+  },
+  {
+    id: "configuration",
+    path: "/configuration",
+    label: "Currencies & capabilities",
     purpose:
-      "Every business on the platform, its onboarding state, and whether live mode is enabled.",
-    availability: "awaiting_backend",
-    endpoint: null,
-    requires: [
-      "A platform-staff actor kind.",
-      "GET /v1/admin/businesses (service-scoped; the tenant client cannot cross businesses).",
-      "KYB review endpoints, which do not exist yet (kyb:read / kyb:write have no routes).",
-    ],
+      "Which currencies are enabled and which provider capabilities are confirmed. Enabling " +
+      "requires evidence.",
+    permission: "admin:config:read",
+    endpoint: "/v1/admin/config/currencies",
+    group: "platform",
+  },
+  {
+    id: "staff",
+    path: "/staff",
+    label: "Staff",
+    purpose: "Platform staff accounts, their roles and their second-factor state.",
+    permission: "admin:staff:read",
+    endpoint: "/v1/admin/staff",
+    group: "platform",
   },
   {
     id: "audit",
     path: "/audit",
     label: "Audit log",
     purpose:
-      "Who did what, across the platform. Written for every privileged action since Phase 14 " +
-      "but not yet readable through any endpoint.",
-    availability: "awaiting_backend",
-    endpoint: null,
-    requires: [
-      "A platform-staff actor kind.",
-      "GET /v1/admin/audit_logs. Rows are being written today; nothing reads them back.",
-      "Redaction is already applied at write time, so a read surface adds no new secret risk.",
-    ],
+      "Every privileged action, with actor and correlation id. Cannot be altered by application " +
+      "code.",
+    permission: "admin:audit:read",
+    endpoint: "/v1/admin/audit",
+    group: "platform",
   },
 ];
+
+export const GROUP_TITLES: Readonly<Record<AdminSurface["group"], string | undefined>> = {
+  // The primary group is unlabelled — a heading above a single "Overview" link is noise.
+  overview: undefined,
+  attention: "Needs attention",
+  money: "Money",
+  integration: "Integration",
+  platform: "Platform",
+};
 
 export function surfaceById(id: string): AdminSurface | undefined {
   return ADMIN_SURFACES.find((surface) => surface.id === id);
@@ -169,28 +227,13 @@ export function surfaceByPath(path: string): AdminSurface | undefined {
   return ADMIN_SURFACES.find((surface) => surface.path === path);
 }
 
-/** Surfaces that can show real data today. */
-export function availableSurfaces(): readonly AdminSurface[] {
-  return ADMIN_SURFACES.filter((surface) => surface.availability === "available");
-}
-
-/** Surfaces still waiting on backend work. */
-export function blockedSurfaces(): readonly AdminSurface[] {
-  return ADMIN_SURFACES.filter((surface) => surface.availability === "awaiting_backend");
-}
-
 /**
- * The single sentence the console shows about its own readiness.
+ * The surfaces a role may draw.
  *
- * Stated once, from the data, so the banner can never drift out of step with the surfaces it
- * is describing.
+ * Takes the permission set rather than a role so the console never encodes the matrix — the
+ * database owns it and `/v1/admin/me` reports it. A console with its own copy would
+ * disagree with the server the moment the matrix changed.
  */
-export function readinessSummary(): string {
-  const blocked = blockedSurfaces().length;
-  const total = ADMIN_SURFACES.length;
-  if (blocked === 0) return "Every admin surface is connected to the Collection API.";
-  return (
-    `${blocked} of ${total} admin surfaces are awaiting platform-admin endpoints. ` +
-    `No screen displays invented data.`
-  );
+export function visibleSurfaces(permissions: ReadonlySet<string>): readonly AdminSurface[] {
+  return ADMIN_SURFACES.filter((surface) => permissions.has(surface.permission));
 }
