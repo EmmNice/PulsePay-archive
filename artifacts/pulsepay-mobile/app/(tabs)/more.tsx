@@ -48,6 +48,7 @@ export default function MoreScreen() {
     { icon: 'zap', label: 'Ask Fin (Money AI)', route: '/money-ai', color: colors.primary },
     { icon: 'bell', label: 'Notifications', route: '/notifications', color: colors.primary },
     { icon: 'gift', label: 'Referrals', route: '/referrals', color: colors.primary },
+    { icon: 'shield', label: 'Security', route: '/security', color: colors.primary },
     { icon: 'help-circle', label: 'Help & support', route: '/support', color: colors.primary },
     { icon: 'settings', label: 'Settings', route: '/settings', color: colors.foreground },
   ];
