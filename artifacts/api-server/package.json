@@ -13,7 +13,11 @@
     "verify:migrations": "node ./build.mjs && node ./verify-migrations.mjs",
     "db:doctor": "node ./db-doctor.mjs",
     "db:transfer": "node ./db-transfer.mjs",
-    "db:compare": "node ./compare-dbs.mjs"
+    "db:compare": "node ./compare-dbs.mjs",
+    "verify:push-schema": "tsx scripts/verify-push-schema.ts",
+    "rehearse:push-migration": "./scripts/rehearse-push-migration.sh",
+    "test:push-integration": "./scripts/run-push-integration.sh",
+    "migrate:push": "tsx scripts/run-push-migration.ts"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1109.0",

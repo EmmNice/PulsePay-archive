@@ -10,40 +10,84 @@ for the mobile build.
 
 ---
 
-## 1. Status, honestly
+## 1. Status, by strength of evidence
 
-| Area | State |
+**Push notifications are NOT end-to-end complete.** No notification has reached a
+handset. The four tiers below are kept deliberately apart, because "the tests pass" and
+"a customer received it" are very different claims, and the gap between them is where this
+work actually stands.
+
+### 1.1 Proven by tests — no database, no network
+
+Runs anywhere with `pnpm test`.
+
+| What | Where |
 |---|---|
-| Expo push transport (server) | Implemented; **exercised against PostgreSQL 18.4** with a stub Expo endpoint |
-| Database migration | **Executed against a local PostgreSQL 18.4**, twice, and the legacy table dropped. **Never run against production.** |
-| Mobile client (both platforms) | Implemented, bundles to Hermes for iOS and Android |
-| iOS `aps-environment` | Implemented and **verified in generated Xcode projects** |
-| `.well-known` deep-link route | Implemented and tested; **awaiting two values that are not ours to invent** |
-| Legacy Web Push | Removed |
+| Error taxonomy: which Expo codes disable a token, and which must never | `notifications/__tests__/pushErrors.test.ts` |
+| Chunking at Expo's 100-message and 1000-ticket limits; retry on 429/5xx, not on 4xx | `expoPushClient.test.ts` |
+| Ticket→row attribution, fan-out, positional alignment | `sendPlan.test.ts` |
+| Migration SQL shape: idempotent, both unique indexes, no Web Push columns | `migrate_push_devices.test.ts` |
+| Allawee isolation: notification last, `void`ed, outside any transaction | `webhook-notification-isolation.test.ts` |
+| `aps-environment` per build profile; EAS project id present and surviving the dynamic config | `pulsepay-mobile/lib/__tests__/appConfig.test.ts` |
+| Notification tap allowlist resolves only to real file routes | `notificationsLogic.test.ts` |
 
-### What is now genuinely verified, and what is not
+### 1.2 Verified against a real PostgreSQL — locally, not staging
 
-`scripts/run-push-integration.sh` starts a throwaway PostgreSQL 18.4 — the version
-`database-transfer.md` names as the production target — runs the real migration, and
-drives the real code through 20 assertions. Six consecutive runs pass.
+Two harnesses, both against **PostgreSQL 18.4**, the version `database-transfer.md` names
+as the production target.
 
-That covers checks 1, 4, 5, 6 and 7 below **at the database level**, including the two
-this document singles out: a shared handset really does end up with one row owned by the
-second user, and a `DeviceNotRegistered` receipt really does set `disabled_at`.
+`pnpm run test:push-integration` — 20 assertions, six consecutive clean runs:
 
-**It is still not a production verification.** What the integration suite does *not*
-cover:
+- a shared handset ends up with **exactly one row, owned by the second user**
+- a `DeviceNotRegistered` **receipt** sets `disabled_at`, while the send before it
+  reported success
+- a replayed dedupe key enqueues once and sends once
+- two devices produce two messages from one row
+- `MismatchSenderId` leaves every token intact
+- the full 1m/5m/25m/2h/10h schedule, then abandoned with the failure kept
+- deleting a user cascades devices and queued rows away
 
-- **No real Expo, APNs or FCM.** The Expo endpoint is a local stub, so nothing proves a
-  notification reaches a handset. Credential errors, payload limits and delivery
-  behaviour are all simulated from Expo's documented responses.
-- **No device.** Nothing has appeared on a screen.
-- **Not the production schema.** The suite creates `users` and `notifications` with only
-  the columns the foreign keys need. A production migration runs against 52 real tables.
-- **Not production data or scale.** One or two rows at a time.
-- **The 15-minute receipt wait is skipped** by ageing `created_at` rather than waiting.
+`pnpm run rehearse:push-migration` — the upgrade path against the **real 54-table
+schema**:
 
-So the migration has been proven to *work*; it has not been *run where it matters*.
+1. pushes the real drizzle schema (54 tables)
+2. rewinds to the pre-migration state: the three push tables removed, and
+   `push_subscriptions` restored **with a row in it**
+3. runs the real migration
+4. verifies read-only — **13/13**
+5. exercises the shared-handset reassignment and the account-deletion cascade
+
+Step 2 is the point. Pushing the current schema alone creates the push tables directly, so
+the migration would have nothing to do and the upgrade path would go untested.
+
+**This is still not staging.** A local database with the real schema is not your database
+with real data, real volume, real TLS or real concurrency.
+
+### 1.3 Verified against the real staging database
+
+**Nothing.** No staging connection string has been available in any environment this work
+was done in. §4 says what to run and what to expect; `pnpm run verify:push-schema` is
+read-only and gives a verdict in one command.
+
+### 1.4 Verified on a real handset
+
+**Nothing.** No notification has been delivered to a device, and no device has obtained a
+push token.
+
+This needs **APNs/FCM credentials generated for the Expo project**, which requires signing
+in to the Expo account. Checks 3, 5 and 7 in §5 are untested on hardware. 5 and 7 have
+been shown against a database with a *stubbed* Expo endpoint, which is a strictly weaker
+claim than a notification arriving.
+
+### 1.5 Blocked by account or infrastructure access
+
+| Blocked | Needs | Consequence while blocked |
+|---|---|---|
+| Migration against staging | a reachable staging `DATABASE_URL` | the schema is unproven on your data |
+| Real-device push (checks 3, 5, 7) | APNs key + FCM credentials on the Expo project | no device can be issued a token, so nothing is delivered |
+| Authenticated sends | `EXPO_ACCESS_TOKEN` | sends work, but anyone who learns a token could also send |
+| Android App Links | Play App Signing SHA-256 | `assetlinks.json` answers 404; links open the browser |
+| iOS Universal Links | Apple Team ID | `apple-app-site-association` answers 404; links open Safari |
 
 ### One defect the database found
 
@@ -172,7 +216,55 @@ verified.
 
 ---
 
-## 4. The migration has not been run
+## 4. Running the migration against staging
+
+Three commands. The middle one is the only thing that writes.
+
+```bash
+cd artifacts/api-server
+
+# 1. Rehearse locally first — real 54-table schema, throwaway database.
+pnpm run rehearse:push-migration
+
+# 2. Apply. Prints the target and what it will drop before doing anything.
+DATABASE_URL='postgres://…staging…' pnpm run migrate:push
+
+# 3. Verify. READ ONLY — safe against staging or production.
+DATABASE_URL='postgres://…staging…' pnpm run verify:push-schema
+```
+
+Step 3 prints a checklist and exits non-zero if anything is wrong. It checks more than
+"the tables exist": a `push_devices` **without** a UNIQUE index on `token` alone looks
+perfectly healthy and silently breaks the shared-handset case, so that is called out by
+name with the consequence spelled out.
+
+Both scripts reuse the app's own `dbConfig`, so TLS against RDS resolves exactly as it
+does in the server — including the bundled CA bundle. A verifier that could not reach the
+database the app reaches would be worse than useless.
+
+### Why apply it as its own step
+
+The migration also runs at boot, so a deploy applies it unattended. Doing it explicitly
+first is better for three reasons:
+
+- **It is deliberately non-fatal.** Push is not a money path, so a failure logs and the
+  server keeps serving. Run as its own step it gives a real exit code and a real error,
+  instead of a line in a boot log that may already have rotated.
+- The schema is in place *before* the new code arrives, rather than the two racing.
+- It can be pointed at staging from a laptop without starting an API server or running
+  the other twenty migrations.
+
+### What it drops
+
+`push_subscriptions`. Intended — nothing reads it any more — but it is a destructive
+statement, so `migrate:push` names it before doing anything. Its rows were browser
+subscriptions that were already worthless: with no VAPID keys configured the server
+generated an ephemeral pair on every boot, invalidating every stored subscription on each
+deploy.
+
+---
+
+## 4a. Notes on the migration itself
 
 `artifacts/api-server/src/migrate_push_devices.ts`. Registered in `app.ts` and executed at
 boot, alongside the others.
