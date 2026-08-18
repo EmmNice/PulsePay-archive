@@ -1,0 +1,700 @@
+# PulsePay Payment Collection — Architecture
+
+**Status:** Phase 1 deliverable (audit + architecture plan). **No implementation code written yet.**
+**Audience:** a coding agent or engineer taking over this project with no prior context.
+**Companion documents:** `IMPLEMENTATION-STATUS.md`, `EXTERNAL-DEPENDENCIES.md`, `HANDOFF.md`.
+
+---
+
+## 1. What this product is
+
+PulsePay Payment Collection ("Collect") is a **merchant acquiring / payment gateway** product. A
+business signs up, integrates against a PulsePay API with PulsePay API keys, and collects money from
+*its own* customers. PulsePay is the platform; Flutterwave is an underlying provider the merchant
+never sees.
+
+It is **not** the PulsePay consumer neobank. That product already exists in this repository and is
+out of scope for all work described here.
+
+### 1.1 Why it cannot reuse the consumer domain model
+
+Verified against `lib/db/src/schema/schema.ts` at commit `eb4d3fa`:
+
+| Constraint | Location | Consequence |
+|---|---|---|
+| `wallets.userId` is `NOT NULL UNIQUE REFERENCES users.id` | `schema.ts:13` | One wallet per human. A business is not a user. |
+| `transactions` has no merchant / fee / split / settlement dimension | `schema.ts:19` | Cannot represent a collection on behalf of a third party. |
+| Consumer money columns are `NUMERIC(10,2)` | throughout | Caps one row at ₦99,999,999.99 — too small for merchant aggregates. |
+| ~11 child tables `NOT NULL REFERENCES users.id` / `wallets.id` | throughout | Any merchant entity grafted onto `users` inherits ~97 consumer-only columns. |
+
+Per prompt §2 ("if existing architecture is unsuitable, document why before replacing it") this is
+the documented reason. The Collect domain model is **additive and isolated**: a separate Postgres
+schema, no foreign key crossing into consumer tables.
+
+---
+
+## 2. Repository audit (Phase 1)
+
+Monorepo: pnpm workspaces over `artifacts/*`, `lib/*`, `lib/integrations/*`, `scripts`.
+Package manager pinned `pnpm@10.34.5`; Node `>=20.19.0`.
+
+| Concern | What exists today | Reuse decision |
+|---|---|---|
+| Backend | `@workspace/api-server` — Express 5, **165 non-test files, ~59,400 lines, 366 routes**, `routes/routes.ts` alone 14,248 lines | **Do not extend.** New service. Rationale §3.1 |
+| Frontend | `@workspace/pulsepay-web` — React 19 + Vite + wouter, `APP_TARGET` selects customer vs admin entry point | **Reuse the pattern, not the package.** §3.3 |
+| Mobile | `@workspace/pulsepay-mobile` — Expo | **Out of scope. Do not touch.** Active PR #191 |
+| DB access | Drizzle ORM, single Postgres, `@workspace/db` | Extend with a new schema, additive only |
+| Migrations | `drizzle-kit push` + hand-rolled `migrate_*.ts` in api-server + `verify-migrations.mjs` | New: versioned SQL migrations with a runner. §5.2 |
+| Auth | express-session cookies, bcrypt cost 12, role booleans on `users` | **Separate identity store.** §6 |
+| API convention | `/api/<area>/...`, **zero version prefixes** (verified: 0 of 366 routes) | New versioned namespace `/v1`. §7.1 |
+| Money | `api-server/src/money.ts` — integer **kobo**, `MAX_SAFE_KOBO`, exact string parsing | Pattern reused, module **not** shared. §4.4 |
+| Inbound webhooks | `webhooks/` — `authenticate → log → dedupe → ack → confirm → apply`, `webhook_logs UNIQUE(provider,event_ref)` as mutex | **Pattern reused, reimplemented.** §9.1 |
+| Outbound webhooks | **None.** `webhook_queue` has no consumer — it is write-only | Built from scratch. §9.2 |
+| Idempotency | `idempotency_keys` — user-scoped, has `in_progress` / `completed` / **`indeterminate`** | Model carried forward. §8 |
+| Testing | Vitest. `api-server/src/__tests__/` ~40 suites; `pulsepay-web` has `bundle-separation.test.ts` | Same tooling and conventions |
+| Config | `env.ts`, `startup-validation.ts`, `readiness.ts`, `providerDiag.ts` | Same shape, own instance |
+| Security | `security.ts`, fail-closed CORS, `admin-isolation.ts`, rate-limit store | Patterns reused |
+| Deployment | Railway (customer app + API), Vercel (admin console static) | New services. §11 |
+
+### 2.1 Existing Flutterwave integration — the boundary we must not cross
+
+`artifacts/api-server/src/flutterwave.ts` (517 lines) is **v3**, with a declared narrow scope in its
+header: wallet funding by card, and bill payments. It states explicitly that virtual accounts, BVN/NIN,
+outbound transfers and statements belong to 9PSB, and that the module never mutates a wallet.
+`FlutterwaveAdapter.ts` implements 4 methods; the other 26 throw `UnsupportedOperationError`.
+
+Collect **does not modify any of this.** It builds its own provider client. The consumer integration
+stays exactly as it is.
+
+### 2.2 Pre-existing table name collisions to be aware of
+
+Two consumer tables have names that sound like Collect concepts and are **not** to be reused:
+
+- `business_verifications` — consumer-side corporate KYC for 9PSB corporate onboarding. Merchant KYB
+  is separate by explicit instruction.
+- `idempotency_keys` — consumer, user-scoped. Collect gets its own, business-scoped.
+
+Because Collect lives in a separate Postgres schema, the names may repeat without conflict.
+
+---
+
+## 3. Service and application topology
+
+### 3.1 Backend: one new service
+
+```
+@workspace/collect-api          NEW — Express 5 + Drizzle + zod, own Railway service
+```
+
+Rationale for a separate service rather than routes in `api-server`:
+- Merchant uptime must not be coupled to consumer deploys.
+- Merchant traffic must not traverse consumer middleware.
+- `api-server` is ~59k lines; a public developer API added there would be unreviewable.
+- Independent rate limits, independent blast radius, independent env var set.
+
+**Hard boundary rule:** `collect-api` may never read or write consumer tables. If a consumer-side
+capability is ever required, it goes over an authenticated internal HTTP boundary — never a shared
+connection to consumer tables.
+
+### 3.2 Domains
+
+| Domain | Surface | Auth |
+|---|---|---|
+| `api.pulsepay.com.ng/v1` | public developer API | `Authorization: Bearer <secret key>` |
+| `business.pulsepay.com.ng` | merchant + developer dashboard | session cookie |
+| `pay.pulsepay.com.ng` | customer checkout | none (public, per-payment token) |
+| `collect-admin.pulsepay.com.ng` | platform admin (standalone) | staff session + second factor |
+
+Exact hostnames are configuration, not code. See `EXTERNAL-DEPENDENCIES.md` → `DNS-DOMAINS`.
+
+### 3.3 Frontends: two packages, three deployments
+
+```
+@workspace/collect-web        APP_TARGET ∈ { merchant | admin }   → 2 domains, 2 bundles
+@workspace/collect-checkout   public payment page                 → 1 domain, own package
+```
+
+`collect-web` adopts the **existing proven pattern** from `pulsepay-web/vite.config.ts`: `APP_TARGET`
+selects an entry point via a module alias, the build **refuses to run** on an unset or unrecognised
+value, and a bundle-separation test asserts neither target's markers appear in the other's output.
+That pattern exists because a runtime flag living in a hosting dashboard once published the internal
+admin console on the public customer domain (`docs/incident-2026-08-16-portal-swap.md`). We inherit
+the fix, not the bug.
+
+`collect-checkout` is a **separate package** deliberately. It is public, unauthenticated, and handles
+payments; no dashboard code should be *capable* of reaching its bundle. Package separation is a
+stronger guarantee than a build flag.
+
+The platform admin is a standalone application with its own domain, deployment and bundle, and shares
+no code path with the existing consumer/admin console.
+
+---
+
+## 4. Data model
+
+Postgres schema **`collect`**, same database instance. No FK crosses into the consumer schema.
+
+### 4.1 Conventions
+
+- **Money:** stored as `NUMERIC(20,4)` *plus* an explicit `currency CHAR(3)`. All arithmetic in
+  **integer minor units** in application code. Never floating point. Every monetary column is
+  accompanied by its currency — no implicit NGN.
+- **Environment:** every table holding money, credentials or events carries
+  `environment collect.environment NOT NULL` (`sandbox` | `production`), enforced in every query path.
+- **Tenancy:** every business-owned table carries `business_id NOT NULL`, and **every unique
+  constraint is composite on `business_id`**, so one merchant's reference can never collide with or
+  reveal another's.
+- **Immutability:** `payments`, `ledger_entries`, `webhook_events`, `payment_attempts` are
+  append-only. State changes write new rows, never destructive updates.
+- **Public IDs:** opaque, non-sequential, prefixed (`pay_`, `bus_`, `txn_`, `evt_`, `key_`), distinct
+  from internal primary keys, so IDs are neither guessable nor enumerable.
+
+### 4.2 Entity list mapped to prompt §9
+
+| §9 requirement | Table(s) |
+|---|---|
+| merchants/workspaces | `businesses` |
+| merchant users | `business_users`, `business_invites` |
+| roles/permissions | `business_role` enum + `role_permissions` matrix |
+| customers | `customers` |
+| payment requests | `payments` |
+| transactions | `transactions` |
+| payment attempts | `payment_attempts` |
+| payment references | `payments.reference`, `transactions.pulsepay_reference` |
+| currencies | `currencies`, `currency_config` |
+| payment methods | `payment_methods`, `provider_capabilities` |
+| provider accounts/subaccounts | `provider_accounts` |
+| provider transactions | `provider_transactions` |
+| fees | `fee_rules`, `transaction_fees` |
+| refunds | `refunds` |
+| settlements | `settlements` |
+| settlement items | `settlement_items` |
+| ledger entries | `ledger_accounts`, `ledger_entries`, `ledger_transactions` |
+| API keys | `api_keys` |
+| webhook endpoints | `webhook_endpoints` |
+| webhook events | `webhook_events`, `provider_webhook_events` |
+| webhook delivery attempts | `webhook_deliveries` |
+| API request logs | `api_logs` |
+| audit logs | `audit_logs` |
+| environment/test-mode | `environment` enum column on every relevant table |
+| configuration/capabilities | `currency_config`, `provider_capabilities`, `platform_config` |
+
+Plus, for merchant onboarding: `business_documents`, `business_directors`, `kyb_requirements`.
+
+### 4.3 Payment vs transaction
+
+Deliberately separate, because §10 requires PulsePay to own its transaction record and §11 requires
+attempt history:
+
+- **`payments`** — the merchant's *intent*. Amount, currency, reference, customer, expiry. Immutable.
+- **`payment_attempts`** — one row per provider interaction. Append-only. Preserves the full history
+  of a retried or re-attempted payment.
+- **`transactions`** — PulsePay's authoritative financial record, with lifecycle status, fees, net
+  amount, provider references, settlement linkage.
+- **`provider_transactions`** — the provider-side reconciliation spine.
+
+### 4.4 Money module
+
+`collect-api/src/money/` — a new module, **not** shared with `api-server/src/money.ts`.
+
+Two documented reasons (§2 requires this justification):
+1. The consumer module is NGN/kobo-specific; §16 requires multi-currency from day one, which needs a
+   per-currency minor-unit exponent.
+2. Extracting the consumer module into a shared package is explicitly deferred while mobile PR #191
+   is active, to avoid conflicts in `artifacts/api-server`.
+
+The consumer module's proven properties are carried over: integer minor units, digit-by-digit string
+parsing (never `parseFloat`), an explicit safe-range assertion, half-up rounding in one place, and
+comparison helpers rather than ad-hoc `===`. Convergence into one shared package is a tracked future
+refactor, recorded in `IMPLEMENTATION-STATUS.md`.
+
+---
+
+## 5. Database mechanics
+
+### 5.1 Tenant isolation — defence in depth
+
+Four independent layers, because §6 and §25 require that a single application bug not become a data
+breach:
+
+1. **Request context** carries `business_id`; the data-access layer takes it as a required argument.
+   No repository method can query a business-owned table without it.
+2. **Composite uniqueness** on `(business_id, …)` throughout.
+3. **Postgres Row-Level Security** on every `collect` table, keyed to a per-request
+   `SET LOCAL app.business_id`. A missing `WHERE` clause returns zero rows instead of another
+   tenant's data.
+4. **404, not 403,** for another tenant's resource — a 403 confirms existence.
+
+**RLS caveats that must be handled, not assumed:**
+- `SET LOCAL` is transaction-scoped, so every request must run inside a transaction on a dedicated
+  connection. A pooled connection without a transaction silently loses the setting.
+- Table owners and superusers **bypass RLS by default**. The application's database role must be a
+  non-owner with `FORCE ROW LEVEL SECURITY` applied.
+- Both properties are proven by tests before anything relies on them (Phase 3).
+
+### 5.2 Migrations
+
+Versioned, forward-only SQL migrations under `collect-api/migrations/`, applied by a runner that
+records applied versions and refuses to run out of order. Reasons for not using `drizzle-kit push`:
+RLS policies, triggers, partial indexes and enum changes are not expressible through push, and a
+financial schema needs a reviewable, replayable audit trail.
+
+A dedicated `lib/db/drizzle.collect.config.ts` scopes drizzle-kit to the Collect schema so **no edit
+to the existing `lib/db/src/schema/index.ts` is required**, eliminating a merge-conflict surface with
+the active mobile PR.
+
+---
+
+## 6. Identity, authentication, authorization
+
+Three distinct surfaces:
+
+| Surface | Principal | Mechanism |
+|---|---|---|
+| Merchant dashboard | `business_users` | session cookie, bcrypt(12), email verification, TOTP MFA mandatory for `owner`/`finance` |
+| Public developer API | server-to-server | `Authorization: Bearer <secret key>` over HTTPS |
+| Platform admin | PulsePay staff | separate session + second factor, separate cookie name and path |
+
+`business_users` is a **separate identity store** from consumer `users`. A person may hold both; they
+are unrelated records.
+
+### 6.1 Roles
+
+`owner` · `admin` · `developer` · `finance` · `support` · `viewer`
+
+Permissions are a server-side matrix checked by middleware, declared per route. The UI hides what a
+role cannot do, but hiding is never the enforcement. A business must always retain at least one
+`owner`, enforced by a database trigger.
+
+### 6.2 API key verification path
+
+1. Reject non-HTTPS.
+2. Parse `Bearer`; reject malformed **without a database hit**.
+3. `SHA-256(pepper ‖ secret)` → indexed lookup `WHERE revoked_at IS NULL`.
+4. Timing-safe comparison.
+5. Reject if `expires_at` has passed.
+6. **Environment gate** — a sandbox key on a production deployment (or the reverse) is rejected
+   before any handler runs, and logged as a compliance event.
+7. Bind `business_id` + `scopes` + `environment` to the request context.
+8. Per-key rate limit.
+9. `last_used_at` updated asynchronously, never on the critical path.
+
+Secrets are stored **hashed only**, shown exactly once at creation, and never logged, never in error
+messages, never returned by any endpoint. Rotation issues a new key while the old one stays valid
+until its `expires_at`, so integrations roll over without downtime. Revocation is immediate.
+
+---
+
+## 7. Public API
+
+### 7.1 Versioning
+
+`/v1/...` from day one. The consumer API has no version prefix (verified: 0 of 366 routes), so this
+is a new convention rather than an extension of an existing one — necessary because merchant
+integrations cannot be broken later.
+
+### 7.2 Middleware order
+
+```
+env guard → HTTPS → API key auth → tenant scope → scope check
+  → rate limit → idempotency → zod validation → handler
+```
+
+Every stage fails closed. Validation is zod at the edge; queries are parameterised via Drizzle only.
+
+### 7.3 Error taxonomy (§27)
+
+Distinct, non-conflatable classes: `validation_error`, `authentication_error`, `authorization_error`,
+`not_found`, `conflict`, `rate_limited`, `provider_error`, `provider_timeout`,
+`provider_status_unknown`, `internal_error`.
+
+**`provider_timeout` and `provider_status_unknown` must never render as "payment failed."** An
+unknown state is recoverable through provider verification and is surfaced as unknown.
+
+---
+
+## 8. Idempotency
+
+Flutterwave v3 provides **no native idempotency header** (v4 does; see §10). PulsePay therefore owns
+idempotency completely, at two layers:
+
+**API layer** — `X-Idempotency-Key` from the merchant, scoped `(business_id, environment, key)`:
+- same key + same request fingerprint → stored response replayed verbatim, no second charge
+- same key + **different** fingerprint → `409`, so a client bug cannot silently produce the wrong result
+- concurrent same-key requests → second blocks on the row lock, then replays
+- states: `in_progress` | `completed` | **`indeterminate`**
+
+**`indeterminate` is carried forward deliberately** from the consumer implementation. When a provider
+call may or may not have moved money, the key is **not released** — re-running is how you charge
+twice. It requires reconciliation, not a retry.
+
+**Provider layer** — a deterministic `tx_ref` derived from the payment, so a repeated submission
+reaches the same provider transaction; plus verify-before-retry, never blind re-initiation.
+
+---
+
+## 9. Webhooks
+
+### 9.1 Inbound (Flutterwave → PulsePay)
+
+```
+authenticate signature (fail closed)
+  → dedupe on UNIQUE(provider, provider_event_id)
+    → ACK 200 fast
+      → async: call provider verify endpoint
+        → compare amount + currency + reference in exact integer minor units
+          → transition status ONCE under row lock
+            → write ledger entries
+              → emit merchant webhook event
+```
+
+Non-negotiable invariants, both inherited from the consumer pipeline where they were learned the hard
+way:
+
+- **The webhook body is never trusted for value.** Only the provider's verify response is
+  authoritative. The consumer implementation deliberately has *no* `?? evt.amount` fallback, because
+  that fallback once let an attacker-chosen amount win precisely when the provider's confirmation
+  carried none.
+- **A customer returning to a redirect URL never marks a payment successful.** `succeeded` is
+  reachable only from a provider-verified signal.
+
+An amount mismatch never credits; it raises a compliance event.
+
+**Reference namespacing:** all Collect provider references carry a distinct prefix so that, if
+Collect and the consumer app ever share one Flutterwave account, neither can process the other's
+events. See `EXTERNAL-DEPENDENCIES.md` → `FLW-ACCOUNT-SEPARATION`.
+
+**Reconciliation sweep:** payments left non-terminal past a threshold are re-verified against the
+provider. Any provider/PulsePay disagreement raises a compliance event rather than silently
+overwriting. This is mandatory infrastructure, not an optimisation — Flutterwave's own retry budget is
+thin (3 attempts, 30-minute intervals, and retries must be enabled on the dashboard).
+
+### 9.2 Outbound (PulsePay → merchant) — entirely new
+
+- Signature: `HMAC-SHA256(endpoint_secret, timestamp ‖ "." ‖ raw_body)`, timestamp sent so merchants
+  can reject replays. Documented so merchants can verify it.
+- A real worker loop with exponential backoff and full jitter, ~8 attempts over ~24h.
+- Success is `2xx`. `410 Gone` disables the endpoint immediately.
+- After N consecutive failures the endpoint auto-disables and the merchant is notified.
+- Every attempt recorded in `webhook_deliveries`; merchants can inspect payloads and **manually
+  replay** from the dashboard.
+- Delivery is fully decoupled from the request path: a slow merchant endpoint can never slow a payment.
+
+Note the consumer `webhook_queue` table is **write-only with no consumer** — recovery there relies on
+the provider's retries. That model does not transfer outbound, because nobody retries on a merchant's
+behalf. This worker is genuinely new code.
+
+---
+
+## 10. Provider abstraction
+
+```
+PulsePay Core
+  → CollectionProvider        (interface — PulsePay's own domain language)
+    → FlutterwaveAdapter       (all Flutterwave-specific logic, incl. API version)
+      → Flutterwave v3 client / v4 client
+```
+
+No Flutterwave type, field name, status string or endpoint appears outside the adapter. Provider
+responses are normalised into PulsePay's domain model before crossing the boundary (§8 of the prompt).
+
+### 10.1 Declared capabilities, never assumed
+
+```ts
+type Capability =
+  | "charge.card" | "charge.bank_transfer" | "charge.ussd" | "charge.mobile_money"
+  | "refund" | "settlement.read" | "payout.bank" | "payment_link"
+  | "merchant.collection_subaccount" | "merchant.payout_subaccount"
+  | "split.percentage" | "split.flat";
+
+interface CollectionProvider {
+  readonly name: string;
+  capabilities(): ReadonlySet<Capability>;   // declared; unconfirmed ones are absent
+  // ...
+}
+```
+
+Call sites ask before they act. An unsupported capability yields `501 Not Implemented` naming the
+provider requirement — never a silent failure and never a fabricated success.
+
+### 10.2 API version is an adapter-internal detail
+
+Per prompt §7, the platform/multi-merchant model relies on a subaccount structure currently supported
+on **v3**. Therefore v3 is where the merchant-structure and payout logic is implemented **for now**.
+
+This reverses an earlier proposal in `docs/discovery/` (PR #26) to build on v4. That earlier document
+also asserted v4 lacked refunds, transfers, balances and account resolution; that is **incorrect** —
+all four are documented v4 endpoints. What v4 does *not* document is the subaccount/split structure.
+
+Version-specific consequences, isolated inside the adapter:
+
+| | v3 (used now) | v4 |
+|---|---|---|
+| Auth | static bearer secret key | OAuth2 client-credentials, 10-min tokens |
+| Sandbox | **no separate host**; test mode implied by `FLWSECK_TEST-` key prefix | distinct sandbox host |
+| Idempotency | **none native** — PulsePay owns it | native `X-Idempotency-Key` |
+| Test scenarios | test cards | native scenario-key header |
+| Subaccounts / split | **documented** | not documented |
+
+Because v3 has no separate sandbox host, environment isolation (§14) is enforced by PulsePay: an
+explicit `COLLECT_APP_ENV`, plus a **hard assertion that the credential's key prefix matches the
+declared environment**, failing closed on mismatch. This is stricter than the consumer app, which
+merely infers liveness from the prefix.
+
+### 10.3 The merchant-structure fork — designed to be switchable
+
+Prompt §7 and §19 together do not uniquely identify which v3 subaccount product is intended, and the
+two are materially different. Both are real, documented, and mutually exclusive in their money flow:
+
+**Model A — Collection subaccounts + split** (`POST /v3/subaccounts` → `RS_…`; `subaccounts[]` on
+charge). Flutterwave splits each charge and settles the merchant's share **to the merchant's own bank
+account** on the settlement cycle. PulsePay never holds merchant funds. Lightest regulatory posture.
+
+**Model B — Payout subaccounts / "Flutterwave MFB wallets"** (`POST /v3/payout-subaccounts` →
+`PSA…`). Each merchant gets an NGN wallet whose response literally reports
+`"bank_name": "Flutterwave MFB"`. Funds sit in that wallet; withdrawal to the merchant's bank uses
+`POST /v3/transfers` with `debit_subaccount`. Per-merchant balances are readable via
+`GET /v3/payout-subaccounts/{ref}/balances`.
+
+§19's phrase *"settled into Flutterwave MFB wallets"* and *"not directly settled to each merchant's
+individually designated bank account"* matches **Model B**. But §19 is a statement about settlement
+destination, not an instruction naming an endpoint, and Model B's documentation does not describe a
+collection settling *directly* into a PSA — funding is via the wallet's virtual account or
+wallet-to-wallet from the main F4B account. That implies a possible **Model C**: collect → PulsePay
+F4B → wallet-to-wallet into each merchant's PSA → merchant withdrawal.
+
+**Resolution — no guessing, no redesign later.** The schema represents all three without change:
+
+```
+collect.provider_accounts
+  business_id, environment, provider
+  structure  collect.merchant_structure   -- 'collection_subaccount_split'
+                                          -- | 'payout_subaccount_wallet'
+                                          -- | 'platform_of_record'
+  provider_account_ref    text            -- RS_… | PSA… | NULL
+  provider_wallet_ref     text            -- barter_id, for PSA funding
+  provider_nuban          text            -- PSA virtual account
+  split_type, split_value                 -- Model A only
+  settlement_bank_code, settlement_account_last4
+  status, capability_snapshot jsonb, linked_at, raw jsonb
+  UNIQUE (business_id, environment, provider)
+```
+
+…and a `MerchantStructureStrategy` interface inside the adapter with one implementation per model,
+selected by configuration. **Switching models is a config change plus one strategy class — not a
+migration and not a payment-engine redesign.**
+
+Open question recorded as `FLW-MERCHANT-STRUCTURE` in `EXTERNAL-DEPENDENCIES.md`.
+
+### 10.4 Provider facts that must be modelled, not hard-coded
+
+From official v3 documentation, relevant to whichever model is chosen:
+
+- Split payments attract **7.5% VAT on the transaction fee**.
+- A **CBN stamp duty of ₦50** applies to transactions above ₦10,000, debited from the settlement amount.
+- If a flat split exceeds the settlement amount after stamp duty, **no split occurs** and the entire
+  settlement goes to the main account. This edge case must be represented, not assumed away.
+- Payout subaccount wallets are **NGN-only** — they cannot carry USD/EUR/GBP. This directly
+  constrains §16: multi-currency support cannot route through PSA. Recorded as a capability limit.
+- PSA integration documentation states the account must be live for production API calls, while also
+  documenting a **test-mode wallet funding simulation** endpoint. Using the provider's own documented
+  test facility is not faking; inventing one would be.
+
+Settlement timelines quoted in prompt §19 (instant for bank transfers, T+1 local cards, T+7–T+14
+international) are stored as **configuration with provider-reported actuals**, never hard-coded
+behaviour, exactly as §19 instructs.
+
+---
+
+## 11. Money movement, fees and ledger
+
+### 11.1 Fees (§18)
+
+`fee_rules` (configuration, versioned) → `transaction_fees` (immutable per-transaction record).
+Every transaction records: gross amount, provider fee, PulsePay platform fee, stamp duty / VAT where
+applicable, and merchant net — each with explicit currency and a `fee_source`
+(`provider_reported` | `platform_calculated`).
+
+Provider-reported fees are **recorded as reported**, never recomputed. All calculation is server-side;
+no client value influences a fee. Fee logic lives in one module, never in a frontend component.
+
+### 11.2 Ledger (§20)
+
+Double-entry, append-only, integer minor units, per-merchant accounts. Every entry references its
+source transaction and carries entry type, currency, timestamps, merchant ownership and provider
+references. **Historical rows are never mutated**; corrections are compensating reversal entries.
+
+Balances are derived from the ledger server-side and never computed on the frontend.
+
+The ledger's role depends on the structure chosen in §10.3 — under Model A it is primarily a
+reconciliation and reporting record, whereas under Models B/C it additionally tracks per-merchant
+payable balances. In all cases it is authoritative for what PulsePay believes it owes.
+
+### 11.3 Reconciliation (§19)
+
+A scheduled reconciliation compares PulsePay's ledger against provider-reported settlement and
+per-merchant balances. Any discrepancy raises a **compliance event that alerts** — it is never
+silently corrected. Under Models B/C the invariant is per-merchant, which is materially safer than
+reconciling against a single pooled balance.
+
+---
+
+## 12. Currency and payment-method capability (§16, §17)
+
+Never `if (currency === "NGN")`. Resolution is data-driven:
+
+```
+currency_config(currency, enabled, minor_unit_exponent, min/max amount)
+   ×  provider_capabilities(provider, currency, method, enabled, requires_approval)
+   →  effective payment methods offered for a payment
+```
+
+Initial production configuration: **NGN enabled; USD, EUR, GBP present in the model and disabled.**
+Activating a currency later is a configuration change, and a disabled currency is rejected at the API
+edge with a distinct error — proven by tests in Phase 13.
+
+The PSA NGN-only limitation from §10.4 is expressed as a capability row, not a code branch.
+
+---
+
+## 13. Deployment
+
+| Service | Host | Notes |
+|---|---|---|
+| `collect-api` | Railway (own service) | own env var set; shares the Postgres instance, separate schema |
+| `collect-web` (merchant) | static | `APP_TARGET=merchant` |
+| `collect-web` (admin) | static | `APP_TARGET=admin` |
+| `collect-checkout` | static | own package |
+
+`COLLECT_APP_ENV` ∈ `development` | `sandbox` | `production` — **explicit, validated against an
+allow-list at boot, never inferred.** The process refuses to start on an unrecognised value.
+
+Two operational lessons carried in deliberately from this repository's history:
+
+1. **Security gates fail closed.** A `NODE_ENV` of `"production "` — one trailing space — silently
+   disabled CORS, cookie `Secure` and HSTS. Environment parsing here trims and validates against an
+   explicit allow-list, and refuses to boot otherwise.
+2. **A cancelled deploy leaves old code serving.** The health endpoint reports the running commit, so
+   "is my fix live?" is answerable.
+
+Health and readiness endpoints report environment, provider auth status, running commit, migration
+version, and webhook/queue health — with **no secret values and no leakage of whether a credential is
+merely configured** on unauthenticated surfaces.
+
+---
+
+## 14. Testing strategy
+
+Vitest, matching the repository. Layers per §29–§30:
+
+- **Unit** — money arithmetic, fee calculation, currency/capability resolution, payment state
+  machine, idempotency semantics, permission matrix, signature generation/verification.
+- **Integration** — migrations, RLS enforcement, cross-tenant access attempts, API key auth,
+  payment creation, adapter behaviour against a boundary double, webhook processing, reconciliation.
+- **End-to-end** — merchant signup → KYB → API key → payment → checkout → provider → webhook →
+  verification → ledger → settlement → dashboard.
+- **Failure** — duplicate webhook, delayed webhook, invalid signature, provider timeout, provider
+  error, verification mismatch, duplicate payment, invalid/disabled currency, revoked key,
+  test/live credential mismatch, cross-tenant access, partial provider response, database failure.
+
+### 14.1 Test doubles vs faking production
+
+The line, held strictly:
+
+- Provider test doubles exist **in test scope only**. They are never registered in a runnable server,
+  and **no environment variable can activate one** in a deployed process.
+- The real adapter is the only provider the server can resolve. Without credentials it raises a named
+  configuration error at startup validation and at call time. It never returns a synthetic success.
+
+This follows existing precedent in the repository, where `mock` is a valid `ProviderName` with
+deliberately no registered implementation.
+
+### 14.2 Blocked tests are reported, not skipped
+
+Tests that cannot run without an external dependency are tagged with a machine-readable blocker id
+(e.g. `BLOCKED:FLW-CRED`) that maps to a row in `EXTERNAL-DEPENDENCIES.md`. The suite prints a
+blocked-test summary. **"Blocked" is a reported state, never a silent absence and never a false pass.**
+
+---
+
+## 15. Security (§25)
+
+Per-feature, not bolted on. Beyond the mechanisms already described:
+
+| Threat | Control |
+|---|---|
+| IDOR / tenant leakage | required `business_id` in the data layer, RLS, opaque IDs, 404-not-403, cross-tenant tests |
+| Privilege escalation | server-side permission matrix, middleware-enforced, last-owner trigger |
+| API key theft | hash-only storage, shown once, timing-safe compare, instant revocation, rotation with overlap |
+| Secret exposure | never logged, never in errors, never in API responses, never in the browser |
+| Webhook forgery | signature verification failing closed |
+| Replay | inbound dedupe on provider event id; outbound timestamped signatures |
+| Duplicate payment / webhook | two-layer idempotency, unique constraints, single locked state transition |
+| Amount / currency tampering | server-authoritative only; provider-verified before value |
+| Unauthorised refund / settlement action | scope + role checks, audit rows |
+| XSS / CSRF | React escaping, CSP, CSRF protection on the cookie surface |
+| SQL injection | parameterised Drizzle queries only |
+| Rate abuse | per-key and per-IP limits |
+| Information disclosure | generic external errors, detail internal only |
+
+Never trusted from the client: merchant identity, amount, currency, fee, transaction status,
+settlement status, permissions.
+
+### 15.1 Audit logging (§26)
+
+`audit_logs` records actor (type + id), action, target type + id, before/after, IP, timestamp — for
+API key lifecycle, webhook changes, configuration changes, payment and refund actions, settlement
+actions, authentication and security events, and privileged admin actions. **Secrets are never
+logged.** `api_logs` request/response excerpts are masked.
+
+---
+
+## 16. Platform admin scope
+
+Standalone application. Businesses list, KYB review with approve/reject/suspend, cross-merchant
+collections, settlements, disputes, webhook health, integration status, compliance events, system
+health.
+
+**Deliberately read-mostly.** Staff can approve onboarding, suspend a business, and inspect. Staff
+**cannot** alter a payment's status or amount. Every action writes an audit row.
+
+`can_request_live(business)` is a single server-side function returning the list of unmet
+requirements, consumed by **both** the merchant KYB checklist and the admin review screen, so the two
+can never disagree.
+
+---
+
+## 17. Decisions already made
+
+| # | Decision | Source |
+|---|---|---|
+| 1 | Flutterwave is the only provider. 9PSB is **not** in any Collect flow. | owner |
+| 2 | No direct Wema/Providus integration. | prompt §5 |
+| 3 | Separate backend service; consumer `api-server` untouched. | audit §3.1 |
+| 4 | Platform admin is a standalone app with its own domain. | owner (Option C) |
+| 5 | Separate `businesses` + `business_users`; no merchant flags on consumer `users`. | audit §1.1 |
+| 6 | Separate Postgres schema `collect`; additive only; RLS proven by tests. | owner |
+| 7 | Merchant KYB separate from consumer `business_verifications`. | owner |
+| 8 | Do **not** extract `money.ts` or the webhook pipeline while mobile PR #191 is active. | owner |
+| 9 | Carry forward idempotency incl. `indeterminate`; do not simplify. | owner |
+| 10 | Preserve fail-closed security posture. | owner |
+| 11 | Build on v3 for merchant structure/payout; keep version inside the adapter. | prompt §7 |
+| 12 | Multi-currency model from day one; NGN enabled, USD/EUR/GBP dormant. | prompt §16 |
+| 13 | Real outbound webhook worker with retries and idempotency. | owner |
+| 14 | Supersede `docs/discovery/` (PR #26); it is stale and partly incorrect. | this document |
+
+---
+
+## 18. Reversals from the earlier discovery documents
+
+`docs/discovery/01-*.md` and `02-*.md` on PR #26 are **superseded**. They were written 234 commits
+behind `main` and contain three material errors:
+
+1. **"Build on v4."** Reversed: prompt §7 states the platform subaccount structure is v3.
+2. **"v4 lacks refunds / transfers / balances / account resolution."** Incorrect — all four are
+   documented v4 endpoints.
+3. **"No ledger; settlement records are a read-model mirror only."** Reversed: an authoritative
+   internal ledger is required by §20, and by the merchant-of-record/wallet money flow.
+
+They also under-reported the size of `api-server` (~25k lines claimed; ~59.4k actual non-test),
+which strengthens rather than weakens the case for a separate service.

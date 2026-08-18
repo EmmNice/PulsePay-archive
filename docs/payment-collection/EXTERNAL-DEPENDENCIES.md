@@ -1,0 +1,198 @@
+# PulsePay Payment Collection — External Dependencies
+
+Every item here is something **PulsePay cannot resolve from inside this repository**. Each has a
+stable blocker ID used in code comments (`TODO(BLOCKED-<id>)`), in test tags (`BLOCKED:<id>`), and in
+`IMPLEMENTATION-STATUS.md`.
+
+**Governing rule:** we build the correct architecture and interfaces around each dependency. We never
+fake provider behaviour, invent credentials, guess limits/fees/settlement rules, or synthesise a
+successful provider response. Unconfirmed values are configuration with **no default**, and the system
+**fails closed** with a named error identifying the missing variable.
+
+**Last updated:** Phase 1.
+
+---
+
+## Status legend
+
+| Symbol | Meaning |
+|---|---|
+| 🔴 | Blocks a whole capability from functioning end-to-end |
+| 🟠 | Blocks confirmation/verification, but the code can be written correctly now |
+| 🟡 | Configuration value needed before production; safe default impossible |
+| ✅ | Resolved |
+
+---
+
+## Register
+
+### 🔴 `FLW-CRED` — Flutterwave API credentials
+
+| | |
+|---|---|
+| **What is missing** | Test and live Flutterwave credentials for the Collect integration. |
+| **Why blocked** | Not obtainable from the repository. Dashboard action by an account owner. |
+| **Env vars** | `COLLECT_FLW_SECRET_KEY`, `COLLECT_FLW_PUBLIC_KEY`, `COLLECT_FLW_ENCRYPTION_KEY`, `COLLECT_FLW_SECRET_HASH` (per environment) |
+| **Unblock steps** | 1. Log in to the Flutterwave dashboard for the Collect account. 2. Settings → API Keys. 3. Copy the **test** triplet into the sandbox deployment's variables. 4. Set a webhook secret hash (Settings → Webhooks) and copy it to `COLLECT_FLW_SECRET_HASH`. 5. Repeat separately for live. |
+| **Blocked until resolved** | any live provider round-trip: charge creation, verification, refunds, settlement reads, payouts |
+| **Not blocked** | schema, auth, RBAC, RLS, API keys, idempotency, API surface, dashboards, checkout UI, outbound webhooks, fee/ledger logic, all unit tests |
+| **Design accommodation** | `FlutterwaveAdapter` reads credentials through a config object. Absent them, startup validation reports the provider unconfigured and every provider call raises a named configuration error. **No synthetic success path exists.** |
+| **Do not** | commit credentials; infer environment from key presence; fall back to the consumer app's `FLW_SECRET_KEY` |
+
+---
+
+### 🔴 `FLW-MERCHANT-STRUCTURE` — which v3 subaccount product is the platform model
+
+| | |
+|---|---|
+| **What is missing** | Written confirmation of **which** Flutterwave v3 subaccount product the platform model uses, and how a collection reaches a merchant's balance. |
+| **Why it matters** | The two documented products have materially different money flows, reconciliation models and regulatory postures. Prompt §7 says "a supported subaccount structure … on v3"; prompt §19 says funds settle into "Flutterwave MFB wallets" and *not* to each merchant's own bank account. Those point at different features. |
+| **The candidates** | **Model A — collection subaccounts + split** (`POST /v3/subaccounts` → `RS_…`, `subaccounts[]` on charge). Flutterwave splits each charge and settles the merchant's share **to the merchant's own bank account**. PulsePay never holds merchant funds.<br>**Model B — payout subaccounts** (`POST /v3/payout-subaccounts` → `PSA…`). Each merchant gets an NGN wallet reported as `"bank_name": "Flutterwave MFB"`. Withdrawal to the merchant's bank via `POST /v3/transfers` with `debit_subaccount`. Per-merchant balance via `GET /v3/payout-subaccounts/{ref}/balances`.<br>**Model C — hybrid.** Collect into PulsePay's F4B account, move funds wallet-to-wallet into each merchant's PSA, merchant withdraws. This exists because PSA documentation describes funding via the wallet's virtual account or wallet-to-wallet — **not** via a collection settling directly into a PSA. |
+| **Reading of the evidence** | §19's wording matches **Model B/C**. It is not confirmed, and will not be assumed. |
+| **Questions for Flutterwave** | 1. For our platform model, do we use collection subaccounts (`RS_`), payout subaccounts (`PSA`), or both? 2. Can a collection/charge settle **directly** into a merchant's PSA wallet? If not, what is the supported path from collection to per-merchant balance? 3. Is `is_f4b_account` splitting relevant to our model? 4. Are PSA wallets available in test mode for our account, given the docs state production-live is a prerequisite? |
+| **Unblock steps** | Send the four questions to Flutterwave account management / support; record the written answer in this file and set `COLLECT_FLW_MERCHANT_STRUCTURE`. |
+| **Env var** | `COLLECT_FLW_MERCHANT_STRUCTURE` = `collection_subaccount_split` \| `payout_subaccount_wallet` \| `platform_of_record` — **no default; boot fails if unset** |
+| **Design accommodation** | `collect.provider_accounts.structure` represents all three with no schema change. A `MerchantStructureStrategy` interface has one implementation per model, selected by the env var. **Switching is a config change plus one strategy class — never a migration or payment-engine redesign.** |
+| **Blocked** | merchant provisioning at the provider; the payout source-of-funds path |
+| **Not blocked** | everything else, including the payment engine, because the strategy is injected |
+
+---
+
+### 🔴 `FLW-EGRESS-IP` — static outbound IP for payouts
+
+| | |
+|---|---|
+| **What is missing** | A stable outbound IP (or range) for `collect-api`, whitelisted on the Flutterwave account. |
+| **Why blocked** | Every Flutterwave transfer/payout guide lists IP whitelisting as a prerequisite. Railway does not provide static egress IPs by default. |
+| **Unblock steps** | 1. Choose an approach: Railway static-egress feature (if available on the plan), a NAT gateway, or a small fixed-IP egress proxy. 2. Provision it and record the IP(s). 3. Whitelist them in the Flutterwave dashboard. 4. Set `COLLECT_FLW_EGRESS_MODE` and, if proxying, `COLLECT_FLW_EGRESS_PROXY_URL`. |
+| **Env vars** | `COLLECT_FLW_EGRESS_MODE` = `direct` \| `proxy`; `COLLECT_FLW_EGRESS_PROXY_URL` (required when `proxy`) |
+| **Blocked** | all outbound payouts to merchant bank accounts |
+| **Not blocked** | collections, verification, webhooks, ledger, settlement reads, the entire merchant-facing payout **API** and its records |
+| **Design accommodation** | Payout egress is isolated behind a transport boundary in the adapter. Adding a fixed-IP proxy later is a configuration change. **The merchant-facing payout API contract does not move.** Payout requests are persisted and queued; if egress is unconfigured they remain in a `blocked_infrastructure` state with a named reason, visible in the admin panel — never silently dropped, never falsely marked paid. |
+
+---
+
+### 🟠 `FLW-SETTLEMENT-APPROVAL` — settlement enablement and destination
+
+| | |
+|---|---|
+| **What is missing** | Confirmation that the account is approved for settlement, and what the configured settlement destination is (linked bank account vs F4B wallet). |
+| **Why blocked** | A dashboard/account state we cannot read. Flutterwave documents that **only live transactions are settlement-eligible**, so settlement cannot be exercised in sandbox at all. |
+| **Env vars** | `COLLECT_FLW_SETTLEMENT_DESTINATION` = `wallet` \| `bank_account`; `COLLECT_SETTLEMENT_SIMULATION_ENABLED` (sandbox only) |
+| **Unblock steps** | 1. Confirm settlement approval status with Flutterwave. 2. Configure the settlement destination in the dashboard. 3. Record it here and set the env var. |
+| **Blocked** | end-to-end settlement verification; real settlement data in sandbox |
+| **Not blocked** | settlement schema, settlement read/normalisation code, reconciliation logic, dashboard screens |
+| **Design accommodation** | Sandbox shows an explicit **"not available in sandbox"** state — never a fabricated figure. A settlement **simulator** exists for sandbox to exercise the `pending → available` transition; it is structurally incapable of running in production (guarded by `COLLECT_APP_ENV` and asserted by a test). |
+
+---
+
+### 🟠 `FLW-METHODS` — which payment methods are enabled
+
+| | |
+|---|---|
+| **What is missing** | The list of collection methods actually enabled on the account (card, bank transfer, USSD, mobile money), and which require additional approval. |
+| **Why blocked** | Account-level configuration. Flutterwave documents that some methods need approval. |
+| **Unblock steps** | Request the enabled-methods list in writing; load it into `provider_capabilities`. |
+| **Config** | `provider_capabilities` rows, seeded from configuration — not hard-coded |
+| **Blocked** | offering a method to merchants |
+| **Not blocked** | the capability architecture itself |
+| **Design accommodation** | Methods are capability rows resolved at runtime (`currency × provider × method → enabled`). An unconfirmed method is simply **absent** from capabilities, so checkout never offers it and the API rejects it with a distinct error. No method is implemented merely because it is documented. |
+
+---
+
+### 🟠 `FLW-WEBHOOK-SIG` — webhook signature scheme
+
+| | |
+|---|---|
+| **What is missing** | Written confirmation of the signature scheme for the Collect account's webhooks. |
+| **Why uncertain** | For **v3**, Flutterwave sends the dashboard secret hash in a `verif-hash` header, compared for equality — this is what the existing consumer integration does, and it is the scheme we implement. However, the **current v4 webhooks page contradicts itself**: its "Verifying Webhook Signature" section describes `HMAC-SHA256` over the raw body delivered as `flutterwave-signature`, while the framework examples on the *same page* compare the header for equality against the raw secret. Both cannot be correct. |
+| **Additional inconsistencies observed** | Charge webhooks use a top-level `id` (`wbk_…`); the transfer webhook example uses `webhook_id`. The documented dedupe guidance keys on `payload.id`, which is the *webhook* id, not the transaction id — deduping on it could double-process a retry that carries a fresh webhook id. |
+| **Unblock steps** | 1. Ask Flutterwave to confirm, in writing, the header name, algorithm, encoding and secret source for our account. 2. Verify empirically against a real sandbox delivery. 3. Record the answer here. |
+| **Env vars** | `COLLECT_FLW_SECRET_HASH`, `COLLECT_FLW_WEBHOOK_SIG_SCHEME` = `verif_hash_equality` \| `hmac_sha256_base64` |
+| **Blocked** | verification against real provider deliveries |
+| **Not blocked** | the verification code, which is written for both schemes behind one adapter function and selected by config |
+| **Design accommodation** | `authenticate()` is a per-provider, per-scheme function. Comparison is **timing-safe** in both schemes (the documented sample uses `===`; we do not). It **fails closed** when the hash or header is absent. Dedupe keys on `(type, data.id, data.status)` with the webhook id stored for audit, rather than trusting a single ambiguous field. |
+| **Do not** | guess the algorithm; implement only one scheme and hope |
+
+---
+
+### 🟠 `FLW-ACCOUNT-SEPARATION` — one Flutterwave account or two
+
+| | |
+|---|---|
+| **What is missing** | A decision on whether Collect uses a **separate** Flutterwave account from the consumer app. |
+| **Why it matters** | The consumer app already integrates Flutterwave v3 for wallet funding and bills, with one global credential pair and one dashboard-configured webhook URL. If Collect shares the account: (a) both products' `charge.completed` events may arrive at one URL; (b) both share one `FLW_SECRET_HASH`, so either endpoint would validate the other's events; (c) settlement and reporting commingle, making reconciliation materially harder. |
+| **Recommendation** | A **separate Flutterwave account** for Collect. |
+| **Unblock steps** | Decide; if separate, provision the account and use it for `COLLECT_FLW_*` only. |
+| **Env var** | `COLLECT_FLW_REFERENCE_PREFIX` (default `PPC`) |
+| **Design accommodation** | All Collect provider references are namespaced with a distinct prefix, and the inbound handler **ignores any event whose reference is not in the Collect namespace**. This makes shared-account operation safe even if it is chosen, and is a defence-in-depth measure regardless. |
+| **Do not** | reuse the consumer app's `FLW_SECRET_KEY` or `FLW_SECRET_HASH` for Collect under any circumstances |
+
+---
+
+### 🟡 `FLW-LIMITS-FEES` — payout limits, fees, cut-off times
+
+| | |
+|---|---|
+| **What is missing** | Per-transaction and daily payout limits, the fee schedule, and cut-off times for our account. |
+| **Why blocked** | Commercial/account terms, not public documentation. |
+| **Known from documentation (v3, must still be confirmed for our account)** | Split payments attract **7.5% VAT on the transaction fee**. A **CBN stamp duty of ₦50** applies above ₦10,000, debited from settlement. If a flat split exceeds the settlement after stamp duty, **no split occurs** and the whole settlement goes to the main account. |
+| **Env vars / config** | `fee_rules` rows; `COLLECT_PAYOUT_MIN_MINOR`, `COLLECT_PAYOUT_MAX_MINOR`, `COLLECT_PAYOUT_DAILY_CAP_MINOR` — **no defaults** |
+| **Unblock steps** | Obtain the schedule in writing; load into `fee_rules` and the limit variables. |
+| **Design accommodation** | Fees are configuration plus provider-reported actuals. **Provider-reported fees are recorded as reported, never recomputed.** Limits unset ⇒ payout initiation is refused with a named configuration error, rather than defaulting to a guessed ceiling. |
+| **Do not** | hard-code the §19 settlement timelines as universal behaviour; they are configuration with provider-reported actuals |
+
+---
+
+### 🟡 `DNS-DOMAINS` — domains and TLS
+
+| | |
+|---|---|
+| **What is missing** | Confirmation that the four hostnames are available and delegable. |
+| **Proposed** | `api.pulsepay.com.ng`, `business.pulsepay.com.ng`, `pay.pulsepay.com.ng`, `collect-admin.pulsepay.com.ng` |
+| **Env vars** | `COLLECT_API_BASE_URL`, `COLLECT_DASHBOARD_URL`, `COLLECT_CHECKOUT_BASE_URL`, `COLLECT_ADMIN_URL`, `COLLECT_CORS_ALLOWED_ORIGINS` |
+| **Design accommodation** | All hostnames are configuration. CORS is an explicit allow-list that **fails closed** — an unset origin list refuses cross-origin requests rather than allowing all. |
+
+---
+
+### 🟡 `SECRETS-KMS` — encryption key for data at rest
+
+| | |
+|---|---|
+| **What is missing** | A dedicated encryption key for Collect's sensitive fields (director BVN/NIN, webhook signing secrets, MFA secrets). |
+| **Env var** | `COLLECT_ENCRYPTION_KEY`, `COLLECT_API_KEY_PEPPER` |
+| **Unblock steps** | Generate strong keys, store in the deployment's secret manager, document rotation. |
+| **Design accommodation** | Boot fails closed if unset in `sandbox`/`production`. BVN/NIN are encrypted at rest and **never** returned by any API — only `*_last4` and a verified flag. |
+| **Do not** | reuse the consumer `KYC_ENCRYPTION_KEY` |
+
+---
+
+### 🟡 `LEGAL-CBN` — licensing position
+
+| | |
+|---|---|
+| **What is missing** | Legal/compliance confirmation that PulsePay may onboard third-party merchants and handle their collections under its CBN licence, including any requirement to segregate merchant funds. |
+| **Why it matters** | Under Models B/C (§10.3 of `ARCHITECTURE.md`) merchant funds sit in wallets PulsePay controls — the heaviest regulatory posture. Under Model A, Flutterwave settles merchants directly and PulsePay never holds their funds. |
+| **Blocked** | **production launch only** |
+| **Not blocked** | development, sandbox operation, and all testing |
+
+---
+
+## Summary: what is blocked vs buildable
+
+**Blocked end-to-end until an external item is resolved**
+- live provider charge/verify round-trip → `FLW-CRED`
+- merchant provisioning at the provider → `FLW-MERCHANT-STRUCTURE`, `FLW-CRED`
+- outbound payouts leaving our network → `FLW-EGRESS-IP`, `FLW-CRED`
+- real settlement data → `FLW-SETTLEMENT-APPROVAL` (live-only by provider design)
+- webhook verification against real deliveries → `FLW-WEBHOOK-SIG`, `FLW-CRED`
+- production launch → `LEGAL-CBN`
+
+**Buildable and testable now, with no external dependency**
+schema and migrations · merchant auth, RBAC, MFA · tenant isolation and RLS with proof tests ·
+API key issuance/rotation/revocation · idempotency including `indeterminate` · the full `/v1` API
+surface and validation · onboarding and KYB with all document rules · outbound webhook engine and
+worker · fee engine · double-entry ledger · reconciliation logic · currency/capability configuration ·
+merchant dashboard · developer dashboard and docs · checkout UI and state machine · platform admin ·
+audit logging · observability · and every unit/integration/failure test that does not require a live
+provider call.
