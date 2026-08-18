@@ -248,8 +248,67 @@ audited:
 
 `collect-admin` keeps its own Railway service, its own domain, its own `railway.json`, its own
 Dockerfile and Caddyfile, and its own build-time `COLLECT_API_BASE_URL`. It shares the backend and
-the database, and duplicates neither.
+the database, and duplicates neither: no second payment engine, no second database, no copy of the
+Flutterwave client, no copy of any merchant financial record.
 
-It is a **staff** surface on a public domain, so it stays network-restricted in addition to being
-authenticated — see `RAILWAY-SETUP.md` §6. Application authentication is now real, but a console that
-can suspend a merchant should not also be freely reachable.
+The service holds **no runtime environment variable and no secret of any kind** — it is static
+files behind Caddy, and the session cookie is set by the API's origin rather than this one.
+
+Two operational requirements that are easy to miss:
+
+- The admin origin must appear in `COLLECT_CORS_ALLOWED_ORIGINS`. The console sends its session
+  cookie on every request, and that list fails closed — an omission presents as a console where
+  sign-in appears to work and every subsequent request fails.
+- The first `super_admin` must be created with `pnpm --filter @workspace/collect-api run
+  staff:create`, because the console cannot create it: doing so needs `admin:staff:write`, and
+  holding that needs being signed in as staff.
+
+It is a **staff** surface, so it stays network-restricted in addition to being authenticated — see
+`RAILWAY-SETUP.md` §6. Authentication makes the console safe to expose; it does not make exposing it
+wise, and a login form on a public domain is a standing invitation to credential stuffing against
+accounts that can suspend a merchant.
+
+---
+
+## 6. What is built, and what is honestly still missing
+
+### 6.1 Built and tested
+
+| Area | Backing endpoint(s) | Tested |
+|---|---|---|
+| Staff auth: password → MFA → session | `/v1/admin/auth/*`, `/v1/admin/me` | 14 tests |
+| RBAC across six roles | `platform_staff_role_permissions` | 22 tests |
+| Dashboard, merchants, transactions, trace | 19 read endpoints | 57 tests |
+| Privileged actions | 10 write endpoints | 34 tests |
+| Security posture | — | 36 tests |
+| Console (client logic) | — | 35 tests |
+
+### 6.2 Limitations, stated rather than hidden
+
+None of these is a defect in the panel; each is an external dependency the panel reports by name.
+
+- **Reconciliation has never run.** Pulling the provider's transaction listing needs confirmed
+  credentials (`FLW-CRED`), so the dashboard reports `lastRun: null` with that blocker instead of
+  zeroed counters — which would read as "reconciliation ran and found nothing wrong".
+- **`provider_transactions` is empty.** It is the reconciliation spine and nothing writes it yet, so
+  the trace's independent provider records are empty even for a healthy credited payment. The trace
+  says so, because an empty provider-records section on a successful payment would otherwise imply
+  the provider had no record of it.
+- **Settlement membership is often undisclosed** (`FLW-SETTLEMENT-APPROVAL`), so those settlements
+  post no ledger movement and the list marks them `not disclosed` rather than showing zero
+  transactions.
+- **Net amounts are incomplete where the provider reported no fee** (`FLW-LIMITS-FEES`). Provider
+  fees are never estimated, so the trace attaches a limitation rather than showing a net that looks
+  complete.
+- **`provider_capabilities` is empty** (`FLW-METHODS`), so no currency can be enabled today and the
+  console's enable buttons are disabled with that reason printed beside them.
+- **Payouts, refunds and disputes have no service code.** Tables and status enums exist; nothing
+  writes them. The panel therefore has no screen for them — an empty table implying they work would
+  be worse than their absence.
+- **No staff-management writes.** `admin:staff:write` exists and the staff list is read-only in the
+  console; accounts are created by CLI. Adding a create/disable screen is a small, separate piece of
+  work, and inventing it here would have meant shipping a screen with no tests for the
+  privilege-escalation cases it opens.
+- **Nothing has been observed against a live provider.** No container was run in this environment and
+  no real Flutterwave call has ever succeeded, so every provider-facing figure is derived from what
+  the adapter reports rather than from a live round trip.

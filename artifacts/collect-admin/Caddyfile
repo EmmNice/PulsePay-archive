@@ -3,11 +3,21 @@
 # Directives follow Railway's SPA routing guidance
 # (https://docs.railway.com/guides/spa-routing-configuration).
 #
-# THIS CONSOLE CAN SEE ACROSS MERCHANTS, so it is the most sensitive of the three surfaces — and it
-# currently has NO application-level authentication, because the Collection API has no
-# platform-staff actor to authenticate against. Until that exists, treat this service as
-# network-restricted infrastructure: put it behind Railway's networking controls, a VPN or an
-# authenticating proxy. These headers are defence-in-depth, not access control.
+# THIS CONSOLE CAN SEE ACROSS MERCHANTS, so it is the most sensitive of the three surfaces.
+#
+# It now has real application authentication: a staff session cookie issued by the Collection API,
+# mandatory second factor for every role, and server-side permission checks on every request. That
+# is the control. These headers are defence-in-depth.
+#
+# STILL RESTRICT IT AT THE NETWORK LAYER. Authentication makes the console safe to expose; it does
+# not make exposing it a good idea. A login form on a public domain is a permanent invitation to
+# credential stuffing against accounts that can suspend a merchant, and there is no reason for this
+# origin to be reachable from the open internet. Put it behind Railway's networking controls, a VPN
+# or an authenticating proxy as well — see RAILWAY-SETUP.md §6.
+#
+# NOTE ON THE SESSION COOKIE: the cookie is set by the API's origin, not this one. So Caddy serves
+# only static files here and holds no session state — which is also why this service needs no
+# secrets of any kind at runtime.
 
 :{$PORT:8080} {
 	auto_https off

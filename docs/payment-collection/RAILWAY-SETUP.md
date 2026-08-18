@@ -144,8 +144,20 @@ Each needs exactly one variable, and it is a **build-time** input compiled into 
 
 Set it as a **build argument / build-time variable**, not a runtime one. Every frontend build **fails**
 without it, by design, so a bundle can never ship pointing at the wrong API. There are no secrets in
-any frontend build: the dashboard authenticates with an HttpOnly session cookie, checkout sends no
-credentials at all, and the admin console has none to send yet.
+any frontend build: the merchant dashboard and the admin console both authenticate with an HttpOnly
+session cookie the API sets, and checkout sends no credentials at all. No frontend service needs a
+runtime environment variable of any kind.
+
+**The admin origin must appear in `COLLECT_CORS_ALLOWED_ORIGINS`.** The console sends its staff
+session cookie on every request, so the API has to both allow the origin and allow credentials — and
+`COLLECT_CORS_ALLOWED_ORIGINS` fails closed, so an omitted admin origin presents as a console where
+sign-in appears to succeed and every subsequent request fails.
+
+**Cookie note, second time.** With the API on `api.collect.…` and the console on `admin.collect.…`
+they share a registrable domain, so those requests are same-site and
+`COLLECT_SESSION_COOKIE_SAMESITE=lax` works. Putting the console on an unrelated domain would require
+`none`, which forces `Secure` and leans entirely on the Origin check the API performs for every
+cookie-authenticated write.
 
 ---
 
@@ -189,17 +201,46 @@ verification step: it is the difference between believing tenant isolation works
 
 ---
 
-## 6. `collect-admin` needs network-level protection
+## 6. `collect-admin` is authenticated — and should still be network-restricted
 
-The admin console has **no application-level authentication**, because the Collection API has no
-platform-staff actor to authenticate against (verified: the pipeline's actor union is
-`business_user | api_key`). Its seven surfaces declare that they are awaiting a platform-admin API and
-display no data.
+The console now has real application authentication:
 
-Until that API exists, treat this service as **network-restricted infrastructure, not an authenticated
-application**: put it behind a VPN, an authenticating proxy, or Railway's networking controls. Its
-headers (`noindex, nofollow, noarchive`, `no-referrer`, `DENY` framing) are defence-in-depth, not
-access control.
+- A staff session cookie issued by the Collection API, HttpOnly, with a 30-minute idle clock and an
+  8-hour absolute ceiling that renewal cannot extend.
+- **A mandatory second factor for every staff role.** A correct password alone yields a session whose
+  permission set is empty; it can enrol, confirm, or log out, and nothing else.
+- Server-side permission checks on every request, against a matrix held in the database. Nothing the
+  browser sends is consulted — a role claimed in a header is ignored, and there is a test for it.
+- An Origin check on every cookie-authenticated write, so a cross-site request cannot suspend a
+  merchant.
+
+**Restrict it at the network layer anyway.** Authentication makes the console safe to expose; it does
+not make exposing it wise. A login form on a public domain is a standing invitation to credential
+stuffing against accounts that can suspend a merchant and read every merchant's transactions, and
+there is no reason for this origin to be reachable from the open internet. Put it behind a VPN, an
+authenticating proxy, or Railway's networking controls **in addition** to its own authentication.
+
+### 6.1 Creating the first staff account
+
+Nobody can sign in until an account exists, and the console cannot create the first one — doing so
+requires `admin:staff:write`, and holding that requires being signed in as staff. Break the circle
+once, from outside, with the migration credential:
+
+```bash
+COLLECT_APP_ENV=production \
+COLLECT_MIGRATION_DATABASE_URL="<OWNER role connection string>" \
+  pnpm --filter @workspace/collect-api run staff:create -- \
+    --email you@pulsepay.com --name "Your Name" --role super_admin
+```
+
+It prints a generated one-time password **once**. Hand it over on a channel you trust; it is not
+stored in plaintext and cannot be shown again. The account is created active but **not** enrolled in
+MFA, so the password alone cannot use the console — which is what makes that hand-off tolerable, and
+means the operator running this command cannot later impersonate the account.
+
+Roles: `super_admin`, `operations`, `support`, `finance`, `technical`, `compliance`. Create the
+smallest useful set; `support` is read-only by policy and holds no fee, currency or capability access
+at all.
 
 ---
 
@@ -214,9 +255,12 @@ access control.
 5. Deploy `collect-api`. Confirm the pre-deploy migration applied all five migrations, then that
    `GET /v1/ready` reports the database healthy.
 6. Set each frontend's `COLLECT_API_BASE_URL` as a **build-time** variable and deploy the three SPAs.
-7. Attach domains (§3) and confirm `COLLECT_CORS_ALLOWED_ORIGINS` lists all three frontend origins.
-8. Restrict access to `collect-admin` (§6).
-9. Run the first-deploy checks in §8 — particularly the `/assets/...` one.
+7. Attach domains (§3) and confirm `COLLECT_CORS_ALLOWED_ORIGINS` lists all three frontend origins,
+   **including the admin console's** — it sends a session cookie and CORS fails closed.
+8. Create the first `super_admin` with `staff:create` (§6.1), and enrol its second factor by signing
+   in to the console once.
+9. Restrict access to `collect-admin` at the network layer (§6).
+10. Run the first-deploy checks in §8 — particularly the `/assets/...` one.
 
 Rolling back any Collect service must not touch the consumer product, and vice versa — that is the
 point of the separate project.
