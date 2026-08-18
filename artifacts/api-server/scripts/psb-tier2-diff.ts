@@ -129,6 +129,25 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   );
 }) as typeof fetch;
 
+/*
+ * A real, decodable JPEG — loaded from a fixture, not inlined.
+ *
+ * 9PSB DECODES these images server-side. A hand-assembled base64 "JPEG" was
+ * rejected with `responseCode 96` and `"Error Occurred. Bogus Huffman table
+ * definition"` — a libjpeg error, not a contract error. That is a useful fact in
+ * itself (it confirms the images must be genuine JPEGs, which is what the camera
+ * and canvas paths in both clients produce), but as a fixture it was useless: it
+ * made every run fail for a reason unrelated to the field mapping under test.
+ *
+ * Kept in a file because a base64 blob pasted into source cannot be eyeballed for
+ * validity. `scripts/fixtures/sample-document.jpg.base64` decodes to a 772-byte
+ * 96x96 JPEG with correct SOI/EOI markers, verified through a real decoder.
+ */
+const TINY_JPEG = readFileSync(
+  join(ROOT, "scripts", "fixtures", "sample-document.jpg.base64"),
+  "utf8",
+).trim();
+
 // ── Run the real adapter ─────────────────────────────────────────────────────
 const { PsbAdapter } = await import("../src/payment/adapters/PsbAdapter.js");
 const adapter: any = new (PsbAdapter as any)();
@@ -151,11 +170,11 @@ const result = await adapter.upgradeWalletTier({
     idType: "1",
     idNumber: process.env.PSB_TEST_NIN ?? "12345678901",
     idIssueDate: "2020-01-15",
-    userPhoto: "BASE64_USER_PHOTO",
-    idCardFront: "BASE64_ID_FRONT",
-    idCardBack: "BASE64_ID_BACK",
-    customerSignature: "BASE64_SIGNATURE",
-    utilityBill: "BASE64_UTILITY_BILL",
+    userPhoto: TINY_JPEG,
+    idCardFront: TINY_JPEG,
+    idCardBack: TINY_JPEG,
+    customerSignature: TINY_JPEG,
+    utilityBill: TINY_JPEG,
     houseNumber: "14B",
     streetName: "Adeola Odeku Street",
     state: "Lagos",
@@ -239,7 +258,34 @@ if (extra.length || unexpectedMissing.length) {
 }
 
 console.log("\nOK — every documented field we send is in the collection, and we invent none.");
-if (LIVE && result?.status !== "SUCCESS") {
-  console.log("\nLIVE run did NOT succeed — see the sandbox response above.");
-  process.exit(3);
+
+if (LIVE) {
+  /*
+   * A successful ROUND-TRIP is not the same as a completed upgrade, and conflating
+   * the two is the bug this script helped find.
+   *
+   * 9PSB accepts a valid submission with HTTP 200 + top-level SUCCESS and puts the
+   * upgrade under review; `upgrade_status` then reports "Pending" until a human or
+   * batch approves it. So PENDING from the adapter is the CORRECT outcome here and
+   * must count as a pass. Only a provider-side rejection is a failure.
+   */
+  const httpOk = typeof seen.status === "number" && seen.status >= 200 && seen.status < 300;
+  const providerAccepted = /"status"\s*:\s*"SUCCESS"/i.test(seen.responseBody ?? "");
+  const roundTripOk = httpOk && providerAccepted && result?.status !== "FAILED";
+
+  console.log();
+  if (roundTripOk) {
+    console.log(
+      `ROUND-TRIP OK — provider accepted the submission (HTTP ${seen.status}); ` +
+        `adapter reports ${result?.status}.`,
+    );
+    console.log(
+      "PENDING is expected: the upgrade is under review and is promoted by the §9b " +
+        "webhook, confirmed against upgrade_status. Tier is NOT granted here.",
+    );
+  } else {
+    console.log(`ROUND-TRIP FAILED — HTTP ${seen.status}, adapter ${result?.status}.`);
+    console.log("See the response body above for the field or prerequisite at fault.");
+    process.exit(3);
+  }
 }

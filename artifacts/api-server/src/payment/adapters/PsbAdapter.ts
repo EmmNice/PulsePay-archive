@@ -441,12 +441,44 @@ export class PsbAdapter implements IPaymentProvider {
         proofOfAddressVerification: d.proofOfAddressVerification,
       });
 
-      // §6a response: { message, data, status } where status is SUCCESS|FAILED.
-      // An accepted-but-unreviewed upgrade surfaces later via the §9b webhook,
-      // so treat a non-FAILED, non-SUCCESS reply as PENDING rather than success.
+      /*
+       * A submit response is an ACKNOWLEDGEMENT, not a completed upgrade.
+       *
+       * This previously mapped a top-level `status: "SUCCESS"` straight to SUCCESS,
+       * and the caller grants `kycTier: 2` on SUCCESS. Observed sandbox response to
+       * a valid tier 2 submission (2026-08-18, account 11000901xx):
+       *
+       *   HTTP 200
+       *   { "status": "SUCCESS",
+       *     "message": "Wallet Upgrade request Submitted!",
+       *     "data": { "message": "Your request is now under review",
+       *               "status": "Successful" } }
+       *
+       * and `POST /api/v1/upgrade_status` for the same account immediately after:
+       *
+       *   { "status": "SUCCESS", "message": "Status request successful",
+       *     "data": { "message": "Pending", "status": "Successful" } }
+       *
+       * So the provider's top-level SUCCESS means "we accepted your request"; the
+       * upgrade itself is PENDING. Mapping that to SUCCESS raised the customer to
+       * Tier 2 — higher transfer limits and USD card eligibility — on a KYC upgrade
+       * 9PSB had not approved. The comment that used to sit here stated the correct
+       * intent ("an accepted-but-unreviewed upgrade surfaces later via the §9b
+       * webhook") but the condition did not implement it, because acceptance and
+       * completion are both reported as SUCCESS.
+       *
+       * Tier is therefore granted ONLY on an explicit completion signal. Everything
+       * else is PENDING, and the §9b webhook (confirmed against `upgrade_status`)
+       * promotes it. Erring towards PENDING is the safe direction: a tier granted
+       * late is an inconvenience, a tier granted on an unapproved upgrade is a
+       * compliance failure.
+       */
       const status = String(res?.status ?? "").toUpperCase();
+      const detail = `${res?.data?.message ?? ""} ${res?.data?.status ?? ""}`.toLowerCase();
+      const completed = /\b(completed|approved|upgraded)\b/.test(detail);
+
       const normalized: "SUCCESS" | "PENDING" | "FAILED" =
-        status === "SUCCESS" ? "SUCCESS" : status === "FAILED" ? "FAILED" : "PENDING";
+        status === "FAILED" ? "FAILED" : completed ? "SUCCESS" : "PENDING";
 
       return {
         status: normalized,

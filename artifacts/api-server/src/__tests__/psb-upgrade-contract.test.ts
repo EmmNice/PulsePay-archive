@@ -189,3 +189,83 @@ describe("psb-waas URL composition", () => {
     }
   });
 });
+
+
+/**
+ * Submit-vs-completion, pinned to a real sandbox response.
+ *
+ * Captured 2026-08-18 from the 9PSB sandbox (http://102.216.128.75:9090) via
+ * scripts/psb-tier2-diff.ts, sending a full §6a bundle for a tenant-owned wallet:
+ *
+ *   HTTP 200
+ *   { status: "SUCCESS", message: "Wallet Upgrade request Submitted!",
+ *     data: { message: "Your request is now under review", status: "Successful" } }
+ *
+ * and `upgrade_status` for the same account immediately afterwards:
+ *
+ *   { status: "SUCCESS", message: "Status request successful",
+ *     data: { message: "Pending", status: "Successful" } }
+ *
+ * The provider's top-level SUCCESS means "accepted", not "upgraded". The caller
+ * grants kycTier 2 on SUCCESS, so mapping acceptance to SUCCESS handed out Tier 2
+ * limits on an unapproved KYC upgrade.
+ */
+describe("wallet_upgrade submit is PENDING, not SUCCESS", () => {
+  const source = readFileSync(
+    join(ROOT, "src", "payment", "adapters", "PsbAdapter.ts"),
+    "utf8",
+  );
+
+  it("requires an explicit completion signal before reporting SUCCESS", () => {
+    expect(source).toMatch(/completed\|approved\|upgraded/);
+    // The old unconditional mapping must not come back.
+    expect(source).not.toMatch(/status === "SUCCESS" \? "SUCCESS" :/);
+  });
+
+  it("documents the observed provider response", () => {
+    expect(source).toContain("Wallet Upgrade request Submitted!");
+    expect(source).toContain("Your request is now under review");
+  });
+
+  /**
+   * The normalisation rule, applied to the real payloads. Kept in lockstep with the
+   * adapter by the assertions above rather than by importing it — the adapter needs
+   * live credentials at module scope, which a unit test must not require.
+   */
+  const normalise = (res: any): "SUCCESS" | "PENDING" | "FAILED" => {
+    const status = String(res?.status ?? "").toUpperCase();
+    const detail = `${res?.data?.message ?? ""} ${res?.data?.status ?? ""}`.toLowerCase();
+    const completed = /\b(completed|approved|upgraded)\b/.test(detail);
+    return status === "FAILED" ? "FAILED" : completed ? "SUCCESS" : "PENDING";
+  };
+
+  it("maps the captured submit response to PENDING", () => {
+    expect(
+      normalise({
+        status: "SUCCESS",
+        message: "Wallet Upgrade request Submitted!",
+        data: { message: "Your request is now under review", status: "Successful" },
+      }),
+    ).toBe("PENDING");
+  });
+
+  it("maps a completed upgrade to SUCCESS", () => {
+    expect(
+      normalise({ status: "SUCCESS", data: { message: "Completed", status: "Successful" } }),
+    ).toBe("SUCCESS");
+    expect(
+      normalise({ status: "SUCCESS", data: { message: "Upgrade approved", status: "Successful" } }),
+    ).toBe("SUCCESS");
+  });
+
+  it("still maps an explicit failure to FAILED", () => {
+    expect(
+      normalise({ status: "FAILED", message: "Request Failed", data: { status: "Failed" } }),
+    ).toBe("FAILED");
+  });
+
+  it("treats an unrecognised reply as PENDING rather than granting a tier", () => {
+    expect(normalise({ status: "WEIRD", data: {} })).toBe("PENDING");
+    expect(normalise({})).toBe("PENDING");
+  });
+});
