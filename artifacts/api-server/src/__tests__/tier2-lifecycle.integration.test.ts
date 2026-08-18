@@ -145,7 +145,11 @@ describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
    * stubbed. The provider module's export is replaced for the duration of the call,
    * which is the only seam that avoids a real network hop.
    */
-  async function deliverUpgradeWebhook(statusResponse: unknown, bodyStatus = "Pending") {
+  async function deliverUpgradeWebhook(
+    statusResponse: unknown,
+    bodyStatus = "Pending",
+    bodyMessage = "upgrade notification",
+  ) {
     stub.statusResponse = statusResponse;
     {
       // A real delivery: §9b query param, 9PSB's lowercase body keys, and a valid
@@ -163,7 +167,7 @@ describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
           event: "account-upgrade",
           accountNumber: ACCOUNT,
           status: bodyStatus,
-          message: "upgrade notification",
+          message: bodyMessage,
         },
         ip: "127.0.0.1",
         socket: { remoteAddress: "127.0.0.1" },
@@ -208,18 +212,39 @@ describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
    * terminal status when the work completes, so that row is the honest completion
    * signal — polled rather than slept on, so this neither flakes on a slow machine
    * nor wastes a fixed delay on a fast one.
+   *
+   * ## Why it waits for EVERY row to be terminal
+   *
+   * This originally returned as soon as ONE terminal row existed. Correct for a single
+   * delivery, quietly wrong for two: on the second webhook a terminal row from the
+   * first is already present, so it returned immediately and the assertion read the
+   * database mid-flight. The idempotency test never noticed, because its expected value
+   * was already true after the first delivery — the bug only surfaced once a test needed
+   * the SECOND delivery to change something.
+   *
+   * Counting deliveries instead does not work either: a duplicate is detected BY the
+   * receipt-log insert failing on UNIQUE(provider, event_ref), so a deduped delivery
+   * adds no row at all and any expected count over-counts.
+   *
+   * "At least one row, and every row terminal" is true in all three cases — first
+   * delivery, a delivery that adds a row, and a duplicate that adds none. The row for
+   * the current delivery is written before the ack, so it is always visible here and
+   * cannot be missed by checking too early.
    */
+  const TERMINAL = ["processed", "skipped", "failed"];
+
   async function settled(timeoutMs = 5000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
+    let snapshot: string[] = [];
     while (Date.now() < deadline) {
-      const rows = await db
-        .select({ id: webhookLogs.id })
-        .from(webhookLogs)
-        .where(inArray(webhookLogs.status, ["processed", "skipped", "failed"]));
-      if (rows.length > 0) return;
+      const rows = await db.select({ status: webhookLogs.status }).from(webhookLogs);
+      snapshot = rows.map((r: any) => String(r.status));
+      if (snapshot.length > 0 && snapshot.every((s) => TERMINAL.includes(s))) return;
       await new Promise((r) => setTimeout(r, 25));
     }
-    throw new Error("webhook processing did not reach a terminal status in time");
+    throw new Error(
+      `webhook processing did not settle — log statuses: ${JSON.stringify(snapshot)}`,
+    );
   }
 
   it("leaves the tier alone while 9PSB reports Pending", async () => {
@@ -319,6 +344,87 @@ describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
     // the alert cannot add the spelling without reproducing the webhook.
     expect(events[0].details).toContain("Approved Successfully");
     expect(events[0].details).toContain(ACCOUNT);
+  });
+
+  /*
+   * 9PSB's confirmed approval body states the tier in prose:
+   *   { accountNumber, status: "Completed", message: "Account upgraded to tierX" }
+   * The grant used to be hardcoded to 2, so an approved Tier 3 review would have been
+   * written down as Tier 2 — capping a customer who passed the harder check, using the
+   * same endpoint that 9PSB's own sample calls with `"tier": "3"`.
+   */
+  it("grants the tier 9PSB names in the approval message", async () => {
+    await reset();
+    await deliverUpgradeWebhook(STATUS_COMPLETED, "Completed", "Account upgraded to tier3");
+    const u = await row();
+    expect(u.kycTier).toBe(3);
+    expect(u.identityStatus).toBe("VERIFIED");
+  });
+
+  it("falls back to Tier 2 when the message does not name a tier", async () => {
+    await reset();
+    // Their integration note's literal placeholder. Not a real tier, so it must not be
+    // read as one — and the documented default for this endpoint applies instead.
+    await deliverUpgradeWebhook(STATUS_COMPLETED, "Completed", "Account upgraded to tierX");
+    expect((await row()).kycTier).toBe(2);
+  });
+
+  /**
+   * The stranding risk their webhook contract introduces.
+   *
+   * 9PSB send one notification per outcome. `confirm()` re-checks `upgrade_status`
+   * server-to-server and treats it as authoritative, which is the control that stopped
+   * Tier 2 being granted on an unreviewed upgrade. But if their status API lags behind
+   * their own notification, the conservative reading silently discards a real approval,
+   * nothing polls on a schedule, and the customer's screen still reads "reviewing".
+   *
+   * So: no tier granted (the control holds), and the delivery is recorded as FAILED
+   * with an alerting security event, which both surfaces it and releases the
+   * idempotency key so 9PSB's retry can succeed once their API catches up.
+   */
+  it("refuses to strand a Completed webhook that upgrade_status still calls Pending", async () => {
+    await reset();
+    await deliverUpgradeWebhook(STATUS_PENDING, "Completed", "Account upgraded to tier2");
+
+    // The control holds: nothing granted off an unverified body.
+    const u = await row();
+    expect(u.kycTier).toBe(1);
+    expect(u.ninVerified).toBe(false);
+    expect(u.identityStatus).not.toBe("VERIFIED");
+
+    // But it is emphatically not recorded as handled.
+    const events = await db
+      .select({
+        severity: securityEvents.severity,
+        details: securityEvents.details,
+        userId: securityEvents.userId,
+      })
+      .from(securityEvents)
+      .where(eq(securityEvents.type, "kyc_upgrade_status_disagreement"));
+    expect(events).toHaveLength(1);
+    expect(events[0].severity).toBe("high");
+    expect(events[0].details).toContain("Completed");
+    expect(events[0].details).toContain("Pending");
+    expect(events[0].details).toContain(ACCOUNT);
+    // Attributable, so whoever reads the alert does not have to look the customer up.
+    expect(events[0].userId).toBe(USER_ID);
+
+    // FAILED, and the event ref released so a retry is not deduped away.
+    const [log] = await db
+      .select({ status: webhookLogs.status, eventRef: webhookLogs.eventRef })
+      .from(webhookLogs);
+    expect(log.status).toBe("failed");
+    expect(log.eventRef).toContain("released:");
+  });
+
+  it("promotes normally once 9PSB's status API agrees on the retry", async () => {
+    // The recovery path the released idempotency key exists for.
+    await reset();
+    await deliverUpgradeWebhook(STATUS_PENDING, "Completed", "Account upgraded to tier2");
+    expect((await row()).kycTier).toBe(1);
+
+    await deliverUpgradeWebhook(STATUS_COMPLETED, "Completed", "Account upgraded to tier2");
+    expect((await row()).kycTier).toBe(2);
   });
 
   it("cannot demote a customer who already reached Tier 3", async () => {

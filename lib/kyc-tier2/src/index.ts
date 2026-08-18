@@ -149,16 +149,120 @@ export function requiresExpiry(idType: string): boolean {
 }
 
 /**
- * Payload budget.
+ * Payload budget — set by 9PSB, not by us.
  *
- * The api-server accepts a 12 MB JSON body (`express.json({ limit: "12mb" })`).
- * Base64 inflates bytes by about 4/3, and five images share the same request, so
- * the raw total has to stay well under that. 1.6 MB per image and 6 MB overall
- * leaves comfortable headroom for the JSON envelope and any proxy limits in
- * between — and it is still far more resolution than a document photo needs.
+ * ## The provider's constraint
+ *
+ * 9PSB, in writing: *"if you are using Base64 to pass the image, the character
+ * length should not exceed 100,000 characters."* That is a limit on the **base64
+ * character count of each image**, which is the unit it is expressed in here.
+ * Deriving everything else from it means the provider's number appears once.
+ *
+ * ## What this replaced, and why it mattered
+ *
+ * This was previously a locally-invented ceiling of 1,600,000 decoded bytes per
+ * image, reasoned from our own 12 MB JSON body limit. That is about 2,133,336
+ * base64 characters — **21x over what 9PSB accepts**. Every image that passed our
+ * validation was far too large for the provider, in both clients.
+ *
+ * It was not caught by the successful sandbox round-trip because that used a
+ * 772-byte JPEG fixture, roughly 1,030 base64 characters. A test asset three
+ * orders of magnitude smaller than a real photo proved the field plumbing and
+ * nothing about the size limit.
+ *
+ * ## Ambiguity worth closing
+ *
+ * "The image" reads as per-image, which is how it is implemented. If 9PSB meant
+ * 100,000 characters for the whole request, the real per-image budget across six
+ * images would be ~16,600 characters and these numbers all need revisiting. Listed
+ * in docs/9psb-open-questions.md.
  */
-export const TIER2_IMAGE_MAX_BYTES = 1_600_000;
-export const TIER2_TOTAL_MAX_BYTES = 6_000_000;
+export const PSB_IMAGE_MAX_BASE64_CHARS = 100_000;
+
+/**
+ * The same limit as decoded bytes, for the byte-oriented UI budget.
+ * base64 carries 3 bytes per 4 characters, so this is the largest image that can
+ * possibly encode within the character limit.
+ */
+export const TIER2_IMAGE_MAX_BYTES = Math.floor((PSB_IMAGE_MAX_BASE64_CHARS * 3) / 4);
+
+/**
+ * Derived rather than chosen, so it cannot drift from the per-image rule: if every
+ * image is within the provider's limit, the total is within this by construction.
+ */
+export const TIER2_TOTAL_MAX_BYTES = TIER2_IMAGE_FIELDS.length * TIER2_IMAGE_MAX_BYTES;
+
+/**
+ * Base64 character count, ignoring any `data:` URL prefix.
+ *
+ * This is the quantity 9PSB actually limits. Checking decoded bytes instead is off
+ * by the 4/3 factor, which is exactly the kind of near-miss that passes locally and
+ * is rejected by the provider.
+ */
+export function base64CharLength(base64: string): number {
+  return String(base64 ?? '').replace(/^data:[^;]+;base64,/, '').length;
+}
+
+/** Whether one image is within 9PSB's per-image character limit. */
+export function withinProviderImageLimit(base64: string): boolean {
+  return base64CharLength(base64) <= PSB_IMAGE_MAX_BASE64_CHARS;
+}
+
+/** One re-encode attempt: bound the longest edge, then encode JPEG at this quality. */
+export interface Tier2CompressionStep {
+  maxEdge: number;
+  quality: number;
+}
+
+/**
+ * Ordered attempts for bringing a photo under 9PSB's character limit.
+ *
+ * ## Why a ladder and not one quality setting
+ *
+ * A JPEG quality value does not bound the output size — it bounds how much detail is
+ * discarded, and the resulting byte count depends entirely on the image. A blank wall
+ * at q0.7 is a few kilobytes; a detailed utility bill at the same setting can be
+ * hundreds. Both clients previously used a single fixed setting (web: 1600px @ 0.72,
+ * mobile: no resize at all, quality 0.5) and therefore could not guarantee anything.
+ * The only reliable approach is to encode, measure the actual character count, and
+ * step down until it fits.
+ *
+ * The first rung is where most documents already land, so the common case is one
+ * encode. Each subsequent rung drops both resolution and quality, because reducing
+ * one alone hits a floor: past a point, extra quality on a large image costs more
+ * than the same quality on a smaller one.
+ *
+ * The last rung is deliberately small. An ID card at 440px is still legible for
+ * verification, and a rejected upgrade is worse for the customer than a soft image.
+ * If even that overflows, the client says so rather than sending a doomed request.
+ */
+export const TIER2_COMPRESSION_LADDER: readonly Tier2CompressionStep[] = [
+  { maxEdge: 1400, quality: 0.7 },
+  { maxEdge: 1100, quality: 0.62 },
+  { maxEdge: 900, quality: 0.55 },
+  { maxEdge: 720, quality: 0.5 },
+  { maxEdge: 560, quality: 0.45 },
+  { maxEdge: 440, quality: 0.4 },
+];
+
+/**
+ * Fit `width`x`height` inside `maxEdge` on its longest side, preserving aspect ratio.
+ * Never scales up, and never returns a zero dimension — a 1px result is still a valid
+ * image, whereas 0 throws in both canvas and ImageManipulator.
+ */
+export function scaledDimensions(
+  width: number,
+  height: number,
+  maxEdge: number,
+): { width: number; height: number } {
+  const longest = Math.max(width, height);
+  if (!Number.isFinite(longest) || longest <= 0) return { width: 1, height: 1 };
+  const scale = Math.min(1, maxEdge / longest);
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+}
 
 /** Base64 grows by 4/3 (plus padding). Used to predict the encoded body size. */
 export function base64Length(bytes: number): number {

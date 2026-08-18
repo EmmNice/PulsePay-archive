@@ -2,8 +2,12 @@ import { useRef, useState } from "react";
 import { Check, FileText, Loader2, Upload, X } from "lucide-react";
 
 import {
-  TIER2_IMAGE_MAX_BYTES,
+  PSB_IMAGE_MAX_BASE64_CHARS,
+  TIER2_COMPRESSION_LADDER,
+  base64CharLength,
   decodedByteLength,
+  scaledDimensions,
+  withinProviderImageLimit,
   type CapturedImage,
 } from "@workspace/kyc-tier2";
 import { cn } from "@/lib/utils";
@@ -15,20 +19,25 @@ import { cn } from "@/lib/utils";
  *
  * 9PSB's `wallet_upgrade` (WaaS v3.1 §6a) takes the images inline as base64 —
  * `WalletUpgradeParams` in the api-server marks `userPhoto`, `idCardFront`,
- * `idCardBack`, `customerSignature` and `utilityBill` each `// base64`. Five of
- * them share ONE JSON request against a 12 MB body limit, and a photo straight off
- * a modern phone is 4–8 MB before base64 adds another third. So the file is drawn
- * through a canvas at a bounded edge length and re-encoded as JPEG first.
+ * `idCardBack`, `customerSignature` and `utilityBill` each `// base64`.
+ *
+ * ## The size limit is the provider's, and it is strict
+ *
+ * 9PSB: *"if you are using Base64 to pass the image, the character length should not
+ * exceed 100,000 characters."* That is ~75 KB of image per field.
+ *
+ * This file previously encoded once, at 1600px and quality 0.72, which yields roughly
+ * 200–500 KB for a document photo — three to seven times over. A single fixed quality
+ * cannot bound the output size at all, because the byte count depends on the image
+ * content, not just the setting. So the encode now steps down the shared ladder and
+ * measures the real character count after each attempt, stopping at the first that
+ * fits.
  *
  * The `data:` URL prefix is stripped deliberately: the mobile client sends raw
  * base64 (that is what expo-image-picker returns), and the provider must receive
  * the same shape from both clients. Leaving `data:image/jpeg;base64,` on the front
  * would be a difference that only shows up as a provider rejection.
  */
-
-/** Longest edge, in pixels. Plenty to read an ID or a utility bill. */
-const MAX_EDGE = 1600;
-const JPEG_QUALITY = 0.72;
 
 async function fileToCapturedImage(file: File): Promise<CapturedImage> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -38,10 +47,17 @@ async function fileToCapturedImage(file: File): Promise<CapturedImage> {
     reader.readAsDataURL(file);
   });
 
-  // PDFs cannot go through a canvas. 9PSB wants images for these fields, so a PDF
-  // is passed through untouched and the size guard below decides its fate.
+  // PDFs cannot go through a canvas, so there is no way to shrink one here. 9PSB
+  // wants images for these fields anyway, and the file input does not offer PDF —
+  // this stays only so a PDF arriving by some other route fails with a clear
+  // message rather than being sent and rejected by the provider.
   if (file.type === "application/pdf") {
     const base64 = dataUrl.replace(/^data:[^;]+;base64,/, "");
+    if (!withinProviderImageLimit(base64)) {
+      throw new Error(
+        "PDFs cannot be compressed here. Please upload a photo of the document instead.",
+      );
+    }
     return { uri: dataUrl, base64, bytes: decodedByteLength(base64) };
   }
 
@@ -52,20 +68,41 @@ async function fileToCapturedImage(file: File): Promise<CapturedImage> {
     img.src = dataUrl;
   });
 
-  const scale = Math.min(1, MAX_EDGE / Math.max(image.width, image.height));
-  const width = Math.max(1, Math.round(image.width * scale));
-  const height = Math.max(1, Math.round(image.height * scale));
-
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Could not process that image");
-  ctx.drawImage(image, 0, 0, width, height);
 
-  const encoded = canvas.toDataURL("image/jpeg", JPEG_QUALITY);
-  const base64 = encoded.replace(/^data:[^;]+;base64,/, "");
-  return { uri: encoded, base64, bytes: decodedByteLength(base64) };
+  /*
+   * Encode, measure, step down. `toDataURL` is synchronous and each rung is a fresh
+   * draw from the original element, so quality loss never compounds across attempts.
+   */
+  let smallest: CapturedImage | null = null;
+
+  for (const step of TIER2_COMPRESSION_LADDER) {
+    const { width, height } = scaledDimensions(image.width, image.height, step.maxEdge);
+    canvas.width = width;
+    canvas.height = height;
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(image, 0, 0, width, height);
+
+    const encoded = canvas.toDataURL("image/jpeg", step.quality);
+    const base64 = encoded.replace(/^data:[^;]+;base64,/, "");
+    const candidate: CapturedImage = {
+      uri: encoded,
+      base64,
+      bytes: decodedByteLength(base64),
+    };
+
+    if (withinProviderImageLimit(base64)) return candidate;
+    // Keep the smallest so the error can report how close we got.
+    smallest = candidate;
+  }
+
+  throw new Error(
+    `This image is too detailed to fit 9PSB's ${PSB_IMAGE_MAX_BASE64_CHARS.toLocaleString()}-character limit ` +
+      `(smallest we reached: ${base64CharLength(smallest?.base64 ?? "").toLocaleString()}). ` +
+      `Please retake it more closely cropped, against a plainer background.`,
+  );
 }
 
 export function DocumentUpload({
@@ -90,12 +127,14 @@ export function DocumentUpload({
     setBusy(true);
     setLocalError(null);
     try {
-      const captured = await fileToCapturedImage(file);
-      if (captured.bytes > TIER2_IMAGE_MAX_BYTES) {
-        setLocalError("That file is still too large. Please use a smaller image.");
-        return;
-      }
-      onChange(captured);
+      /*
+       * No size guard here any more. `fileToCapturedImage` either returns an image
+       * within 9PSB's character limit or throws saying why, so a second check could
+       * never fire — and the previous one compared decoded bytes against a ceiling
+       * that was itself 21x the provider's real limit, which is how oversized
+       * images reached the provider in the first place.
+       */
+      onChange(await fileToCapturedImage(file));
     } catch (e: any) {
       setLocalError(e?.message ?? "Could not read that file");
     } finally {

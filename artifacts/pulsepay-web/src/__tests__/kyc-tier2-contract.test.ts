@@ -90,9 +90,24 @@ describe("web image encoding matches mobile", () => {
     expect(upload).toContain('replace(/^data:[^;]+;base64,/, "")');
   });
 
-  it("downscales before encoding, to fit five images in one 12mb body", () => {
+  /*
+   * This used to assert a local `MAX_EDGE` constant existed, with the rationale
+   * "to fit five images in one 12mb body". Both were wrong.
+   *
+   * The binding limit is 9PSB's, not our body parser's: they cap each base64 image at
+   * 100,000 characters. The old approach encoded once at a fixed 1600px / quality 0.72,
+   * which yields 200-500 KB — three to seven times over. A single fixed quality cannot
+   * bound output size at all, because the byte count depends on the image content.
+   *
+   * So the assertion is now the property that actually makes the client correct: it
+   * steps down the SHARED ladder and measures the real character count each time.
+   */
+  it("re-encodes down the shared ladder until it fits 9PSB's character limit", () => {
     expect(upload).toContain("canvas");
-    expect(upload).toMatch(/MAX_EDGE/);
+    expect(upload).toContain("TIER2_COMPRESSION_LADDER");
+    expect(upload).toContain("withinProviderImageLimit");
+    // A local edge constant would mean someone reverted to a single fixed encode.
+    expect(upload).not.toMatch(/const MAX_EDGE/);
   });
 });
 

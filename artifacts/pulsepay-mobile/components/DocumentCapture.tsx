@@ -2,11 +2,16 @@ import React, { useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import {
   decodedByteLength,
-  TIER2_IMAGE_MAX_BYTES,
+  base64CharLength,
+  scaledDimensions,
+  withinProviderImageLimit,
+  PSB_IMAGE_MAX_BASE64_CHARS,
+  TIER2_COMPRESSION_LADDER,
   type CapturedImage,
 } from '@/lib/kycTier2';
 
@@ -23,13 +28,67 @@ import {
  * also avoids adding a filesystem module purely to do what the picker already
  * does.
  *
- * ## Quality is deliberately low
+ * ## The size limit is 9PSB's, and the picker alone cannot meet it
  *
- * `quality: 0.5` plus the per-image ceiling in `lib/kycTier2.ts` keeps five images
- * inside one 12 MB JSON body. A document photo needs to be legible, not archival,
- * and an oversized capture fails at the gateway — which reads to the customer as
- * "verification is broken" rather than "that photo was too big".
+ * 9PSB: *"if you are using Base64 to pass the image, the character length should not
+ * exceed 100,000 characters."* That is ~75 KB per field.
+ *
+ * This screen used to ask the picker for `quality: 0.5` and reject anything over a
+ * locally-invented 1.6 MB ceiling — about 21x the provider's real limit, so oversized
+ * images were accepted here and would have been rejected by 9PSB. `expo-image-picker`
+ * can set JPEG quality but cannot resize, and quality alone does not bound output
+ * size: it controls how much detail is discarded, and the resulting byte count depends
+ * on the photo. A 12 MP capture at quality 0.5 is still far too large.
+ *
+ * So the picker is now asked for the largest available source (`quality: 1`, no
+ * base64), and `expo-image-manipulator` downscales and re-encodes down the shared
+ * ladder until the measured character count fits. Most documents clear the first rung.
+ *
+ * Base64 is generated at save time rather than by the picker, because the string that
+ * matters is the one produced by the *final* encode, not the original capture.
  */
+
+/**
+ * Downscale and re-encode until the base64 fits 9PSB's per-image character limit.
+ *
+ * Returns `null` when even the smallest rung overflows, so the caller can say so
+ * instead of sending a request the provider will reject.
+ */
+async function compressToProviderLimit(
+  uri: string,
+  width: number,
+  height: number,
+): Promise<{ image: CapturedImage; attempts: number } | { image: null; smallestChars: number }> {
+  const context = ImageManipulator.manipulate(uri);
+  let smallestChars = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < TIER2_COMPRESSION_LADDER.length; i++) {
+    const step = TIER2_COMPRESSION_LADDER[i]!;
+    const target = scaledDimensions(width, height, step.maxEdge);
+
+    // Reset to the original before each attempt, so resizes never compound — a
+    // 440px image produced by resizing an already-720px one is visibly worse than
+    // one resized from the source.
+    context.reset().resize(target);
+    const rendered = await context.renderAsync();
+    const saved = await rendered.saveAsync({
+      format: SaveFormat.JPEG,
+      compress: step.quality,
+      base64: true,
+    });
+
+    const base64 = saved.base64 ?? '';
+    if (base64 && withinProviderImageLimit(base64)) {
+      return {
+        image: { uri: saved.uri, base64, bytes: decodedByteLength(base64) },
+        attempts: i + 1,
+      };
+    }
+    smallestChars = base64CharLength(base64);
+  }
+
+  return { image: null, smallestChars };
+}
 export function DocumentCapture({
   label,
   help,
@@ -49,23 +108,39 @@ export function DocumentCapture({
   const colors = useColors();
   const [busy, setBusy] = useState(false);
 
-  const accept = (asset: ImagePicker.ImagePickerAsset): void => {
-    if (!asset.base64) {
+  const accept = async (asset: ImagePicker.ImagePickerAsset): Promise<void> => {
+    if (!asset.uri) {
       Alert.alert(
         'Could not read that image',
         'Please try again, or choose a different photo.',
       );
       return;
     }
-    const bytes = decodedByteLength(asset.base64);
-    if (bytes > TIER2_IMAGE_MAX_BYTES) {
-      Alert.alert(
-        'That photo is too large',
-        'Please retake it a little further back, or pick a smaller image.',
+
+    try {
+      const result = await compressToProviderLimit(
+        asset.uri,
+        asset.width ?? 0,
+        asset.height ?? 0,
       );
-      return;
+
+      if (!result.image) {
+        Alert.alert(
+          'That photo is too detailed',
+          `It could not be compressed under our provider's ${PSB_IMAGE_MAX_BASE64_CHARS.toLocaleString()}-character limit ` +
+            `(smallest reached: ${result.smallestChars.toLocaleString()}). ` +
+            'Please retake it more closely cropped, against a plainer background.',
+        );
+        return;
+      }
+
+      onChange(result.image);
+    } catch {
+      Alert.alert(
+        'Could not process that image',
+        'Please try again, or choose a different photo.',
+      );
     }
-    onChange({ uri: asset.uri, base64: asset.base64, bytes });
   };
 
   const fromCamera = async () => {
@@ -80,13 +155,14 @@ export function DocumentCapture({
     setBusy(true);
     try {
       const result = await ImagePicker.launchCameraAsync({
-        // base64 comes back on the asset, which is the shape 9PSB wants.
-        base64: true,
-        quality: 0.5,
+        // No base64 and no compression here: the manipulator produces the final
+        // encode, so this wants the best available source to downscale from.
+        // Asking the picker to compress first would discard detail twice.
+        quality: 1,
         ...(selfie ? { cameraType: ImagePicker.CameraType.front } : {}),
       });
       if (result.canceled || !result.assets?.length) return;
-      accept(result.assets[0]);
+      await accept(result.assets[0]);
     } finally {
       setBusy(false);
     }
@@ -105,12 +181,12 @@ export function DocumentCapture({
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        base64: true,
-        quality: 0.5,
+        // See the camera path: the manipulator does the compression.
+        quality: 1,
         allowsMultipleSelection: false,
       });
       if (result.canceled || !result.assets?.length) return;
-      accept(result.assets[0]);
+      await accept(result.assets[0]);
     } finally {
       setBusy(false);
     }

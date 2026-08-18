@@ -160,3 +160,38 @@ export function toPsbIdDate(input: string | null | undefined, field = "date"): s
     `${field} "${raw}" is not a recognised format — expected yyyy-MM-dd or dd/MM/yyyy`,
   );
 }
+
+
+/**
+ * The tier 9PSB report in an approved upgrade notification.
+ *
+ * ## Why this has to be parsed out of prose
+ *
+ * 9PSB's confirmed §9b approval body carries the granted tier in the message text,
+ * not in a field of its own:
+ *
+ *   { "accountNumber": "1100068645",
+ *     "status": "Completed",
+ *     "message": "Account upgraded to tierX" }
+ *
+ * `applyAccountUpgrade` previously hardcoded a grant of Tier 2, on the reasoning that
+ * `wallet_upgrade` is the NIN-backed upgrade. That is true of Tier 2 requests, but the
+ * same endpoint takes `tier: "3"` — 9PSB's own sample payload sends `"tier": "3"` with
+ * `proofOfAddressVerification`. An approved Tier 3 upgrade would therefore have been
+ * recorded as Tier 2, silently capping a customer who had completed the harder review.
+ *
+ * ## Why the character class is the validation
+ *
+ * Only `2` and `3` can match. A message reading "tier9", or a corrupted "tier 27",
+ * yields no match rather than an out-of-range tier, so there is no separate clamp to
+ * keep in step with `TIER_LIMITS`. Their literal placeholder "tierX" also yields no
+ * match, which is correct — it is not a real tier.
+ *
+ * Returns null when nothing usable is present, leaving the caller to apply its own
+ * documented default rather than guessing here.
+ */
+export function parsePsbUpgradedTier(message: string | null | undefined): 2 | 3 | null {
+  const match = /tier\s*([23])(?![0-9])/i.exec(String(message ?? ""));
+  if (!match) return null;
+  return Number(match[1]) as 2 | 3;
+}

@@ -41,6 +41,12 @@ import {
   isKycIdTypeCode,
   listKycIdTypes,
 } from "../../kyc-id-types.js";
+/*
+ * 9PSB's own per-image base64 limit, from the shared Tier 2 package rather than
+ * restated here. Both clients validate against the same constant, so a bundle that
+ * passes in the app cannot be rejected by this check for a different number.
+ */
+import { PSB_IMAGE_MAX_BASE64_CHARS, base64CharLength } from "@workspace/kyc-tier2";
 import { classifyProviderError, UnsupportedOperationError, ValidationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
 import type {
@@ -394,6 +400,49 @@ export class PsbAdapter implements IPaymentProvider {
         status: "FAILED",
         message: `Missing required document fields for a tier ${params.tier} upgrade: ${missing.join(", ")}`,
         meta: { missing },
+      };
+    }
+
+    /*
+     * 9PSB cap each base64 image at 100,000 characters, in writing: "if you are
+     * using Base64 to pass the image, the character length should not exceed 100,000
+     * characters."
+     *
+     * Checked here for the same reason every other §6a rule is checked here — the
+     * provider answers an oversized bundle with a generic error that does not name
+     * the field, and five images make "which one" the entire question. This names
+     * each offender and by how much.
+     *
+     * It is a real ceiling, not a formality: our own clients previously allowed
+     * 1.6 MB per image (~2.13M characters, 21x over), and the successful sandbox
+     * round-trip used a 772-byte fixture — about 1,030 characters — so nothing in
+     * the proven path ever approached the limit.
+     */
+    const oversized = (
+      [
+        ["userPhoto", d.userPhoto],
+        ["idCardFront", d.idCardFront],
+        ["idCardBack", d.idCardBack],
+        ["customerSignature", d.customerSignature],
+        ["utilityBill", d.utilityBill],
+        ["proofOfAddressVerification", d.proofOfAddressVerification],
+      ] as Array<[string, unknown]>
+    )
+      .filter(([, v]) => typeof v === "string" && v !== "")
+      .map(([field, v]) => ({ field, chars: base64CharLength(String(v)) }))
+      .filter((x) => x.chars > PSB_IMAGE_MAX_BASE64_CHARS);
+
+    if (oversized.length) {
+      return {
+        status: "FAILED",
+        message:
+          `These images exceed 9PSB's ${PSB_IMAGE_MAX_BASE64_CHARS.toLocaleString("en-US")}-character ` +
+          `base64 limit and would be rejected: ` +
+          oversized
+            .map((x) => `${x.field} (${x.chars.toLocaleString("en-US")} chars)`)
+            .join(", ") +
+          `. Retake or re-compress them at a lower resolution.`,
+        meta: { field: "images", limit: PSB_IMAGE_MAX_BASE64_CHARS, oversized },
       };
     }
 

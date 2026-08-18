@@ -1,34 +1,47 @@
 # Open questions for 9PSB
 
-Grouped by consequence. Questions 1–3 can each cause a production incident on day one
-and are answerable now, before go-live.
+Grouped by consequence. Answered items are struck through and kept, so it stays clear
+what has been settled and what has not.
 
-## Blocking — these decide whether Tier 2 works in production at all
+## Blocking
 
-**1. What exact string does a Tier 2 approval return, and a decline?**
+**1. ~~What exact string does a Tier 2 approval return, and a decline?~~ ANSWERED.**
 
-We match `data.message` from `upgrade_status` against an exact list. We have observed
-`"Pending"` in the sandbox; your integration guide mentions `Completed` and
-`Declined`; the v3 PDF used `APPROVED`. We currently accept `Completed`, `Complete`,
-`Approved` for success and `Declined`, `Rejected`, `Failed` for failure.
+`"Completed"` and `"Declined"`, with the full §9b bodies supplied. Both already in our
+accepted lists. Their approval message also states the granted tier in prose
+(`"Account upgraded to tierX"`), which we now parse — that fixed a real defect, since the
+grant had been hardcoded to Tier 2 and would have capped an approved Tier 3.
 
-Please confirm the **complete list of values** `data.message` can hold for a Tier 2
-upgrade. If an approval reads anything else — `"Approved Successfully"`, for example —
-our system will safely change nothing, which means every approved customer stays on
-Tier 1 with Tier 1 limits and no card, having passed verification. We would rather
-have the list than discover it from a customer complaint.
+**2. ~~Does the §9b webhook fire when a Tier 2 upgrade is approved or declined?~~
+ANSWERED.**
 
-**2. Does the §9b webhook fire when a Tier 2 upgrade is approved or declined?**
+Yes, for both. No polling required.
 
-Please confirm yes/no, and send the **exact JSON body** for both outcomes. We have
-never seen one, because the sandbox does not review upgrades.
+**3. ~~If it does not fire for upgrades, how should we detect approval?~~ MOOT** — it
+fires. One residual question, below.
 
-**3. If it does not fire for upgrades, how should we detect approval?**
+**16. If a §9b notification is lost, is there a supported way to reconcile?**
 
-Is polling `upgrade_status` the supported approach? If so, what frequency is
-acceptable and is there a rate limit? We currently have no scheduled polling — we rely
-entirely on the webhook — so if the webhook is not guaranteed for upgrades, we need to
-build polling before go-live.
+The webhook is now the only thing that can move a customer off Pending; we have no
+scheduled `upgrade_status` sweep. If a delivery is permanently lost, that customer stays
+Pending indefinitely. Two things would settle how we handle it:
+
+- What is your **retry policy** for §9b specifically (count and intervals)?
+- Is polling `upgrade_status` acceptable as a **reconciliation** sweep for accounts still
+  Pending after some period, and if so at what frequency and rate limit?
+
+**17. Is the 100,000-character base64 limit per image, or for the whole request?**
+
+You wrote: *"if you are using Base64 to pass the image, the character length should not
+exceed 100,000 characters."* We have implemented it as **per image**, which is the
+literal reading, and both our apps now compress each document to fit.
+
+If you meant 100,000 characters for the entire `wallet_upgrade` request, the real budget
+is about 16,600 characters per image across the six image fields, and we need to
+recompress much more aggressively. Please confirm which.
+
+Related: is there a **minimum** resolution or file size you require for a document to be
+reviewable? We would rather not compress below what your reviewers can read.
 
 ## Contract details we are currently inferring
 
@@ -78,7 +91,13 @@ run dry silently.
 **10. Typical Tier 2 review turnaround in production?** We want to tell customers "this
 usually takes X" rather than leaving them on an open-ended Pending.
 
-**11. On a decline — is there a machine-readable reason code, or only free text?**
+**11. ~~On a decline — is there a machine-readable reason code, or only free text?~~
+PARTLY ANSWERED.**
+
+Free text in `message`. We store it and show it to the customer. Still open: **can the
+customer correct and resubmit**, is there a limit or cooldown, and do we resubmit via
+`wallet_upgrade` again or a different endpoint? A declined customer is still a dead end in
+our UI because we do not know whether a retry is permitted.
 
 And can the customer correct and resubmit? If so, is there a limit or cooldown, and do
 we resubmit via `wallet_upgrade` again or a different endpoint? Right now a declined
@@ -89,9 +108,14 @@ upgrade is still pending?** Error, replace the previous request, or two queued r
 We prevent it in our own UI, but we would like to know the provider behaviour rather
 than assume.
 
-**13. Webhook retry policy.** How many retries, at what intervals, and what exact
-response status and body do you require to treat a delivery as successful? We
-acknowledge with HTTP 200 immediately and process asynchronously.
+**13. ~~Webhook acknowledgement shape.~~ ANSWERED.**
+
+`{"success":true,"status":"success","code":"00","message":"Acknowledged"}` — byte for
+byte what we already return, including the lowercase `status`. We acknowledge with HTTP
+200 immediately and process asynchronously.
+
+The **retry count and intervals** part of this is still open and now matters more, so it
+has moved to question 16.
 
 ## Roadmap
 

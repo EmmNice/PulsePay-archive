@@ -55,6 +55,19 @@ export type SecurityEventType =
    * admin security feed and sends an alert on the first occurrence.
    */
   | "kyc_upgrade_status_unrecognised"
+  /*
+   * 9PSB's upgrade webhook and their own upgrade_status API reported different
+   * outcomes for the same account.
+   *
+   * The status API wins, because a signature proves the caller and not the content,
+   * so no tier is granted. That is the safe direction and also a stranding risk: if
+   * the webhook was right, the customer is approved at 9PSB and sitting on their old
+   * tier, their screen reads "still reviewing", and nothing polls upgrade_status on a
+   * schedule. Most likely a read-after-write lag between their notification and their
+   * status API, which their own retry should resolve — but it has to be visible in
+   * case it does not.
+   */
+  | "kyc_upgrade_status_disagreement"
   | "card_pin_set"
   | "card_controls_updated"
   | "card_token_revoked"
@@ -186,6 +199,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   kyc_simulated_grant: "high",
   // Every approved customer stuck on Tier 1 until someone reads this. Alerts.
   kyc_upgrade_status_unrecognised: "high",
+  // A possibly-approved customer left on their old tier. Alerts.
+  kyc_upgrade_status_disagreement: "high",
   card_pin_set: "low",
   card_controls_updated: "low",
   card_token_revoked: "medium",

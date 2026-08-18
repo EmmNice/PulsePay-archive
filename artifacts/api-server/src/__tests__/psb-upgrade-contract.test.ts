@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { toPsbIdDate } from "../psb-format.js";
+import { toPsbIdDate, parsePsbUpgradedTier } from "../psb-format.js";
 
 /**
  * Tier 2 upgrade contract, checked against 9PSB's own Postman collection.
@@ -267,5 +267,61 @@ describe("wallet_upgrade submit is PENDING, not SUCCESS", () => {
   it("treats an unrecognised reply as PENDING rather than granting a tier", () => {
     expect(normalise({ status: "WEIRD", data: {} })).toBe("PENDING");
     expect(normalise({})).toBe("PENDING");
+  });
+});
+
+
+/**
+ * The tier stated in 9PSB's approval message.
+ *
+ * 9PSB supplied their §9b bodies. The approval carries the granted tier in prose:
+ *
+ *   { "accountNumber": "1100068645",
+ *     "status": "Completed",
+ *     "message": "Account upgraded to tierX" }
+ *
+ * `applyAccountUpgrade` hardcoded a Tier 2 grant. `wallet_upgrade` also serves Tier 3
+ * — 9PSB's own sample sends `"tier": "3"` alongside `proofOfAddressVerification` — so
+ * an approved Tier 3 review would have been written down as Tier 2, capping a customer
+ * who had passed the harder check. These pin the parse and, more importantly, the
+ * refusal to invent a tier from a message that does not clearly state one.
+ */
+describe("the tier reported in an approval message", () => {
+  it("reads the tier out of 9PSB's documented wording", () => {
+    expect(parsePsbUpgradedTier("Account upgraded to tier2")).toBe(2);
+    expect(parsePsbUpgradedTier("Account upgraded to tier3")).toBe(3);
+  });
+
+  it("tolerates spacing and casing the provider might vary", () => {
+    expect(parsePsbUpgradedTier("Account upgraded to Tier 2")).toBe(2);
+    expect(parsePsbUpgradedTier("ACCOUNT UPGRADED TO TIER3")).toBe(3);
+    expect(parsePsbUpgradedTier("upgraded to tier  3 successfully")).toBe(3);
+  });
+
+  it("returns null for their literal placeholder", () => {
+    // "tierX" is the placeholder in the integration note, not a real tier. Reading it
+    // as a tier would be inventing one.
+    expect(parsePsbUpgradedTier("Account upgraded to tierX")).toBeNull();
+  });
+
+  it("refuses a tier outside our scheme instead of clamping it", () => {
+    /*
+     * Only 2 and 3 can match, so an out-of-range value yields null and the caller
+     * applies its documented default. There is deliberately no clamp to drift out of
+     * step with TIER_LIMITS.
+     */
+    expect(parsePsbUpgradedTier("Account upgraded to tier9")).toBeNull();
+    expect(parsePsbUpgradedTier("Account upgraded to tier 27")).toBeNull();
+    expect(parsePsbUpgradedTier("Account upgraded to tier1")).toBeNull();
+    expect(parsePsbUpgradedTier("Account upgraded to tier0")).toBeNull();
+  });
+
+  it("returns null for absent, empty or unrelated messages", () => {
+    expect(parsePsbUpgradedTier(null)).toBeNull();
+    expect(parsePsbUpgradedTier(undefined)).toBeNull();
+    expect(parsePsbUpgradedTier("")).toBeNull();
+    expect(parsePsbUpgradedTier("Completed")).toBeNull();
+    // A decline reason must never be read as a tier grant.
+    expect(parsePsbUpgradedTier("Reason for the decline....")).toBeNull();
   });
 });

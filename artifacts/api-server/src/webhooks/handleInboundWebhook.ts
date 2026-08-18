@@ -34,13 +34,17 @@ import { subKobo, koboToNumber } from "../money";
 import { computeInboundFee } from "../fees";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { balanceCapFor } from "../limits";
+import { parsePsbUpgradedTier } from "../psb-format";
 
 /**
- * The KYC tier that a successful 9PSB §6a `wallet_upgrade` grants.
+ * The tier a successful 9PSB §6a `wallet_upgrade` grants when the provider does not
+ * say which one.
  *
  * 9PSB's wallet upgrade is the NIN-backed upgrade, which is Tier 2 in PulsePay's
- * scheme. Named rather than inlined so the mapping is stated once and is visible
- * to anyone reading either side of it.
+ * scheme, and Tier 2 is what every upgrade PulsePay submits today asks for. This is
+ * now only the FALLBACK: the approval message states the tier ("Account upgraded to
+ * tierX") and `parsePsbUpgradedTier` reads it, because the same endpoint also serves
+ * Tier 3.
  */
 const PSB_UPGRADE_GRANTS_TIER = 2;
 import type { InboundConfirmation, InboundWebhookProvider, NormalizedInboundEvent } from "./InboundWebhookProvider";
@@ -262,12 +266,56 @@ export async function handleInboundWebhook(
             await markQueue("done");
             return;
           }
+          /*
+           * The webhook body announced a final outcome, but 9PSB's own status API
+           * still reports the review as open.
+           *
+           * The status API stays authoritative — a signature proves the caller, not
+           * the content, and trusting the body here would undo the control that
+           * stopped Tier 2 being granted on an unreviewed upgrade. But taking the
+           * conservative value and marking the delivery "processed" would strand the
+           * customer: 9PSB send one notification per outcome, nothing polls
+           * `upgrade_status` on a schedule, and the customer's own screen reads
+           * "still reviewing" — so an approval lost to a read-after-write lag would
+           * never be noticed by anyone.
+           *
+           * So no tier is granted, and the disagreement is made loud instead: an
+           * alerting security event, and a FAILED queue row so it lands in the admin
+           * dead-letter view rather than looking successfully handled.
+           *
+           * Marking the log FAILED also releases the idempotency key — `markLog`
+           * suffixes `event_ref` with `released:<ts>:` precisely so a retry is not
+           * deduped against a delivery that did not complete. 9PSB retry aggressively,
+           * so if this really was a lag, their next attempt finds the status API caught
+           * up and promotes the customer on its own. That is the recovery path, and it
+           * only exists because this is recorded as failed rather than processed.
+           */
+          const bodyStatus = evt.upgradeStatus;
+          const apiStatus = confirmation.upgradeStatus ?? bodyStatus;
+          if (isTerminalUpgradeOutcome(bodyStatus) && !isTerminalUpgradeOutcome(apiStatus)) {
+            console.error(
+              `${tag} Upgrade disagreement for ${evt.accountNumber}: webhook said ` +
+                `"${bodyStatus}" but upgrade_status said "${apiStatus}". No tier granted.`,
+            );
+            await logSecurityEvent("kyc_upgrade_status_disagreement", {
+              userId: evt.accountNumber ? await userIdForAccount(evt.accountNumber) : null,
+              endpoint: "webhook:9psb:account-upgrade",
+              details:
+                `9PSB's §9b webhook reported "${bodyStatus}" for account ${evt.accountNumber}, ` +
+                `but their upgrade_status API reported "${apiStatus}". The status API is treated ` +
+                `as authoritative, so NO tier was granted. If the webhook was right, this ` +
+                `customer is approved at 9PSB and still on their old tier — re-check ` +
+                `upgrade_status for this account and apply the outcome manually. Likely a ` +
+                `read-after-write lag between their notification and their status API.`,
+            });
+            await markLog("failed", "upgrade status disagreement");
+            await markQueue("failed", "upgrade status disagreement");
+            return;
+          }
+
           // Prefer the status the provider's status API reported over the
           // unverified webhook body.
-          await applyAccountUpgrade(
-            { ...evt, upgradeStatus: confirmation.upgradeStatus ?? evt.upgradeStatus },
-            tag,
-          );
+          await applyAccountUpgrade({ ...evt, upgradeStatus: apiStatus }, tag);
           await markLog("processed");
           await markQueue("done");
           return;
@@ -624,26 +672,63 @@ async function applyPayoutReversal(evt: NormalizedInboundEvent, tag: string): Pr
   }
 }
 
+/**
+ * How one reported upgrade status should be read.
+ *
+ * The vocabulary lives here, once, because two separate places now need to agree on
+ * it: this promotion path, and the check that the webhook body and 9PSB's status API
+ * are telling the same story. Restating the lists in both is how they drift.
+ *
+ * 9PSB's confirmed §9b bodies use "Completed" and "Declined"; the v3 PDF used
+ * "APPROVED". Every documented spelling is accepted — matching only "APPROVED" once
+ * meant a genuinely completed upgrade was recorded as a FAILURE, permanently freezing
+ * the customer's KYC state and balance cap.
+ *
+ * "SUCCESS"/"SUCCESSFUL" are deliberately classed as pending, NOT as approval. They
+ * are how 9PSB describes a successful API envelope: `upgrade_status` returns
+ * `data.status: "Successful"` while `data.message` still reads "Pending". Counting
+ * them as approval granted Tier 2 on unreviewed upgrades.
+ */
+type UpgradeOutcome = "approved" | "declined" | "pending" | "unrecognised";
+
+function classifyUpgradeStatus(raw: string | null | undefined): UpgradeOutcome {
+  const status = String(raw ?? "").toUpperCase();
+  if (["APPROVED", "COMPLETED", "COMPLETE"].includes(status)) return "approved";
+  if (["DECLINED", "REJECTED", "FAILED"].includes(status)) return "declined";
+  if (["PENDING", "IN_REVIEW", "PROCESSING", "SUCCESS", "SUCCESSFUL"].includes(status)) {
+    return "pending";
+  }
+  return "unrecognised";
+}
+
+/** Whether a status is a final answer, as opposed to "still under review". */
+function isTerminalUpgradeOutcome(raw: string | null | undefined): boolean {
+  const outcome = classifyUpgradeStatus(raw);
+  return outcome === "approved" || outcome === "declined";
+}
+
+/**
+ * The customer behind a 9PSB account number, or null.
+ *
+ * Shared by the promotion path and the anomaly alerts so those alerts can name the
+ * affected customer. An alert carrying only an account number makes whoever reads it
+ * run this query by hand before they can do anything about it.
+ */
+async function userIdForAccount(accountNumber: string): Promise<string | null> {
+  const [va] = await db
+    .select({ userId: virtualAccounts.userId })
+    .from(virtualAccounts)
+    .where(eq(virtualAccounts.accountNumber, accountNumber));
+  return va?.userId ?? null;
+}
+
 /** §9b — persist the KYC tier change 9PSB reports. */
 async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Promise<void> {
   if (!evt.accountNumber) return;
-  // 9PSB's integration guide reports "Completed" or "Declined"; the v3 PDF used
-  // "APPROVED". Accept every documented spelling — matching only "APPROVED"
-  // meant a genuinely completed upgrade was recorded as a FAILURE, permanently
-  // freezing the user's KYC state and balance cap.
-  const status = String(evt.upgradeStatus ?? "").toUpperCase();
 
-  /*
-   * "SUCCESS"/"SUCCESSFUL" are NOT upgrade outcomes.
-   *
-   * They are how 9PSB describes a successful API envelope, and `upgrade_status`
-   * returns `data.status: "Successful"` while `data.message` still reads "Pending".
-   * Counting them as approval granted Tier 2 on unreviewed upgrades. The provider's
-   * documented outcomes are Completed / Declined (v3 PDF used APPROVED), and those
-   * are the only spellings accepted here.
-   */
-  const approved = ["APPROVED", "COMPLETED", "COMPLETE"].includes(status);
-  const declined = ["DECLINED", "REJECTED", "FAILED"].includes(status);
+  const outcome = classifyUpgradeStatus(evt.upgradeStatus);
+  const approved = outcome === "approved";
+  const declined = outcome === "declined";
 
   /*
    * PENDING is a known, expected state — the upgrade is queued for review. It is
@@ -651,7 +736,7 @@ async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Pr
    * as it is, and this is not warned about: a webhook arriving while the review is
    * still open is normal operation, not a provider surprise.
    */
-  if (["PENDING", "IN_REVIEW", "PROCESSING", "SUCCESS", "SUCCESSFUL"].includes(status)) {
+  if (outcome === "pending") {
     console.log(
       `${tag} Upgrade for ${evt.accountNumber} is still "${evt.upgradeStatus}" — ` +
         `no tier change. Awaiting a Completed or Declined outcome.`,
@@ -659,10 +744,7 @@ async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Pr
     return;
   }
 
-  const [va] = await db
-    .select({ userId: virtualAccounts.userId })
-    .from(virtualAccounts)
-    .where(eq(virtualAccounts.accountNumber, evt.accountNumber));
+  const va = { userId: await userIdForAccount(evt.accountNumber) };
 
   if (!approved && !declined) {
     /*
@@ -710,6 +792,22 @@ async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Pr
   }
 
   /*
+   * Which tier to grant, taken from what 9PSB reported rather than assumed.
+   *
+   * Their confirmed approval message is "Account upgraded to tierX", so the tier is
+   * stated in prose. `wallet_upgrade` serves both Tier 2 and Tier 3 — 9PSB's own
+   * sample sends `"tier": "3"` with `proofOfAddressVerification` — so hardcoding 2
+   * would record an approved Tier 3 review as Tier 2 and cap the customer silently.
+   *
+   * The fallback stays Tier 2, which is what this endpoint grants by default and what
+   * every upgrade PulsePay currently submits asks for. Falling back DOWN is the safe
+   * direction: it never hands out a tier, and therefore a limit or a feature, that the
+   * provider did not clearly report.
+   */
+  const reportedTier = parsePsbUpgradedTier(evt.upgradeMessage);
+  const grantedTier = reportedTier ?? PSB_UPGRADE_GRANTS_TIER;
+
+  /*
    * Grant the tier the upgrade was for.
    *
    * This function previously wrote only `identityStatus` and
@@ -732,7 +830,7 @@ async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Pr
       kycRejectionReason: approved ? null : (evt.upgradeMessage ?? "Upgrade declined by 9PSB"),
       ...(approved
         ? {
-            kycTier: sql`GREATEST(${users.kycTier}, ${PSB_UPGRADE_GRANTS_TIER})`,
+            kycTier: sql`GREATEST(${users.kycTier}, ${grantedTier})`,
             ninVerified: true,
           }
         : {}),
@@ -743,7 +841,11 @@ async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Pr
 
   console.log(
     `${tag} Account upgrade ${approved ? "APPROVED" : "DECLINED"} for user ${va.userId}` +
-      (approved ? ` — kycTier now ${updated?.kycTier ?? "?"}` : ` — ${evt.upgradeMessage ?? ""}`),
+      (approved
+        ? ` — granted tier ${grantedTier} (${
+            reportedTier ? "reported by 9PSB" : "default, tier not stated in message"
+          }), kycTier now ${updated?.kycTier ?? "?"}`
+        : ` — ${evt.upgradeMessage ?? ""}`),
   );
 
   if (approved) {

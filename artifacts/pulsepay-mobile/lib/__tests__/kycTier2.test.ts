@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  base64CharLength,
   base64Length,
   buildTier2Documents,
   decodedByteLength,
@@ -12,9 +13,14 @@ import {
   nextStep,
   previousStep,
   requiresExpiry,
+  scaledDimensions,
   stepNumber,
   tier2MilestoneState,
+  withinProviderImageLimit,
+  PSB_IMAGE_MAX_BASE64_CHARS,
+  TIER2_COMPRESSION_LADDER,
   TIER2_IMAGE_FIELDS,
+  TIER2_IMAGE_MAX_BYTES,
   TIER2_IMAGE_SPEC,
   TIER2_STEPS,
   TIER2_TOTAL_MAX_BYTES,
@@ -72,13 +78,35 @@ describe('9PSB contract alignment', () => {
    * those are asserted separately below, because a NIN draft must NOT carry an
    * expiry and tier 3's proof of address belongs to the Tier 3 screen.
    */
+  /*
+   * Bounded by the array literal's own closing bracket, NOT by whatever statement
+   * happens to follow it.
+   *
+   * This previously ended at the literal string `if (idType !== "1")`. When that line
+   * was refactored to read `requiresExpiry` from the shared id-type table, `indexOf`
+   * returned -1, `slice(start, -1)` ran to the end of the file, and the block then
+   * included the CONDITIONAL pushes. `idExpiryDate` was read as unconditionally
+   * mandatory and a NIN draft — which correctly carries no expiry — started failing.
+   * A test in the mobile package broke because of an edit to the api-server, and the
+   * failure named the wrong thing entirely.
+   */
+  const requiredStart = adapter.indexOf('const required: Array<[string, unknown]> = [');
   const requiredBlock = adapter.slice(
-    adapter.indexOf('const required: Array<[string, unknown]> = ['),
-    adapter.indexOf('if (idType !== "1")'),
+    requiredStart,
+    adapter.indexOf('\n    ];', requiredStart),
   );
 
   it('finds the adapter requirement list', () => {
+    expect(requiredStart).toBeGreaterThan(-1);
     expect(requiredBlock.length).toBeGreaterThan(100);
+    /*
+     * Proves the slice is bounded to the UNCONDITIONAL literal. Both of these are
+     * pushed conditionally after it, so their presence here would mean the anchor has
+     * drifted again — and this assertion says so directly, instead of the confusing
+     * downstream failure that "idExpiryDate must be sent".
+     */
+    expect(requiredBlock).not.toContain('idExpiryDate');
+    expect(requiredBlock).not.toContain('proofOfAddressVerification');
   });
 
   it('sends every unconditionally mandatory field the adapter checks', () => {
@@ -329,5 +357,119 @@ describe('tier2MilestoneState', () => {
     for (const s of ['PENDING', 'pending', 'FAILED']) {
       expect(tier2MilestoneState({ kycTier: 1, identityStatus: s })).not.toBe('verified');
     }
+  });
+});
+
+
+/**
+ * 9PSB's per-image base64 limit.
+ *
+ * ## The defect these pin
+ *
+ * 9PSB, in writing: *"if you are using Base64 to pass the image, the character length
+ * should not exceed 100,000 characters."*
+ *
+ * The per-image ceiling here was previously a locally-invented 1,600,000 decoded
+ * bytes, reasoned from our own 12 MB JSON body limit rather than from anything the
+ * provider said. That is ~2,133,336 base64 characters — 21x over. Every image that
+ * passed validation in either client was far too large for 9PSB.
+ *
+ * It survived a successful live sandbox round-trip because that used a 772-byte JPEG
+ * fixture, about 1,030 characters. An asset three orders of magnitude smaller than a
+ * real photo exercised the field plumbing and nothing about the size limit.
+ */
+describe("9PSB's base64 image limit", () => {
+  it('is the number 9PSB stated, in the unit they stated it in', () => {
+    expect(PSB_IMAGE_MAX_BASE64_CHARS).toBe(100_000);
+  });
+
+  it('derives the byte ceiling so the two cannot disagree', () => {
+    // base64 carries 3 bytes per 4 characters.
+    expect(TIER2_IMAGE_MAX_BYTES).toBe(75_000);
+    // The round trip that actually matters: an image at the byte ceiling must encode
+    // within the character limit, or the ceiling is a lie.
+    expect(base64Length(TIER2_IMAGE_MAX_BYTES)).toBeLessThanOrEqual(PSB_IMAGE_MAX_BASE64_CHARS);
+  });
+
+  it('derives the total budget from the per-image rule', () => {
+    expect(TIER2_TOTAL_MAX_BYTES).toBe(TIER2_IMAGE_FIELDS.length * TIER2_IMAGE_MAX_BYTES);
+  });
+
+  it('counts characters, ignoring any data: URL prefix', () => {
+    expect(base64CharLength('QUJD')).toBe(4);
+    expect(base64CharLength('data:image/jpeg;base64,QUJD')).toBe(4);
+    expect(base64CharLength('')).toBe(0);
+    expect(base64CharLength(undefined as unknown as string)).toBe(0);
+  });
+
+  it('accepts exactly the limit and rejects one character more', () => {
+    expect(withinProviderImageLimit('a'.repeat(PSB_IMAGE_MAX_BASE64_CHARS))).toBe(true);
+    expect(withinProviderImageLimit('a'.repeat(PSB_IMAGE_MAX_BASE64_CHARS + 1))).toBe(false);
+  });
+
+  it('rejects an image at the old invented ceiling — the actual regression', () => {
+    // 1.6 MB was previously accepted by both clients. It must not be now.
+    const atOldCeiling = 'a'.repeat(base64Length(1_600_000));
+    expect(withinProviderImageLimit(atOldCeiling)).toBe(false);
+    // And the old ceiling really was ~21x over, which is why nothing fit.
+    expect(base64Length(1_600_000) / PSB_IMAGE_MAX_BASE64_CHARS).toBeGreaterThan(20);
+  });
+
+  it('measures the 772-byte fixture as nowhere near the limit', () => {
+    // Why the live round-trip could not have caught this.
+    expect(base64Length(772)).toBeLessThan(PSB_IMAGE_MAX_BASE64_CHARS / 50);
+  });
+});
+
+describe('compression ladder', () => {
+  it('steps down on both axes, so each rung is strictly smaller', () => {
+    for (let i = 1; i < TIER2_COMPRESSION_LADDER.length; i++) {
+      const prev = TIER2_COMPRESSION_LADDER[i - 1]!;
+      const step = TIER2_COMPRESSION_LADDER[i]!;
+      expect(step.maxEdge).toBeLessThan(prev.maxEdge);
+      expect(step.quality).toBeLessThan(prev.quality);
+    }
+  });
+
+  it('uses valid JPEG quality values throughout', () => {
+    for (const step of TIER2_COMPRESSION_LADDER) {
+      expect(step.quality).toBeGreaterThan(0);
+      expect(step.quality).toBeLessThanOrEqual(1);
+      expect(step.maxEdge).toBeGreaterThan(0);
+    }
+  });
+
+  it('ends small enough to plausibly fit, but still legible', () => {
+    const last = TIER2_COMPRESSION_LADDER[TIER2_COMPRESSION_LADDER.length - 1]!;
+    expect(last.maxEdge).toBeLessThanOrEqual(600);
+    // An ID card below ~300px is not readable, and a soft image beats a rejection.
+    expect(last.maxEdge).toBeGreaterThanOrEqual(300);
+  });
+});
+
+describe('scaledDimensions', () => {
+  it('never scales up', () => {
+    expect(scaledDimensions(400, 300, 1400)).toEqual({ width: 400, height: 300 });
+  });
+
+  it('bounds the longest edge and preserves the aspect ratio', () => {
+    // Landscape: width is the long edge.
+    expect(scaledDimensions(4000, 3000, 1000)).toEqual({ width: 1000, height: 750 });
+    // Portrait: height is, and the same rule has to apply.
+    expect(scaledDimensions(3000, 4000, 1000)).toEqual({ width: 750, height: 1000 });
+  });
+
+  it('never returns a zero dimension', () => {
+    // A 0 dimension throws in both canvas and ImageManipulator, so an extreme
+    // panorama must clamp to 1 rather than round down to nothing.
+    const r = scaledDimensions(10_000, 5, 440);
+    expect(r.height).toBeGreaterThanOrEqual(1);
+    expect(r.width).toBe(440);
+  });
+
+  it('survives a missing or nonsense source size', () => {
+    // ImagePicker assets can arrive without width/height; 0 must not produce NaN.
+    expect(scaledDimensions(0, 0, 900)).toEqual({ width: 1, height: 1 });
+    expect(scaledDimensions(NaN, NaN, 900)).toEqual({ width: 1, height: 1 });
   });
 });
