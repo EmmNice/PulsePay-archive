@@ -151,7 +151,7 @@ export default function HomeScreen() {
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
           <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Recent activity</Text>
-          <TouchableOpacity onPress={() => {}}>
+          <TouchableOpacity onPress={() => router.push('/transactions')}>
             <Text style={[styles.seeAll, { color: colors.primary }]}>See all</Text>
           </TouchableOpacity>
         </View>
@@ -169,7 +169,14 @@ export default function HomeScreen() {
           </View>
         ) : (
           (txQ.data ?? []).slice(0, 10).map((tx) => (
-            <TransactionItem key={tx.id} tx={tx} />
+            <TransactionItem
+              key={tx.id}
+              tx={tx}
+              myWalletId={walletQ.data?.id ?? null}
+              onPress={() =>
+                router.push({ pathname: '/transaction-detail', params: { id: String(tx.id) } })
+              }
+            />
           ))
         )}
       </View>

@@ -42,6 +42,7 @@ export default function MoreScreen() {
       route: '/kyc',
       color: colors.primary,
     },
+    { icon: 'list', label: 'Transactions', route: '/transactions', color: colors.primary },
     { icon: 'bell', label: 'Notifications', route: '/notifications', color: colors.primary },
     { icon: 'gift', label: 'Referrals', route: '/referrals', color: colors.primary },
     { icon: 'settings', label: 'Settings', route: '/settings', color: colors.foreground },
