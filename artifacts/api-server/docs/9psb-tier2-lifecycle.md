@@ -63,38 +63,100 @@ All three granted Tier 2 without provider approval, and none was visible offline
 Real code paths throughout: webhook parsing, Basic Auth, confirmation, promotion,
 and every database write.
 
-## NOT proven
+## NOT proven — and why it cannot be, before go-live
 
-**9PSB has not approved the upgrade.** The real submitted upgrade
-(account `11000901xx`) still reports `Pending` — checked repeatedly over ~30 minutes.
-A review is a human or batch action on the provider's side and cannot be triggered
-from here.
+**9PSB does not approve upgrades in the sandbox. They begin reviewing when we go
+live.** This is a property of the environment, not a queue we are waiting on: the
+real submitted upgrade on account `11000901xx` reports `Pending` and will report
+`Pending` indefinitely. There is no request to make and no delay to wait out.
 
-So the approval branch is verified against **9PSB's documented and observed response
-shapes**, with only the provider's answer to `upgrade_status` stubbed. What remains
-unverified is the provider's own behaviour at approval time:
+Two things follow, and both matter more than the missing test.
+
+### 1. The approval branch's first real execution will be in production
+
+It is verified against 9PSB's **documented and observed response shapes**, with only
+the provider's answer to `upgrade_status` stubbed. What stays unverified is the
+provider's own behaviour at approval time:
 
 - the exact wording 9PSB uses on a real approval — we accept `Completed`, `Complete`
-  and `Approved`; if they send something else, `applyAccountUpgrade` logs
-  "Unrecognised upgrade status" and changes nothing, which is the safe direction but
-  would leave the customer on Tier 1
-- whether the §9b webhook actually fires on approval, and its real body shape
-- the ID-date wire format: the collection types `idIssueDate`/`idExpiryDate` as
-  `<dateTime>` with no example. We send `yyyy-MM-dd` via `toPsbIdDate` — one place to
-  change. The sandbox accepted it, but acceptance at submission is not proof it
-  parses correctly at review time.
-- the gender mapping (`0 = Male, 1 = Female`). The collection's `open_wallet` example
-  pairs a male name with `gender: 1`, contradicting us. Sample data, and a previous
-  fix already corrected this mapping once, so it was left alone. **Confirm with 9PSB.**
+  and `Approved`, matched on the whole string. A status that merely *contains* one of
+  those (`"Approved Successfully"`) does not match. `applyAccountUpgrade` then changes
+  nothing, which is right for the individual record and bad for the business: every
+  approved customer stays on Tier 1 with Tier 1 limits and no card, while their own
+  screen reads "still reviewing", so nobody reports it.
 
-### To close it out
+  **This is now alerted rather than logged.** An unrecognised status records a
+  `kyc_upgrade_status_unrecognised` security event at `high` severity — persisted to
+  `security_events`, visible in the admin security feed, and emailed on the first
+  occurrence, carrying the verbatim provider wording and the affected user id. The
+  fix is then a one-line addition to the accepted list. Covered by
+  `tier2-lifecycle.integration.test.ts`.
 
-1. Ask 9PSB to approve the pending upgrade on `11000901xx` (or tell us how a sandbox
-   review is completed).
-2. Re-run `node -e` against `upgrade_status` until `data.message` changes, and record
-   the exact wording.
-3. Capture the real §9b webhook body when it fires.
-4. If the wording is not one we accept, add it to `applyAccountUpgrade`.
+  Alerting needs `ADMIN_EMAIL` **and** a working email provider (`emailDeliverable()`);
+  the `security_events` row is written either way.
+- whether the §9b webhook fires on approval at all, and its real body shape
+- the `idIssueDate` / `idExpiryDate` wire format, and the gender mapping — both
+  accepted at submission, neither confirmed against a review
 
-Until step 2 returns something other than `Pending`, the Tier 2 integration is
-**submission-proven and approval-simulated**, not end-to-end complete.
+Each is a numbered item in the checklist below.
+
+### 2. In the sandbox, nobody reaches Tier 2 through the provider path
+
+So every Tier-2-gated feature is unreachable end-to-end in the sandbox by design.
+`POST /api/cards/create` requires `kycTier >= 2` and returns 403 below it, which means
+USD virtual cards cannot be exercised at all by completing the real KYC flow here.
+
+The sanctioned way to test those features before go-live is the **admin override**,
+not a code change or a test-mode flag:
+
+```
+PATCH /api/admin/users/:userId/kyc     { "kycTier": 2 }
+```
+
+Admin-authenticated, `kycTier` validated 0–3, and recorded in the audit log as
+`ADMIN_KYC_OVERRIDE` with the tier — so a granted tier with no identity check behind
+it is always attributable.
+
+It is enough to unblock testing: transfer limits read `TIER_LIMITS[kycTier]`, card
+creation reads `kycTier`, and the KYC screen's Tier 2 milestone reads
+`tier2MilestoneState`, which treats `kycTier >= 2` as verified. All three follow the
+override.
+
+What it does **not** do is write `ninVerified` or `identityStatus`, so those columns
+stay stale on an overridden account. Nothing user-facing depends on them for Tier 2,
+but do not read an overridden account as evidence about the webhook path, and do not
+use one to sanity-check compliance reporting.
+
+## Go-live verification checklist
+
+Approval becomes verifiable the moment 9PSB starts reviewing. These are the things to
+capture on the first real upgrade, because they are the ones the sandbox could not
+answer:
+
+1. **Does the §9b webhook actually fire on approval?** Check `webhook_logs` for an
+   `account_upgrade` row. If nothing arrives, `upgrade_status` polling is the fallback
+   and needs scheduling — nothing polls today.
+2. **The verbatim approval wording.** Read `data.message` from `upgrade_status`, or the
+   security alert if it was not recognised. Add it to the accepted list in
+   `applyAccountUpgrade` if it differs. Do not broaden the match to a substring —
+   `"Declined"` and `"Not Approved"` must keep failing closed.
+3. **The real webhook body shape**, recorded verbatim next to the captured sandbox
+   responses in `PsbInboundWebhook`, so the next change has ground truth.
+4. **Confirm the customer actually moved**: `kycTier = 2`, `ninVerified = true`,
+   `identityStatus = VERIFIED`, limits raised, card creation permitted.
+5. **`idIssueDate` / `idExpiryDate` wire format.** The collection types these as
+   `<dateTime>` with no example; we send `yyyy-MM-dd` via `toPsbIdDate`. Sandbox
+   acceptance at submission is not proof it parses at review time. A rejection
+   mentioning dates points at `toPsbIdDate` — one function, one place to change.
+6. **Confirm the gender mapping with 9PSB** (`0 = Male, 1 = Female`). The collection's
+   `open_wallet` example pairs a male name with `gender: 1`, contradicting us. It was
+   left alone deliberately — it is sample data, and a previous fix already corrected
+   this mapping once — but it is unconfirmed, and a wrong mapping is a KYC mismatch
+   that presents as an unexplained decline.
+
+Watch the first batch of real upgrades for `kyc_upgrade_status_unrecognised` in the
+admin security feed. One such event means every approval since it started is stuck.
+
+Until item 2 is answered by the provider, the Tier 2 integration is
+**submission-proven and approval-simulated**: correct against every outcome 9PSB
+documents, unverified against the one it has not yet sent us.

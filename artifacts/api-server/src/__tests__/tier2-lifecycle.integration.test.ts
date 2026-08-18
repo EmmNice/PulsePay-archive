@@ -26,11 +26,12 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
  * every database write. Stubbed: ONLY 9PSB's answer to `upgrade_status`, using
  * response bodies captured verbatim from the sandbox.
  *
- * The sandbox cannot be made to approve an upgrade on demand — a review is a
- * human/batch action on the provider's side, and our real submitted upgrade is
- * still Pending. So the provider's approval itself remains unverified; see
- * docs/9psb-tier2-lifecycle.md. What is verified is that OUR system reacts
- * correctly to each outcome the provider can report.
+ * The sandbox never approves an upgrade at all: 9PSB begins reviewing when we go
+ * live, so the real submitted upgrade reports Pending indefinitely. The provider's
+ * approval is therefore unverifiable before go-live — not queued, not slow — which
+ * is exactly why these outcome branches are pinned here instead. What is verified is
+ * that OUR system reacts correctly to each outcome 9PSB documents.
+ * See docs/9psb-tier2-lifecycle.md for what remains open and the go-live checklist.
  *
  * Gated on TIER2_LIFECYCLE_DB=1. `scripts/run-tier2-lifecycle.sh` starts a
  * throwaway server, runs this, and stops it. Imports are dynamic and inside
@@ -67,6 +68,7 @@ let sql: any;
 let users: any;
 let virtualAccounts: any;
 let webhookLogs: any;
+let securityEvents: any;
 let eq: any;
 let inArray: any;
 let handleInboundWebhook: any;
@@ -92,7 +94,7 @@ const STATUS_DECLINED = {
 describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
   beforeAll(async () => {
     ({ db } = await import("../db.js"));
-    ({ users, virtualAccounts, webhookLogs } = await import("@workspace/db"));
+    ({ users, virtualAccounts, webhookLogs, securityEvents } = await import("@workspace/db"));
     ({ eq, inArray, sql } = await import("drizzle-orm"));
     ({ handleInboundWebhook } = await import("../webhooks/handleInboundWebhook.js"));
     ({ PsbInboundWebhook } = await import("../webhooks/PsbInboundWebhook.js"));
@@ -100,7 +102,11 @@ describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
 
   /** Fresh customer at Tier 1 with a provisioned account, as after BVN verification. */
   async function reset(tier = 1): Promise<void> {
-    await db.execute(sql`TRUNCATE TABLE webhook_logs, virtual_accounts, users CASCADE`);
+    // `security_events.user_id` carries no FK, so it is not reached by CASCADE and
+    // has to be truncated explicitly or the anomaly test sees a previous run's rows.
+    await db.execute(
+      sql`TRUNCATE TABLE webhook_logs, virtual_accounts, security_events, users CASCADE`,
+    );
     await db.insert(users).values({
       id: USER_ID,
       email: "tier2@example.com",
@@ -256,6 +262,63 @@ describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
     expect(u.ninVerified).toBe(false);
     expect(u.identityStatus).toBe("FAILED");
     expect(u.kycRejectionReason).toBeTruthy();
+  });
+
+  /**
+   * The failure mode that can only ever appear in production.
+   *
+   * Approval cannot be exercised in the sandbox — 9PSB only reviews upgrades once
+   * we are live — so the first real execution of the approval branch will be against
+   * real customers. If the wording is not an exact match for one we accept, the safe
+   * behaviour (change nothing) means every approved customer silently stays on Tier
+   * 1 after passing verification, and their own view of it reads "still reviewing".
+   *
+   * "Approved Successfully" is the wording used here on purpose: the match is on the
+   * whole uppercased string, so a status that *contains* an accepted word still
+   * misses. That is the realistic drift, not some exotic value.
+   *
+   * So the assertion is not only "nothing changed" — it is that the anomaly left a
+   * durable, attributable record. Without it this branch is a silent stuck-customer
+   * bug with a console warning as its only trace.
+   */
+  it("records and alerts on an approval spelling it does not recognise", async () => {
+    await reset();
+    await deliverUpgradeWebhook(
+      {
+        status: "SUCCESS",
+        message: "Status request successful",
+        data: { message: "Approved Successfully", status: "Successful" },
+      },
+      "Approved Successfully",
+    );
+
+    // Unchanged in both directions: not promoted, and NOT recorded as a decline.
+    const u = await row();
+    expect(u.kycTier).toBe(1);
+    expect(u.ninVerified).toBe(false);
+    expect(u.identityStatus).not.toBe("VERIFIED");
+    expect(u.identityStatus).not.toBe("FAILED");
+    expect(u.kycRejectionReason).toBeNull();
+
+    const events = await db
+      .select({
+        type: securityEvents.type,
+        severity: securityEvents.severity,
+        userId: securityEvents.userId,
+        details: securityEvents.details,
+      })
+      .from(securityEvents)
+      .where(eq(securityEvents.type, "kyc_upgrade_status_unrecognised"));
+
+    expect(events).toHaveLength(1);
+    // "high" is what makes logSecurityEvent alert rather than only persist.
+    expect(events[0].severity).toBe("high");
+    // Attributable to the customer who is stuck, not just to an account number.
+    expect(events[0].userId).toBe(USER_ID);
+    // The exact provider wording must survive into the record, or whoever reads
+    // the alert cannot add the spelling without reproducing the webhook.
+    expect(events[0].details).toContain("Approved Successfully");
+    expect(events[0].details).toContain(ACCOUNT);
   });
 
   it("cannot demote a customer who already reached Tier 3", async () => {

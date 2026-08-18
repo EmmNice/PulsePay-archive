@@ -659,20 +659,51 @@ async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Pr
     return;
   }
 
-  if (!approved && !declined) {
-    // An unrecognised status must not be silently treated as a decline — that
-    // would wrongly mark a user's identity as FAILED.
-    console.warn(
-      `${tag} Unrecognised upgrade status "${evt.upgradeStatus}" for ${evt.accountNumber} — ` +
-        `leaving KYC state unchanged. Add this status if 9PSB has introduced it.`,
-    );
-    return;
-  }
-
   const [va] = await db
     .select({ userId: virtualAccounts.userId })
     .from(virtualAccounts)
     .where(eq(virtualAccounts.accountNumber, evt.accountNumber));
+
+  if (!approved && !declined) {
+    /*
+     * An unrecognised status must not be treated as a decline — that would wrongly
+     * mark a real customer's identity FAILED. So nothing is changed, which is the
+     * safe choice for the individual record and a dangerous one for the business:
+     * if this string is how 9PSB has started spelling an approval, then every
+     * upgraded customer silently stays on Tier 1 — Tier 1 limits, no virtual card —
+     * after passing verification, and the only trace is a log line nobody reads.
+     *
+     * The customer cannot report it (their side looks like "still reviewing") and
+     * approval cannot be exercised in the sandbox at all, so this branch's first
+     * real-world execution will be in production. It is therefore recorded as a
+     * high-severity security event: persisted to `security_events`, visible in the
+     * admin security feed, and emailed on the first occurrence.
+     *
+     * The account is resolved before this check so the record names the user who is
+     * stuck rather than only an account number. `userId` stays nullable — an
+     * unrecognised status for an account we do not know is still worth recording,
+     * and is the more specific of the two anomalies.
+     */
+    console.warn(
+      `${tag} Unrecognised upgrade status "${evt.upgradeStatus}" for ${evt.accountNumber} — ` +
+        `leaving KYC state unchanged. Add this status if 9PSB has introduced it.`,
+    );
+    await logSecurityEvent("kyc_upgrade_status_unrecognised", {
+      userId: va?.userId ?? null,
+      endpoint: "webhook:9psb:account-upgrade",
+      details:
+        `9PSB reported upgrade status "${evt.upgradeStatus ?? ""}" for account ` +
+        `${evt.accountNumber}${va?.userId ? "" : " (no matching virtual account)"}. ` +
+        `Recognised outcomes are Completed/Complete/Approved and Declined/Rejected/Failed, ` +
+        `so no tier was granted and no decline was recorded. If this is an approval ` +
+        `spelling, this customer — and every other upgraded customer — is stuck on ` +
+        `Tier 1: add the spelling to applyAccountUpgrade in ` +
+        `src/webhooks/handleInboundWebhook.ts.` +
+        (evt.upgradeMessage ? ` Provider message: "${evt.upgradeMessage}".` : ""),
+    });
+    return;
+  }
+
   if (!va?.userId) {
     console.warn(`${tag} Upgrade for unknown account ${evt.accountNumber}`);
     return;
