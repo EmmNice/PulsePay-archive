@@ -1,10 +1,19 @@
-# Decision required — PostgreSQL architecture for Payment Collection
+# Decision — PostgreSQL architecture for Payment Collection
 
-**Status: AWAITING OWNER APPROVAL. Nothing has been implemented.** No database has been created, no
-connection string configured, no proxy enabled, and no consumer infrastructure touched.
+**Status: OPTION A APPROVED by the owner, 2026-08-18.** Payment Collection gets its **own PostgreSQL
+database in its own Railway project**. The main PulsePay consumer PostgreSQL stays completely
+separate. Public TCP access is **not** enabled, and the consumer database and its networking are
+**not** modified.
 
-This document exists because a fact about Railway invalidates an assumption in the previously
-approved design, and the correction is a decision rather than a detail.
+Option B (cross-project access to the consumer database) is **rejected and closed**. It is retained
+below as the record of why, not as a fallback to reach for.
+
+**Infrastructure state: still nothing created.** Approving the architecture is not approval to
+deploy. No Railway project, database, connection string or proxy exists yet — the owner approves the
+final Railway configuration and domains before anything is created. See `RAILWAY-SETUP.md`.
+
+This document exists because a fact about Railway invalidated an assumption in the previously
+approved design, and the correction was a decision rather than a detail.
 
 ---
 
@@ -114,7 +123,7 @@ product without also rewinding the bank" is close to unacceptable.
 
 ---
 
-## 4. Recommendation — **Option A**, for this stage
+## 4. Recommendation — **Option A**, for this stage *(approved)*
 
 1. **Option B cannot be done within the constraints.** It requires enabling a public proxy on the
    consumer's database, which is a modification to consumer infrastructure.
@@ -133,36 +142,77 @@ product without also rewinding the bank" is close to unacceptable.
    least-privilege role, own RLS, and the `DB-ROLES` provisioning runbook — all unchanged. Option A
    changes only *which instance* those live on.
 
-**Honest note on the deviation:** this departs from "shared PostgreSQL infrastructure where
-appropriate". My assessment is that Railway's project-scoped networking makes *appropriate* not apply
-here — sharing would cost more than it saves and would require touching consumer infrastructure. If
-cost is the deciding factor, say so and Option B can be specified properly instead; it is workable,
-just worse on the dimensions above.
+**Honest note on the deviation:** this departs from the earlier "shared PostgreSQL infrastructure
+where appropriate". My assessment was that Railway's project-scoped networking makes *appropriate*
+not apply here — sharing would cost more than it saves and would require touching consumer
+infrastructure. **The owner accepted this and approved Option A on 2026-08-18**, with the added
+constraints that public TCP access stays off and the consumer database and its networking are not
+modified.
 
 ---
 
-## 5. What I will do on approval of Option A
+## 5. The approved architecture, and its constraints
 
-Nothing until you approve. Then, in order:
+As approved:
 
-1. Add a PostgreSQL service to the **Collect** Railway project (no consumer change).
-2. Run the `DB-ROLES` runbook on it: migrate as the owner, create `collect_app` with least privilege,
-   verify RLS is forced, and confirm the app role cannot bypass it. Runbook already written in
-   `EXTERNAL-DEPENDENCIES.md`.
-3. Set `COLLECT_DATABASE_URL` to the **private** `collect_app` connection string, and
-   `COLLECT_MIGRATION_DATABASE_URL` to the owner string used only by the migration step.
-4. Leave the TCP proxy **disabled**; enable it only transiently if an operator needs psql access, and
-   document that.
-5. Confirm `GET /v1/ready` reports the database healthy.
+| | |
+|---|---|
+| Database | A PostgreSQL service **inside the Collect Railway project** |
+| Consumer PostgreSQL | **Untouched.** Not shared, not proxied, not reconfigured. No consumer networking change of any kind |
+| Reachability | **Private networking only** (`*.railway.internal`) |
+| Public TCP proxy | **Not enabled** — neither on Collect's database nor on the consumer's |
+| Data design | Unchanged from the approved design: own `collect` schema, own tables, `collect_app` least-privilege runtime role, forced RLS |
+| Runtime credential | `COLLECT_DATABASE_URL` = `collect_app`. **Never the owner** — RLS does not apply to a superuser, so using the owner silently disables tenant isolation |
+| Migration credential | `COLLECT_MIGRATION_DATABASE_URL` = schema owner, used only by the migration step |
 
-## 6. If you choose Option B instead
+### 5.1 One consequence worth stating plainly: migrations must run inside Railway
 
-I would additionally require, before it is safe:
+"Private networking only, no public TCP proxy" is the right security posture and it has a direct
+operational cost that must not be discovered on deploy day:
 
-- Explicit approval to enable the TCP proxy on the consumer's PostgreSQL (a consumer-infrastructure
-  change), and confirmation of who owns that decision.
-- `sslmode=require` enforced in the connection string, and a check that the driver actually verifies.
+**`*.railway.internal` does not resolve from an operator's laptop.** So migrations cannot be run from
+a checkout against the production database. There is no partial version of this — without the proxy
+the database is simply not reachable from outside the project's network.
+
+The migration step therefore has to execute *inside* the Railway environment. That is why the
+production image now ships the compiled migration CLI and the SQL files, and why the runbook uses a
+Railway **pre-deploy command**:
+
+```
+node artifacts/collect-api/dist/db/cli/migrate.js
+```
+
+The alternative — enabling the TCP proxy whenever a migration is needed — would mean the database is
+publicly reachable exactly when it is being structurally changed, which is the worst possible moment.
+Rejected.
+
+### 5.2 Steps, once the Railway configuration and domains are approved
+
+1. Create the Collect Railway project and add a PostgreSQL service to it (no consumer change).
+2. Run the `DB-ROLES` runbook (`EXTERNAL-DEPENDENCIES.md`): create `collect_app` with least
+   privilege, confirm RLS is forced, and **verify the app role cannot bypass it**. That verification
+   is the difference between believing tenant isolation works and knowing it.
+3. Set `COLLECT_DATABASE_URL` (private, `collect_app`) and `COLLECT_MIGRATION_DATABASE_URL` (owner).
+4. Apply migrations via the pre-deploy command in §5.1.
+5. Leave the TCP proxy disabled. If an operator ever genuinely needs `psql`, that is a deliberate,
+   time-boxed, logged exception — not a standing configuration.
+6. Confirm `GET /v1/ready` reports the database healthy.
+
+## 6. Option B — rejected, and why it stays rejected
+
+Recorded so the question is not silently reopened later. Had Option B been chosen it would have
+required, before being safe:
+
+- Explicit approval to enable the TCP proxy on the consumer's PostgreSQL — a consumer-infrastructure
+  change, which the owner has ruled out.
+- `sslmode=require` enforced, and verification that the driver actually validates rather than merely
+  requesting TLS.
 - A privilege audit proving `collect_app` cannot read a single consumer table, re-run as a test.
 - An accepted answer to: *how do we restore Collect to a point in time without rewinding consumer
-  banking?* If there is no answer, this option should not be chosen for a financial system.
-- A connection-limit budget split between the two products, and alerting before exhaustion.
+  banking?* There is no good answer, which is the strongest single reason this option is wrong for a
+  financial system.
+- A connection-limit budget split between the two products, with alerting before exhaustion.
+
+If cost ever makes cross-project access tempting again, the question to ask first is not "can we
+share the database" but "can Collect get what it needs from an API call" — which today it does not
+need at all, since it reads no consumer data.

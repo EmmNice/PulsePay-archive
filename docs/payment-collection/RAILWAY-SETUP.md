@@ -3,11 +3,17 @@
 **What must be created in Railway, exactly.** Payment Collection goes into its **own Railway project**,
 entirely separate from the PulsePay consumer project. Nothing in the consumer project is modified.
 
-**No infrastructure has been created.** This is the plan, awaiting your approval. The repository now
-contains the build configuration (verified — see §8), but Railway itself is untouched.
+**No infrastructure has been created.** This is the plan. The repository now contains the build
+configuration (verified — see §8), but Railway itself is untouched: no project, no services, no
+database, no domains, no connection string.
 
-> **One decision blocks step 2:** the PostgreSQL architecture. See
-> `DATABASE-ARCHITECTURE-DECISION.md`. Everything else here is independent of that outcome.
+> **Database architecture: decided.** Option A is **approved** — Collect gets its own PostgreSQL
+> inside the Collect project, reached over private networking only, with the public TCP proxy
+> disabled. The consumer PostgreSQL and its networking are not touched. See
+> `DATABASE-ARCHITECTURE-DECISION.md`.
+>
+> **Creating and deploying is still gated.** The owner approves this Railway configuration and the
+> domains in §3 before anything is created.
 
 ---
 
@@ -25,7 +31,7 @@ build if a Collect reference appears in either.
 
 ---
 
-## 2. Services to create — four, plus the database decision
+## 2. Services to create — four, plus a PostgreSQL
 
 All four are deployed from the same repository, each with its **own Dockerfile path** and its **own
 watch paths**, so a change to one does not redeploy the others. Config-as-code lives beside each app;
@@ -43,13 +49,29 @@ a service's root directory ([Railway: Config as Code](https://docs.railway.com/c
 Leave each service's **root directory unset**: the Dockerfiles build from the repository root because
 this is a pnpm workspace and the frontends depend on the `@workspace/collect-ui` package.
 
-**PostgreSQL: do not create it yet.** Which instance Collect uses is the open decision in
-`DATABASE-ARCHITECTURE-DECISION.md`.
+### 2.1 The fifth service: PostgreSQL
 
-If you approve **Option A** (recommended), add a PostgreSQL service to *this* project and Collect
-reaches it privately. If you approve **Option B**, no database service is created here, but enabling
-the consumer database's TCP proxy is required — which is a consumer-infrastructure change needing its
-own approval.
+| | |
+|---|---|
+| What | Railway's PostgreSQL template, added to the **Collect** project |
+| Reached over | **Private networking only** — the `*.railway.internal` host |
+| Public TCP proxy | **Leave disabled.** This is a standing configuration, not a convenience toggle |
+| Consumer database | **Not touched.** Not shared, not proxied, not reconfigured |
+
+Two variables come off it, and the distinction between them is the whole security model:
+
+| Variable | Role | Used by |
+|---|---|---|
+| `COLLECT_DATABASE_URL` | `collect_app`, least privilege | the running service |
+| `COLLECT_MIGRATION_DATABASE_URL` | schema **owner** | the migration step only (§5) |
+
+**Never point `COLLECT_DATABASE_URL` at the owner.** Row-level security does not apply to a
+superuser even with `FORCE ROW LEVEL SECURITY` set, so that single substitution silently disables
+tenant isolation across every merchant. The service refuses to start if its runtime connection is a
+superuser, which is a guard, not a licence to be careless.
+
+Provision the roles with the `DB-ROLES` runbook in `EXTERNAL-DEPENDENCIES.md`, and do not skip its
+verification step.
 
 ---
 
@@ -85,7 +107,8 @@ Set per service, in the Collect project only. Railway provides `PORT` — never 
 | Variable | Value / notes |
 |---|---|
 | `COLLECT_APP_ENV` | `production` (or `sandbox`). Stated explicitly, never inferred |
-| `COLLECT_DATABASE_URL` | **The `collect_app` least-privilege role — never the owner.** RLS is not enforced against a superuser, so using the owner here silently disables tenant isolation. Value depends on the pending database decision |
+| `COLLECT_DATABASE_URL` | The **private** connection string for the Collect PostgreSQL (§2.1), as the `collect_app` least-privilege role — **never the owner.** RLS is not enforced against a superuser, so using the owner here silently disables tenant isolation |
+| `COLLECT_MIGRATION_DATABASE_URL` | The same database as the schema **owner**. Read only by the migration step (§5), never by the running server |
 | `COLLECT_API_KEY_PEPPER` | Random ≥32 bytes. Mixed into API-key hashes so a database leak yields no usable credential |
 | `COLLECT_ENCRYPTION_KEY` | AES-256 key, 32 bytes as hex or base64. Encrypts MFA secrets and webhook signing secrets; both features return a named 501 without it |
 | `COLLECT_CORS_ALLOWED_ORIGINS` | The three frontend origins, comma-separated. **Fails closed** — unset allows no browser origin, so a missing entry looks like a broken login |
@@ -101,8 +124,7 @@ Set per service, in the Collect project only. Railway provides `PORT` — never 
 **Optional, with sane defaults**
 
 `COLLECT_RATE_LIMIT_MAX` (300) · `COLLECT_RATE_LIMIT_WINDOW_MS` (60000) ·
-`COLLECT_AUTH_RATE_LIMIT_MAX` (60) · `COLLECT_AUTH_RATE_LIMIT_WINDOW_MS` (60000) ·
-`COLLECT_MIGRATION_DATABASE_URL` (owner role, used only by the migration step — see §5)
+`COLLECT_AUTH_RATE_LIMIT_MAX` (60) · `COLLECT_AUTH_RATE_LIMIT_WINDOW_MS` (60000)
 
 **Flutterwave — all currently blocked upstream** (`FLW-CRED`; see `EXTERNAL-DEPENDENCIES.md`). The
 service boots without them and refuses provider calls with a named reason rather than faking one:
@@ -127,21 +149,38 @@ credentials at all, and the admin console has none to send yet.
 
 ---
 
-## 5. Migrations
+## 5. Migrations — they must run *inside* Railway
 
-Migrations are **not** run on container start. They need the **owner** role while the service runs as
-`collect_app`, and running them on boot would have every replica racing the same DDL.
+Two constraints combine here, and together they rule out the obvious approach.
 
-Run them as a one-off, before the first API deploy and before each deploy that adds a migration:
+1. Migrations need the **owner** role, while the service runs as `collect_app`. And they must not run
+   on container start: every replica would race the same DDL, and the process holding least-privilege
+   rights would need owner rights to do it.
+2. The database is on **private networking with no public TCP proxy**, so `*.railway.internal` **does
+   not resolve from your laptop.** Running migrations from a checkout against production is not
+   possible — not awkward, not slow: not possible.
+
+So the migration step runs in the Railway environment, as a **pre-deploy command** on the
+`collect-api` service:
+
+```
+node dist/db/cli/migrate.js
+```
+
+The production image ships the compiled CLI and the SQL files for exactly this reason. It reads
+`COLLECT_MIGRATION_DATABASE_URL` (owner) and ignores the runtime connection. To inspect state without
+applying anything, the same image has `node dist/db/cli/status.js`.
+
+**Do not enable the TCP proxy to run a migration.** That would expose the database publicly at the
+precise moment it is being structurally changed. If you ever need interactive `psql`, treat it as a
+deliberate, time-boxed, logged exception.
+
+For local development against a local Postgres, the source scripts remain the convenient path:
 
 ```bash
-COLLECT_APP_ENV=production \
-COLLECT_DATABASE_URL="<OWNER role connection string>" \
+COLLECT_APP_ENV=development \
+COLLECT_MIGRATION_DATABASE_URL="postgresql://…localhost…" \
   pnpm --filter @workspace/collect-api run db:migrate
-
-# then confirm
-COLLECT_DATABASE_URL="<OWNER role connection string>" \
-  pnpm --filter @workspace/collect-api run db:status
 ```
 
 The full role-provisioning runbook — creating `collect_app`, revoking what it must not have, and
@@ -166,13 +205,18 @@ access control.
 
 ## 7. Deployment order
 
-1. **Approve the database architecture** (`DATABASE-ARCHITECTURE-DECISION.md`).
-2. Create the project and, per that decision, the database.
-3. Provision roles and run migrations as the owner (§5).
-4. Deploy `collect-api`; confirm `GET /v1/ready` reports healthy.
-5. Set each frontend's `COLLECT_API_BASE_URL` and deploy the three SPAs.
-6. Attach domains (§3) and confirm `COLLECT_CORS_ALLOWED_ORIGINS` lists all three.
-7. Restrict access to `collect-admin` (§6).
+0. **Owner approves this configuration and the domains in §3.** Nothing below happens before that.
+1. Create the `pulsepay-collect` project (§1). Do not touch the consumer project.
+2. Add the PostgreSQL service (§2.1). Confirm its public TCP proxy is **disabled**.
+3. Provision `collect_app` and verify RLS holds against it — `DB-ROLES` runbook.
+4. Create the `collect-api` service, set its variables (§4.1) including both database URLs, and set
+   the pre-deploy command to `node dist/db/cli/migrate.js` (§5).
+5. Deploy `collect-api`. Confirm the pre-deploy migration applied all five migrations, then that
+   `GET /v1/ready` reports the database healthy.
+6. Set each frontend's `COLLECT_API_BASE_URL` as a **build-time** variable and deploy the three SPAs.
+7. Attach domains (§3) and confirm `COLLECT_CORS_ALLOWED_ORIGINS` lists all three frontend origins.
+8. Restrict access to `collect-admin` (§6).
+9. Run the first-deploy checks in §8 — particularly the `/assets/...` one.
 
 Rolling back any Collect service must not touch the consumer product, and vice versa — that is the
 point of the separate project.
@@ -184,7 +228,17 @@ point of the separate project.
 **Verified by building and inspecting the images in this environment:**
 
 - All four images build from the repository root.
-- Two real deployment breakers were found and fixed this way rather than on your first deploy:
+- **The compiled `collect-api` actually runs.** Executed directly, it validated configuration, loaded
+  `pg` from `node_modules`, and reached the database connection — failing only because no database
+  existed at the address given. Since ESM imports resolve before `main()` executes, every module in
+  the runtime graph loaded successfully. It was re-confirmed to reach the same point with pglite
+  physically deleted, which is what makes the prune safe.
+- **The `collect-api` image contents were enumerated, not assumed** (`docker export`, file by file):
+  `tsx`, `vitest`, `typescript`, `esbuild` and `@electric-sql/pglite` all absent; `pg`, `bcryptjs`,
+  `drizzle-orm`, `zod` present; the entry point, the migration CLI and all five `.sql` files present;
+  zero `.ts` sources and zero test files.
+- Four real deployment breakers were found and fixed this way rather than on your first deploy. The
+  first two are §8's original findings; the last two came out of the build work in §9:
   1. **Alpine vs glibc.** `pnpm-lock.yaml` was generated on glibc and pins a glibc-specific native
      bundler binary, so an Alpine build died on a missing `@rollup/rollup-linux-x64-musl`. All builder
      stages now use `node:22-bookworm-slim`.
@@ -192,17 +246,30 @@ point of the separate project.
      so a developer's previous `dist/` was shipped alongside the freshly built one. The Dockerfiles now
      strip inherited `dist/` and `node_modules/` before installing, and the image was re-inspected to
      confirm it contains exactly the one bundle `index.html` references.
+  3. **A stale `.tsbuildinfo` silently produced an image with no entry point.** `tsc` is incremental,
+     so with the build-info file inherited from the build host and `dist/` deleted, it concluded there
+     was nothing to do and **exited 0 having emitted nothing**. Caught only because the next `COPY`
+     had no directory to copy; on a build host without that file it would have worked, making it the
+     kind of defect that appears months later on a different machine.
+  4. **`--prod` did not prune the test-only database.** See §9. Found by enumerating the image, not by
+     reading the flag's documentation.
 - The frontend bundles contain the injected `COLLECT_API_BASE_URL`, confirming the build argument
   takes effect.
 - Each Caddyfile is present in its image with all the load-bearing directives.
 
 **Not verified — confirm on first deploy:**
 
-- **No container was run.** This sandbox blocks running containers, so the Caddy configuration was
-  reviewed against Railway's own SPA guidance and its presence in the image confirmed, but the
-  serving behaviour was not exercised. On first deploy, check: `/health` returns `ok` (not HTML), a
-  deep link such as `/payments` returns the app shell, and an `/assets/...` request returns the real
-  asset — that last one is the classic `file_server` omission.
+- **No container was run.** This sandbox blocks running containers, so nothing was exercised over
+  HTTP. For the frontends, the Caddy configuration was reviewed against Railway's own SPA guidance and
+  confirmed present in each image, but not served. On first deploy, check: `/health` returns `ok` (not
+  HTML), a deep link such as `/payments` returns the app shell, and an `/assets/...` request returns
+  the real asset — that last one is the classic `file_server` omission.
+- **`collect-api` reaching a *working* database.** It was proven to boot and attempt a connection, but
+  never to complete one, so nothing past the connection — the superuser check, the expiry sweep, the
+  webhook dispatcher, `GET /v1/ready` — has been observed running. Confirm `/v1/ready` on first
+  deploy.
+- **The pre-deploy migration command.** The compiled CLI was run far enough to prove it loads all five
+  SQL files from `dist/`, but it has never applied a migration to a real database.
 - **Railway's per-service config-as-code path.** There are community reports of the field being
   ignored under some builders. If a service ignores its `railway.json`, set the Dockerfile path and
   health check directly in the service settings instead; the outcome is identical.
@@ -210,16 +277,35 @@ point of the separate project.
 
 ---
 
-## 9. One prerequisite repo change, recommended before first production deploy
+## 9. The `collect-api` production build — applied
 
-`collect-api` has **no build step** — its start command is `tsx src/main.ts`, and `tsx` is a
-devDependency. The image therefore installs devDependencies, which also pulls in `@electric-sql/pglite`
-(a WebAssembly Postgres used only by tests) and starts a TypeScript entry point at runtime.
+Previously flagged here as a prerequisite and now done. `collect-api` used to start with
+`tsx src/main.ts`, which forced devDependencies into the running image and compiled TypeScript at
+every cold start. It now compiles (`pnpm --filter @workspace/collect-api run build`) and starts with
+plain `node dist/main.js`, from a production-only install.
 
-It works, and it is what ships today. It is not what a payments service should run in production: a
-larger image, a slower cold start, and test-only code inside a production artifact.
+Measured on the built image: **370 MB → 269 MB**, with `tsx`, `vitest`, `typescript` and
+`@electric-sql/pglite` all confirmed absent, and `pg`, `bcryptjs`, `drizzle-orm` and `zod` present.
 
-The fix is small — an esbuild bundle to `dist/index.mjs`, exactly as the consumer `api-server` already
-does — after which the image installs `--prod` only and starts with plain `node`. **I have not applied
-it**, because it changes how the service boots and belongs with your approval of this plan. Say the
-word and it is a short, testable change.
+Three things worth knowing, because each was a real trap:
+
+- **The build is `tsc`, not a bundler, and that is deliberate.** `src/db/migrations/files.ts` finds the
+  SQL files by walking three levels up from its own module URL. Because `rootDir` is `src` and
+  `outDir` is `dist`, the emitted file sits at the same depth and the path still resolves. A bundle
+  flattened to one file resolves it to a directory that does not exist, finds **zero** migrations, and
+  reports "already up to date" — a migration step that exits 0 having applied nothing, against a
+  payments database. Verified: the compiled loader finds all five migrations.
+- **`--prod` did not remove the test database.** `drizzle-orm` takes `@electric-sql/pglite` as an
+  optional peer, and this package's devDependency satisfied it, so a production install still
+  materialised 26 MB of WebAssembly Postgres. It is now pruned explicitly, in the same layer as the
+  install — as a separate layer the image measured exactly the same size, because layers are
+  append-only and a deleted file still ships.
+- **A stale `.tsbuildinfo` makes `tsc` emit nothing and exit 0.** The Dockerfile strips it along with
+  `dist/`. Deleting build output without deleting the build-info that describes it is not a clean
+  build, and the failure mode is an image with no entry point and a green build log.
+
+A bundler was tried first and rejected for a second reason: declaring `esbuild` in this package
+shifted pnpm's peer-dependency graph and rewrote **every** workspace package's `vitest` resolution in
+the lockfile. `tsc` needs no new tooling — `typescript` was already the root devDependency this
+package typechecks with, and is now declared here so a filtered install provides it. Lockfile impact:
+three lines.

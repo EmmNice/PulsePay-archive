@@ -18,18 +18,18 @@
  *   · The pnpm workspace and its dependency catalogue — a build-tooling convenience that says
  *     nothing about product boundaries. One repository, two products.
  *
- * WHAT IS NOT YET DECIDED, and must not be assumed by anything in this repository:
+ * WHAT IS EXPLICITLY NOT SHARED — decided 2026-08-18:
  *
- *   · Which Postgres INSTANCE Collect runs on. Collect owns its own `collect` schema, its own
- *     tables, its own least-privilege role and its own row-level security either way — that data
- *     design is settled. Whether that schema lives on a dedicated Collect database or on the
- *     consumer's is an open infrastructure decision awaiting the owner's approval, recorded in
- *     `docs/payment-collection/DATABASE-ARCHITECTURE-DECISION.md`. In particular, nothing here may
- *     assume cross-project database connectivity exists.
+ *   · The database. Collect has its OWN PostgreSQL in its own Railway project, carrying its own
+ *     `collect` schema, its own `collect_app` least-privilege role and its own row-level security.
+ *     The consumer's PostgreSQL is not shared with Collect, not proxied for it, and not
+ *     reconfigured for it. Railway's private network is scoped to one project and environment, so
+ *     cross-project database connectivity does not exist and must not be assumed — the only way to
+ *     manufacture it is a public TCP proxy on the consumer's banking database, which is prohibited.
+ *     Recorded in `docs/payment-collection/DATABASE-ARCHITECTURE-DECISION.md`.
  *
- * Neither the shared workspace nor any shared instance would permit shared code, shared screens,
- * shared navigation, shared staff tooling or a shared deployment. This file draws that line
- * precisely.
+ * The shared workspace does not permit shared code, shared screens, shared navigation, shared staff
+ * tooling or a shared deployment. This file draws that line precisely.
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
@@ -527,24 +527,175 @@ describe("each Collect service carries its own deployment configuration", () => 
     }
   });
 
-  it("leaves the database instance decision open, rather than presupposing one", () => {
+  it("records the approved database decision, with its reasoning intact", () => {
     /*
-     * The owner has not yet approved where Collect's schema lives, and an unapproved decision that
-     * is written down as settled gets implemented by whoever reads it next. The options document
-     * must exist, must present both, and must not have quietly hardened into an instruction.
+     * Option A is approved: Collect has its own PostgreSQL. The document must keep BOTH options and
+     * the comparison that produced the choice — a decision record reduced to its conclusion is the
+     * one that gets casually reversed, because the next person sees a preference rather than an
+     * argument. The rejected option stays visible, marked rejected.
      */
     const decisionPath = path.join(REPO, "docs/payment-collection/DATABASE-ARCHITECTURE-DECISION.md");
     expect(existsSync(decisionPath), "DATABASE-ARCHITECTURE-DECISION.md is missing").toBe(true);
     const decision = readFileSync(decisionPath, "utf8");
-    expect(decision, "the decision document does not present both options").toMatch(/Option A/);
-    expect(decision, "the decision document does not present both options").toMatch(/Option B/);
-    expect(decision.toLowerCase(), "the decision document does not record that it is unapproved")
-      .toMatch(/approv/);
 
-    // And no committed configuration may already point Collect at a database.
-    const setup = readFileSync(path.join(REPO, "docs/payment-collection/RAILWAY-SETUP.md"), "utf8");
-    expect(setup, "RAILWAY-SETUP.md contains a concrete Postgres connection string").not.toMatch(
-      /postgres(ql)?:\/\/[^\s`'"]*[a-z0-9]{16}/i,
+    expect(decision, "the approved option is not recorded as approved").toMatch(
+      /Option A APPROVED|OPTION A APPROVED/i,
     );
+    expect(decision, "the rejected option was deleted rather than marked rejected").toMatch(
+      /Option B/,
+    );
+    expect(decision.toLowerCase(), "the rejection is not recorded").toMatch(/reject/);
+  });
+
+  it("never points Collect at the consumer's database, and never opens a public proxy", () => {
+    /*
+     * THE RULE THE DECISION ACTUALLY CREATED.
+     *
+     * Collect's own database only stays "its own" while nothing reconfigures it into the consumer's.
+     * The two ways that happens are both cheap to write and expensive to discover:
+     *
+     *   · pointing Collect's connection string at the consumer's database, and
+     *   · enabling a public TCP proxy to make that reachable across Railway projects — which puts a
+     *     database holding consumer banking data on the public internet.
+     *
+     * Both are prohibited. This checks the Collect sources and the deployment docs for either.
+     */
+    const offenders: string[] = [];
+
+    // 1. Collect reads its own namespaced variables. A bare DATABASE_URL is Railway's
+    //    auto-injected, project-shared one — reading it is how a service silently acquires
+    //    whatever database happens to be nearby.
+    const thisFile = fileURLToPath(import.meta.url);
+    for (const pkg of COLLECT_PACKAGES) {
+      for (const file of sourceFiles(path.join(ARTIFACTS, pkg))) {
+        // This file names the forbidden variables in order to forbid them. Scanning itself would
+        // make the guard fail on its own definition, and a guard that fails on itself gets deleted.
+        if (file === thisFile) continue;
+        const contents = code(readFileSync(file, "utf8"));
+        if (/process\.env\.DATABASE_URL|["'`]DATABASE_URL["'`]/.test(contents)) {
+          offenders.push(`${path.relative(REPO, file)} reads a non-namespaced DATABASE_URL`);
+        }
+        // The consumer's own database configuration must never be referenced from Collect.
+        if (/PULSEPAY_DATABASE_URL|CONSUMER_DATABASE_URL/.test(contents)) {
+          offenders.push(`${path.relative(REPO, file)} references the consumer's database config`);
+        }
+      }
+    }
+
+    // 2. No Collect deployment configuration may instruct anyone to enable a public TCP proxy.
+    const deployDocs = [
+      "docs/payment-collection/RAILWAY-SETUP.md",
+      "docs/payment-collection/DEPLOYMENT.md",
+    ];
+    for (const relative of deployDocs) {
+      const full = path.join(REPO, relative);
+      if (!existsSync(full)) continue;
+      for (const line of readFileSync(full, "utf8").split("\n")) {
+        /*
+         * Matched per line, and only where the proxy is being turned ON as an instruction.
+         *
+         * Both documents discuss the proxy at length precisely in order to say it stays disabled, so
+         * a search for "enable ... TCP proxy" fires on the sentence that forbids it — which it did on
+         * the first run, against "Do not enable the TCP proxy to run a migration." A guard that flags
+         * its own documentation gets deleted by whoever hits it, so negated mentions are excluded and
+         * only an actual instruction counts.
+         */
+        const mentionsEnabling = /\b(enable|enabling|turn on|switch on)\b[^.]{0,40}\bTCP proxy\b/i;
+        const isNegated =
+          /\b(do not|don't|never|must not|must never|cannot|not enable|rather than|instead of|without|prohibit|forbid|refus|stays? disabled|remains? disabled|leave (it )?disabled|would (have )?require)\b/i;
+        if (mentionsEnabling.test(line) && !isNegated.test(line)) {
+          offenders.push(`${relative} instructs enabling the TCP proxy: "${line.trim()}"`);
+        }
+      }
+    }
+
+    expect(offenders).toEqual([]);
+
+    /*
+     * Proof the rule above is not vacuous. Both of its patterns were narrowed to stop firing on the
+     * documentation that forbids the proxy, and narrowing a guard is exactly how one stops catching
+     * anything. So the real instruction, and the negated mention, are both checked here.
+     */
+    const detects = (line: string): boolean =>
+      /\b(enable|enabling|turn on|switch on)\b[^.]{0,40}\bTCP proxy\b/i.test(line) &&
+      !/\b(do not|don't|never|must not|must never|cannot|not enable|rather than|instead of|without|prohibit|forbid|refus|stays? disabled|remains? disabled|leave (it )?disabled|would (have )?require)\b/i.test(
+        line,
+      );
+
+    expect(detects("Enable the TCP proxy on the consumer's PostgreSQL, then connect."), "would miss a real instruction").toBe(true);
+    expect(detects("2. Turn on the TCP proxy so Collect can reach it."), "would miss a real instruction").toBe(true);
+    expect(detects("**Do not enable the TCP proxy to run a migration.**"), "fires on its own prohibition").toBe(false);
+    expect(detects("Leave the TCP proxy disabled."), "fires on its own prohibition").toBe(false);
+
+    // And the variable scan reached real files rather than an empty set.
+    const scanned = COLLECT_PACKAGES.flatMap((pkg) => sourceFiles(path.join(ARTIFACTS, pkg)));
+    expect(scanned.length, "the Collect packages scanned no files").toBeGreaterThan(50);
+  });
+
+  it("commits no live database credential", () => {
+    // A connection string in the repository is a leaked credential regardless of which database it
+    // points at. The docs use placeholders; this proves they stayed placeholders.
+    const REAL_CONNECTION_STRING = /postgres(ql)?:\/\/[^\s`'"]*[a-z0-9]{16}/i;
+    const offenders: string[] = [];
+
+    for (const relative of [
+      "docs/payment-collection/RAILWAY-SETUP.md",
+      "docs/payment-collection/DEPLOYMENT.md",
+      "docs/payment-collection/DATABASE-ARCHITECTURE-DECISION.md",
+    ]) {
+      const full = path.join(REPO, relative);
+      if (!existsSync(full)) continue;
+      if (REAL_CONNECTION_STRING.test(readFileSync(full, "utf8"))) {
+        offenders.push(`${relative} contains what looks like a real connection string`);
+      }
+    }
+
+    for (const app of COLLECT_SERVICES) {
+      const configPath = path.join(ARTIFACTS, app.name, "railway.json");
+      if (!existsSync(configPath)) continue;
+      const contents = readFileSync(configPath, "utf8");
+      if (/postgres(ql)?:\/\//i.test(contents)) {
+        offenders.push(`${app.name}/railway.json contains a connection string`);
+      }
+    }
+
+    expect(offenders).toEqual([]);
+  });
+
+  it("ships a production build rather than running TypeScript through a dev loader", () => {
+    /*
+     * `collect-api` used to start with `tsx src/main.ts`. That forced devDependencies into the
+     * running image — including `@electric-sql/pglite`, the WebAssembly Postgres the test suite runs
+     * on — so the production artifact contained a second, embedded database. This asserts the
+     * production entry point stays compiled output and does not quietly revert to a loader, which is
+     * the easy thing to do the next time the build is inconvenient.
+     */
+    const manifest = JSON.parse(
+      readFileSync(path.join(ARTIFACTS, "collect-api", "package.json"), "utf8"),
+    ) as { scripts?: Record<string, string> };
+
+    expect(manifest.scripts?.build, "collect-api has no build script").toBeTruthy();
+    expect(manifest.scripts?.start, "collect-api start command").toMatch(/^node\s+dist\//);
+    expect(manifest.scripts?.start, "collect-api starts through a TypeScript loader").not.toMatch(
+      /tsx|ts-node/,
+    );
+
+    /*
+     * And the build must stay `tsc`, not a bundler. `src/db/migrations/files.ts` locates the SQL
+     * migrations by walking three levels up from its own module URL; `rootDir: src` / `outDir: dist`
+     * keeps the emitted file at the same depth, so the path still resolves. A bundle flattened into
+     * one file resolves it to a directory that does not exist, finds zero migrations, and reports
+     * "already up to date" — a migration step that exits 0 having applied nothing.
+     */
+    const buildConfigPath = path.join(ARTIFACTS, "collect-api", "tsconfig.build.json");
+    expect(existsSync(buildConfigPath), "collect-api has no tsconfig.build.json").toBe(true);
+    const buildConfig = readFileSync(buildConfigPath, "utf8");
+    expect(manifest.scripts?.build, "collect-api build does not use tsc").toMatch(/tsc\s+-p/);
+    for (const option of ['"rootDir": "src"', '"outDir": "dist"']) {
+      expect(buildConfig, `tsconfig.build.json must set ${option} to keep migration paths valid`)
+        .toContain(option);
+    }
+    // Tests must be excluded, or the production build emits an import of a devDependency.
+    expect(buildConfig, "tsconfig.build.json does not exclude tests").toMatch(/__tests__/);
   });
 });

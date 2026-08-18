@@ -26,10 +26,12 @@ Shared infrastructure is permitted only where the architecture requires it, and 
 licence to merge deployments. `product-separation.test.ts` asserts Collect stays out of those two
 files, so this decision cannot be quietly reversed.
 
-**The database is the one open question, and it is not decided.** Railway's private network is scoped
-to a single project, so "separate Railway project" and "shared database over private networking" are
-mutually exclusive — see `DATABASE-ARCHITECTURE-DECISION.md`, which is **awaiting owner approval**.
-Nothing in this document assumes an outcome.
+**The database is decided: Collect gets its own PostgreSQL, in the Collect project.** Railway's
+private network is scoped to a single project, so "separate Railway project" and "shared database over
+private networking" are mutually exclusive; sharing would have required exposing the consumer's
+database over a public TCP proxy. Approved 2026-08-18 — the consumer PostgreSQL is not shared, not
+proxied and not reconfigured, and Collect's database is reachable over private networking only. The
+reasoning is in `DATABASE-ARCHITECTURE-DECISION.md`; the runbook is `RAILWAY-SETUP.md`.
 
 ---
 
@@ -117,18 +119,17 @@ essentials:
 | `COLLECT_TRUST_PROXY` | `true` only behind a proxy we control |
 | `COLLECT_RATE_LIMIT_*`, `COLLECT_AUTH_RATE_LIMIT_*` | per-credential and per-IP limits |
 
-**Which PostgreSQL instance this points at is an open decision awaiting approval** —
-`DATABASE-ARCHITECTURE-DECISION.md` sets out the two options (Collect's own database vs controlled
-cross-project access to the consumer's) with their security, cost, backup, migration and operational
-implications, and recommends Collect's own.
+**This points at Collect's own PostgreSQL, in the Collect Railway project**, over private networking,
+with the public TCP proxy disabled. The consumer database is never a valid target for it.
 
-What is **not** in question either way: Collect uses its own `collect` schema, its own tables, its own
-`collect_app` least-privilege role and its own row-level security, and shares no tables with the
-consumer product. Those exist to isolate merchants from each other inside Collect and are unchanged by
-the instance decision.
+Collect uses its own `collect` schema, its own tables, its own `collect_app` least-privilege role and
+its own row-level security, and shares no tables with the consumer product. Those exist to isolate
+merchants from each other inside Collect.
 
-Run migrations before starting: `pnpm --filter @workspace/collect-api run db:migrate` as the **owner**
-role, while the service itself connects as `collect_app`.
+Migrations run as the **owner** role (`COLLECT_MIGRATION_DATABASE_URL`) while the service itself
+connects as `collect_app`. In production they run **inside** Railway as a pre-deploy command, because
+a private-only database does not resolve from an operator's machine — `node dist/db/cli/migrate.js`.
+See `RAILWAY-SETUP.md` §5.
 
 ---
 

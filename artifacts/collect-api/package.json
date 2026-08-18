@@ -8,8 +8,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "build": "tsc -p tsconfig.build.json",
     "dev": "tsx watch src/main.ts",
-    "start": "tsx src/main.ts",
+    "start": "node dist/main.js",
     "db:migrate": "tsx src/db/cli/migrate.ts",
     "db:status": "tsx src/db/cli/status.ts"
   },
@@ -24,6 +25,7 @@
     "@types/node": "catalog:",
     "@types/pg": "^8.20.0",
     "tsx": "catalog:",
+    "typescript": "~5.9.3",
     "vitest": "^4.1.10"
   },
   "engines": {

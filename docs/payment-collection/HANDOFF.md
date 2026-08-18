@@ -96,16 +96,22 @@ feature, module or tab of the consumer app.
 *among the three Collect apps only*. Shared infrastructure is not permission to merge the products,
 and not for convenience.
 
-**The database instance is an OPEN DECISION, not a settled one.** Railway's private network is scoped
-to a single project, so a separate Collect project cannot reach a database in the consumer project
-privately. `DATABASE-ARCHITECTURE-DECISION.md` documents both options and awaits owner approval — do
-not configure a connection string until it is approved. Collect's own `collect` schema,
-`collect_app` least-privilege role and RLS apply either way.
+**The database is decided: Collect has its OWN PostgreSQL in its own Railway project** (approved
+2026-08-18). Railway's private network is scoped to a single project, so a separate Collect project
+cannot privately reach a database in the consumer project — sharing would have meant exposing the
+consumer's banking database over a public TCP proxy. So the two products share **no database
+instance**: the consumer PostgreSQL is not shared, not proxied and not reconfigured, and Collect's is
+reachable over private networking only. Collect's `collect` schema, `collect_app` least-privilege role
+and RLS sit on that dedicated instance. Reasoning: `DATABASE-ARCHITECTURE-DECISION.md`.
 
-**Enforced by `collect-api/src/__tests__/product-separation.test.ts`** — 12 tests that fail the build
-if the boundary is crossed, including one asserting the guard is not vacuous. If it fails, fix the
-crossing, not the test. The rule is also recorded as always-on steering in
-`.kiro/steering/collect-product-separation.md`.
+One operational consequence to know before deploying: a private-only database does not resolve from a
+laptop, so **migrations run inside Railway** as a pre-deploy command, not from a checkout —
+`RAILWAY-SETUP.md` §5.
+
+**Enforced by `collect-api/src/__tests__/product-separation.test.ts`** — tests that fail the build if
+the boundary is crossed, including one asserting the guard is not vacuous, and a section requiring each
+Collect service to carry its own deployment configuration. If it fails, fix the crossing, not the test.
+The rule is also recorded as always-on steering in `.kiro/steering/collect-product-separation.md`.
 
 ### 1.3 The earlier discovery documents are superseded
 
