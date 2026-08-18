@@ -127,12 +127,27 @@ async function readToken(): Promise<string | null> {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (Constants as any)?.easConfig?.projectId;
 
-    const token = await Notifications.getExpoPushTokenAsync(
-      projectId ? { projectId } : undefined,
-    );
+    /*
+     * Named rather than left to fail generically.
+     *
+     * SDK 54 requires a project id, and this app uses a dynamic config
+     * (app.config.ts), which `eas build:configure` refuses to write to — so the id has
+     * to be added to app.json by hand under extra.eas.projectId. Without it
+     * getExpoPushTokenAsync throws a message about the project rather than about the
+     * config, and the settings row would just say the device could not be registered.
+     */
+    if (!projectId) {
+      console.warn(
+        '[notifications] no EAS project id — push tokens cannot be issued. ' +
+          'Run `eas init` and set expo.extra.eas.projectId in app.json.',
+      );
+      return null;
+    }
+
+    const token = await Notifications.getExpoPushTokenAsync({ projectId });
     return token.data ?? null;
   } catch (err) {
-    // Thrown on a simulator, and when the project is not linked to EAS yet.
+    // Thrown on a simulator, and when the project is not reachable.
     console.warn('[notifications] could not obtain a push token', err);
     return null;
   }

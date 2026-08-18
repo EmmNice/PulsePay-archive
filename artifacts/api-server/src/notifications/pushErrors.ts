@@ -129,11 +129,11 @@ export function shouldRetryHttpStatus(status: number): boolean {
 }
 
 /**
- * The backoff schedule, in milliseconds, indexed by attempts already made.
+ * How long to wait before each retry.
  *
- * 1m, 5m, 25m, 2h, 10h — then abandoned. Roughly geometric, reaching half a day so a
- * provider outage measured in hours is ridden out rather than written off, without
- * holding a row forever.
+ * `BACKOFF_MS[n]` is the wait before retry `n + 1`. Five retries: 1m, 5m, 25m, 2h, 10h,
+ * then the row is abandoned. Roughly geometric, reaching half a day so a provider outage
+ * measured in hours is ridden out rather than written off, without holding a row forever.
  */
 export const BACKOFF_MS: readonly number[] = [
   60_000,
@@ -143,16 +143,27 @@ export const BACKOFF_MS: readonly number[] = [
   10 * 60 * 60_000,
 ];
 
-export const MAX_ATTEMPTS = BACKOFF_MS.length;
+/**
+ * Total sends before a row is abandoned: one initial attempt plus a retry per backoff
+ * step. Derived rather than written down, so adding a step cannot leave it unreachable.
+ */
+export const MAX_ATTEMPTS = BACKOFF_MS.length + 1;
 
 /**
  * When to try again, or null when the attempt budget is spent.
  *
- * `attempts` is the count INCLUDING the one that just failed.
+ * `attempts` is the number of failures so far, INCLUDING the one that just happened. So
+ * the wait after the first failure is `BACKOFF_MS[0]`, and the index is `attempts - 1`.
+ *
+ * That off-by-one was wrong here until an integration test drove the real code path. The
+ * function indexed `BACKOFF_MS[attempts]`, and since `attempts` is never 0 when a failure
+ * has just been recorded, the 1-minute step was unreachable: the first retry waited five
+ * minutes and the last step never ran at all. The unit test missed it by calling
+ * `nextAttemptDelayMs(0)` directly — an input production never produces.
  */
 export function nextAttemptDelayMs(attempts: number): number | null {
-  if (attempts >= MAX_ATTEMPTS) return null;
-  return BACKOFF_MS[attempts] ?? null;
+  if (attempts < 1) return BACKOFF_MS[0];
+  return BACKOFF_MS[attempts - 1] ?? null;
 }
 
 /**

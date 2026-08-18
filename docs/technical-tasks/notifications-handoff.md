@@ -14,19 +14,74 @@ for the mobile build.
 
 | Area | State |
 |---|---|
-| Expo push transport (server) | Implemented, unit-tested, **never run against Postgres or Expo** |
-| Database migration | Written, idempotent, **never executed** |
+| Expo push transport (server) | Implemented; **exercised against PostgreSQL 18.4** with a stub Expo endpoint |
+| Database migration | **Executed against a local PostgreSQL 18.4**, twice, and the legacy table dropped. **Never run against production.** |
 | Mobile client (both platforms) | Implemented, bundles to Hermes for iOS and Android |
 | iOS `aps-environment` | Implemented and **verified in generated Xcode projects** |
 | `.well-known` deep-link route | Implemented and tested; **awaiting two values that are not ours to invent** |
 | Legacy Web Push | Removed |
 
-**Nothing here has delivered a notification.** There was no database and no Expo project
-in the environment this was built in. The SQL is asserted as text, the delivery logic is
-unit-tested, and the iOS entitlement was checked by generating real Xcode projects —
-none of which is the same as a round trip through Postgres, APNs and FCM.
+### What is now genuinely verified, and what is not
+
+`scripts/run-push-integration.sh` starts a throwaway PostgreSQL 18.4 — the version
+`database-transfer.md` names as the production target — runs the real migration, and
+drives the real code through 20 assertions. Six consecutive runs pass.
+
+That covers checks 1, 4, 5, 6 and 7 below **at the database level**, including the two
+this document singles out: a shared handset really does end up with one row owned by the
+second user, and a `DeviceNotRegistered` receipt really does set `disabled_at`.
+
+**It is still not a production verification.** What the integration suite does *not*
+cover:
+
+- **No real Expo, APNs or FCM.** The Expo endpoint is a local stub, so nothing proves a
+  notification reaches a handset. Credential errors, payload limits and delivery
+  behaviour are all simulated from Expo's documented responses.
+- **No device.** Nothing has appeared on a screen.
+- **Not the production schema.** The suite creates `users` and `notifications` with only
+  the columns the foreign keys need. A production migration runs against 52 real tables.
+- **Not production data or scale.** One or two rows at a time.
+- **The 15-minute receipt wait is skipped** by ageing `created_at` rather than waiting.
+
+So the migration has been proven to *work*; it has not been *run where it matters*.
+
+### One defect the database found
+
+The backoff was off by one. `nextAttemptDelayMs` indexed `BACKOFF_MS[attempts]`, and
+since `attempts` is never 0 once a failure has been recorded, **the 1-minute first retry
+never happened** — the first retry waited 5 minutes and the 10-hour step was unreachable.
+
+The unit test passed throughout, because it asserted `nextAttemptDelayMs(0) === 60_000`:
+an input production never produces. Only driving the real path through a database
+exposed it. Fixed, and the unit test now asserts real failure counts.
 
 ---
+
+## 1a. Four values that must be supplied, and are not invented here
+
+Nothing below is guessable, and a wrong value for any of them fails in a way that looks
+like a product bug rather than a configuration one. They are listed first because three
+of them block the checks in §5.
+
+| Value | Where it goes | Blocks | Where to get it |
+|---|---|---|---|
+| **EAS project id** | `app.json` → `expo.extra.eas.projectId` | push entirely — no token can be issued | `eas init` |
+| **`EXPO_ACCESS_TOKEN`** | server environment | nothing; push sends without it, unauthenticated | Expo dashboard → Access tokens |
+| **`ANDROID_APP_CERT_FINGERPRINTS`** | server environment | Android App Links | Play Console → App signing → **App signing key** SHA-256 |
+| **`APPLE_APP_TEAM_ID`** | server environment | iOS Universal Links | Apple Developer → Membership |
+
+The EAS project id has to be added **by hand**. `eas build:configure` will not write it,
+because this app uses a dynamic config (`app.config.ts`) and Expo refuses to modify one.
+Until it is set, `getExpoPushTokenAsync` cannot issue a token; the client now logs
+exactly that rather than failing generically, and the settings row reads "Allowed, but
+this device could not be registered".
+
+```jsonc
+// app.json
+"extra": {
+  "eas": { "projectId": "…the id eas init prints…" }
+}
+```
 
 ## 2. Environment variables to set
 
@@ -139,8 +194,24 @@ Do not assume the first one appeared.
 
 ## 5. The seven post-deployment checks
 
-In order. Checks 6 and 7 are the ones that matter most, and check 7 exercises a path the
-previous implementation never got right.
+In order. Each is marked with what the integration suite already establishes, so the
+remaining work on deploy day is only what genuinely needs the real environment.
+
+| Check | Covered by `run-push-integration.sh` | Still needs production |
+|---|---|---|
+| 1. Migration ran | yes, against PG 18.4, twice | run it against the real database |
+| 2. Configuration reported | no | needs the real env vars |
+| 3. A real device registers | no | needs a handset and a real Expo project |
+| 4. Shared handset | **yes** | confirm with two real accounts |
+| 5. One real card spend | yes, with a stub Expo | confirm a notification actually arrives |
+| 6. Replay — no duplicate | **yes** | confirm with a real provider replay |
+| 7. Uninstall → DeviceNotRegistered | **yes**, receipt aged not waited | confirm with a real uninstall and a real 15-minute wait |
+
+Run it first, so deploy day starts from a known-good transport:
+
+```bash
+cd artifacts/api-server && ./scripts/run-push-integration.sh
+```
 
 ### 1. The migration ran
 
@@ -288,3 +359,41 @@ adb shell pm get-app-links ng.com.pulsepay.app
   nothing: a 404 on the script leaves the last-fetched version installed, so every past
   visitor would keep a dead worker indefinitely. Once deployed long enough for active
   browsers to pick it up, the file can be removed for real.
+
+---
+
+## 7. Running the integration suite
+
+```bash
+cd artifacts/api-server
+./scripts/run-push-integration.sh              # all 20
+./scripts/run-push-integration.sh -t "shared"  # one group
+```
+
+It starts its own PostgreSQL on port 55432, creates a throwaway database, runs the gated
+suite and stops the server. It touches nothing else — the data directory is created fresh
+and removed, and `DATABASE_URL` is exported only for the child process.
+
+It needs the postgres binaries on `PATH`. On Amazon Linux:
+
+```bash
+dnf install -y postgresql18-server postgresql18
+```
+
+The suite is gated behind `PUSH_INTEGRATION_DB=1`, so the ordinary `pnpm test` still
+needs no database — it reports the 20 as skipped.
+
+### Two things worth knowing if you edit it
+
+**Every test calls `reset()` as its first line**, rather than relying on a `beforeEach`.
+An earlier version truncated in an outer hook while nested hooks inserted the device each
+test needed, so setup depended on hook nesting and the suite failed in different
+combinations on different runs. Flaky failures that look like product bugs are worse than
+no tests.
+
+**Tests drain through `drainNow()`**, which nudges `next_attempt_at` a couple of seconds
+into the past first. `notifyUser` inserts with `DEFAULT now()` — the PostgreSQL clock —
+and the worker claims rows against a JavaScript `Date`; enqueueing and draining in the
+same breath sits exactly on that boundary, and the row was sometimes skipped. In
+production the cron tick arrives up to a minute later, so it cannot happen there. The one
+test that needs a row *not* to be due calls `drainOutbox` directly, and says so.

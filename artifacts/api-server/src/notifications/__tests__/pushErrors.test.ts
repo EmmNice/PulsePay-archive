@@ -125,19 +125,32 @@ describe("the retry schedule", () => {
       2 * 60 * 60_000,
       10 * 60 * 60_000,
     ]);
-    expect(MAX_ATTEMPTS).toBe(5);
+    // One initial send plus a retry per step.
+    expect(MAX_ATTEMPTS).toBe(6);
   });
 
-  it("hands out each delay in order", () => {
-    expect(nextAttemptDelayMs(0)).toBe(60_000);
-    expect(nextAttemptDelayMs(1)).toBe(5 * 60_000);
-    expect(nextAttemptDelayMs(2)).toBe(25 * 60_000);
-    expect(nextAttemptDelayMs(3)).toBe(2 * 60 * 60_000);
-    expect(nextAttemptDelayMs(4)).toBe(10 * 60 * 60_000);
+  /*
+   * Indexed by the FAILURE COUNT, which is what the worker passes and is never 0 once a
+   * failure has been recorded.
+   *
+   * The earlier version of this test asserted `nextAttemptDelayMs(0) === 60_000` and
+   * passed while the implementation was wrong: it indexed `BACKOFF_MS[attempts]`, so the
+   * first retry waited 5 minutes, the 1-minute step was unreachable, and the 10-hour step
+   * never ran. Testing an input production cannot produce is how that survived. Every
+   * case below is a real failure count.
+   */
+  it("waits one minute after the first failure", () => {
+    expect(nextAttemptDelayMs(1)).toBe(60_000);
   });
 
-  it("gives up once the budget is spent", () => {
+  it("hands out each step in order, and uses every one of them", () => {
+    const used = [1, 2, 3, 4, 5].map((attempts) => nextAttemptDelayMs(attempts));
+    expect(used).toEqual([...BACKOFF_MS]);
+  });
+
+  it("gives up after the last step", () => {
     // null is how the worker is told to abandon rather than reschedule.
+    expect(nextAttemptDelayMs(BACKOFF_MS.length + 1)).toBeNull();
     expect(nextAttemptDelayMs(MAX_ATTEMPTS)).toBeNull();
     expect(nextAttemptDelayMs(MAX_ATTEMPTS + 7)).toBeNull();
   });
