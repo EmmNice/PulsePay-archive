@@ -13,6 +13,7 @@
 import { recordAudit, type AuditAction, type AuditActorType } from "./log.js";
 import type { RequestContext } from "../http/pipeline.js";
 import { header } from "../http/request.js";
+import { merchantOf } from "../rbac/permissions.js";
 
 export interface AuditDetails {
   readonly action: AuditAction;
@@ -50,9 +51,18 @@ function actorIdOf(context: RequestContext): string | null {
  * environment, the actor, the request's IP, user agent and id.
  */
 export function auditFromRequest(context: RequestContext, details: AuditDetails): void {
+  /*
+   * Platform staff belong to no merchant, so `merchantOf` returns null and both
+   * columns fall through to null — which the schema permits precisely for this
+   * case. An admin action that concerns a specific merchant passes `businessId`
+   * explicitly in `details`; one that does not (a currency being enabled, a staff
+   * login) is genuinely platform-wide and recording it against some arbitrary
+   * business would be a fabrication.
+   */
+  const merchant = context.actor ? merchantOf(context.actor) : null;
   const entry = {
-    businessId: details.businessId ?? context.tenant?.businessId ?? context.actor?.businessId ?? null,
-    environment: context.tenant?.environment ?? context.actor?.environment ?? null,
+    businessId: details.businessId ?? context.tenant?.businessId ?? merchant?.businessId ?? null,
+    environment: context.tenant?.environment ?? merchant?.environment ?? null,
     actorType: details.actorType ?? actorTypeOf(context),
     actorId: details.actorId ?? actorIdOf(context),
     actorLabel: details.actorLabel ?? null,

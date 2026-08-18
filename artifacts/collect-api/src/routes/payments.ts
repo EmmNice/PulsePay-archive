@@ -26,9 +26,18 @@ import type { RouteDefinition } from "../http/router.js";
  */
 function transitionActorFor(context: RequestContext): TransitionActor {
   const { actor } = requireActor(context);
-  return actor.kind === "api_key"
-    ? { actorType: "api_key", actorId: String(actor.apiKeyId) }
-    : { actorType: "business_user", actorId: String(actor.businessUserId) };
+  if (actor.kind === "api_key") return { actorType: "api_key", actorId: String(actor.apiKeyId) };
+  if (actor.kind === "business_user") {
+    return { actorType: "business_user", actorId: String(actor.businessUserId) };
+  }
+  /*
+   * Unreachable: this route declares a merchant permission, and `authorize`
+   * denies every merchant permission to a staff actor. Kept as a refusal rather
+   * than a cast so that if that denial were ever weakened, a staff-created
+   * payment fails loudly instead of being recorded as a business user's action —
+   * which would put a false attribution into an append-only transition log.
+   */
+  throw errors.internal("Platform staff cannot create a payment. The pipeline is misconfigured.");
 }
 
 function apiKeyIdOf(context: RequestContext): number | null {

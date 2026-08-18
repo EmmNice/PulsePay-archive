@@ -92,6 +92,18 @@ const AUTH_LIMITED_PATHS: ReadonlySet<string> = new Set([
   "/v1/auth/mfa",
   "/v1/auth/mfa/setup",
   "/v1/auth/mfa/confirm",
+  /*
+   * The staff credential-checking routes, for the same reason and with more at
+   * stake: a guessed staff password reaches every merchant's data rather than
+   * one merchant's. Matching is on the literal `route.path`, so a new staff auth
+   * route that is not listed here is silently unprotected — which is why
+   * `admin-auth.test.ts` asserts this set covers every staff route that checks a
+   * credential.
+   */
+  "/v1/admin/auth/login",
+  "/v1/admin/auth/mfa",
+  "/v1/admin/auth/mfa/setup",
+  "/v1/admin/auth/mfa/confirm",
 ]);
 
 export const rateLimit: Middleware = {
@@ -116,10 +128,19 @@ export const rateLimit: Middleware = {
       return next(context);
     }
 
+    /*
+     * One bucket per credential. Staff get their own namespace rather than
+     * sharing the `user:` one, because the id spaces are different tables — a
+     * `business_users.id` of 7 and a `platform_staff.id` of 7 are unrelated
+     * people, and colliding them would let a busy merchant user exhaust an
+     * operator's budget during an incident.
+     */
     const key =
       actor.kind === "api_key"
         ? `key:${actor.apiKeyId}`
-        : `user:${actor.businessUserId}`;
+        : actor.kind === "platform_staff"
+          ? `staff:${actor.staffId}`
+          : `user:${actor.businessUserId}`;
 
     const decision = deps.rateLimiter.consume(key, deps.now());
     if (!decision.allowed) {

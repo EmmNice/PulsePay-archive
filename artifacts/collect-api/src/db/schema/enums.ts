@@ -255,3 +255,23 @@ export const discrepancyKindEnum = collect.enum("discrepancy_kind", [
   "missing_locally",
   "missing_at_provider",
 ]);
+
+
+/**
+ * PulsePay staff roles for the platform admin console.
+ *
+ * Deliberately a SEPARATE enum from `business_role`, and the matrix that grants
+ * permissions to these roles is a separate table from `role_permissions`. That
+ * table's loader throws on any role it does not recognise as a `business_role`,
+ * so adding a staff role there would break every merchant request in the system.
+ *
+ * `support` is read-only by policy, enforced as an assertion in migration 0006.
+ */
+export const platformStaffRoleEnum = collect.enum("platform_staff_role", [
+  "super_admin",
+  "operations",
+  "support",
+  "finance",
+  "technical",
+  "compliance",
+]);

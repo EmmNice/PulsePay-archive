@@ -29,6 +29,23 @@ export const tenantScope: Middleware = {
   async run(context: RequestContext, next: Next) {
     if (!context.actor) return next(context);
 
+    /*
+     * PLATFORM STAFF GET NO TENANT, AND THAT IS THE POINT.
+     *
+     * A staff member belongs to no merchant, so there is no honest value to bind
+     * here. Leaving `context.tenant` null is not an omission — it is what makes
+     * `requireActor` throw if a merchant handler is ever reached by a staff
+     * request, so the failure is a 500 naming a misconfigured pipeline rather
+     * than a query that quietly runs against whichever business id was lying
+     * around.
+     *
+     * Environment is skipped for the same reason: staff are not scoped to one.
+     * Admin endpoints that read environment-scoped data take an explicit
+     * `environment` parameter, so the choice is visible in the request rather
+     * than inherited from a credential that never had one.
+     */
+    if (context.actor.kind === "platform_staff") return next(context);
+
     const { actor, deps, request } = context;
 
     /*

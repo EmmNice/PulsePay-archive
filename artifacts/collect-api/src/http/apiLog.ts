@@ -20,6 +20,7 @@
 import { sql } from "drizzle-orm";
 import type { CollectDatabase } from "../db/client.js";
 import { redactSecrets } from "../audit/log.js";
+import { merchantOf } from "../rbac/permissions.js";
 import type { AppDeps, RequestContext } from "./pipeline.js";
 import { type CollectRequest, type HttpResponse, header } from "./request.js";
 
@@ -92,11 +93,15 @@ export function recordApiLog(
   if (!deps.requestLog) return;
 
   const actor = context.actor;
-  const businessId = context.tenant?.businessId ?? actor?.businessId ?? null;
+  // Null for platform staff, who belong to no merchant. An admin request is
+  // genuinely not "against" a business, and attributing it to one would corrupt
+  // per-merchant API traffic figures with platform activity.
+  const merchant = actor ? merchantOf(actor) : null;
+  const businessId = context.tenant?.businessId ?? merchant?.businessId ?? null;
   // A request with no established tenant (an unauthenticated one) still happened against
   // THIS deployment's environment, which is the honest value for the access log and
   // satisfies the NOT NULL column.
-  const environment = context.tenant?.environment ?? actor?.environment ?? deps.environment;
+  const environment = context.tenant?.environment ?? merchant?.environment ?? deps.environment;
   const apiKeyId = actor?.kind === "api_key" ? actor.apiKeyId : null;
   const errorEnvelope = (response.body as { error?: { code?: string } } | undefined)?.error;
 

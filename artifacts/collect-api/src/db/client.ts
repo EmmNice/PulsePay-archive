@@ -54,8 +54,16 @@ export interface TransactionalDatabase {
   transaction<T>(work: (tx: CollectTx) => Promise<T>): Promise<T>;
 }
 
-/** The two roles migration 0002 creates. Nothing else may ever appear here. */
-const ROLES = ["collect_app", "collect_service"] as const;
+/**
+ * The roles the migrations create. Nothing else may ever appear here.
+ *
+ * `collect_app` and `collect_service` come from 0002; `collect_platform` from
+ * 0006. Adding a name to this list without a migration that creates the role
+ * produces a connection error at the first use, not a silent privilege gain —
+ * `setRole` checks against this list precisely so a typo cannot become
+ * `SET LOCAL ROLE postgres`.
+ */
+const ROLES = ["collect_app", "collect_service", "collect_platform"] as const;
 type CollectRole = (typeof ROLES)[number];
 
 export class TenantScopeError extends Error {
@@ -88,12 +96,38 @@ export interface ServiceScope {
   readonly tx: CollectTx;
 }
 
+/**
+ * Cross-tenant work that must only ever READ: the platform admin console.
+ *
+ * A third type, and a third database role, because the admin console needs
+ * exactly one of the two capabilities `withService` bundles together. It is
+ * legitimately cross-tenant — investigating a payment means looking at whichever
+ * merchant it belongs to — but an investigation screen has no business holding
+ * write authority over every merchant in the system.
+ *
+ * `collect_platform` can `SELECT` and nothing else, and migration 0006 asserts
+ * that as a privilege check rather than trusting it as a convention. It also
+ * cannot read credential columns at all: password hashes, API-key hashes,
+ * webhook signing secrets, encrypted BVN/NIN and TOTP seeds are revoked at the
+ * column level. So an admin read handler cannot leak a secret even if someone
+ * writes `select()` with no column list.
+ *
+ * Admin WRITES therefore do not use this scope. They go through `withService` in
+ * a small number of named functions that each record an audit entry — the
+ * asymmetry is the design: reading is broad and safe, writing is narrow and
+ * recorded.
+ */
+export interface PlatformReadScope {
+  readonly tx: CollectTx;
+}
+
 export interface CollectDatabase {
   withTenant<T>(
     scope: { readonly businessId: number; readonly environment: DataEnvironment },
     work: (scope: TenantScope) => Promise<T>,
   ): Promise<T>;
   withService<T>(work: (scope: ServiceScope) => Promise<T>): Promise<T>;
+  withPlatformRead<T>(work: (scope: PlatformReadScope) => Promise<T>): Promise<T>;
 }
 
 function assertRole(role: string): CollectRole {
@@ -155,6 +189,23 @@ export function createCollectDatabase(db: TransactionalDatabase): CollectDatabas
         // Deliberately no scope is set. The service role's policy does not consult
         // it, and setting one here would imply a constraint that is not being
         // applied.
+        return work({ tx });
+      });
+    },
+
+    async withPlatformRead(work) {
+      return db.transaction(async (tx) => {
+        await tx.execute(setRole("collect_platform"));
+        /*
+         * No scope, for the same reason as `withService`: the `platform_read`
+         * policy is `FOR SELECT ... USING (true)` and consults no setting.
+         *
+         * Still a transaction, and not merely for consistency. `SET LOCAL ROLE`
+         * is only local to one, so without it the role would persist on the
+         * pooled connection after this work finished — and the next request to
+         * borrow that connection would run as `collect_platform` and fail every
+         * write, or worse, run as whatever a previous caller left behind.
+         */
         return work({ tx });
       });
     },

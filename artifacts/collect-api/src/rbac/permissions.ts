@@ -28,6 +28,7 @@
  */
 import { sql } from "drizzle-orm";
 import type { CollectDatabase } from "../db/client.js";
+import type { StaffPermission, StaffRole } from "./staffPermissions.js";
 
 export const BUSINESS_ROLES = [
   "owner",
@@ -141,7 +142,33 @@ export interface ApiKeyActor {
   readonly environment: "sandbox" | "production";
 }
 
-export type Actor = BusinessUserActor | ApiKeyActor;
+/**
+ * A member of PulsePay staff operating the platform admin console.
+ *
+ * Note what is ABSENT: no `businessId` and no `environment`. Staff belong to no
+ * merchant, and giving this actor a business id — even a nominal one — would make
+ * every tenant-scoped code path in the system silently accept staff, which is the
+ * exact opposite of the isolation the two other actors exist to provide. Because
+ * the field does not exist, `context.tenant` stays null for staff and any handler
+ * that calls `requireActor` fails closed rather than operating on a tenant that
+ * was never chosen.
+ *
+ * Authorization for this actor is decided by `authorizeStaff` against
+ * `StaffPermission`, a vocabulary that does not intersect with `Permission`. See
+ * `rbac/staffPermissions.ts`.
+ */
+export interface PlatformStaffActor {
+  readonly kind: "platform_staff";
+  readonly staffId: number;
+  readonly staffPublicId: string;
+  readonly email: string;
+  readonly role: StaffRole;
+  readonly permissions: ReadonlySet<StaffPermission>;
+  /** False until the second factor is satisfied. Such a session holds nothing. */
+  readonly mfaSatisfied: boolean;
+}
+
+export type Actor = BusinessUserActor | ApiKeyActor | PlatformStaffActor;
 
 export class AuthorizationError extends Error {
   override readonly name = "AuthorizationError";
@@ -241,6 +268,31 @@ export function authorize(
   permission: Permission,
   matrix: RoleMatrix,
 ): { readonly allowed: true } | { readonly allowed: false; readonly error: AuthorizationError } {
+  /*
+   * PLATFORM STAFF HOLD NO MERCHANT PERMISSION. EVER.
+   *
+   * This is the boundary in the direction that is easy to get wrong. A staff
+   * session must not be able to act *as* a merchant — creating a payment, minting
+   * an API key, changing bank details — because those are the merchant's actions
+   * and an audit trail that attributes them to a business user would be false.
+   *
+   * Staff read merchant data through the admin API, where every endpoint declares
+   * a `staffPermission`, the query runs under a read-only database role, and the
+   * actor is recorded as `platform_staff`. There is no path from here into a
+   * merchant capability, and returning a denial rather than falling through to
+   * the matrix means adding a role to `role_permissions` could not open one.
+   */
+  if (actor.kind === "platform_staff") {
+    return {
+      allowed: false,
+      error: new AuthorizationError(
+        `${permission} is a merchant permission. Platform staff act through the admin API, ` +
+          `not as a merchant.`,
+        "insufficient_role",
+      ),
+    };
+  }
+
   if (actor.kind === "business_user") {
     if (!actor.mfaSatisfied) {
       return {
@@ -287,6 +339,21 @@ export function authorize(
   return { allowed: true };
 }
 
+/**
+ * The merchant an actor belongs to, or `null` for platform staff.
+ *
+ * Exists so the several places that legitimately need "whose data is this"
+ * — the audit writer, the access log — narrow the union in one reviewed place
+ * rather than each reaching for `actor.businessId` and each having to remember
+ * that one arm of the union does not have one.
+ */
+export function merchantOf(
+  actor: Actor,
+): { readonly businessId: number; readonly environment: "sandbox" | "production" } | null {
+  if (actor.kind === "platform_staff") return null;
+  return { businessId: actor.businessId, environment: actor.environment };
+}
+
 /** Throwing form, for use at the edge of a handler. */
 export function assertAuthorized(actor: Actor, permission: Permission, matrix: RoleMatrix): void {
   const decision = authorize(actor, permission, matrix);
@@ -295,6 +362,9 @@ export function assertAuthorized(actor: Actor, permission: Permission, matrix: R
 
 /** Every permission an actor holds. For rendering a UI, never for enforcement. */
 export function effectivePermissions(actor: Actor, matrix: RoleMatrix): Permission[] {
+  // Staff hold no merchant permission, so there is nothing to render. Their own
+  // permissions come from `staffPermissionsFor`.
+  if (actor.kind === "platform_staff") return [];
   if (actor.kind === "business_user") {
     if (!actor.mfaSatisfied) return [];
     return [...(matrix.get(actor.role) ?? [])].sort();
