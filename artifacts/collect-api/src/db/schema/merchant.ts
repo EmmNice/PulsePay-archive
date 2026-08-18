@@ -83,6 +83,15 @@ export const businessUsers = collect.table("business_users", {
   failedLoginCount: integer("failed_login_count").notNull().default(0),
   lockedUntil: timestamp("locked_until", { withTimezone: true }),
   lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+  /** Lets every session issued before a password change be invalidated. */
+  passwordChangedAt: timestamp("password_changed_at", { withTimezone: true }),
+  /**
+   * Last accepted TOTP time-step.
+   *
+   * A code at or below this step is refused, which makes each code single-use
+   * rather than valid for its whole 30-second window plus skew allowance.
+   */
+  mfaLastStep: bigint("mfa_last_step", { mode: "number" }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

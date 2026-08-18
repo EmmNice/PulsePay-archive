@@ -15,19 +15,47 @@
  * where the application connects as `collect_app` and never as the owner.
  */
 import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
 import { pgliteDriver } from "../../db/migrations/driver.js";
 import { migrate } from "../../db/migrations/runner.js";
+import { type CollectDatabase, createCollectDatabase } from "../../db/client.js";
+import * as schema from "../../db/schema/index.js";
 
 export interface TestDatabase {
   readonly db: PGlite;
+  /**
+   * The real application client, over the same in-process Postgres.
+   *
+   * Isolation must be provable through the code that actually runs in
+   * production, not only through hand-written SQL that happens to set the same
+   * session variables.
+   */
+  readonly collect: CollectDatabase;
   /** Run statements as the platform/owner connection (RLS bypassed). */
   exec(sql: string): Promise<void>;
   query<T = Record<string, unknown>>(
     sql: string,
     params?: readonly unknown[],
   ): Promise<T[]>;
-  /** Run a callback as `collect_app` scoped to one business, inside a transaction. */
-  asTenant<T>(businessId: number | bigint | null, work: (tx: TenantSession) => Promise<T>): Promise<T>;
+  /**
+   * Run a callback as `collect_app` scoped to one business, inside a transaction.
+   *
+   * The environment defaults to `sandbox` because that is what most fixtures use.
+   * It is set on every call, and must be: since migration 0004 the tenant policy
+   * constrains the environment too, so a scope that declares only a business sees
+   * nothing on any table carrying an `environment` column. Pass `null` for
+   * `businessId` to simulate a code path that established no scope at all.
+   */
+  asTenant<T>(
+    businessId: number | bigint | null,
+    work: (tx: TenantSession) => Promise<T>,
+    environment?: "sandbox" | "production",
+  ): Promise<T>;
+  /** Run as `collect_app` with a business but deliberately no environment declared. */
+  asTenantWithoutEnvironment<T>(
+    businessId: number | bigint,
+    work: (tx: TenantSession) => Promise<T>,
+  ): Promise<T>;
   /** Run a callback as `collect_service`, which legitimately spans tenants. */
   asService<T>(work: (tx: TenantSession) => Promise<T>): Promise<T>;
   close(): Promise<void>;
@@ -50,12 +78,16 @@ export async function createTestDatabase(): Promise<TestDatabase> {
     role: "collect_app" | "collect_service",
     businessId: number | bigint | null,
     work: (tx: TenantSession) => Promise<T>,
+    environment: "sandbox" | "production" | null = "sandbox",
   ): Promise<T> => {
     await db.exec("BEGIN");
     try {
       await db.exec(`SET LOCAL ROLE ${role}`);
       if (businessId !== null) {
         await db.exec(`SET LOCAL app.business_id = '${businessId}'`);
+      }
+      if (environment !== null) {
+        await db.exec(`SET LOCAL app.environment = '${environment}'`);
       }
       const session: TenantSession = {
         async query<R>(sql: string, params?: readonly unknown[]) {
@@ -78,6 +110,7 @@ export async function createTestDatabase(): Promise<TestDatabase> {
 
   return {
     db,
+    collect: createCollectDatabase(drizzle(db, { schema })),
     async exec(sql: string) {
       await db.exec(sql);
     },
@@ -85,7 +118,10 @@ export async function createTestDatabase(): Promise<TestDatabase> {
       const result = await db.query(sql, params as unknown[] | undefined);
       return result.rows as T[];
     },
-    asTenant: (businessId, work) => runScoped("collect_app", businessId, work),
+    asTenant: (businessId, work, environment = "sandbox") =>
+      runScoped("collect_app", businessId, work, environment),
+    asTenantWithoutEnvironment: (businessId, work) =>
+      runScoped("collect_app", businessId, work, null),
     asService: (work) => runScoped("collect_service", null, work),
     async close() {
       await db.close();

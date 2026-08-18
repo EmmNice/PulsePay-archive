@@ -298,3 +298,113 @@ provider call.
 
 Only the first five are read by code today. The rest are declared here so the deployment checklist is
 complete and nothing is discovered late; each is introduced by the phase that uses it.
+
+
+---
+
+## `DB-ROLES` — production provisioning runbook
+
+Expanded in Phase 3 at the owner's request. This is the exact sequence for a
+production or sandbox database. **Nothing here belongs in source control**; the
+password is generated at provisioning time and stored only in the deployment's
+secret manager.
+
+### Why this matters more than anything else in this document
+
+A superuser **bypasses row-level security even when `FORCE ROW LEVEL SECURITY` is
+set**. If the application connects as a superuser or as the owner of the `collect`
+schema, every tenant-isolation policy remains visible in the schema and enforces
+nothing. Tenant isolation would pass code review, pass a schema inspection, and be
+absent in production.
+
+Managed Postgres providers hand out a superuser as the default user, so this is the
+likely accident rather than an exotic one.
+
+### 1. Run migrations as the owner
+
+```bash
+export COLLECT_APP_ENV=production
+export COLLECT_MIGRATION_DATABASE_URL='postgres://<owner>:<password>@<host>/<db>'
+pnpm --filter @workspace/collect-api run db:migrate
+```
+
+Migrations create the `collect_app` and `collect_service` roles idempotently, grant
+them table and sequence privileges, revoke privileges on platform-only tables from
+`collect_app`, and apply `ALTER DEFAULT PRIVILEGES` so tables added later inherit
+the grants. They also **fail** if any table ends up without forced row-level
+security and a `service_access` policy.
+
+### 2. Give the application role a login
+
+```sql
+-- Generated at provisioning time. Never committed, never reused between
+-- environments, never the same as the owner password.
+ALTER ROLE collect_app     WITH LOGIN PASSWORD '<generated>';
+ALTER ROLE collect_service WITH LOGIN PASSWORD '<generated>';
+
+-- Explicitly deny everything that would defeat row-level security.
+ALTER ROLE collect_app     WITH NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
+ALTER ROLE collect_service WITH NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
+
+-- Neither role may reach the consumer platform's tables. The application does not
+-- import @workspace/db at all, so this is belt-and-braces for a hand-written query.
+REVOKE ALL ON SCHEMA public FROM collect_app, collect_service;
+```
+
+`NOBYPASSRLS` is stated explicitly rather than relied upon as the default, because
+it is the one attribute whose accidental presence silently disables the entire
+isolation model.
+
+### 3. Verify before trusting it
+
+```sql
+-- Must return false for both.
+SELECT rolname, rolsuper, rolbypassrls
+  FROM pg_roles WHERE rolname IN ('collect_app', 'collect_service');
+
+-- Must NOT be the owner of the collect schema.
+SELECT nspname, pg_get_userbyid(nspowner) AS owner
+  FROM pg_namespace WHERE nspname = 'collect';
+
+-- Must be refused: platform tables are revoked from the tenant role.
+SET ROLE collect_app;
+SELECT * FROM collect.currency_config;   -- expect: permission denied (42501)
+RESET ROLE;
+```
+
+The application performs the first of these itself at startup — `connect().verify()`
+in `src/db/connection.ts` refuses to run when the runtime role is a superuser, and
+the error names this document.
+
+### 4. Point the application at the restricted role
+
+```
+COLLECT_DATABASE_URL=postgres://collect_app:<generated>@<host>/<db>?sslmode=require
+COLLECT_MIGRATION_DATABASE_URL=postgres://<owner>:<password>@<host>/<db>?sslmode=require
+```
+
+`COLLECT_DATABASE_URL` is what the running service uses. The migration URL is
+supplied only to a deploy step or an operator shell, never to the application
+process.
+
+### Rotation
+
+Rotating the application password is a password change on the role plus a variable
+update; no schema change and no downtime beyond a connection-pool cycle. Rotating
+the **owner** password affects only the migration step.
+
+### What each role may do
+
+| | `collect_app` | `collect_service` |
+|---|---|---|
+| Tenant tables | only rows matching `app.business_id` **and** `app.environment` | all rows |
+| Platform tables (`currency_config`, `provider_webhook_events`, `reconciliation_runs`, …) | **privileges revoked** | full access |
+| `collect.schema_migrations` | **privileges revoked** | **privileges revoked** |
+| DDL | none | none |
+| Consumer `public` schema | revoked | revoked |
+| Used by | request handling | webhook ingestion, reconciliation, settlement sync, platform admin, credential verification |
+
+`collect_service` is broad by necessity: an inbound provider webhook has no merchant
+until it has been attributed, and reconciliation is cross-tenant by nature. It is a
+separate role precisely so that breadth is explicit and auditable rather than a
+capability quietly attached to the request path.

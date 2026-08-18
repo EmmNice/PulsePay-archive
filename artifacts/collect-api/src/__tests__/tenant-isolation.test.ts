@@ -83,6 +83,34 @@ describe("reads", () => {
     expect(rows).toEqual([]);
   });
 
+  it("returns nothing when a business is declared but no environment is", async () => {
+    /*
+     * Half-declared scope is refused as firmly as no scope at all.
+     *
+     * This assertion exists because the change that introduced it broke eight
+     * previously-passing tests, which was the useful part: those tests declared
+     * only a business, and under the old policy they saw payments. Under the
+     * current one they see nothing, because sandbox and production rows share
+     * every table and a query that has not said which it wants must not get
+     * either. That is prompt §14 enforced by the database rather than by
+     * remembering to write a predicate.
+     */
+    const rows = await database.asTenantWithoutEnvironment(alice, (tx) =>
+      tx.query(`SELECT id FROM collect.payments`),
+    );
+    expect(rows).toEqual([]);
+  });
+
+  it("still exposes tables that legitimately span environments without one declared", async () => {
+    // Identity is not environment-specific, so `business_users` carries no
+    // environment column and its policy omits the predicate. Otherwise a team
+    // list would vanish whenever the environment was not stated.
+    const rows = await database.asTenantWithoutEnvironment(alice, (tx) =>
+      tx.query(`SELECT email FROM collect.business_users`),
+    );
+    expect(rows).toHaveLength(1);
+  });
+
   it("cannot widen its own scope with an OR in the WHERE clause", async () => {
     const rows = await database.asTenant(alice, (tx) =>
       tx.query(

@@ -107,26 +107,37 @@ connection to consumer tables.
 
 Exact hostnames are configuration, not code. See `EXTERNAL-DEPENDENCIES.md` → `DNS-DOMAINS`.
 
-### 3.3 Frontends: two packages, three deployments
+### 3.3 Frontends: three packages, three independent deployments
+
+> **Decided in Phase 3.** The earlier proposal was one package with an `APP_TARGET`
+> flag selecting merchant or admin. That is rejected. Each application is its own
+> package with its own deployment, and **neither is folded into the consumer app**.
 
 ```
-@workspace/collect-web        APP_TARGET ∈ { merchant | admin }   → 2 domains, 2 bundles
-@workspace/collect-checkout   public payment page                 → 1 domain, own package
+@workspace/collect-merchant   merchant + developer platform   business.pulsepay.com.ng
+@workspace/collect-admin      platform admin panel            collect-admin.pulsepay.com.ng
+@workspace/collect-checkout   public payment page             pay.pulsepay.com.ng
 ```
 
-`collect-web` adopts the **existing proven pattern** from `pulsepay-web/vite.config.ts`: `APP_TARGET`
-selects an entry point via a module alias, the build **refuses to run** on an unset or unrecognised
-value, and a bundle-separation test asserts neither target's markers appear in the other's output.
-That pattern exists because a runtime flag living in a hosting dashboard once published the internal
-admin console on the public customer domain (`docs/incident-2026-08-16-portal-swap.md`). We inherit
-the fix, not the bug.
+Three packages rather than build targets of one, for reasons that are about blast
+radius rather than tidiness:
 
-`collect-checkout` is a **separate package** deliberately. It is public, unauthenticated, and handles
-payments; no dashboard code should be *capable* of reaching its bundle. Package separation is a
-stronger guarantee than a build flag.
+- **A build flag is a single point of failure that lives outside the code.** This
+  repository has already been burned by exactly that: a runtime flag stored only in
+  a hosting dashboard published the internal admin console on the public customer
+  domain (`docs/incident-2026-08-16-portal-swap.md`). Separate packages cannot be
+  misconfigured into each other, because there is no configuration to get wrong.
+- **The checkout page is public and unauthenticated.** No dashboard code should be
+  *capable* of reaching its bundle. Package separation is a stronger guarantee than
+  tree-shaking or an entry-point alias.
+- **The admin panel is staff-only and cross-tenant.** It is the one surface that
+  reads across merchants, and it should not share a dependency graph — or a
+  deployment, or a domain, or a cookie — with anything a merchant can reach.
+- **They release on different cadences.** A checkout fix must not wait on an admin
+  review, and an admin deploy must not risk the page customers pay on.
 
-The platform admin is a standalone application with its own domain, deployment and bundle, and shares
-no code path with the existing consumer/admin console.
+Shared UI primitives, when they emerge, go in a small `lib/` package that all three
+consume. Nothing is shared by being in the same bundle.
 
 ---
 

@@ -3,10 +3,11 @@
 **Written for a coding agent or engineer taking over with no prior context.** Read this file first,
 then `ARCHITECTURE.md`, then `EXTERNAL-DEPENDENCIES.md`, then `IMPLEMENTATION-STATUS.md`.
 
-**Position at handoff:** Phases 1 and 2 complete. The `collect` schema exists, row-level security is
-enforced and proven, and the money module is in place.
-**144 tests passing, 7 reported-blocked, 0 failing. Typecheck clean.**
-**Next: Phase 3 — authentication, authorization, merchant isolation, roles and permissions.**
+**Position at handoff:** Phases 1–3 complete. The `collect` schema exists, tenant **and environment**
+isolation are enforced by row-level security and proven through the production client, and
+authentication, RBAC, sessions, MFA, API keys, KYB readiness and audit logging are in place.
+**380 tests passing, 7 reported-blocked, 0 failing. Typecheck clean.**
+**Next: Phase 4 — provider abstraction and the Flutterwave adapter.**
 
 ## 0. Running it
 
@@ -176,7 +177,91 @@ artifacts/collect-api/
 5. **Financial history is append-only by trigger**, and the ledger's balance rule is a deferred
    constraint trigger, so a multi-line group is validated once at commit.
 
-## 5. Phase 3 — exactly what to do next
+## 4a. What Phase 3 added
+
+```
+migrations/
+  0003_collect_auth.sql        sessions, single-use tokens, recovery codes,
+                               collect.assert_rls_coverage()
+  0004_collect_environment_rls.sql
+                               environment as a second RLS dimension
+src/
+  config/env.ts                (Phase 2) fail-closed environment parsing
+  crypto/secrets.ts            AES-256-GCM with context binding; token hashing
+  auth/
+    base32.ts                  RFC 4648
+    totp.ts                    RFC 6238, verified against the official vectors
+    password.ts                bcrypt(base64(sha256(pw)), 12) + policy + lockout
+    apiKeys.ts                 issuance, verification, revocation
+    sessions.ts                sessions, MFA gating, token rotation
+    login.ts                   login incl. one-email-many-merchants
+  rbac/permissions.ts          role matrix, API scopes, authorization decisions
+  onboarding/liveReadiness.ts  can_request_live()
+  audit/log.ts                 audit rows with defensive redaction
+  http/errors.ts               the error taxonomy
+  db/
+    client.ts                  withTenant / withService
+    connection.ts              pg pool + superuser refusal at startup
+```
+
+### Six things in Phase 3 that are load-bearing
+
+1. **Environment is an RLS dimension, not a `WHERE` clause.** Migration 0004 adds
+   `environment = collect.current_environment()` to every tenant policy on a table that
+   has the column, and `IS NULL OR =` where the column is nullable. A scope that names a
+   business but not an environment sees **nothing** on those tables. Both session
+   variables must be set; `withTenant` does it and requires both.
+2. **`bcrypt(base64(sha256(password)), 12)` cannot be changed casually.** Plain bcrypt
+   ignores bytes past 72 and truncates at NUL. Changing the scheme needs a
+   rehash-on-login migration, not an edit.
+3. **The session token is rotated when the second factor is satisfied.** A session id
+   surviving privilege elevation is session fixation.
+4. **`mfa_last_step` makes each TOTP code single-use.** Without it a code is replayable
+   for its whole window plus the skew allowance.
+5. **API key verification checks shape and environment before any query.** Scanner
+   traffic costs nothing, and the common integration mistake gets a precise answer.
+6. **The permission matrix is read with the service role.** The tenant role has no
+   privilege on `role_permissions`, so a wrong-role read fails loudly instead of
+   returning an empty set that reads as "this role can do nothing".
+
+## 5. Phase 4 — exactly what to do next
+
+**Goal:** PulsePay's own provider interface, and a Flutterwave adapter behind it, with
+every capability declared rather than assumed.
+
+Steps:
+
+1. **`providers/CollectionProvider.ts`** — PulsePay's interface, in PulsePay's language.
+   No Flutterwave type, field name, status string or endpoint may appear in it.
+   Include `capabilities(): ReadonlySet<Capability>`; a capability that has not been
+   confirmed for our account is **absent**, and calling it yields
+   `errors.notImplemented(...)` naming the requirement.
+2. **`providers/flutterwave/v3/client.ts`** — the HTTP client. Credentials from
+   `COLLECT_FLW_*` only; never the consumer app's `FLW_*`. Assert the key prefix matches
+   `COLLECT_APP_ENV` at construction and refuse to build on mismatch, since v3 has no
+   separate sandbox host.
+3. **`providers/flutterwave/strategies/`** — one `MerchantStructureStrategy` per
+   candidate in `provider_accounts.structure`, selected by
+   `COLLECT_FLW_MERCHANT_STRUCTURE`. Implement only the model Flutterwave confirms;
+   leave the others as declared-unsupported. See `FLW-MERCHANT-STRUCTURE`.
+4. **`providers/flutterwave/egress/`** — the payout transport boundary, so a fixed-IP
+   proxy can be added later as configuration. See `FLW-EGRESS-IP`.
+5. **Normalisation at the boundary.** `payment_type: "bank_transfer"` becomes PulsePay's
+   own method enum; provider statuses map to `transaction_status` × `settlement_status`.
+   Amount comparison uses the money module in exact minor units.
+6. **Capability seeding stays empty.** Do **not** add `provider_capabilities` rows for
+   methods Flutterwave has not confirmed for this account. This is an explicit standing
+   instruction, and `schema-invariants.test.ts` asserts the table is empty.
+7. **Tests.** Adapter behaviour against a boundary double in test scope only; the double
+   must not be reachable from a deployed process. Live round-trips stay
+   `blockedTest("FLW-CRED", …)`.
+
+**Verify before claiming Phase 4 complete:** a capability absent from `capabilities()`
+must yield `501` and not a silent failure; the adapter must refuse to construct with a
+key whose prefix contradicts `COLLECT_APP_ENV`; and no Flutterwave-specific string may
+appear outside `providers/flutterwave/`.
+
+## 5b. Phase 3's own instructions, for reference
 
 **Goal:** merchant authentication, the permission matrix, and the tenant-scoped data-access layer that
 every later phase builds on.

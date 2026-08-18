@@ -42,12 +42,18 @@ describe("migration runner", () => {
     await db.close();
   });
 
+  // Derived rather than hard-coded, so adding a migration does not require
+  // editing these tests. A literal [1, 2] here would fail on every new
+  // migration and teach whoever hits it to update the number without reading
+  // what the test is actually asserting.
+  const allVersions = () => loadMigrationFiles().map((f) => f.version);
+
   it("applies every migration to an empty database", async () => {
     const result = await migrate(pgliteDriver(db));
-    expect(result.applied.map((f) => f.version)).toEqual([1, 2]);
+    expect(result.applied.map((f) => f.version)).toEqual(allVersions());
 
     const status = await migrationStatus(pgliteDriver(db));
-    expect(status.currentVersion).toBe(2);
+    expect(status.currentVersion).toBe(Math.max(...allVersions()));
     expect(status.pending).toEqual([]);
   });
 
@@ -55,7 +61,7 @@ describe("migration runner", () => {
     await migrate(pgliteDriver(db));
     const second = await migrate(pgliteDriver(db));
     expect(second.applied).toEqual([]);
-    expect(second.alreadyApplied).toEqual([1, 2]);
+    expect(second.alreadyApplied).toEqual(allVersions());
   });
 
   it("records name, checksum and applier", async () => {
@@ -66,7 +72,7 @@ describe("migration runner", () => {
       checksum: string;
       applied_by: string;
     }>(`SELECT version, name, checksum, applied_by FROM collect.schema_migrations ORDER BY version`);
-    expect(rows.rows).toHaveLength(2);
+    expect(rows.rows).toHaveLength(allVersions().length);
     expect(rows.rows[0]!.applied_by).toBe("unit-test");
     expect(rows.rows[0]!.checksum).toMatch(/^[0-9a-f]{64}$/);
   });

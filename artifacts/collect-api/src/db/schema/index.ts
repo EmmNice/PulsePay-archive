@@ -8,6 +8,7 @@
 export * from "./enums.js";
 export * from "./platform.js";
 export * from "./merchant.js";
+export * from "./auth.js";
 export * from "./payments.js";
 export * from "./ledger.js";
 export * from "./ops.js";

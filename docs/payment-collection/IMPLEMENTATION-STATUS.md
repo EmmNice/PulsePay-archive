@@ -1,10 +1,10 @@
 # PulsePay Payment Collection — Implementation Status
 
 **Living document.** Updated at the end of every phase, per prompt §35.
-**Current position:** Phase 2 complete (database and domain model). **Next: Phase 3 — authentication,
-authorization, merchant isolation, roles and permissions.**
+**Current position:** Phase 3 complete (authentication, RBAC, tenant-scoped data layer).
+**Next: Phase 4 — provider abstraction and the Flutterwave adapter.**
 
-**Tests: 144 passing, 7 reported-blocked, 0 failing. Typecheck clean. Workspace typecheck clean.**
+**Tests: 380 passing, 7 reported-blocked, 0 failing. Typecheck clean. Workspace typecheck clean.**
 
 Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blockers),
 `HANDOFF.md` (how to continue).
@@ -17,8 +17,8 @@ Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blo
 |---|---|---|---|
 | 1 | Repository audit + architecture plan | ✅ **Complete** | This document set. Superseded `docs/discovery/` (PR #26) |
 | 2 | Database / domain model + migrations | ✅ **Complete** | 37 tables, RLS enforced and proven, money module, 144 tests |
-| 3 | Auth, authorization, merchant isolation, RBAC | ⬜ Next | RLS foundation and permission matrix already in place |
-| 4 | Provider abstraction + Flutterwave adapter | ⬜ Not started | Partly blocked: `FLW-CRED`, `FLW-MERCHANT-STRUCTURE` |
+| 3 | Auth, authorization, merchant isolation, RBAC | ✅ **Complete** | Environment isolation moved into RLS; 380 tests |
+| 4 | Provider abstraction + Flutterwave adapter | ⬜ Next | Partly blocked: `FLW-CRED`, `FLW-MERCHANT-STRUCTURE` |
 | 5 | Payment engine + transaction lifecycle | ⬜ Not started | Testable against a boundary double |
 | 6 | API keys + merchant API | ⬜ Not started | Fully buildable now |
 | 7 | Checkout / payment experience | ⬜ Not started | UI + state machine buildable; live charge blocked |
@@ -149,6 +149,79 @@ Legend: ✅ complete · 🟡 in progress · ⬜ not started · 🔴 blocked
 
 ---
 
+## Phase 3 checklist (per §35)
+
+| Requirement | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| §6 tenant isolation at the data layer | `db/client.ts` `withTenant` / `withService` | ✅ | `db/client.test.ts` | unfiltered read returns only own rows; forged insert `42501` |
+| §6 isolation not reliant on the frontend | RLS policies + two DB roles | ✅ | `tenant-isolation`, `client` | proven through the production client, not only raw SQL |
+| §6 authorization server-side | `rbac/permissions.ts` | ✅ | `rbac/permissions.test.ts` | matrix read from the database via the service role |
+| §13 API key test/live separation | `environment` on `api_keys` + prefix in the secret | ✅ | `auth/apiKeys.test.ts` | test key on live deployment refused before any query |
+| §13 secrets hashed, never plaintext | `SHA-256(pepper ‖ secret)` | ✅ | `apiKeys`, `crypto` | plaintext absent from the row; pepper required ≥16 chars |
+| §13 shown once only | `issueApiKey` returns the secret; only the hash persists | ✅ | `apiKeys` | public id proven not to embed the secret |
+| §13 secure rotation | `expires_at` overlap window | ✅ | `apiKeys` | key inside window still authenticates |
+| §13 revocation is immediate | `revoked_at`, checked per request | ✅ | `apiKeys` | next request refused; no cache to expire |
+| §14 environment isolation | **RLS dimension** via `collect.current_environment()` | ✅ | `client`, `tenant-isolation` | sandbox scope cannot read, write or update production rows |
+| §14 credentials cannot cross environments | prefix check + stored-environment check + `live_enabled` | ✅ | `apiKeys` | four distinct refusals, all `environment_mismatch` |
+| §25 IDOR | opaque ids + RLS | ✅ | `client`, `tenant-isolation` | another merchant's row by primary key returns nothing |
+| §25 privilege escalation | role matrix; reassignment refused | ✅ | `rbac`, `tenant-isolation` | `business_id` reassignment `42501`; viewer denied every write |
+| §25 API key theft | hash + pepper + timing-safe compare | ✅ | `apiKeys`, `crypto` | wrong pepper yields `unknown` |
+| §25 secret exposure | audit redaction, hash-only storage, uniform errors | ✅ | `audit/log.test.ts` | nested secrets redacted; decrypt errors byte-identical |
+| §25 replay (second factor) | `mfa_last_step` | ✅ | `auth/totp.test.ts` | used step refused, reported as `replayed` not `no_match` |
+| §25 session fixation | token rotated on MFA completion | ✅ | `auth/login.test.ts` | old token dead the instant the new one exists |
+| §25 SQL injection | parameterised only; one audited `sql.raw` | ✅ | `security-invariants.test.ts` | source-level guard on `sql.raw` usage |
+| §25 information disclosure | `not_found` never `forbidden` for other tenants | ✅ | `security-invariants` | error taxonomy asserted |
+| §25 rate abuse (per account) | lockout on `failed_login_count` / `locked_until` | ✅ | `auth/login.test.ts` | locks after 5, lifts after 15 minutes |
+| §26 audit logging | `audit/log.ts`, closed action union | ✅ | `audit/log.test.ts` | actor, action, target, context; never throws |
+| §27 error taxonomy | `http/errors.ts` | ✅ | `security-invariants` | provider-unknown is 202 and not retryable |
+| Password hashing | `bcrypt(base64(sha256(pw)), 12)` | ✅ | `auth/password.test.ts` | distinguishes inputs differing past bcrypt's 72-byte limit |
+| Second factor mandatory for owner/finance | `mfaRequiredFor` | ✅ | `auth/login.test.ts` | enrolment required before access |
+| MFA implementation correctness | RFC 6238 | ✅ | `auth/totp.test.ts` | all six official Appendix B vectors |
+| `can_request_live()` | `onboarding/liveReadiness.ts` | ✅ | `onboarding/liveReadiness.test.ts` | one function, unmet list, shared by dashboard and admin |
+| Encryption at rest | AES-256-GCM, context-bound | ✅ | `crypto/secrets.test.ts` | ciphertexts not interchangeable between columns |
+
+### Verification the phase gate required
+
+| Gate | Result |
+|---|---|
+| A revoked key stops authenticating | ✅ next request refused, reason `revoked` |
+| A sandbox key is refused on production, and the reverse | ✅ refused from the prefix, before any query |
+| A `viewer` cannot reach any write | ✅ every `:write` permission denied |
+| A cross-tenant read is `not_found`, not `forbidden` | ✅ RLS returns zero rows, so the repository genuinely cannot distinguish the two |
+
+### Gaps found during Phase 3 self-audit, and closed
+
+1. **`issueApiKey` built its scopes array with `sql.raw`,** splicing a caller-supplied
+   list into a statement. Replaced with the query builder, and a source-level test now
+   asserts `sql.raw` appears in exactly one file for exactly one purpose.
+2. **The public id was derived from the last 24 characters of the secret.** `public_id`
+   is designed to be logged and quoted in support tickets, so this would have published
+   three-quarters of every credential. Now generated independently.
+3. **A per-director KYB requirement counted as satisfied when a business had no
+   directors.** The evaluators iterate over directors, so an empty list produced no
+   failures. A business with nothing submitted reported three-ninths compliance.
+4. **Environment isolation was only an application-layer filter.** Moved into the RLS
+   policy (migration 0004). This broke eight passing tests, which was the point: they
+   had been declaring a business but no environment and seeing payments.
+5. **The `decryptSecret` error interpolated its context,** making wrong-key and
+   wrong-context failures distinguishable. Now byte-identical.
+6. **`audit_logs.environment` is nullable,** so a strict equality predicate would have
+   hidden environment-agnostic audit rows from the merchant they concern. Migration 0004
+   detects nullability from the catalogue and emits `IS NULL OR =` for that case.
+
+### Deliberately deferred from Phase 3
+
+| Item | To phase | Why |
+|---|---|---|
+| Express middleware wiring these into routes | 6 | There is no HTTP surface yet; the decisions are framework-agnostic functions |
+| Per-IP rate limiting | 14 | Per-account lockout does not stop a slow spread across many accounts from one address |
+| Breach-corpus password check | 14 | A real corpus belongs behind a service; the current list covers only the values tried first, and says so |
+| CSRF on the cookie surface | 6 | Belongs with the HTTP layer that introduces the cookie |
+| Email delivery for verification and reset | 6 | `auth_tokens` and the single-live-token constraint are in place |
+| MFA enrolment and recovery-code endpoints | 6 | `mfa_recovery_codes` and TOTP verification are in place |
+
+---
+
 ## Requirement → phase map
 
 Used in Phase 16 to prove nothing was missed.
@@ -195,7 +268,7 @@ Run: `pnpm --filter @workspace/collect-api run test`
 
 | | Count |
 |---|---|
-| Passing | **144** |
+| Passing | **380** |
 | Blocked (external dependency, reported) | **7** |
 | Failing | **0** |
 
@@ -205,9 +278,19 @@ Run: `pnpm --filter @workspace/collect-api run test`
 | `db/ids.test.ts` | 13 | opaque prefixed ids, unbiased distribution, key format |
 | `db/migrations/runner.test.ts` | 10 | apply, idempotence, checksum drift, out-of-order refusal, rollback |
 | `db/schema/schema-drift.test.ts` | 5 | Drizzle matches the SQL, both directions, plus enum values |
+| `db/client.test.ts` | 19 | tenant **and environment** isolation through the production client |
+| `crypto/secrets.test.ts` | 30 | AES-256-GCM, context binding, tamper detection, uniform errors |
+| `auth/totp.test.ts` | 28 | RFC 6238 official vectors, skew window, replay refusal |
+| `auth/password.test.ts` | 24 | bcrypt pre-hash beyond 72 bytes, timing uniformity, policy, lockout |
+| `auth/apiKeys.test.ts` | 25 | issuance, verification order, revocation, expiry, environment gating |
+| `auth/login.test.ts` | 29 | login, one-email-many-merchants, sessions, MFA, token rotation |
+| `rbac/permissions.test.ts` | 27 | role matrix from the database, MFA gate, API-scope narrowing |
+| `onboarding/liveReadiness.test.ts` | 19 | unmet KYB requirements, age rule, per-director rules, PEP declaration |
+| `audit/log.test.ts` | 19 | audit rows, nested-secret redaction, never throws |
 | `__tests__/schema-invariants.test.ts` | 16 | RLS coverage, money representation, environment columns, currency config |
-| `__tests__/tenant-isolation.test.ts` | 17 | the cross-tenant security proof |
+| `__tests__/tenant-isolation.test.ts` | 19 | the cross-tenant security proof, in raw SQL |
 | `__tests__/schema-constraints.test.ts` | 33 | constraints and triggers, including ledger balance and append-only |
+| `__tests__/security-invariants.test.ts` | 14 | source-level guards: `sql.raw`, migration coverage, error taxonomy |
 | `__tests__/blocked-by-provider.test.ts` | 1 + 7 blocked | blocker registry is complete and reported |
 
 **Blocked tests** — written out in full and type-checked, so unblocking one means deleting a wrapper

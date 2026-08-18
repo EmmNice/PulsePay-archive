@@ -218,3 +218,10 @@ export const unattributedStateEnum = collect.enum("unattributed_state", [
   "returned",
   "written_off",
 ]);
+
+
+export const authTokenPurposeEnum = collect.enum("auth_token_purpose", [
+  "email_verification",
+  "password_reset",
+  "mfa_reset",
+]);
