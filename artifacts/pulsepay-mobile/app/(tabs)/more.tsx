@@ -1,10 +1,10 @@
 import React from 'react';
-import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { VaultItem } from '@/components/VaultItem';
@@ -13,9 +13,8 @@ import type { Vault } from '@/lib/types';
 
 export default function MoreScreen() {
   const colors = useColors();
-  const insets = useSafeAreaInsets();
   const { user, logout } = useAuth();
-  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const { topPad, tabBarClearance } = useScreenLayout();
 
   const vaultQ = useQuery({
     queryKey: ['vaults'],
@@ -43,7 +42,14 @@ export default function MoreScreen() {
       route: '/kyc',
       color: colors.primary,
     },
+    { icon: 'user', label: 'Personal details', route: '/profile', color: colors.primary },
+    { icon: 'list', label: 'Transactions', route: '/transactions', color: colors.primary },
+    { icon: 'repeat', label: 'Subscriptions', route: '/subscriptions', color: colors.primary },
+    { icon: 'zap', label: 'Ask Fin (Money AI)', route: '/money-ai', color: colors.primary },
+    { icon: 'bell', label: 'Notifications', route: '/notifications', color: colors.primary },
     { icon: 'gift', label: 'Referrals', route: '/referrals', color: colors.primary },
+    { icon: 'shield', label: 'Security', route: '/security', color: colors.primary },
+    { icon: 'help-circle', label: 'Help & support', route: '/support', color: colors.primary },
     { icon: 'settings', label: 'Settings', route: '/settings', color: colors.foreground },
   ];
 
@@ -59,7 +65,13 @@ export default function MoreScreen() {
       showsVerticalScrollIndicator={false}
     >
       {/* Profile chip */}
-      <View style={[styles.profileCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+      <TouchableOpacity
+        style={[styles.profileCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
+        onPress={() => router.push('/profile')}
+        activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel="View personal details"
+      >
         <View style={[styles.avatar, { backgroundColor: `${colors.primary}20` }]}>
           <Text style={[styles.avatarText, { color: colors.primary }]}>
             {(user?.firstName?.[0] ?? '') + (user?.lastName?.[0] ?? '')}
@@ -86,7 +98,7 @@ export default function MoreScreen() {
             </Text>
           </TouchableOpacity>
         </View>
-      </View>
+      </TouchableOpacity>
 
       {/* Pulse Vault */}
       <View style={styles.section}>
@@ -156,7 +168,7 @@ export default function MoreScreen() {
         <Text style={[styles.logoutText, { color: colors.destructive }]}>Sign out</Text>
       </TouchableOpacity>
 
-      <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 80 }} />
+      <View style={{ height: tabBarClearance }} />
     </ScrollView>
   );
 }

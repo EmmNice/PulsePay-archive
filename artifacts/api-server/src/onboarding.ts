@@ -24,12 +24,14 @@ import type { Express } from "express";
 import { eq } from "drizzle-orm";
 import { users } from "@workspace/db";
 import { isNigerianState, isLgaOfState, lgasForState, formatNigerianAddress } from "@workspace/nigeria";
+import { validateStreet } from "@workspace/onboarding-profile";
 import { db } from "./db.js";
 import { toSafeUser } from "./safeUser.js";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry.js";
 import { normalizeGenderLabel } from "./psb-format.js";
 import { phoneVerificationEnforced } from "./contactVerification.js";
 import { internalError } from "./http-errors";
+import { sendEmail, welcomeEmailHtml } from "./email";
 
 /** In order. A customer's position is an index into this. */
 /**
@@ -309,8 +311,18 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
       const state = String(req.body?.state ?? "").trim();
       const lga = String(req.body?.lga ?? "").trim();
 
-      if (street.length < 5) {
-        res.status(400).json({ code: "ADDRESS_INVALID", message: "Enter your street address." });
+      /*
+       * The message comes from the shared validator, so the server and both clients
+       * say the same thing about the same rule.
+       *
+       * This used to answer any street under five characters with "Enter your street
+       * address.", which reads as "you left it blank" to a customer who typed "No 5"
+       * — and gave them nothing to change. The shared version names the actual
+       * requirement.
+       */
+      const streetProblem = validateStreet(street);
+      if (streetProblem) {
+        res.status(400).json({ code: "ADDRESS_INVALID", message: streetProblem });
         return;
       }
       if (!isNigerianState(state)) {
@@ -362,6 +374,20 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
           ? "Profile saved; onboarding complete; BVN date of birth preserved"
           : "Profile saved; onboarding complete",
       });
+
+      /*
+       * Welcome email fires HERE, and only here — the one point where onboarding
+       * reaches COMPLETE. Moved out of the email-verify handler, which sent it the
+       * moment the email was confirmed and so told customers their account was
+       * ready while they were still mid-signup. `sendEmail` never throws.
+       */
+      if (updated?.email) {
+        sendEmail({
+          to: updated.email,
+          subject: "Welcome to PulsePay!",
+          html: welcomeEmailHtml(updated.firstName || "there"),
+        }).catch(() => {});
+      }
 
       res.json({
         success: true,

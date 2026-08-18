@@ -388,12 +388,24 @@ export const kycUpload = multer({
 });
 
 // ── NIN handling note ────────────────────────────────────────────────────────
-// There is deliberately NO verifyNin helper here.
+// There is deliberately NO verifyNin helper here — but NOT because the endpoint
+// is fake.
 //
-// 9PSB WAAS has no standalone NIN-verification endpoint. A prior build called an
-// invented `/api/v1/identity/initiate`, which does not exist in the official
-// "WALLET AS A SERVICE (Version 3)" documentation. A NIN is validated by the
-// provider as part of:
+// This note used to claim `/api/v1/identity/initiate` was "invented" and "does
+// not exist in the official documentation". That was wrong, and dangerously so:
+// the endpoint is in 9PSB's official Postman collection with saved example
+// responses, the v3 PDF defers to that collection, and `psb-waas.ts`
+// (identityInitiate / identityVerifyOtp) documents it accurately. 9PSB have since
+// confirmed its behaviour directly: in staging the OTP is always 123456, and in
+// production the OTP goes to the phone number tied to the NIN/BVN record.
+//
+// It is live code on the Tier 1 BVN path. Do not delete it as dead "invented"
+// code, which is what the previous note invited.
+//
+// The reason no NIN helper lives here is a different one: 9PSB have confirmed
+// that standalone NIN verification / Tier 2 is NOT available in the sandbox, and
+// the tier itself may only be raised by the provider. So a NIN is validated as
+// part of:
 //   • §3  open_wallet    — nationalIdentityNo + ninUserId at wallet creation
 //   • §6a wallet_upgrade — nin, for a tier 2/3 upgrade
 // Use PaymentService.upgradeWalletTier() for tier upgrades. Never grant a tier

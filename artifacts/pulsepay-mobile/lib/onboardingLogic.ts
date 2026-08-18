@@ -45,76 +45,30 @@ export function stepIndex(value: unknown): number {
   return STEP_ORDER.indexOf(normaliseStep(value));
 }
 
-/** Age in whole years on `asOf`. */
-export function ageOn(dateOfBirth: string, asOf: Date): number | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) return null;
-
-  const [y, m, d] = dateOfBirth.split('-').map(Number);
-  const dob = new Date(Date.UTC(y, m - 1, d));
-
-  // Reject a date the calendar rolled over, e.g. 2000-02-31 becoming 2 March.
-  if (
-    dob.getUTCFullYear() !== y ||
-    dob.getUTCMonth() !== m - 1 ||
-    dob.getUTCDate() !== d
-  ) {
-    return null;
-  }
-
-  let age = asOf.getUTCFullYear() - y;
-  const monthDiff = asOf.getUTCMonth() - (m - 1);
-  if (monthDiff < 0 || (monthDiff === 0 && asOf.getUTCDate() < d)) age -= 1;
-  return age;
-}
-
-/** Mirrors the server's `validateDateOfBirth`. Returns null when acceptable. */
-export function validateDateOfBirth(
-  dateOfBirth: string,
-  asOf: Date = new Date(),
-): string | null {
-  if (!dateOfBirth) return 'Enter your date of birth.';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
-    return 'Enter your date of birth as YYYY-MM-DD.';
-  }
-
-  const age = ageOn(dateOfBirth, asOf);
-  if (age === null) return 'That date does not exist. Check the day and month.';
-  if (age < 0) return 'That date is in the future.';
-  if (age < 18) return 'You must be at least 18 to open a PulsePay account.';
-  if (age > 120) return 'Check your date of birth.';
-  return null;
-}
-
-/**
- * Whether the profile form may be submitted.
+/*
+ * The profile-form rules now live in `@workspace/onboarding-profile` and are
+ * re-exported here so screens keep their existing import path.
  *
- * `city` is deliberately excluded: the server accepts it as optional, and
- * requiring it here would block customers in places that do not use one.
+ * They moved because the web app had NO version of them: it silently disabled its
+ * submit button, leaving a customer who tripped an invisible rule on a dead screen
+ * with no message and no way off it. Mobile's messages were the good ones, so they
+ * became the shared ones rather than being reimplemented a third time.
  */
-export function isProfileComplete(form: {
-  dateOfBirth: string;
-  gender: string;
-  street: string;
-  state: string;
-  lga: string;
-}): boolean {
-  return (
-    validateDateOfBirth(form.dateOfBirth) === null &&
-    !!form.gender &&
-    form.street.trim().length >= 5 &&
-    !!form.state &&
-    !!form.lga
-  );
-}
-
-/** The server's minimum street length, so the message is specific. */
-export function validateStreet(street: string): string | null {
-  if (!street.trim()) return 'Enter your street address.';
-  if (street.trim().length < 5) {
-    return 'Enter the full street address, including the house number.';
-  }
-  return null;
-}
+export {
+  ageOn,
+  validateDateOfBirth,
+  validateStreet,
+  validateProfile,
+  isProfileComplete,
+  normaliseDateOfBirth,
+  dateOfBirthBounds,
+  MIN_STREET_LENGTH,
+  MIN_AGE_YEARS,
+  MAX_AGE_YEARS,
+  type ProfileForm,
+  type ProfileField,
+  type ProfileErrors,
+} from '@workspace/onboarding-profile';
 
 export type AccountNextAction =
   | 'COMPLETE_ONBOARDING'

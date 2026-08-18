@@ -156,11 +156,17 @@ export default function KycHubScreen() {
                 description="Confirms who you are and unlocks transfers."
                 onPress={() => router.push('/kyc/bvn')}
               />
+              {/*
+                The description names what to have ready. Tier 2 is a 9PSB wallet
+                upgrade that needs five photos and an address, and discovering that
+                on step 2 of 5 — with a utility bill in another room — is how a
+                customer abandons verification half-finished.
+              */}
               <Milestone
                 state={identity}
                 index={2}
                 title="Add a valid ID"
-                description="NIN, driver's licence, voter's card or passport. Unlocks USD cards."
+                description="NIN, licence, voter's card or passport — with photos of it, your face, your signature and a utility bill."
                 lockedHint="Verify your BVN first"
                 onPress={() => router.push('/kyc/identity')}
               />

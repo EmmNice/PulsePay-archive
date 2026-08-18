@@ -1,28 +1,31 @@
 {
   "expo": {
     "name": "PulsePay",
-    "slug": "pulsepay-mobile",
+    "slug": "pulsepay",
+    "owner": "paypulse-ng",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "pulsepay",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
-    "splash": {
-      "image": "./assets/images/icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#FFF6F5"
-    },
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "ng.com.pulsepay.app"
+      "bundleIdentifier": "ng.com.pulsepay.app",
+      "buildNumber": "1",
+      "associatedDomains": ["applinks:pulsepay.com.ng"],
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "ng.com.pulsepay.app",
+      "googleServicesFile": "./google-services.json",
       "versionCode": 1,
       "adaptiveIcon": {
-        "foregroundImage": "./assets/images/icon.png",
-        "backgroundColor": "#FFF6F5"
+        "foregroundImage": "./assets/images/adaptive-icon.png",
+        "monochromeImage": "./assets/images/adaptive-icon-monochrome.png",
+        "backgroundColor": "#D86552"
       },
       "permissions": [
         "android.permission.CAMERA",
@@ -56,7 +59,7 @@
       "edgeToEdgeEnabled": true
     },
     "web": {
-      "favicon": "./assets/images/icon.png"
+      "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
       [
@@ -68,6 +71,19 @@
       "expo-font",
       "expo-web-browser",
       "expo-secure-store",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/images/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#FFF6F5",
+          "dark": {
+            "image": "./assets/images/splash-icon.png",
+            "backgroundColor": "#0F1115"
+          }
+        }
+      ],
       [
         "expo-local-authentication",
         {
@@ -82,6 +98,14 @@
         }
       ],
       [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/notification-icon.png",
+          "color": "#D86552",
+          "defaultChannel": "transactions"
+        }
+      ],
+      [
         "expo-build-properties",
         {
           "android": {
@@ -89,6 +113,9 @@
             "targetSdkVersion": 36,
             "minSdkVersion": 24,
             "buildToolsVersion": "36.0.0"
+          },
+          "ios": {
+            "deploymentTarget": "15.1"
           }
         }
       ],
@@ -97,6 +124,11 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
+    },
+    "extra": {
+      "eas": {
+        "projectId": "2d2fbbfd-38b4-499d-ab93-2dcae2c89c40"
+      }
     }
   }
 }

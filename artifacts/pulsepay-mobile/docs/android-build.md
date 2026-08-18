@@ -1,5 +1,10 @@
 # Building the Android app
 
+This file is the local Gradle toolchain: JDK pin, SDK packages, what a debug APK
+does and does not prove, signing, and why there is no emulator here. For EAS
+profiles, the iOS side, credentials and the deep-link association files, see
+[`building.md`](./building.md).
+
 The `android/` directory is generated and gitignored. `expo prebuild` recreates it
 from `app.json`, so never edit it by hand — changes there survive until the next
 prebuild and then disappear. Native configuration belongs in `app.json` or in a

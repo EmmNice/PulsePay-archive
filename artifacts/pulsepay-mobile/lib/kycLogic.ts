@@ -10,6 +10,8 @@
  * them.
  */
 
+import { tier2MilestoneState } from '@workspace/kyc-tier2';
+
 export type KycTierValue = 0 | 1 | 2 | 3;
 
 /** The subset of an API error these rules need, so no ApiError import is required. */
@@ -112,6 +114,11 @@ export interface KycStatusLike {
   bvnVerified?: boolean;
   ninVerified?: boolean;
   kycStatus?: string | null;
+  /**
+   * Tier 2 review state from the provider. Was missing here, which is why a
+   * pending or declined Tier 2 upgrade rendered as an untouched step.
+   */
+  identityStatus?: string | null;
 }
 
 /**
@@ -136,11 +143,12 @@ export function milestoneStates(status: KycStatusLike | null | undefined): {
 
   const bvn: MilestoneState = bvnVerified ? 'verified' : 'action';
 
-  const identity: MilestoneState = identityVerified
-    ? 'verified'
-    : bvnVerified
-      ? 'action'
-      : 'locked';
+  /*
+   * Delegated to the shared package so the web app cannot describe the same
+   * provider state differently. It adds the pending and declined cases this
+   * function used to omit.
+   */
+  const identity: MilestoneState = tier2MilestoneState(status);
 
   let address: MilestoneState;
   if (tier >= 3) {

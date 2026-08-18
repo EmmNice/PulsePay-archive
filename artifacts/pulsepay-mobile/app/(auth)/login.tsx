@@ -118,6 +118,14 @@ export default function LoginScreen() {
             leftIcon={<Feather name="lock" size={16} color={colors.mutedForeground} />}
           />
 
+          <TouchableOpacity
+            onPress={() => router.push('/(auth)/forgot-password')}
+            style={styles.forgotRow}
+            hitSlop={8}
+          >
+            <Text style={[styles.link, { color: colors.primary }]}>Forgot password?</Text>
+          </TouchableOpacity>
+
           {error ? (
             <View style={[styles.errorBox, { backgroundColor: `${colors.destructive}15`, borderRadius: colors.radius }]}>
               <Feather name="alert-circle" size={14} color={colors.destructive} />
@@ -165,6 +173,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   form: { gap: 16 },
+  forgotRow: { alignSelf: 'flex-end', marginTop: -4 },
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',

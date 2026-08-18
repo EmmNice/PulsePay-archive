@@ -1,0 +1,644 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import * as Clipboard from 'expo-clipboard';
+import { Feather } from '@expo/vector-icons';
+import { useColors } from '@/hooks/useColors';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
+import { useAuth } from '@/context/AuthContext';
+import { api, ApiError, formatNaira } from '@/lib/api';
+import {
+  conversationGroup,
+  FIN_OPENERS,
+  groupConversations,
+  parseFinBlocks,
+  splitBold,
+  trendPresentation,
+  turnsToMessages,
+  type FinConversationSummary,
+  type FinMessageModel,
+  type MoneySummaryData,
+  type SavedConversation,
+  type TrendTone,
+} from '@/lib/aiLogic';
+import type { Wallet } from '@/lib/types';
+
+const CONVERSATION_KEY = ['ai', 'fin', 'conversation'] as const;
+const CONVERSATIONS_KEY = ['ai', 'fin', 'conversations'] as const;
+
+function trendColor(tone: TrendTone, colors: ReturnType<typeof useColors>): string {
+  if (tone === 'warning') return colors.warning;
+  if (tone === 'success') return colors.success;
+  return colors.mutedForeground;
+}
+
+function timeLabel(ts: number): string {
+  return new Date(ts).toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' });
+}
+
+export default function MoneyAIScreen() {
+  const colors = useColors();
+  const { headerTopPad, bottomPad } = useScreenLayout();
+  const { user } = useAuth();
+  const qc = useQueryClient();
+
+  const listRef = useRef<FlatList<FinMessageModel>>(null);
+  const hydrated = useRef(false);
+
+  const [messages, setMessages] = useState<FinMessageModel[]>([]);
+  const [input, setInput] = useState('');
+  const [sending, setSending] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  const walletQ = useQuery({
+    queryKey: ['wallet'],
+    queryFn: () => api.get<Wallet>('/api/wallet'),
+    retry: 1,
+    staleTime: 60_000,
+  });
+  const balance = walletQ.data?.balance ?? 0;
+
+  const summaryQ = useQuery({
+    queryKey: ['money', 'summary', 'this-month'],
+    queryFn: () => api.get<MoneySummaryData>('/api/money/summary?period=this-month'),
+    retry: 1,
+    staleTime: 60_000,
+  });
+
+  const savedQ = useQuery({
+    queryKey: CONVERSATION_KEY,
+    queryFn: () => api.get<SavedConversation>('/api/ai/fin/conversation'),
+    retry: 1,
+  });
+
+  // Hydrate once per mount, guarded so a reply that arrived mid-flight is kept.
+  useEffect(() => {
+    if (hydrated.current || !savedQ.data) return;
+    hydrated.current = true;
+    if (savedQ.data.turns?.length) setMessages(turnsToMessages(savedQ.data.turns));
+  }, [savedQ.data]);
+
+  const scrollToEnd = () => {
+    requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
+  };
+
+  useEffect(() => {
+    if (messages.length > 0) scrollToEnd();
+  }, [messages.length, sending]);
+
+  const sendMessage = async (text: string) => {
+    const body = text.trim();
+    if (!body || sending) return;
+    setInput('');
+    const optimistic: FinMessageModel = { role: 'user', text: body, ts: Date.now(), sending: true };
+    setMessages((prev) => [...prev, optimistic]);
+    setSending(true);
+    try {
+      // No history in the request: the server reads the thread from its own record.
+      const data = await api.post<{ reply?: string; degraded?: boolean }>('/api/ai/money-chat', {
+        message: body,
+      });
+      setMessages((prev) => [
+        ...prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)),
+        {
+          role: 'assistant',
+          text: data.reply ?? 'I could not answer that just now. Please try again.',
+          ts: Date.now(),
+          degraded: Boolean(data.degraded),
+        },
+      ]);
+      qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
+      qc.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
+    } catch {
+      // Mark the customer's own message undelivered rather than inventing a reply.
+      setMessages((prev) =>
+        prev.map((m) => (m === optimistic ? { ...m, sending: false, failed: true } : m)),
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const newChat = useMutation({
+    mutationFn: () => api.post('/api/ai/fin/conversation/new'),
+    onSuccess: () => {
+      setMessages([]);
+      setInput('');
+      hydrated.current = true; // nothing to restore
+      qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
+      qc.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
+      setHistoryOpen(false);
+    },
+  });
+
+  const openConversation = useMutation({
+    mutationFn: (id: number) => api.post<SavedConversation>(`/api/ai/fin/conversation/${id}/open`),
+    onSuccess: (conversation) => {
+      setMessages(turnsToMessages(conversation.turns ?? []));
+      hydrated.current = true;
+      qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
+      qc.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
+      setHistoryOpen(false);
+    },
+  });
+
+  const trend = trendPresentation(summaryQ.data?.periodComparison);
+  const showWelcome = messages.length === 0 && !savedQ.isLoading;
+
+  return (
+    <View style={[styles.flex, { backgroundColor: colors.background }]}>
+      {/* Header */}
+      <View style={[styles.header, { paddingTop: headerTopPad, borderBottomColor: colors.border }]}>
+        <View style={styles.headerRow}>
+          <TouchableOpacity
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))}
+            hitSlop={10}
+            accessibilityLabel="Go back"
+          >
+            <Feather name="chevron-left" size={24} color={colors.foreground} />
+          </TouchableOpacity>
+          <View style={[styles.finMark, { backgroundColor: `${colors.primary}18` }]}>
+            <Feather name="zap" size={16} color={colors.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.finTitle, { color: colors.foreground }]}>Fin</Text>
+            <Text style={[styles.finSub, { color: colors.mutedForeground }]}>Your financial assistant</Text>
+          </View>
+          <TouchableOpacity
+            onPress={() => setHistoryOpen(true)}
+            hitSlop={10}
+            accessibilityLabel="Conversation history"
+            style={[styles.histBtn, { borderColor: colors.border }]}
+          >
+            <Feather name="clock" size={16} color={colors.mutedForeground} />
+          </TouchableOpacity>
+        </View>
+
+        {/* Summary strip */}
+        <View style={[styles.summary, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <SummaryCell label="Balance" value={formatNaira(balance)} colors={colors} />
+          <View style={[styles.summaryDivider, { backgroundColor: colors.border }]} />
+          <SummaryCell
+            label="Spent"
+            value={summaryQ.data ? formatNaira(summaryQ.data.moneyOut) : '—'}
+            colors={colors}
+          />
+          <View style={[styles.summaryDivider, { backgroundColor: colors.border }]} />
+          <SummaryCell
+            label="Trend"
+            value={trend.label}
+            valueColor={trendColor(trend.tone, colors)}
+            colors={colors}
+          />
+        </View>
+      </View>
+
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
+      >
+        <FlatList
+          ref={listRef}
+          data={messages}
+          keyExtractor={(m, i) => `${m.ts}-${i}`}
+          contentContainerStyle={styles.list}
+          keyboardShouldPersistTaps="handled"
+          renderItem={({ item }) => <FinBubble message={item} colors={colors} />}
+          ListEmptyComponent={
+            savedQ.isLoading ? (
+              <View style={styles.restoring}>
+                <ActivityIndicator color={colors.primary} />
+                <Text style={[styles.restoringText, { color: colors.mutedForeground }]}>
+                  Restoring your conversation…
+                </Text>
+              </View>
+            ) : showWelcome ? (
+              <View style={styles.welcome}>
+                <View style={[styles.welcomeMark, { backgroundColor: `${colors.primary}18` }]}>
+                  <Feather name="zap" size={26} color={colors.primary} />
+                </View>
+                <Text style={[styles.welcomeTitle, { color: colors.foreground }]}>Ask about your money</Text>
+                <Text style={[styles.welcomeText, { color: colors.mutedForeground }]}>
+                  I read your real transactions. Ask about a figure, a category, or a payment you are
+                  unsure about.
+                </Text>
+                <View style={styles.openers}>
+                  {FIN_OPENERS.map((prompt) => (
+                    <TouchableOpacity
+                      key={prompt}
+                      onPress={() => sendMessage(prompt)}
+                      style={[styles.opener, { backgroundColor: colors.card, borderColor: colors.border }]}
+                    >
+                      <Text style={[styles.openerText, { color: colors.foreground }]}>{prompt}</Text>
+                      <Feather name="arrow-up-right" size={14} color={colors.mutedForeground} />
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+            ) : null
+          }
+          ListFooterComponent={
+            sending ? (
+              <View style={styles.typingRow}>
+                <View style={[styles.finMarkSmall, { backgroundColor: `${colors.primary}18` }]}>
+                  <Feather name="zap" size={12} color={colors.primary} />
+                </View>
+                <View style={[styles.typingBubble, { backgroundColor: colors.secondary, borderColor: colors.border }]}>
+                  <ActivityIndicator size="small" color={colors.primary} />
+                  <Text style={[styles.typingText, { color: colors.mutedForeground }]}>
+                    Reading your transactions…
+                  </Text>
+                </View>
+              </View>
+            ) : null
+          }
+        />
+
+        {/* Composer */}
+        <View style={[styles.composer, { borderTopColor: colors.border, paddingBottom: bottomPad + 8 }]}>
+          <TextInput
+            value={input}
+            onChangeText={setInput}
+            placeholder="Ask about your finances…"
+            placeholderTextColor={colors.mutedForeground}
+            style={[styles.composerInput, { backgroundColor: colors.card, borderColor: colors.border, color: colors.foreground }]}
+            multiline
+          />
+          <TouchableOpacity
+            onPress={() => sendMessage(input)}
+            disabled={!input.trim() || sending}
+            style={[styles.sendBtn, { backgroundColor: colors.primaryFill, opacity: !input.trim() || sending ? 0.4 : 1 }]}
+            accessibilityLabel="Send"
+          >
+            <Feather name="send" size={18} color={colors.primaryForeground} />
+          </TouchableOpacity>
+        </View>
+      </KeyboardAvoidingView>
+
+      <HistorySheet
+        visible={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        enabled={historyOpen && !!user}
+        onSelect={(id) => openConversation.mutate(id)}
+        onNewChat={() => newChat.mutate()}
+        busy={newChat.isPending || openConversation.isPending}
+      />
+    </View>
+  );
+}
+
+function SummaryCell({
+  label,
+  value,
+  valueColor,
+  colors,
+}: {
+  label: string;
+  value: string;
+  valueColor?: string;
+  colors: ReturnType<typeof useColors>;
+}) {
+  return (
+    <View style={styles.summaryCell}>
+      <Text style={[styles.summaryLabel, { color: colors.mutedForeground }]} numberOfLines={1}>
+        {label}
+      </Text>
+      <Text style={[styles.summaryValue, { color: valueColor ?? colors.foreground }]} numberOfLines={1}>
+        {value}
+      </Text>
+    </View>
+  );
+}
+
+/** Renders one Fin turn, using parseFinBlocks for the amount-table formatting. */
+function FinBubble({ message, colors }: { message: FinMessageModel; colors: ReturnType<typeof useColors> }) {
+  const isUser = message.role === 'user';
+  const blocks = parseFinBlocks(message.text);
+
+  const copy = () => Clipboard.setStringAsync(message.text);
+
+  return (
+    <View style={[styles.msgRow, isUser && styles.msgRowUser]}>
+      {!isUser && (
+        <View style={[styles.finMarkSmall, { backgroundColor: `${colors.primary}18` }]}>
+          <Feather name="zap" size={12} color={colors.primary} />
+        </View>
+      )}
+      <View style={[styles.msgCol, isUser && { alignItems: 'flex-end' }]}>
+        <View
+          style={[
+            styles.bubble,
+            isUser
+              ? { backgroundColor: colors.primaryFill, borderTopRightRadius: 4 }
+              : { backgroundColor: colors.secondary, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 4 },
+            message.sending && { opacity: 0.7 },
+            message.failed && { borderColor: colors.destructive, borderWidth: 1 },
+          ]}
+        >
+          {blocks.map((block, bi) => {
+            if (block.kind === 'rows') {
+              return (
+                <View key={bi} style={[styles.rowsBlock, { borderColor: isUser ? `${colors.primaryForeground}30` : colors.border }]}>
+                  {block.rows.map((r, ri) => (
+                    <View
+                      key={ri}
+                      style={[
+                        styles.amountRow,
+                        ri < block.rows.length - 1 && {
+                          borderBottomWidth: StyleSheet.hairlineWidth,
+                          borderBottomColor: isUser ? `${colors.primaryForeground}30` : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.rowLabel, { color: isUser ? `${colors.primaryForeground}D0` : colors.mutedForeground }]} numberOfLines={1}>
+                        {r.label}
+                      </Text>
+                      <Text style={[styles.rowAmount, { color: isUser ? colors.primaryForeground : colors.foreground }]}>
+                        {r.amount}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              );
+            }
+            if (block.kind === 'bullets') {
+              return (
+                <View key={bi} style={styles.bulletBlock}>
+                  {block.items.map((item, ii) => (
+                    <View key={ii} style={styles.bulletRow}>
+                      <View style={[styles.bulletDot, { backgroundColor: isUser ? colors.primaryForeground : colors.foreground }]} />
+                      <Text style={[styles.bubbleText, { color: isUser ? colors.primaryForeground : colors.foreground, flex: 1 }]}>
+                        <BoldText text={item} />
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              );
+            }
+            return (
+              <View key={bi}>
+                {block.lines.map((line, li) =>
+                  line ? (
+                    <Text key={li} style={[styles.bubbleText, { color: isUser ? colors.primaryForeground : colors.foreground }]}>
+                      <BoldText text={line} />
+                    </Text>
+                  ) : null,
+                )}
+              </View>
+            );
+          })}
+        </View>
+
+        <View style={[styles.msgMeta, isUser && { flexDirection: 'row-reverse' }]}>
+          <Text style={[styles.msgTime, { color: colors.mutedForeground }]}>
+            {message.sending ? 'Sending…' : timeLabel(message.ts)}
+          </Text>
+          {message.failed && <Text style={[styles.msgTime, { color: colors.destructive }]}>Not delivered</Text>}
+          {!isUser && !message.sending && (
+            <TouchableOpacity onPress={copy} hitSlop={8} accessibilityLabel="Copy this reply">
+              <Feather name="copy" size={12} color={colors.mutedForeground} />
+            </TouchableOpacity>
+          )}
+          {message.degraded && (
+            <Text style={[styles.msgTime, { color: colors.warning }]}>from your records</Text>
+          )}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function BoldText({ text }: { text: string }) {
+  return (
+    <>
+      {splitBold(text).map((seg, i) =>
+        seg.bold ? (
+          <Text key={i} style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>
+            {seg.text}
+          </Text>
+        ) : (
+          <Text key={i}>{seg.text}</Text>
+        ),
+      )}
+    </>
+  );
+}
+
+function HistorySheet({
+  visible,
+  onClose,
+  enabled,
+  onSelect,
+  onNewChat,
+  busy,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  enabled: boolean;
+  onSelect: (id: number) => void;
+  onNewChat: () => void;
+  busy: boolean;
+}) {
+  const colors = useColors();
+  const { bottomPad } = useScreenLayout();
+
+  const { data, isLoading } = useQuery({
+    queryKey: CONVERSATIONS_KEY,
+    queryFn: () => api.get<{ conversations: FinConversationSummary[] }>('/api/ai/fin/conversations'),
+    enabled,
+    retry: 1,
+  });
+
+  const conversations = data?.conversations ?? [];
+  const grouped = groupConversations(conversations);
+
+  const stamp = (iso: string) => {
+    const d = new Date(iso);
+    return conversationGroup(iso) === 'Earlier'
+      ? d.toLocaleDateString('en-NG', { day: 'numeric', month: 'short' })
+      : d.toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' });
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.sheetBackdrop}>
+        <View style={[styles.sheet, { backgroundColor: colors.background, paddingBottom: bottomPad + 12 }]}>
+          <View style={styles.sheetHeader}>
+            <Text style={[styles.sheetTitle, { color: colors.foreground }]}>Your conversations</Text>
+            <TouchableOpacity onPress={onClose} hitSlop={10} accessibilityLabel="Close">
+              <Feather name="x" size={20} color={colors.mutedForeground} />
+            </TouchableOpacity>
+          </View>
+
+          <TouchableOpacity
+            onPress={onNewChat}
+            disabled={busy}
+            style={[styles.newChat, { borderColor: colors.border, opacity: busy ? 0.5 : 1 }]}
+          >
+            <Feather name="plus" size={16} color={colors.foreground} />
+            <Text style={[styles.newChatText, { color: colors.foreground }]}>New chat</Text>
+          </TouchableOpacity>
+
+          {isLoading ? (
+            <ActivityIndicator style={{ marginVertical: 24 }} color={colors.primary} />
+          ) : conversations.length === 0 ? (
+            <View style={styles.sheetEmpty}>
+              <Text style={[styles.sheetEmptyTitle, { color: colors.foreground }]}>No conversations yet</Text>
+              <Text style={[styles.sheetEmptyText, { color: colors.mutedForeground }]}>
+                Ask Fin about your money and the conversation will be saved here.
+              </Text>
+            </View>
+          ) : (
+            <FlatList
+              data={grouped}
+              keyExtractor={(g) => g.group}
+              style={{ maxHeight: 420 }}
+              renderItem={({ item: section }) => (
+                <View style={styles.sheetGroup}>
+                  <Text style={[styles.sheetGroupLabel, { color: colors.mutedForeground }]}>
+                    {section.group}
+                  </Text>
+                  {section.items.map((c) => (
+                    <TouchableOpacity
+                      key={c.id}
+                      onPress={() => onSelect(c.id)}
+                      disabled={busy}
+                      style={[
+                        styles.convRow,
+                        {
+                          backgroundColor: c.active ? `${colors.primary}12` : colors.card,
+                          borderColor: c.active ? `${colors.primary}55` : colors.border,
+                        },
+                      ]}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <View style={styles.convTop}>
+                          <Text style={[styles.convTitle, { color: colors.foreground }]} numberOfLines={1}>
+                            {c.title ?? 'Untitled conversation'}
+                          </Text>
+                          <Text style={[styles.convStamp, { color: colors.mutedForeground }]}>
+                            {stamp(c.updatedAt)}
+                          </Text>
+                        </View>
+                        {!!c.preview && (
+                          <Text style={[styles.convPreview, { color: colors.mutedForeground }]} numberOfLines={2}>
+                            {c.preview}
+                          </Text>
+                        )}
+                        {c.active && <Text style={[styles.convCurrent, { color: colors.primary }]}>Current</Text>}
+                      </View>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
+            />
+          )}
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  header: { paddingHorizontal: 16, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, gap: 10 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  finMark: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  finTitle: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
+  finSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
+  histBtn: { width: 38, height: 38, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
+  summary: { flexDirection: 'row', alignItems: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, paddingVertical: 8, paddingHorizontal: 6 },
+  summaryCell: { flex: 1, paddingHorizontal: 6, gap: 2 },
+  summaryDivider: { width: StyleSheet.hairlineWidth, alignSelf: 'stretch' },
+  summaryLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.4 },
+  summaryValue: { fontFamily: 'Outfit_700Bold', fontSize: 13.5 },
+  list: { padding: 16, gap: 14, flexGrow: 1 },
+  restoring: { alignItems: 'center', gap: 10, paddingTop: 60 },
+  restoringText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
+  welcome: { alignItems: 'center', gap: 12, paddingTop: 24 },
+  welcomeMark: { width: 56, height: 56, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
+  welcomeTitle: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
+  welcomeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20, paddingHorizontal: 12 },
+  openers: { width: '100%', gap: 8, marginTop: 6 },
+  opener: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  openerText: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
+  msgRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-end' },
+  msgRowUser: { flexDirection: 'row-reverse' },
+  finMarkSmall: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  msgCol: { flex: 1, maxWidth: '84%' },
+  bubble: { borderRadius: 16, paddingHorizontal: 14, paddingVertical: 10 },
+  bubbleText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14.5, lineHeight: 21 },
+  rowsBlock: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, marginVertical: 6, overflow: 'hidden' },
+  amountRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingHorizontal: 12, paddingVertical: 8 },
+  rowLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, flex: 1 },
+  rowAmount: { fontFamily: 'Outfit_600SemiBold', fontSize: 13.5 },
+  bulletBlock: { gap: 5, marginVertical: 3 },
+  bulletRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
+  bulletDot: { width: 4, height: 4, borderRadius: 2, marginTop: 9, opacity: 0.5 },
+  msgMeta: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4, paddingHorizontal: 4 },
+  msgTime: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 10.5 },
+  typingRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-end' },
+  typingBubble: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 10 },
+  typingText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5 },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, paddingHorizontal: 16, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
+  composerInput: {
+    flex: 1,
+    borderWidth: 1.5,
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    maxHeight: 120,
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 15,
+  },
+  sendBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  // History sheet
+  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 16, gap: 12 },
+  sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sheetTitle: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
+  newChat: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderRadius: 14,
+    paddingVertical: 12,
+  },
+  newChatText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  sheetEmpty: { alignItems: 'center', gap: 6, paddingVertical: 30, paddingHorizontal: 20 },
+  sheetEmptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  sheetEmptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, textAlign: 'center', lineHeight: 19 },
+  sheetGroup: { marginBottom: 14 },
+  sheetGroupLabel: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10.5, textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 6, paddingHorizontal: 2 },
+  convRow: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, marginBottom: 8 },
+  convTop: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+  convTitle: { flex: 1, fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  convStamp: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
+  convPreview: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 3, lineHeight: 17 },
+  convCurrent: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10.5, marginTop: 4 },
+});

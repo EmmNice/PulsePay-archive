@@ -186,7 +186,19 @@ export const api = {
       body: body !== undefined ? JSON.stringify(body) : undefined,
       idempotencyKey: opts?.idempotencyKey,
     }),
-  delete: <T>(path: string) => apiRequest<T>(path, { method: 'DELETE' }),
+  /**
+   * DELETE, optionally with a body.
+   *
+   * A body on DELETE is unusual but the server expects one for
+   * `/api/push/expo-token`, where the thing being deleted is identified by a token
+   * rather than by a path segment — and a push token in a URL would end up in access
+   * logs and proxy history.
+   */
+  delete: <T>(path: string, body?: unknown) =>
+    apiRequest<T>(path, {
+      method: 'DELETE',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }),
 
   /**
    * Multipart upload, used for the KYC proof-of-address document.

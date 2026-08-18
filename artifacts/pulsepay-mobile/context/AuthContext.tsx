@@ -6,6 +6,7 @@ import {
   type BiometricAvailability,
   type BiometricUnlockOutcome,
 } from '@/lib/appLock';
+import { getCachedPushToken } from '@/lib/notifications';
 import { PREFERENCE_KEYS, preferenceStore } from '@/lib/secureStorage';
 import type { User } from '@/lib/types';
 
@@ -399,6 +400,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refreshUser]);
 
   const logout = useCallback(async () => {
+    /*
+     * Unregister the device BEFORE the session is destroyed.
+     *
+     * The endpoint is authenticated, so it has to happen while the cookie is still
+     * valid — after `clearSession()` the request would 401 and the device would stay
+     * attached to this account.
+     *
+     * It matters on a shared handset. Expo issues one push token per install, so
+     * without this the next person to sign in inherits a row still pointing at the
+     * previous customer until their own registration reassigns it — and in the gap,
+     * this phone would be delivered someone else's transaction alerts.
+     *
+     * Best-effort: a failure here must not prevent signing out. The server-side
+     * reassignment on the next registration is the backstop.
+     */
+    try {
+      const token = await getCachedPushToken();
+      if (token) await api.delete('/api/push/expo-token', { token });
+    } catch {}
     try {
       await api.post('/api/auth/logout');
     } catch {}

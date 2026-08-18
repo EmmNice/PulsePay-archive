@@ -33,6 +33,9 @@ vi.mock("../../psb-waas", () => ({
 }));
 
 const { PsbAdapter } = await import("../adapters/PsbAdapter");
+// The shared id-type vocabulary the adapter validates against. Imported so the
+// cases below are derived from it rather than duplicating it a third time.
+const { KYC_ID_TYPES } = await import("../../kyc-id-types.js");
 
 /** A complete, valid document set for a NIN-based Tier 2 upgrade. */
 function documents(overrides: Record<string, unknown> = {}) {
@@ -75,17 +78,25 @@ beforeEach(() => {
 });
 
 describe("idType is the documented numeric code, not a label", () => {
-  it.each([
-    ["1", "National ID (NIN)"],
-    ["2", "Driver's Licence"],
-    ["3", "Voter's Card"],
-    ["4", "International Passport"],
-  ])("accepts %s (%s)", async (code) => {
-    const res = await upgrade(documents({ idType: code, idExpiryDate: "2030-01-01" }));
-    expect(res.status).not.toBe("FAILED");
-    expect(walletUpgrade).toHaveBeenCalledOnce();
-    expect(walletUpgrade.mock.calls[0]![0]).toMatchObject({ idType: code });
-  });
+  /*
+   * Cases are derived from KYC_ID_TYPES — the module the adapter now imports —
+   * rather than hardcoded here. That makes this a genuine cross-module check: add a
+   * code to the shared table and this immediately drives the real adapter with it,
+   * so a table the adapter does not actually honour fails here instead of at the
+   * provider. Previously the four codes were written out in three places (this
+   * file, kyc-id-types.ts, and a private map inside PsbAdapter).
+   */
+  it.each(Object.values(KYC_ID_TYPES).map((t) => [t.code, t.label] as const))(
+    "accepts %s (%s)",
+    async (code) => {
+      const res = await upgrade(documents({ idType: code, idExpiryDate: "2030-01-01" }));
+      expect(res.status).not.toBe("FAILED");
+      expect(walletUpgrade).toHaveBeenCalledOnce();
+      // 9PSB type this field as a String, so the code must arrive as "1", not 1.
+      expect(walletUpgrade.mock.calls[0]![0]).toMatchObject({ idType: code });
+      expect(typeof (walletUpgrade.mock.calls[0]![0] as any).idType).toBe("string");
+    },
+  );
 
   it.each(["NIN", "NATIONAL_ID", "National ID", "nin", "NIN Slip", "Voters Card", "0", "5", ""])(
     "rejects the plausible-but-wrong value %j before contacting the provider",

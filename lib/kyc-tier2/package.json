@@ -1,0 +1,9 @@
+{
+  "name": "@workspace/kyc-tier2",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

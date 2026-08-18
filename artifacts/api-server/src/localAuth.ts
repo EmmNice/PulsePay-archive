@@ -13,7 +13,7 @@ import { users } from "@workspace/db";
 import { passwordResetTokens, activeSessions, otpVerifications } from "@workspace/db";
 import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { storage } from "./storage";
-import { sendEmail, emailDeliverable, otpEmailHtml, welcomeEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
+import { sendEmail, emailDeliverable, otpEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
 import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
 import { authLimiter, registrationLimiter } from "./security";
 import { issueAdminChallengeToken } from "./admin-token";
@@ -527,11 +527,18 @@ export function registerLocalAuthRoutes(app: Express) {
         registerReferral(user.id, user.referredBy).catch(() => {});
       }
 
-      sendEmail({
-        to: user.email!,
-        subject: "Welcome to PulsePay!",
-        html: welcomeEmailHtml(user.firstName || "there"),
-      }).catch(() => {});
+      /*
+       * The "Welcome to PulsePay!" email is deliberately NOT sent here.
+       *
+       * Verifying an email address is one step of onboarding, not the end of it —
+       * the customer still has to verify their phone and complete their profile
+       * (date of birth + address) before the account is actually usable. Sending a
+       * "welcome / account created" message the instant the email is confirmed
+       * told customers their account was ready while they were still mid-signup,
+       * which read as a broken flow. The welcome email now fires from
+       * `POST /api/onboarding/profile`, the single point where `onboardingStep`
+       * reaches COMPLETE. See artifacts/api-server/src/onboarding.ts.
+       */
 
       /*
        * New session id on authentication.

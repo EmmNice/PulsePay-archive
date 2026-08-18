@@ -1,4 +1,5 @@
 import { api } from '@/lib/api';
+import type { Tier2Documents } from '@/lib/kycTier2';
 
 /**
  * The KYC contract, as the api-server actually implements it.
@@ -185,11 +186,20 @@ export const kycApi = {
   verifyOtp: (transactionRef: string, otp: string) =>
     api.post<VerifyOtpResponse>('/api/kyc/verify-otp', { transactionRef, otp }),
 
+  /**
+   * Tier 2 — the 9PSB `wallet_upgrade` document bundle.
+   *
+   * `documents` is NOT optional in practice. The provider adapter refuses the
+   * upgrade locally when any mandatory §6a field is missing, which is precisely
+   * why sending `{ idNumber }` alone always failed. `lib/kycTier2.ts` owns the
+   * field list and builds this object; see `buildTier2Documents`.
+   */
   tier2: (body: {
     idType: string;
     idNumber: string;
     idExpiryDate?: string;
     phone?: string;
+    documents: Tier2Documents;
   }) => api.post<Tier2Response>('/api/kyc/nin', body),
 
   address: (body: {

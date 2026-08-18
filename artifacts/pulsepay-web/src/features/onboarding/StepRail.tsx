@@ -12,25 +12,33 @@ import { Check } from "lucide-react";
  * the rest are numbers or ticks.
  */
 /**
- * Three stages that take input, then the dashboard.
+ * Three stages, each of which takes input. That is the whole flow.
  *
- * This listed five. Two of them were a problem: "Personal" and "Address" were
- * separate screens for five short fields between them, and "Ready" took no input
- * at all — so the rail promised five steps when only four ever asked for anything.
- * Counting a screen the customer never fills in makes the flow look longer than it
- * is, which is the one thing a signup rail must not do.
+ * It listed five, then four. Every screen that never asked the customer for
+ * anything has now gone: "Personal" and "Address" were merged into one "About
+ * you" step, and the input-free "Ready" screen was removed entirely. Email and
+ * phone are proven together on the single "Verify" step. A rail must never
+ * promise more steps than the flow actually has — counting a screen the customer
+ * does not fill in makes signup look longer than it is.
+ *
+ * `COMPLETE` is intentionally NOT a rail step: reaching it means onboarding is
+ * over and the customer is on the dashboard, so it would be a dot that can never
+ * be "current". `RailStep` still accepts it as an input for safety, and it maps
+ * to "all done" (every dot ticked).
  */
 export const ONBOARDING_RAIL = [
   { key: "ACCOUNT", label: "Account" },
   { key: "VERIFY", label: "Verify" },
   { key: "PROFILE", label: "About you" },
-  { key: "COMPLETE", label: "Ready" },
 ] as const;
 
-export type RailStep = (typeof ONBOARDING_RAIL)[number]["key"];
+export type RailStep = (typeof ONBOARDING_RAIL)[number]["key"] | "COMPLETE";
 
 export function StepRail({ current }: { current: RailStep }) {
-  const currentIndex = ONBOARDING_RAIL.findIndex((s) => s.key === current);
+  // COMPLETE is off the end of the rail, so every dot reads as done.
+  const currentIndex = current === "COMPLETE"
+    ? ONBOARDING_RAIL.length
+    : ONBOARDING_RAIL.findIndex((s) => s.key === current);
 
   return (
     <nav aria-label="Onboarding progress" className="w-full">
@@ -71,7 +79,9 @@ export function StepRail({ current }: { current: RailStep }) {
         })}
       </ol>
       <p className="sr-only">
-        Step {currentIndex + 1} of {ONBOARDING_RAIL.length}: {ONBOARDING_RAIL[currentIndex]?.label}
+        {currentIndex >= ONBOARDING_RAIL.length
+          ? "Onboarding complete"
+          : `Step ${currentIndex + 1} of ${ONBOARDING_RAIL.length}: ${ONBOARDING_RAIL[currentIndex]?.label}`}
       </p>
     </nav>
   );

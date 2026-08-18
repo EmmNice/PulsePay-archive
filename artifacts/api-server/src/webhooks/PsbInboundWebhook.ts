@@ -232,8 +232,30 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
       // "the upgrade was approved". A decline is a real, confirmed outcome that
       // must be recorded; treating it as unconfirmed would silently drop it and
       // leave the user's KYC state stale forever.
+
+      /*
+       * The upgrade OUTCOME lives in `data.message`, not `data.status`.
+       *
+       * `data.status` describes the status REQUEST, and it reads "Successful" even
+       * while the upgrade itself is pending. Real sandbox response for an account
+       * with an unreviewed upgrade (2026-08-18, account 11000901xx):
+       *
+       *   { "status": "SUCCESS", "message": "Status request successful",
+       *     "data": { "message": "Pending", "status": "Successful" } }
+       *
+       * This used to read `data.status` first, yielding "Successful" — and
+       * `applyAccountUpgrade` counts "SUCCESSFUL" as an approval. So a webhook for a
+       * still-pending upgrade granted Tier 2, set ninVerified and re-rated the
+       * customer's compliance risk, while 9PSB had approved nothing. `data.message`
+       * is the field that actually carries Pending / Completed / Declined — the same
+       * field a failed status query uses to say "Previous status is: Completed".
+       *
+       * `data.status` is deliberately NOT consulted as a fallback: it can only
+       * contribute the envelope's own success wording, which is exactly the value
+       * that caused the false approval.
+       */
       const reported =
-        str((res as any)?.data?.status) ?? str((res as any)?.data?.upgradeStatus) ?? undefined;
+        str((res as any)?.data?.upgradeStatus) ?? str((res as any)?.data?.message) ?? undefined;
       return {
         confirmed: envelopeOk,
         // Prefer the status from 9PSB's status API over the webhook body, which

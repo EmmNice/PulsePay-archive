@@ -161,11 +161,11 @@ export interface IStorage {
   markAllNotificationsRead(userId: string): Promise<void>;
   createNotification(params: { userId: string; title: string; body: string; type?: string }): Promise<Notification>;
 
-  // Push Subscriptions
-  savePushSubscription(userId: string, sub: { endpoint: string; p256dh: string; auth: string }): Promise<void>;
-  getPushSubscriptions(userId: string): Promise<{ endpoint: string; p256dh: string; auth: string }[]>;
-  getAllPushSubscriptions(): Promise<{ userId: string; endpoint: string; p256dh: string; auth: string }[]>;
-  deletePushSubscription(userId: string, endpoint: string): Promise<void>;
+  // Push devices (Expo). Sending lives in notifications/worker.ts.
+  savePushDevice(params: { userId: string; token: string; platform: string; deviceId?: string | null }): Promise<void>;
+  getLivePushTokens(userId: string): Promise<{ token: string; platform: string }[]>;
+  disablePushDevice(token: string, reason: string): Promise<void>;
+  deletePushDevice(userId: string, token: string): Promise<void>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -1046,26 +1046,69 @@ export class DatabaseStorage implements IStorage {
     return n;
   }
 
-  async savePushSubscription(userId: string, sub: { endpoint: string; p256dh: string; auth: string }): Promise<void> {
+  /**
+   * Register a device, or move an existing token to this user.
+   *
+   * `ON CONFLICT (token)` reassigns rather than inserting a second row, and that is the
+   * point of the constraint being on the token alone. An Expo token identifies one app
+   * install: sign user A out and user B in on the same handset and Expo issues the SAME
+   * token. Keyed per user, A's row would survive and B's phone would receive A's
+   * transaction alerts.
+   *
+   * `disabled_at` is cleared on re-registration — a device that comes back with a token
+   * we had written off is reachable again, and the fresh registration is the evidence.
+   */
+  async savePushDevice(params: { userId: string; token: string; platform: string; deviceId?: string | null }): Promise<void> {
     await db.execute(sql`
-      INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
-      VALUES (${userId}, ${sub.endpoint}, ${sub.p256dh}, ${sub.auth})
-      ON CONFLICT (endpoint) DO UPDATE SET user_id = ${userId}, p256dh = ${sub.p256dh}, auth = ${sub.auth}
+      INSERT INTO push_devices (user_id, token, platform, device_id, last_seen_at)
+      VALUES (${params.userId}, ${params.token}, ${params.platform}, ${params.deviceId ?? null}, now())
+      ON CONFLICT (token) DO UPDATE SET
+        user_id = ${params.userId},
+        platform = ${params.platform},
+        device_id = ${params.deviceId ?? null},
+        disabled_at = NULL,
+        disabled_reason = NULL,
+        last_seen_at = now()
     `);
   }
 
-  async getPushSubscriptions(userId: string): Promise<{ endpoint: string; p256dh: string; auth: string }[]> {
-    const rows = await db.execute(sql`SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ${userId}`);
+  /** Reachable devices only. A disabled token is an address that no longer exists. */
+  async getLivePushTokens(userId: string): Promise<{ token: string; platform: string }[]> {
+    const rows = await db.execute(sql`
+      SELECT token, platform FROM push_devices
+      WHERE user_id = ${userId} AND disabled_at IS NULL
+    `);
     return (rows as any).rows ?? rows as any;
   }
 
-  async getAllPushSubscriptions(): Promise<{ userId: string; endpoint: string; p256dh: string; auth: string }[]> {
-    const rows = await db.execute(sql`SELECT user_id as "userId", endpoint, p256dh, auth FROM push_subscriptions`);
-    return (rows as any).rows ?? rows as any;
+  /**
+   * Mark a token unreachable, keyed by the token alone.
+   *
+   * No user id: the caller is a delivery receipt from Expo, which knows the token and
+   * nothing else. The method this replaces took a user id it did not have and was
+   * called as `deletePushSubscription("", endpoint)`, so its `WHERE user_id = ''` never
+   * matched and dead subscriptions were never removed.
+   */
+  async disablePushDevice(token: string, reason: string): Promise<void> {
+    await db.execute(sql`
+      UPDATE push_devices
+      SET disabled_at = now(), disabled_reason = ${reason.slice(0, 48)}
+      WHERE token = ${token} AND disabled_at IS NULL
+    `);
   }
 
-  async deletePushSubscription(userId: string, endpoint: string): Promise<void> {
-    await db.execute(sql`DELETE FROM push_subscriptions WHERE user_id = ${userId} AND endpoint = ${endpoint}`);
+  /**
+   * Remove a device outright, on sign-out.
+   *
+   * Deleted rather than disabled: this is the customer saying "not this device any
+   * more", not Expo reporting it unreachable, and the row should not linger for the
+   * next person who signs in on the same handset. Scoped by user id so one account
+   * cannot unregister another's device.
+   */
+  async deletePushDevice(userId: string, token: string): Promise<void> {
+    await db.execute(sql`
+      DELETE FROM push_devices WHERE user_id = ${userId} AND token = ${token}
+    `);
   }
 
   /**

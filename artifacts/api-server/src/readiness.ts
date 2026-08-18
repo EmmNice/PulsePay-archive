@@ -8,7 +8,8 @@
  *   - no email credentials for the provider EMAIL_PROVIDER names → sendEmail()
  *     returns early; same. Reported by capability, not by vendor, so this stays
  *     true after a provider switch.
- *   - no VAPID keys       → ephemeral keys per boot; push subs die every deploy
+ *   - no EXPO_ACCESS_TOKEN → push still sends, unauthenticated, so anyone who learns
+ *     a device token could send to it too
  *   - no PSB_VAS_DEBIT_ACCOUNT → VAS keys authenticate fine, then every airtime/
  *     data/electricity/cable vend throws at purchase time
  *
@@ -38,6 +39,8 @@ export type ReadinessCheck =
   | "inboundEmail"
   | "sms"
   | "pushNotifications"
+  | "androidAppLinks"
+  | "appleUniversalLinks"
   | "kycEncryption"
   | "documentStorage"
   | "aiAssistant";
@@ -122,8 +125,27 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     blocking: false,
   },
   pushNotifications: {
-    envVars: ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY"],
-    breaks: "Ephemeral keys are regenerated each boot, so push subscriptions break on every deploy.",
+    envVars: ["EXPO_ACCESS_TOKEN"],
+    breaks:
+      "Push is sent unauthenticated. Expo still accepts it, but so would anyone else who learns a device token — and tokens are not secrets, they travel through our own API.",
+    blocking: false,
+  },
+  /*
+   * Reported separately per platform, because the two values arrive at different times:
+   * the Android fingerprint can be read out of the Play Console as soon as the app is
+   * uploaded, while the Apple team id needs a Developer account. One combined flag would
+   * read "not configured" for months after Android was actually done.
+   */
+  androidAppLinks: {
+    envVars: ["ANDROID_APP_CERT_FINGERPRINTS"],
+    breaks:
+      "/.well-known/assetlinks.json answers 404, so Android App Links never verify and an https://pulsepay.com.ng/app link opens the browser instead of the app.",
+    blocking: false,
+  },
+  appleUniversalLinks: {
+    envVars: ["APPLE_APP_TEAM_ID"],
+    breaks:
+      "/.well-known/apple-app-site-association answers 404, so iOS Universal Links never verify and an https://pulsepay.com.ng/app link opens Safari instead of the app.",
     blocking: false,
   },
   kycEncryption: {
@@ -170,7 +192,18 @@ export interface ProviderFlags {
   /** Why the configured email provider could not be resolved, if it could not. */
   emailProviderProblem: string | null;
   smsConfigured: boolean;
-  vapidConfigured: boolean;
+  expoPushConfigured: boolean;
+  /**
+   * Deep-link association documents, per platform.
+   *
+   * Computed in deepLinks/config so this module cannot drift from the check the route
+   * actually makes — the same reason the payment and document-storage flags are passed
+   * in rather than recomputed here. A value that is present but malformed counts as
+   * unconfigured, because a wrong fingerprint is worse than none: Android caches a
+   * failed verification.
+   */
+  androidAppLinksConfigured: boolean;
+  appleUniversalLinksConfigured: boolean;
   /** The AI provider reports itself configured (credentials resolvable). */
   /**
    * Whether the ACTIVE AI provider is configured — not whether any provider is.
@@ -280,7 +313,9 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     email: flags.emailConfigured,
     inboundEmail: flags.inboundEmailConfigured,
     sms: flags.smsConfigured,
-    pushNotifications: flags.vapidConfigured,
+    pushNotifications: flags.expoPushConfigured,
+    androidAppLinks: flags.androidAppLinksConfigured,
+    appleUniversalLinks: flags.appleUniversalLinksConfigured,
     kycEncryption: !!env.KYC_ENCRYPTION_KEY,
     documentStorage: flags.documentStorageDurable,
     aiAssistant: flags.aiConfigured,

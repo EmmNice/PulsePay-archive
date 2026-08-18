@@ -1,0 +1,413 @@
+import React, { useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Feather } from '@expo/vector-icons';
+import { useColors } from '@/hooks/useColors';
+import { ScreenHeader } from '@/components/ScreenHeader';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
+import { useAuth } from '@/context/AuthContext';
+import { Button } from '@/components/Button';
+import { FormInput } from '@/components/FormInput';
+import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
+import { api, ApiError } from '@/lib/api';
+import { formatRelativeTime } from '@/lib/time';
+import {
+  deviceIconName,
+  deviceName,
+  partitionSessions,
+  securityPosture,
+  validatePasswordChange,
+  type SessionRow,
+} from '@/lib/securityLogic';
+
+const SESSIONS_KEY = ['sessions'] as const;
+
+export default function SecurityCenterScreen() {
+  const colors = useColors();
+  const { bottomPad } = useScreenLayout();
+  const { user, biometricEnabled, enableBiometric, disableBiometric } = useAuth();
+  const qc = useQueryClient();
+
+  const [showPassword, setShowPassword] = useState(false);
+  const [biometricBusy, setBiometricBusy] = useState(false);
+
+  const hasPin = !!user?.transferPinHash;
+  const kycTier = user?.kycTier ?? 0;
+  const posture = securityPosture(hasPin, kycTier);
+
+  const sessionsQ = useQuery({
+    queryKey: SESSIONS_KEY,
+    queryFn: () => api.get<SessionRow[]>('/api/sessions'),
+    retry: 1,
+  });
+  const { others } = partitionSessions(sessionsQ.data ?? []);
+
+  const revokeOne = useMutation({
+    mutationFn: (id: number) => api.delete(`/api/sessions/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: SESSIONS_KEY }),
+  });
+  const revokeOthers = useMutation({
+    mutationFn: () => api.delete('/api/sessions'),
+    onSuccess: () => qc.invalidateQueries({ queryKey: SESSIONS_KEY }),
+  });
+
+  const toggleBiometric = async (value: boolean) => {
+    setBiometricBusy(true);
+    try {
+      if (value) {
+        const availability = await enableBiometric();
+        if (!availability.available) {
+          Alert.alert(
+            'Biometrics unavailable',
+            'Set up Face ID or a fingerprint in your device settings first, then try again.',
+          );
+        }
+      } else {
+        await disableBiometric();
+      }
+    } finally {
+      setBiometricBusy(false);
+    }
+  };
+
+  return (
+    <View style={[styles.flex, { backgroundColor: colors.background }]}>
+      <ScreenHeader title="Security" subtitle="Sign-in & account protection" />
+      <KeyboardAwareScrollViewCompat
+        contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Posture */}
+        <View
+          style={[
+            styles.posture,
+            {
+              backgroundColor: posture.secure ? `${colors.success}12` : `${colors.warning}12`,
+              borderColor: posture.secure ? `${colors.success}40` : `${colors.warning}40`,
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.postureIcon,
+              { backgroundColor: posture.secure ? `${colors.success}20` : `${colors.warning}20` },
+            ]}
+          >
+            <Feather name="shield" size={20} color={posture.secure ? colors.success : colors.warning} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.postureTitle, { color: colors.foreground }]}>{posture.title}</Text>
+            <Text style={[styles.postureText, { color: colors.mutedForeground }]}>{posture.message}</Text>
+            {!hasPin ? (
+              <Button
+                title="Set your transfer PIN"
+                variant="outline"
+                size="sm"
+                onPress={() => router.push('/(auth)/pin-setup')}
+                style={{ marginTop: 12, alignSelf: 'flex-start' }}
+              />
+            ) : kycTier === 0 ? (
+              <Button
+                title="Verify your identity"
+                variant="outline"
+                size="sm"
+                onPress={() => router.push('/kyc')}
+                style={{ marginTop: 12, alignSelf: 'flex-start' }}
+              />
+            ) : null}
+          </View>
+        </View>
+
+        {/* Sign-in & authorisation */}
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Sign-in & authorisation</Text>
+        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Row
+            icon="key"
+            title="Transfer PIN"
+            subtitle={hasPin ? 'Change or reset your 4-digit PIN' : 'Required to authorise every payment'}
+            badge={hasPin ? { label: 'Set', tone: colors.success } : { label: 'Not set', tone: colors.warning }}
+            onPress={() => router.push('/(auth)/pin-setup')}
+            colors={colors}
+          />
+          <Row
+            icon="lock"
+            title="Password"
+            subtitle="Change the password you sign in with"
+            onPress={() => setShowPassword((v) => !v)}
+            trailing={showPassword ? 'x' : 'chevron-right'}
+            colors={colors}
+          />
+          {showPassword && <ChangePasswordForm colors={colors} onDone={() => setShowPassword(false)} />}
+          <Row
+            icon="unlock"
+            title="Biometric login"
+            subtitle="Face ID or fingerprint to unlock the app"
+            badge={biometricEnabled ? { label: 'On', tone: colors.success } : undefined}
+            trailing={biometricBusy ? 'loading' : undefined}
+            onPress={() => toggleBiometric(!biometricEnabled)}
+            colors={colors}
+            last
+          />
+        </View>
+
+        {/* Sessions */}
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Where you're signed in</Text>
+        <Text style={[styles.sectionHint, { color: colors.mutedForeground }]}>
+          Sign out any device you don't recognise.
+        </Text>
+        {sessionsQ.isLoading ? (
+          <ActivityIndicator style={{ marginTop: 20 }} color={colors.primary} />
+        ) : sessionsQ.isError ? (
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, padding: 16 }]}>
+            <Text style={[styles.errorText, { color: colors.foreground }]}>We couldn't load your devices.</Text>
+            <TouchableOpacity onPress={() => sessionsQ.refetch()}>
+              <Text style={[styles.retry, { color: colors.primary }]}>Try again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (sessionsQ.data ?? []).length === 0 ? (
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, padding: 16 }]}>
+            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
+              No active sessions recorded yet.
+            </Text>
+          </View>
+        ) : (
+          <>
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              {(sessionsQ.data ?? []).map((s, i, arr) => (
+                <View
+                  key={s.id}
+                  style={[
+                    styles.sessionRow,
+                    i < arr.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+                  ]}
+                >
+                  <View style={[styles.sessionIcon, { backgroundColor: colors.muted }]}>
+                    <Feather
+                      name={deviceIconName(s.deviceInfo) as keyof typeof Feather.glyphMap}
+                      size={16}
+                      color={colors.mutedForeground}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <View style={styles.sessionTop}>
+                      <Text style={[styles.sessionName, { color: colors.foreground }]} numberOfLines={1}>
+                        {deviceName(s.deviceInfo)}
+                      </Text>
+                      {s.isCurrent && (
+                        <View style={[styles.thisBadge, { backgroundColor: `${colors.success}18` }]}>
+                          <Text style={[styles.thisBadgeText, { color: colors.success }]}>This device</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={[styles.sessionMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
+                      {s.ipAddress ? `${s.ipAddress} · ` : ''}
+                      {s.lastActive ? `active ${formatRelativeTime(s.lastActive)}` : 'activity unknown'}
+                    </Text>
+                  </View>
+                  {!s.isCurrent && (
+                    <TouchableOpacity
+                      onPress={() => revokeOne.mutate(s.id)}
+                      disabled={revokeOne.isPending}
+                      style={[styles.signOutBtn, { borderColor: colors.border }]}
+                    >
+                      <Text style={[styles.signOutText, { color: colors.foreground }]}>Sign out</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              ))}
+            </View>
+            {others.length > 0 && (
+              <Button
+                title={`Sign out of all other devices (${others.length})`}
+                variant="outline"
+                onPress={() =>
+                  Alert.alert(
+                    'Sign out other devices?',
+                    'This will end your session on every device except this one.',
+                    [
+                      { text: 'Cancel', style: 'cancel' },
+                      { text: 'Sign out', style: 'destructive', onPress: () => revokeOthers.mutate() },
+                    ],
+                  )
+                }
+                loading={revokeOthers.isPending}
+                style={{ marginTop: 12 }}
+              />
+            )}
+          </>
+        )}
+      </KeyboardAwareScrollViewCompat>
+    </View>
+  );
+}
+
+function Row({
+  icon,
+  title,
+  subtitle,
+  badge,
+  trailing,
+  onPress,
+  colors,
+  last,
+}: {
+  icon: keyof typeof Feather.glyphMap;
+  title: string;
+  subtitle: string;
+  badge?: { label: string; tone: string };
+  trailing?: 'chevron-right' | 'x' | 'loading';
+  onPress: () => void;
+  colors: ReturnType<typeof useColors>;
+  last?: boolean;
+}) {
+  return (
+    <TouchableOpacity
+      style={[
+        styles.row,
+        !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+      ]}
+      onPress={onPress}
+      accessibilityRole="button"
+    >
+      <View style={[styles.rowIcon, { backgroundColor: colors.muted }]}>
+        <Feather name={icon} size={16} color={colors.mutedForeground} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.rowTitle, { color: colors.foreground }]}>{title}</Text>
+        <Text style={[styles.rowSub, { color: colors.mutedForeground }]}>{subtitle}</Text>
+      </View>
+      {badge && (
+        <View style={[styles.rowBadge, { backgroundColor: `${badge.tone}18` }]}>
+          <Text style={[styles.rowBadgeText, { color: badge.tone }]}>{badge.label}</Text>
+        </View>
+      )}
+      {trailing === 'loading' ? (
+        <ActivityIndicator size="small" color={colors.mutedForeground} />
+      ) : (
+        <Feather name={trailing === 'x' ? 'x' : 'chevron-right'} size={16} color={colors.mutedForeground} />
+      )}
+    </TouchableOpacity>
+  );
+}
+
+function ChangePasswordForm({ colors, onDone }: { colors: ReturnType<typeof useColors>; onDone: () => void }) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  const validation = validatePasswordChange({ currentPassword, newPassword, confirmPassword });
+
+  const mutation = useMutation({
+    mutationFn: () =>
+      api.patch<{ message?: string; transferHoldMessage?: string }>('/api/auth/password', {
+        currentPassword,
+        newPassword,
+      }),
+    onSuccess: (res) => {
+      setServerError(null);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setDone(res?.transferHoldMessage || res?.message || 'Password changed. Other devices were signed out.');
+    },
+    onError: (e) => setServerError(e instanceof ApiError ? e.message : 'Could not change your password.'),
+  });
+
+  if (done) {
+    return (
+      <View style={[styles.passwordForm, { borderTopColor: colors.border }]}>
+        <View style={styles.doneRow}>
+          <Feather name="check-circle" size={18} color={colors.success} />
+          <Text style={[styles.doneText, { color: colors.foreground }]}>{done}</Text>
+        </View>
+        <Button title="Done" size="sm" variant="outline" onPress={onDone} style={{ marginTop: 12 }} />
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.passwordForm, { borderTopColor: colors.border }]}>
+      <FormInput
+        label="Current password"
+        value={currentPassword}
+        onChangeText={setCurrentPassword}
+        secureTextEntry
+        placeholder="Your current password"
+      />
+      <FormInput
+        label="New password"
+        value={newPassword}
+        onChangeText={setNewPassword}
+        secureTextEntry
+        placeholder="At least 8 characters"
+        error={newPassword.length > 0 ? validation.errors.newPassword : undefined}
+      />
+      <FormInput
+        label="Confirm new password"
+        value={confirmPassword}
+        onChangeText={setConfirmPassword}
+        secureTextEntry
+        placeholder="Repeat new password"
+        error={confirmPassword.length > 0 ? validation.errors.confirmPassword : undefined}
+      />
+      {serverError && <Text style={[styles.errorText, { color: colors.destructive }]}>{serverError}</Text>}
+      <Text style={[styles.holdNote, { color: colors.mutedForeground }]}>
+        Changing your password signs out your other devices and briefly holds transfers as a safety measure.
+      </Text>
+      <Button
+        title="Change password"
+        onPress={() => {
+          setServerError(null);
+          mutation.mutate();
+        }}
+        loading={mutation.isPending}
+        disabled={!validation.valid || mutation.isPending}
+        style={{ marginTop: 4 }}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  content: { paddingHorizontal: 20, paddingTop: 4, gap: 12 },
+  posture: { flexDirection: 'row', gap: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16 },
+  postureIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  postureTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  postureText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, marginTop: 3 },
+  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 8 },
+  sectionHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: -6 },
+  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 14 },
+  rowIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  rowTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
+  rowSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },
+  rowBadge: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 12 },
+  rowBadgeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11 },
+  passwordForm: { borderTopWidth: StyleSheet.hairlineWidth, padding: 16, gap: 12 },
+  holdNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16 },
+  errorText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
+  doneRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  doneText: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5, lineHeight: 19 },
+  sessionRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 14 },
+  sessionIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  sessionTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sessionName: { flex: 1, fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  thisBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
+  thisBadgeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10 },
+  sessionMeta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },
+  signOutBtn: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 7 },
+  signOutText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
+  retry: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, marginTop: 6 },
+  emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5 },
+});

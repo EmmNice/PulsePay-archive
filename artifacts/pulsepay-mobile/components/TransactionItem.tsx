@@ -1,38 +1,48 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { formatDate, formatNaira } from '@/lib/api';
+import {
+  classifyTransaction,
+  parseAmount,
+  statusPresentation,
+  txDescription,
+} from '@/lib/transactionsLogic';
 import type { Transaction } from '@/lib/types';
 
 interface TransactionItemProps {
   tx: Transaction;
+  /** Resolves ambiguous rows when both `type` and `direction` are missing. */
+  myWalletId?: number | null;
+  onPress?: () => void;
 }
 
-export function TransactionItem({ tx }: TransactionItemProps) {
+export function TransactionItem({ tx, myWalletId, onPress }: TransactionItemProps) {
   const colors = useColors();
-  const isCredit = tx.type === 'credit';
 
-  const iconName: keyof typeof Feather.glyphMap = isCredit
-    ? 'arrow-down-left'
-    : 'arrow-up-right';
+  const meta = classifyTransaction(tx, myWalletId);
+  const isCredit = meta.direction === 'in';
+  const status = statusPresentation(tx.status);
 
-  const iconBg = isCredit
-    ? `${colors.success}18`
-    : `${colors.destructive}18`;
-
+  const iconName = (meta.icon as keyof typeof Feather.glyphMap) ?? 'activity';
+  const iconBg = isCredit ? `${colors.success}18` : `${colors.destructive}18`;
   const iconColor = isCredit ? colors.success : colors.destructive;
+  const amountColor = isCredit ? colors.success : colors.foreground;
 
-  const amountColor = isCredit ? colors.success : colors.destructive;
+  const description = txDescription(tx, myWalletId);
+  const amount = parseAmount(tx.amount);
 
-  const description =
-    tx.description ||
-    tx.narration ||
-    (isCredit ? tx.senderName : tx.recipientName) ||
-    'Transaction';
+  const Container: React.ComponentType<any> = onPress ? TouchableOpacity : View;
 
   return (
-    <View style={[styles.row, { borderBottomColor: colors.border }]}>
+    <Container
+      style={[styles.row, { borderBottomColor: colors.border }]}
+      onPress={onPress}
+      {...(onPress
+        ? { activeOpacity: 0.7, accessibilityRole: 'button' as const }
+        : {})}
+    >
       <View style={[styles.iconWrap, { backgroundColor: iconBg, borderRadius: 12 }]}>
         <Feather name={iconName} size={18} color={iconColor} />
       </View>
@@ -42,14 +52,15 @@ export function TransactionItem({ tx }: TransactionItemProps) {
         </Text>
         <Text style={[styles.date, { color: colors.mutedForeground }]}>
           {formatDate(tx.createdAt)}
-          {tx.status === 'pending' && ' · Pending'}
-          {tx.status === 'failed' && ' · Failed'}
+          {status.tone === 'pending' && ' · Pending'}
+          {status.tone === 'destructive' && ` · ${status.label}`}
         </Text>
       </View>
       <Text style={[styles.amount, { color: amountColor }]}>
-        {isCredit ? '+' : '-'}{formatNaira(tx.amount)}
+        {isCredit ? '+' : '-'}
+        {formatNaira(amount)}
       </Text>
-    </View>
+    </Container>
   );
 }
 

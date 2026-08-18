@@ -4,6 +4,10 @@ import { createServer } from "http";
 import fs from "fs";
 import path from "path";
 import { logger } from "./lib/logger";
+import { registerWellKnownRoutes } from "./deepLinks/wellKnownRoute";
+import { runPushDevicesMigration } from "./migrate_push_devices";
+import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
+import { scheduleCronJob } from "./cron-utils";
 import { registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
 import {
@@ -527,7 +531,57 @@ app.use("/api/", generalApiLimiter);
     logger.error({ err: e }, "Account security migration FAILED — refusing to serve without the lockout and restriction columns");
     throw e;
   }
+  try {
+    /*
+     * push_devices, push_outbox, push_receipts — and the drop of push_subscriptions,
+     * the Web Push table they replace.
+     *
+     * Deliberately NOT fatal, unlike the five above. Those guard money: idempotency,
+     * fraud monitoring, card encryption, the biller's uniqueness index, the lockout
+     * columns. Serving without them is worse than an outage. Push is not in that
+     * category — an account that cannot send a notification still holds the customer's
+     * money correctly, and refusing to boot would turn a silent notification into a
+     * total outage.
+     */
+    await runPushDevicesMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Push devices migration failed — notifications will not be delivered, continuing to serve");
+  }
   await registerRoutes(httpServer, app);
+
+  /*
+   * ── Notification delivery ──────────────────────────────────────────────────
+   *
+   * Two passes, separate because Expo answers asynchronously.
+   *
+   * `drainOutbox` sends what is queued. `pollReceipts` asks what became of it — and
+   * that second question is the only reliable source of dead tokens, because
+   * DeviceNotRegistered normally arrives in a receipt minutes to hours after a send
+   * that reported success.
+   *
+   * `scheduleCronJob` supplies the 60-second timeout guard and swallows errors, so
+   * neither pass can wedge the event loop or take the process down. Neither runs on a
+   * request path.
+   *
+   * The drain interval is short because these are transaction alerts: a customer being
+   * told about a debit two minutes later is fine, twenty is not. The receipt interval
+   * is 30 minutes because Expo asks for at least 15 before a ticket is queried at all.
+   */
+  scheduleCronJob("push-outbox-drain", 60_000, async () => {
+    await drainOutbox();
+  });
+  scheduleCronJob("push-receipt-poll", 30 * 60_000, async () => {
+    await pollReceipts();
+    await pruneSentOutbox();
+  }, false);
+
+  // ── Deep-link association documents — MUST stay above serveStatic ───────────
+  // The mobile app claims https://pulsepay.com.ng/app on both platforms, and each
+  // claim needs a document served from this domain to verify. serveStatic()'s
+  // catch-all was answering both URLs with index.html at status 200, so the
+  // verifiers got HTML instead of JSON and neither platform's links ever verified.
+  // Order is the whole point: below serveStatic this route is unreachable.
+  registerWellKnownRoutes(app);
 
   // ── Unmatched /api/* must fail as JSON, never as the SPA HTML shell ─────────
   // serveStatic() installs a catch-all that returns index.html for ANY unhandled

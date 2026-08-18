@@ -20,6 +20,8 @@ import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider } from '@/context/AuthContext';
+import { useNotificationTaps } from '@/hooks/useNotificationTaps';
+import { configureNotifications } from '@/lib/notifications';
 
 // Prevent the splash screen from auto-hiding before asset loading is complete.
 SplashScreen.preventAutoHideAsync();
@@ -34,6 +36,14 @@ const queryClient = new QueryClient({
 });
 
 function RootLayoutNav() {
+  /*
+   * Inside the navigator and inside AuthProvider, because it needs both the current
+   * route and the signed-in user to decide when following a tap is safe. See
+   * hooks/useNotificationTaps.ts — a tap is queued, never followed immediately,
+   * so it cannot push a screen over the app lock.
+   */
+  useNotificationTaps();
+
   return (
     <Stack screenOptions={{ headerBackTitle: 'Back' }}>
       <Stack.Screen name="index" options={{ headerShown: false }} />
@@ -52,6 +62,15 @@ function RootLayoutNav() {
       <Stack.Screen name="vault-create" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="referrals" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="settings" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="notifications" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="transactions" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="transaction-detail" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="support" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="subscriptions" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="subscription-detail" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="money-ai" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="profile" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="security" options={{ headerShown: false, presentation: 'modal' }} />
       {/*
         KYC is a card stack rather than a modal: it is a multi-step flow that a
         customer can be pushed into from a blocked action, and a modal presentation
@@ -82,6 +101,18 @@ export default function RootLayout() {
       SplashScreen.hideAsync();
     }
   }, [fontsLoaded, fontError]);
+
+  /*
+   * Install the foreground handler and create the Android channels once, at launch.
+   *
+   * Channels have to exist before the first notification arrives or Android files it
+   * under a default channel whose importance cannot later be raised. This asks for
+   * no permission and shows no prompt, so it is safe to do unconditionally; the
+   * permission request happens in Settings when the customer chooses it.
+   */
+  useEffect(() => {
+    void configureNotifications();
+  }, []);
 
   if (!fontsLoaded && !fontError) return null;
 

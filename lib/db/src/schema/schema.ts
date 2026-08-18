@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varchar, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varchar, jsonb, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { users } from "./models/auth";
@@ -1015,16 +1015,105 @@ export type SupportTicketMessage = typeof supportTicketMessages.$inferSelect;
 export type SupportTicketEvent = typeof supportTicketEvents.$inferSelect;
 export type SupportTicketAttachment = typeof supportTicketAttachments.$inferSelect;
 
-// ── Push Subscriptions (Web Push API) ─────────────────────────────────────────
-export const pushSubscriptions = pgTable("push_subscriptions", {
-  id: serial("id").primaryKey(),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  endpoint: text("endpoint").notNull(),
-  p256dh: text("p256dh").notNull(),
-  auth: text("auth").notNull(),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-});
-export type PushSubscription = typeof pushSubscriptions.$inferSelect;
+/*
+ * ── Push notifications (Expo) ────────────────────────────────────────────────
+ *
+ * Replaces `push_subscriptions`, which stored the browser Web Push shape
+ * `{ endpoint, p256dh, auth }` and could not hold a device token at all. That
+ * table is dropped by migrate_push_devices.ts.
+ *
+ * Three tables rather than one, because sending is asynchronous in two stages and
+ * each stage has to survive a restart:
+ *
+ *   push_devices   who we can reach
+ *   push_outbox    what we intend to say, and whether we have said it
+ *   push_receipts  tickets we are waiting to hear the outcome of
+ */
+
+export const pushDevices = pgTable(
+  "push_devices",
+  {
+    id: serial("id").primaryKey(),
+    userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** An Expo push token, `ExponentPushToken[...]`. */
+    token: text("token").notNull(),
+    /** "ios" | "android". Kept for diagnostics and per-platform payload limits. */
+    platform: varchar("platform", { length: 16 }).notNull(),
+    /** The client's install id. Diagnostics only — a token identifies the install. */
+    deviceId: text("device_id"),
+    /**
+     * Set when Expo reports the token is dead, rather than deleting the row.
+     *
+     * "Was this customer notified?" is asked after disputes, and a deleted row
+     * cannot answer it. A device that comes back is issued a new token anyway, and
+     * re-registering a disabled token clears this.
+     */
+    disabledAt: timestamp("disabled_at"),
+    disabledReason: varchar("disabled_reason", { length: 48 }),
+    lastSeenAt: timestamp("last_seen_at").defaultNow().notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    /*
+     * UNIQUE on the token alone, deliberately not on (user_id, token).
+     *
+     * An Expo token identifies one app install, globally. Sign user A out and user
+     * B in on the same handset and Expo issues the SAME token, so registration has
+     * to reassign it. Keyed per user, A's row would survive and B's phone would
+     * receive A's transaction alerts — a data leak, not an annoyance.
+     */
+    uniqueIndex("idx_push_devices_token").on(table.token),
+    index("idx_push_devices_user").on(table.userId),
+  ],
+);
+export type PushDevice = typeof pushDevices.$inferSelect;
+
+export const pushOutbox = pgTable(
+  "push_outbox",
+  {
+    id: serial("id").primaryKey(),
+    /**
+     * Identifies the logical event, not the row.
+     *
+     * UNIQUE, so a replayed webhook or a re-invoked handler cannot enqueue the same
+     * notification twice. This is the only duplicate protection that does not depend
+     * on a caller remembering to check.
+     */
+    dedupeKey: text("dedupe_key").notNull(),
+    userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    /** Client-side routing hints, e.g. `{ url: "/cards" }`. */
+    data: jsonb("data").notNull().default({}),
+    /** Android channel id. See notificationsLogic.ts in the mobile app. */
+    channelId: varchar("channel_id", { length: 32 }).default("general").notNull(),
+    /** pending | sent | abandoned */
+    status: varchar("status", { length: 16 }).default("pending").notNull(),
+    attempts: integer("attempts").default(0).notNull(),
+    nextAttemptAt: timestamp("next_attempt_at").defaultNow().notNull(),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_push_outbox_dedupe").on(table.dedupeKey),
+    index("idx_push_outbox_due").on(table.nextAttemptAt),
+  ],
+);
+export type PushOutboxRow = typeof pushOutbox.$inferSelect;
+
+export const pushReceipts = pgTable(
+  "push_receipts",
+  {
+    /** Expo's ticket id, which the receipts endpoint is queried with. */
+    ticketId: text("ticket_id").primaryKey(),
+    outboxId: integer("outbox_id").notNull().references(() => pushOutbox.id, { onDelete: "cascade" }),
+    /** Denormalised so a DeviceNotRegistered receipt can disable the right token. */
+    token: text("token").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [index("idx_push_receipts_created").on(table.createdAt)],
+);
+export type PushReceiptRow = typeof pushReceipts.$inferSelect;
 
 // ── Temporary Invite Links ───────────────────────────────────────────────────
 export const temporaryInvites = pgTable("temporary_invites", {

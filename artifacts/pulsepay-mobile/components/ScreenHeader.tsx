@@ -1,9 +1,9 @@
 import React from 'react';
-import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 
 /**
  * Back-navigable screen header.
@@ -25,8 +25,7 @@ export function ScreenHeader({
   right?: React.ReactNode;
 }) {
   const colors = useColors();
-  const insets = useSafeAreaInsets();
-  const topPad = Platform.OS === 'web' ? 20 : insets.top + 8;
+  const { headerTopPad } = useScreenLayout();
 
   const handleBack = () => {
     if (onBack) return onBack();
@@ -35,7 +34,7 @@ export function ScreenHeader({
   };
 
   return (
-    <View style={[styles.wrap, { paddingTop: topPad }]}>
+    <View style={[styles.wrap, { paddingTop: headerTopPad }]}>
       <TouchableOpacity
         onPress={handleBack}
         style={[styles.backBtn, { backgroundColor: colors.card }]}

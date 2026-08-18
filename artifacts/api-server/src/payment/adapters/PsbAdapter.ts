@@ -14,9 +14,18 @@
  *   getVirtualAccount      → POST /api/v1/wallet_enquiry
  *
  * Identity:
- *   verifyBvn              → POST /api/v1/get_wallet   (§16 — existence pre-check only)
- *   verifyNin              → UNSUPPORTED (no such endpoint; NIN rides along with
- *                            open_wallet / wallet_upgrade and is validated there)
+ *   verifyBvn              → POST /api/v1/identity/initiate with `bvn` (OTP, or
+ *                            FACIAL when a selfie is supplied). This line previously
+ *                            read "POST /api/v1/get_wallet (§16 existence pre-check
+ *                            only)", which is not what the method does.
+ *   verifyNin              → POST /api/v1/identity/initiate with `nin` (implemented
+ *                            below). This line previously read "UNSUPPORTED (no such
+ *                            endpoint)" while the method underneath called it — the
+ *                            endpoint is in 9PSB's Postman collection and 9PSB have
+ *                            confirmed its OTP behaviour. NOTE: 9PSB have also
+ *                            confirmed standalone NIN verification is unavailable in
+ *                            the SANDBOX, so no customer route calls this today —
+ *                            Tier 2 rides on §6a wallet_upgrade instead.
  *
  * Inbound notifications:
  *   confirmInflow          → POST /api/v1/notification_requery (§15)
@@ -25,7 +34,19 @@
  */
 
 import * as psb from "../../psb-waas.js";
-import { toPsbDateOfBirth, toPsbGender } from "../../psb-format.js";
+import { toPsbDateOfBirth, toPsbGender, toPsbIdDate } from "../../psb-format.js";
+import {
+  KYC_ID_TYPES,
+  DEFAULT_KYC_ID_TYPE,
+  isKycIdTypeCode,
+  listKycIdTypes,
+} from "../../kyc-id-types.js";
+/*
+ * 9PSB's own per-image base64 limit, from the shared Tier 2 package rather than
+ * restated here. Both clients validate against the same constant, so a bundle that
+ * passes in the app cannot be rejected by this check for a different number.
+ */
+import { PSB_IMAGE_MAX_BASE64_CHARS, base64CharLength } from "@workspace/kyc-tier2";
 import { classifyProviderError, UnsupportedOperationError, ValidationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
 import type {
@@ -316,23 +337,23 @@ export class PsbAdapter implements IPaymentProvider {
      * naming the field. Validating locally turns a provider rejection into a
      * message that says what the value must be.
      */
-    const ID_TYPES: Record<string, string> = {
-      "1": "National ID (NIN)",
-      "2": "Driver's Licence",
-      "3": "Voter's Card",
-      "4": "International Passport",
-    };
-    // Default to NIN, which is the type 9PSB recommends and the one our KYC flow
-    // already collects.
-    const idType = String(d.idType ?? "1").trim();
-    if (!ID_TYPES[idType]) {
+    /*
+     * The codes come from `kyc-id-types.ts`, which declares itself the single
+     * source of truth for them. This function used to keep its own private copy of
+     * the same four codes, which made that claim false: a change to one map and not
+     * the other yields a request that passes our validation and is rejected by the
+     * provider, or one the customer-facing route rejects while the provider would
+     * have accepted it. Same values, two places, no test that they agree.
+     */
+    const idType = String(d.idType ?? DEFAULT_KYC_ID_TYPE).trim();
+    if (!isKycIdTypeCode(idType)) {
       return {
         status: "FAILED",
         message:
-          `idType must be one of ${Object.entries(ID_TYPES)
-            .map(([k, v]) => `${k} (${v})`)
+          `idType must be one of ${listKycIdTypes()
+            .map((t) => `${t.code} (${t.label})`)
             .join(", ")} — received "${d.idType}".`,
-        meta: { field: "idType", received: d.idType, allowed: Object.keys(ID_TYPES) },
+        meta: { field: "idType", received: d.idType, allowed: Object.keys(KYC_ID_TYPES) },
       };
     }
 
@@ -361,8 +382,12 @@ export class PsbAdapter implements IPaymentProvider {
      * idExpiryDate is "Mandatory, Optional for NIN" (§6a). A NIN does not expire,
      * so requiring it for type 1 would make Tier 2 impossible; not requiring it
      * for the other three guarantees a provider rejection.
+     *
+     * Read from `requiresExpiry` rather than re-testing `idType !== "1"`, so the
+     * rule lives with the codes it describes instead of being restated as a magic
+     * literal here.
      */
-    if (idType !== "1") {
+    if (KYC_ID_TYPES[idType].requiresExpiry) {
       required.push(["idExpiryDate", d.idExpiryDate]);
     }
     if (params.tier === "3") {
@@ -378,6 +403,69 @@ export class PsbAdapter implements IPaymentProvider {
       };
     }
 
+    /*
+     * 9PSB cap each base64 image at 100,000 characters, in writing: "if you are
+     * using Base64 to pass the image, the character length should not exceed 100,000
+     * characters."
+     *
+     * Checked here for the same reason every other §6a rule is checked here — the
+     * provider answers an oversized bundle with a generic error that does not name
+     * the field, and five images make "which one" the entire question. This names
+     * each offender and by how much.
+     *
+     * It is a real ceiling, not a formality: our own clients previously allowed
+     * 1.6 MB per image (~2.13M characters, 21x over), and the successful sandbox
+     * round-trip used a 772-byte fixture — about 1,030 characters — so nothing in
+     * the proven path ever approached the limit.
+     */
+    const oversized = (
+      [
+        ["userPhoto", d.userPhoto],
+        ["idCardFront", d.idCardFront],
+        ["idCardBack", d.idCardBack],
+        ["customerSignature", d.customerSignature],
+        ["utilityBill", d.utilityBill],
+        ["proofOfAddressVerification", d.proofOfAddressVerification],
+      ] as Array<[string, unknown]>
+    )
+      .filter(([, v]) => typeof v === "string" && v !== "")
+      .map(([field, v]) => ({ field, chars: base64CharLength(String(v)) }))
+      .filter((x) => x.chars > PSB_IMAGE_MAX_BASE64_CHARS);
+
+    if (oversized.length) {
+      return {
+        status: "FAILED",
+        message:
+          `These images exceed 9PSB's ${PSB_IMAGE_MAX_BASE64_CHARS.toLocaleString("en-US")}-character ` +
+          `base64 limit and would be rejected: ` +
+          oversized
+            .map((x) => `${x.field} (${x.chars.toLocaleString("en-US")} chars)`)
+            .join(", ") +
+          `. Retake or re-compress them at a lower resolution.`,
+        meta: { field: "images", limit: PSB_IMAGE_MAX_BASE64_CHARS, oversized },
+      };
+    }
+
+    /*
+     * Normalise the document dates before they reach the provider.
+     *
+     * These were the only 9PSB dates sent unvalidated — see `toPsbIdDate`. A
+     * malformed date now fails here, naming the field, instead of becoming an
+     * opaque provider rejection that looks like a KYC problem.
+     */
+    let idIssueDate: string;
+    let idExpiryDate: string | undefined;
+    try {
+      idIssueDate = toPsbIdDate(d.idIssueDate, "idIssueDate");
+      idExpiryDate = d.idExpiryDate ? toPsbIdDate(d.idExpiryDate, "idExpiryDate") : undefined;
+    } catch (e: any) {
+      return {
+        status: "FAILED",
+        message: e?.message ?? "An identity document date could not be read.",
+        meta: { field: e?.message?.startsWith("idExpiryDate") ? "idExpiryDate" : "idIssueDate" },
+      };
+    }
+
     try {
       const res = await psb.walletUpgrade({
         accountNumber: params.accountNumber,
@@ -385,12 +473,17 @@ export class PsbAdapter implements IPaymentProvider {
         nin: params.nin,
         accountName: params.accountName,
         /*
-         * `channelType` does not appear in the WaaS v3.1 §6a field list. It is our
-         * own invention, retained because removing it is a live-behaviour change
-         * that needs a sandbox run to confirm — 9PSB answers unexpected
-         * parameters with code 96 ("Invalid Operation – mostly when invalid
-         * parameters are supplied"), so it is a candidate cause of upgrade
-         * rejections and should be tested with and without.
+         * `channelType` IS part of the provider's contract.
+         *
+         * This comment previously claimed the opposite — "it is our own invention…
+         * a candidate cause of upgrade rejections" — and named it as the first
+         * thing to try removing when Tier 2 failed. That was wrong, and wrong in
+         * the expensive direction: it pointed debugging at a correct field.
+         * 9PSB's own Postman collection ("WALLET AS A SERVICE - BUEZ Final",
+         * WALLET / wallet Upgrade) lists `channelType` in the request body
+         * alongside accountNumber, bvn, nin, accountName, phoneNumber, tier and
+         * email. See docs/9psb-waas.postman.json, which is that collection
+         * committed verbatim.
          */
         channelType: "WAAS",
         phoneNumber: params.phoneNumber,
@@ -399,8 +492,8 @@ export class PsbAdapter implements IPaymentProvider {
         userPhoto: d.userPhoto,
         idType,
         idNumber: d.idNumber,
-        idIssueDate: d.idIssueDate,
-        idExpiryDate: d.idExpiryDate,
+        idIssueDate,
+        idExpiryDate,
         idCardFront: d.idCardFront,
         idCardBack: d.idCardBack,
         houseNumber: d.houseNumber,
@@ -416,12 +509,44 @@ export class PsbAdapter implements IPaymentProvider {
         proofOfAddressVerification: d.proofOfAddressVerification,
       });
 
-      // §6a response: { message, data, status } where status is SUCCESS|FAILED.
-      // An accepted-but-unreviewed upgrade surfaces later via the §9b webhook,
-      // so treat a non-FAILED, non-SUCCESS reply as PENDING rather than success.
+      /*
+       * A submit response is an ACKNOWLEDGEMENT, not a completed upgrade.
+       *
+       * This previously mapped a top-level `status: "SUCCESS"` straight to SUCCESS,
+       * and the caller grants `kycTier: 2` on SUCCESS. Observed sandbox response to
+       * a valid tier 2 submission (2026-08-18, account 11000901xx):
+       *
+       *   HTTP 200
+       *   { "status": "SUCCESS",
+       *     "message": "Wallet Upgrade request Submitted!",
+       *     "data": { "message": "Your request is now under review",
+       *               "status": "Successful" } }
+       *
+       * and `POST /api/v1/upgrade_status` for the same account immediately after:
+       *
+       *   { "status": "SUCCESS", "message": "Status request successful",
+       *     "data": { "message": "Pending", "status": "Successful" } }
+       *
+       * So the provider's top-level SUCCESS means "we accepted your request"; the
+       * upgrade itself is PENDING. Mapping that to SUCCESS raised the customer to
+       * Tier 2 — higher transfer limits and USD card eligibility — on a KYC upgrade
+       * 9PSB had not approved. The comment that used to sit here stated the correct
+       * intent ("an accepted-but-unreviewed upgrade surfaces later via the §9b
+       * webhook") but the condition did not implement it, because acceptance and
+       * completion are both reported as SUCCESS.
+       *
+       * Tier is therefore granted ONLY on an explicit completion signal. Everything
+       * else is PENDING, and the §9b webhook (confirmed against `upgrade_status`)
+       * promotes it. Erring towards PENDING is the safe direction: a tier granted
+       * late is an inconvenience, a tier granted on an unapproved upgrade is a
+       * compliance failure.
+       */
       const status = String(res?.status ?? "").toUpperCase();
+      const detail = `${res?.data?.message ?? ""} ${res?.data?.status ?? ""}`.toLowerCase();
+      const completed = /\b(completed|approved|upgraded)\b/.test(detail);
+
       const normalized: "SUCCESS" | "PENDING" | "FAILED" =
-        status === "SUCCESS" ? "SUCCESS" : status === "FAILED" ? "FAILED" : "PENDING";
+        status === "FAILED" ? "FAILED" : completed ? "SUCCESS" : "PENDING";
 
       return {
         status: normalized,
