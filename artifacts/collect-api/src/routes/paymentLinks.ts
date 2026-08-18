@@ -21,6 +21,7 @@ import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { type CurrencyCode, fromStoredMinor, isCurrencyCode, toStoredMinor } from "../money/index.js";
 import * as schema from "../db/schema/index.js";
+import { assertCurrencyEnabled } from "../payments/capability.js";
 import { newPublicId } from "../db/ids.js";
 import { errors } from "../http/errors.js";
 import { type RequestContext, created, ok, requireActor } from "../http/pipeline.js";
@@ -94,6 +95,11 @@ export const createPaymentLinkRoute: RouteDefinition<RequestContext> = {
       throw errors.validation(`${input.currency} is not a supported currency.`);
     }
     const currency = input.currency;
+
+    // A link is a template for a future collection, so a link in a currency the platform
+    // has not enabled is refused up front rather than becoming a link that can never be
+    // paid. Enablement is read from `currency_config`, not hard-coded.
+    await assertCurrencyEnabled(context.deps, currency);
 
     // A slug is generated when the merchant does not supply one, so a link is always
     // shareable. The generated form is collision-resistant; a supplied one is unique per

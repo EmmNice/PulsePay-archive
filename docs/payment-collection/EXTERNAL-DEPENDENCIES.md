@@ -679,3 +679,54 @@ API; it is not a path to Flutterwave credentials and does not surface any (`FLW-
 unaffected). Keys are session-managed only, the secret is shown once and stored hashed, and
 `api_keys:*` is not an API-key scope — so this surface widens no external dependency and
 opens no new credential-handling requirement beyond the encryption key already recorded.
+
+
+---
+
+## Added during Phases 13–14 (currency/capability configuration, security + audit hardening)
+
+**No new external PROVIDER dependency**, and — importantly — Phase 13 makes the existing
+provider blockers *load-bearing in code* rather than only documented. `FLW-METHODS`,
+`FLW-VA-SPLIT` and `FLW-CRED` now express themselves as an empty `provider_capabilities`
+table: a capability nobody has confirmed is an absent row, and an absent row **refuses a
+production collection** (`capability_unconfirmed`) while permitting a sandbox one for
+integration. So enabling USD/EUR/GBP, or any method, later is a matter of inserting a
+confirmed row once Flutterwave discloses support — no engine change, and nothing faked in
+the meantime.
+
+### `FLW-METHODS` / `FLW-CRED` — now enforced by capability resolution
+
+| | |
+|---|---|
+| **What is missing** | Flutterwave's confirmation of which methods/currencies our account may collect, and sandbox credentials to exercise them. |
+| **Current behaviour** | `provider_capabilities` is empty. `resolveCollectionCapability` refuses an unconfirmed capability in production and permits it in sandbox (adapter capability still gates the real call). No currency other than NGN is enabled in `currency_config`. |
+| **Unblock steps** | Insert a confirmed, enabled `provider_capabilities` row per confirmed (environment, currency, method); enable the currency in `currency_config` if not already. No code change. |
+| **Not blocked** | The resolver, the `/v1/currencies` read, the dashboard surface, and the enforcement at payment and link creation — all built and tested with the table empty. |
+
+### `OPS-RATE-LIMIT-STORE` — now also covers the per-IP auth limiter
+
+Phase 14 adds a per-IP brute-force limiter on the unauthenticated auth endpoints. It shares
+the interim in-memory limitation already recorded for the per-credential limiter: per
+process, so across N instances the effective ceiling is N × max. It is a **secondary**
+defence — per-account lockout (Phase 3) is the primary brake — so the interim store is
+acceptable, and the `RateLimiter` interface is the single swap point when a shared (Redis)
+store lands. Tune the default down in production once that store exists.
+
+### `DATA_RETENTION_POLICIES` — the access log accrues
+
+The `api_logs` access log writes one row per request. It logs no request bodies and no
+success payloads — only a masked error envelope on a failing response — but the rows
+themselves accumulate. A retention/rotation policy is an operational decision, recorded here
+rather than implemented; the table and its indexes exist, and pruning is a scheduled job.
+
+### Phase 13–14 environment variables
+
+| Variable | Required in | Purpose |
+|---|---|---|
+| `COLLECT_AUTH_RATE_LIMIT_MAX` | optional | Per-IP attempts against the auth endpoints per window. Default 60. Tune down in production (per process; see `OPS-RATE-LIMIT-STORE`). |
+| `COLLECT_AUTH_RATE_LIMIT_WINDOW_MS` | optional | The window for the per-IP auth limiter. Default 60000. |
+
+No new secret and no new provider credential is introduced. Currency and capability
+configuration is data in `currency_config` / `provider_capabilities`, changed by a
+service-role/admin write (the admin surface for it lands with `collect-admin`); the audit
+and access logs write with the service role to tables that already existed since Phase 2.

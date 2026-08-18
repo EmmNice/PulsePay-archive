@@ -21,6 +21,12 @@ export interface HttpSettings {
   /** How many requests one credential may make per window. */
   readonly rateLimit: { readonly max: number; readonly windowMs: number };
   /**
+   * How many attempts one IP may make against the unauthenticated auth endpoints per
+   * window. Stricter than the per-credential limit because these are the brute-force
+   * surface, and there is no credential to key on yet — so the key is the IP.
+   */
+  readonly authRateLimit: { readonly max: number; readonly windowMs: number };
+  /**
    * Whether a forwarded protocol header is trusted.
    *
    * Only true behind a proxy we control. `X-Forwarded-Proto` is client-settable, so
@@ -43,6 +49,16 @@ export interface HttpSettings {
 
 const DEFAULT_RATE_LIMIT_MAX = 300;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
+/**
+ * The default per-IP cap on unauthenticated auth attempts.
+ *
+ * Deliberately a secondary defence: per-account lockout (Phase 3) is the primary brake on
+ * guessing one account's password. This caps how fast one IP can spray attempts across
+ * many accounts — credential stuffing — without depending on a shared store. A production
+ * deployment behind many instances should tune this down (per process, the effective
+ * ceiling is N × max) once a shared limiter store lands (OPS-RATE-LIMIT-STORE).
+ */
+const DEFAULT_AUTH_RATE_LIMIT_MAX = 60;
 
 function parseOrigins(raw: string | undefined): readonly string[] {
   if (!raw) return [];
@@ -119,6 +135,18 @@ export function readHttpSettings(): HttpSettings {
       windowMs: parsePositiveInteger(
         "COLLECT_RATE_LIMIT_WINDOW_MS",
         optionalString("COLLECT_RATE_LIMIT_WINDOW_MS"),
+        DEFAULT_RATE_LIMIT_WINDOW_MS,
+      ),
+    },
+    authRateLimit: {
+      max: parsePositiveInteger(
+        "COLLECT_AUTH_RATE_LIMIT_MAX",
+        optionalString("COLLECT_AUTH_RATE_LIMIT_MAX"),
+        DEFAULT_AUTH_RATE_LIMIT_MAX,
+      ),
+      windowMs: parsePositiveInteger(
+        "COLLECT_AUTH_RATE_LIMIT_WINDOW_MS",
+        optionalString("COLLECT_AUTH_RATE_LIMIT_WINDOW_MS"),
         DEFAULT_RATE_LIMIT_WINDOW_MS,
       ),
     },

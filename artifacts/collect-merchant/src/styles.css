@@ -87,3 +87,13 @@ button:disabled { opacity: 0.6; cursor: default; }
 .reference-auth { margin-left: auto; font-size: 0.75rem; color: var(--muted); }
 .reference-summary { margin: 0.3rem 0 0; font-size: 0.9rem; }
 .reference-notes { margin: 0.3rem 0 0; padding-left: 1.1rem; color: var(--muted); font-size: 0.82rem; }
+
+
+.currencies { list-style: none; padding: 0; margin: 0; }
+.currencies .currency { display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
+.currencies .currency.disabled { color: var(--muted); }
+.currency-code { font-weight: 700; min-width: 4.5rem; }
+.currency-name { flex: 1; font-size: 0.9rem; }
+.badge { font-size: 0.7rem; font-weight: 700; padding: 0.15rem 0.5rem; border-radius: 999px; }
+.badge-live { background: #ecfdf5; color: var(--ok); }
+.badge-soon { background: #f3f4f6; color: var(--muted); }

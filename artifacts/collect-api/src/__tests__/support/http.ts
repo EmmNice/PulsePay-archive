@@ -12,7 +12,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { type CollectApp, createApp } from "../../app.js";
-import { type BackgroundTasks, backgroundTasks } from "../../http/pipeline.js";
+import { type BackgroundTasks, type RateLimiter, backgroundTasks } from "../../http/pipeline.js";
 import type { CollectRequest, HttpMethod, HttpResponse } from "../../http/request.js";
 import type { CollectionProvider } from "../../providers/CollectionProvider.js";
 import type {
@@ -256,6 +256,9 @@ export function createTestApp(
     readonly appEnvironment?: "development" | "sandbox" | "production";
     readonly background?: BackgroundTasks;
     readonly onInternalError?: (error: unknown, request: { requestId: string }) => void;
+    readonly authRateLimiter?: RateLimiter;
+    /** Off by default so behavioural tests do not each also assert an access-log write. */
+    readonly requestLog?: boolean;
   } = {},
 ): TestApp {
   process.env.COLLECT_CORS_ALLOWED_ORIGINS = options.allowedOrigins ?? TEST_ORIGIN;
@@ -274,6 +277,8 @@ export function createTestApp(
     encryptionKey: TEST_ENCRYPTION_KEY,
     now: options.now,
     background,
+    authRateLimiter: options.authRateLimiter,
+    requestLog: options.requestLog ?? false,
     /*
      * Rethrown by default in tests.
      *

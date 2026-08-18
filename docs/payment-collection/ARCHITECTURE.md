@@ -1396,3 +1396,127 @@ route the server does not serve would be exactly the kind of fabrication the pro
 `settlements:read` — a discrepancy is a money-handling concern, so it sits behind the finance
 scope. It is read-only: surfacing a discrepancy never resolves it or moves money, preserving
 the Phase 10 rule that reconciliation detects and classifies but never settles by itself.
+
+
+---
+
+## 27. Currency and capability configuration, as built in Phase 13
+
+Which currencies are live, and which payment methods may be attempted, are **configuration
+read from the database** — never a constant in the code and never a hard-coded list in the
+frontend. The resolver is `payments/capability.ts`.
+
+### 27.1 Two questions, kept separate
+
+- **Is a currency enabled?** `currency_config` answers it. NGN is enabled; USD/EUR/GBP are
+  *represented* — present so historical amounts in them stay readable and the schema is
+  multi-currency from day one — but `enabled = false`. `assertCurrencyEnabled` reads the
+  row, so enabling a currency is an `UPDATE`, not a deploy.
+- **May a (provider, environment, currency, method) collection be attempted?**
+  `provider_capabilities` answers it. It is the single record of what Flutterwave has
+  actually confirmed for our account, and it is **seeded empty**. An unconfirmed capability
+  is simply an absent row.
+
+Representation, enablement and provider confirmation are three different facts, and
+conflating them is how a system ends up either unable to store a currency it has switched
+off or quietly transacting in one a provider never confirmed.
+
+### 27.2 What an absent capability means, by environment
+
+`resolveCollectionCapability` resolves currency enablement first, then the capability:
+
+| `provider_capabilities` row | sandbox | production |
+|---|---|---|
+| present, `enabled = true` | allowed (confirmed) | allowed (confirmed) |
+| present, `enabled = false` | refused (`capability_disabled`) | refused (`capability_disabled`) |
+| **absent (unconfirmed)** | **allowed** (unconfirmed) | **refused** (`capability_unconfirmed`) |
+
+Production refuses an unconfirmed capability because moving real money on an assumption
+about provider support is exactly what the prompt forbids; enabling it is a confirmed
+`provider_capabilities` row once Flutterwave discloses support (`FLW-METHODS` / `FLW-CRED`),
+with no engine change. Sandbox permits it so a merchant can integrate against the provider
+sandbox — and the adapter's own declared capability (`provider.supports(...)`) still gates
+the real account creation, so nothing is faked and no real money is involved. The net
+effect: `provider_capabilities` stays empty until a real confirmation exists, and USD/EUR/GBP
+become collectable later purely by configuration.
+
+### 27.3 Enforcement is server-side, at more than one gate
+
+`createPayment` calls `assertCollectionAllowed` (currency + capability); payment-link
+creation calls `assertCurrencyEnabled`, so a link cannot be created in a currency that can
+never be paid. A disabled currency is a 400 (the merchant asked for something not offered);
+an unconfirmed or disabled capability is a 501 naming what must be resolved. The database
+foreign key to `currency_config` is the final backstop. The frontend reading
+`GET /v1/currencies` is a courtesy on top of this, never the enforcement.
+
+### 27.4 The dashboard reads availability
+
+`GET /v1/currencies` (`routes/config.ts`, `payments:read`) returns every represented
+currency with its enablement flag and display metadata. `collect-merchant` renders it —
+enabled currencies as transactable, disabled ones as "not yet enabled" rather than hidden —
+so a currency's availability is a backend fact the UI reflects, not a list it maintains.
+
+---
+
+## 28. Security hardening and audit logging, as built in Phase 14
+
+Security is built per-feature throughout; Phase 14 is the consolidation. Nothing here is a
+new security *model* — it is the point at which the audit facility is finally invoked and
+the transport gets its brute-force, HSTS and access-log hardening.
+
+### 28.1 The audit trail is invoked, not just present
+
+`recordAudit` and its closed `AuditAction` union were built in Phase 3, redaction and all,
+and then nothing called it — a fully-built facility that looked present in review while
+recording nothing. `audit/context.ts` `auditFromRequest` closes that: it derives the actor,
+tenant, IP, user agent and request id from the `RequestContext`, so a route states only
+*what* happened, and dispatches the write on the background queue. Wired into: login
+(succeeded / failed / locked-out), MFA (verified / failed / replay / enrolled), logout,
+API-key create and revoke, webhook endpoint create/rotate/delete, and payment creation.
+
+Two properties are load-bearing. A **secret never enters the trail** — callers pass only
+descriptors, and `redactSecrets` is the safety net (a test asserts the API-key secret
+appears in no row). And a **failed login names no business** — it is audited with the
+attempted email as the label and `actor_type = system`, so the trail cannot be used to
+enumerate accounts any more than the flat 401 can.
+
+### 28.2 Logging never fails the request it describes
+
+Both the audit write and the access-log write go on the background queue and swallow their
+own errors to stderr. An audit insert that fails is a reporting gap; a request refused
+because logging failed would be a customer-facing outage, which is the worse of the two. In
+production the write simply succeeds; the occasional swallowed failure seen at test teardown
+is a background write racing a closed in-process database, not a defect.
+
+### 28.3 Brute-force resistance on the auth endpoints
+
+The per-credential limiter (Phase 6) sits after authentication and cannot protect a login,
+which has no credential yet. Phase 14 adds a **per-IP limiter on the unauthenticated auth
+endpoints** (`/v1/auth/login`, `/v1/auth/mfa`, `.../setup`, `.../confirm`) in the same
+`rateLimit` stage. It is deliberately secondary: per-account lockout (Phase 3) is the
+primary brake on guessing one password; the IP limiter caps how fast one address can spread
+attempts across many accounts. It is **not** applied to the webhook path — those arrive from
+a few provider IPs that would collapse into one exhausted bucket — nor to authenticated
+calls, which a shared office NAT would otherwise throttle collectively. Like the per-credential
+limiter it is per-process (`OPS-RATE-LIMIT-STORE`); the `RateLimiter` interface is the swap
+point for a shared store.
+
+### 28.4 HSTS
+
+`transport.ts` sends `Strict-Transport-Security` (one year, `includeSubDomains`, not
+preloaded) only where HTTPS is required — production and sandbox. It is withheld in
+development so it cannot pin HTTPS onto `localhost` and break local work, the same flag that
+governs the plaintext refusal.
+
+### 28.5 The API access log
+
+`http/apiLog.ts` writes one `api_logs` row per request — method, path, status, latency, IP,
+the business and API key when known — via the background queue. It complements the audit
+trail: `audit_logs` records privileged *actions*, `api_logs` records *traffic*. It is
+privacy-conscious by construction: **request bodies and success payloads are never logged**
+(both carry amounts and customer detail), and only a *failing* response leaves an excerpt —
+its error envelope, run through the same `redactSecrets`. The write is captured at the
+outermost point of `handleRequest` from the most-decorated context the pipeline reached, so
+it needs no new pipeline stage and adds nothing to the ordered security boundary. Its
+`environment` falls back to the deployment's own when a request established no tenant, so an
+unauthenticated 401 — exactly the row an incident review wants — is still recorded.

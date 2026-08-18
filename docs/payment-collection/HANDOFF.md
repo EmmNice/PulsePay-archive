@@ -3,14 +3,16 @@
 **Written for a coding agent or engineer taking over with no prior context.** Read this file first,
 then `ARCHITECTURE.md`, then `EXTERNAL-DEPENDENCIES.md`, then `IMPLEMENTATION-STATUS.md`.
 
-**Position at handoff:** Phases 1–12 complete. The backend (`collect-api`) provides the full
+**Position at handoff:** Phases 1–14 complete. The backend (`collect-api`) provides the full
 collection engine — provider abstraction, DB-enforced payment lifecycle, HTTP/API layer, checkout,
-webhooks, double-entry ledger, reconciliation and settlement — and the first frontend deployable,
-the merchant dashboard (`collect-merchant`, which also carries the developer surface: API keys,
-webhook endpoints, API reference).
-**Backend: 929 tests passing, 14 reported-blocked, 0 failing. Merchant dashboard: 36 passing.
+webhooks, double-entry ledger, reconciliation and settlement — plus currency/capability
+configuration and the security/audit hardening (audit trail wired into every privileged action,
+per-IP auth brute-force limiting, HSTS, an `api_logs` access log). The first frontend deployable,
+the merchant dashboard (`collect-merchant`), carries the developer surface (API keys, webhook
+endpoints, API reference) and reads currency availability from the backend.
+**Backend: 948 tests passing, 14 reported-blocked, 0 failing. Merchant dashboard: 41 passing.
 Typecheck clean (collect-api, collect-merchant, workspace libs); merchant build succeeds.**
-**Next: Phase 13 — currency/capability configuration; dormant USD/EUR/GBP.**
+**Next: Phase 15 — integration, E2E and failure testing.**
 
 ## 0. Running it
 
@@ -22,11 +24,11 @@ cd /path/to/PulsePay
 pnpm install
 
 pnpm --filter @workspace/collect-api run typecheck
-pnpm --filter @workspace/collect-api run test      # 929 pass, 14 reported blocked
+pnpm --filter @workspace/collect-api run test      # 948 pass, 14 reported blocked
 
 # The merchant dashboard (separate deployable):
 pnpm --filter @workspace/collect-merchant run typecheck
-pnpm --filter @workspace/collect-merchant run test          # 36 pass
+pnpm --filter @workspace/collect-merchant run test          # 41 pass
 COLLECT_API_BASE_URL=https://collect-api.example.com \
   pnpm --filter @workspace/collect-merchant run build       # build requires the API base URL
 
@@ -514,34 +516,84 @@ in a fourth deployable. The three apps remain **merchant / admin / checkout**.
 
 ---
 
-## 5. Phase 13 — exactly what to do next
+## 4h. What Phases 13–14 added
 
-**Goal:** currency and capability configuration. NGN stays enabled; USD/EUR/GBP are
-**represented but disabled**, activated by configuration rather than a code branch. No
-provider capability is seeded until Flutterwave confirms it.
+Phase 13 made currency and payment-method availability configuration rather than code;
+Phase 14 wired the audit trail into every privileged action and hardened the transport.
 
-The schema already carries the seams: `currency_config` (NGN enabled; USD/EUR/GBP present,
-disabled — Phase 2) and `provider_capabilities` (seeded **empty** — none confirmed). The
-API already refuses a disabled currency with a reason read from `currency_config`
-(`assertCurrencyEnabled`, proven in `http/api.test.ts`).
+| File | What it is |
+|---|---|
+| `collect-api/src/payments/capability.ts` | `listCurrencyConfig`, `assertCurrencyEnabled`, `resolveCollectionCapability`, `assertCollectionAllowed` |
+| `collect-api/src/routes/config.ts` | `GET /v1/currencies` — the availability read the dashboard uses |
+| `collect-api/src/audit/context.ts` | `auditFromRequest` — derives the who/where from the request, dispatches `recordAudit` on the background queue |
+| `collect-api/src/http/apiLog.ts` | the `api_logs` access-log writer (`recordApiLog` / `writeApiLog`) |
+| `collect-merchant/src/lib/currencies.ts` | fetch + select helpers so the dashboard reads availability rather than hard-coding it |
+
+### Seven things in Phases 13–14 that are load-bearing
+
+1. **Two separate questions.** Whether a currency is *enabled* (`currency_config`) and
+   whether a (provider, environment, currency, method) collection *may be attempted*
+   (`provider_capabilities`) are distinct. Representation is not enablement, and enablement
+   is not provider confirmation.
+2. **`provider_capabilities` stays empty until a real confirmation exists.** Nothing seeds
+   it. An absent row means "unconfirmed", and that is the honest default, not a gap.
+3. **Unconfirmed means: refused in production, permitted in sandbox.** Production never
+   moves real money on an assumption; sandbox lets a merchant integrate, and the adapter's
+   own declared capability still gates the actual provider call. Enabling a currency for
+   real is a `provider_capabilities` row, not a code change.
+4. **Backend enforces, not just the UI.** `createPayment` calls `assertCollectionAllowed`
+   and link creation calls `assertCurrencyEnabled`. A disabled currency is refused server
+   side whatever the frontend renders.
+5. **The audit trail is finally invoked.** `recordAudit` existed since Phase 3 but was
+   never called; every privileged route now records through `auditFromRequest`, and a
+   failed login is audited without naming a business (no enumeration in the trail either).
+6. **Logging never fails a request.** Audit and access-log writes go on the background
+   queue and swallow their own errors — a logging failure is stderr, never a customer
+   outage. Under test the occasional "[audit] failed …" at teardown is a background write
+   losing the race to a closed test database, not a defect.
+7. **Per-IP auth limiting is secondary, account lockout is primary.** The IP limiter caps
+   credential-stuffing spread; per-account lockout (Phase 3) is still the main brake on
+   guessing one password. Both are per-process (`OPS-RATE-LIMIT-STORE`).
+
+---
+
+## 5. Phase 15 — exactly what to do next
+
+**Goal:** integration, end-to-end and failure testing — the consolidation phase. The unit
+and per-feature tests exist throughout; Phase 15 is where the whole path is exercised and
+the failure modes are deliberately provoked.
 
 Steps:
 
-1. **Currency configuration surface.** A service-role/admin path to enable or disable a
-   currency by writing `currency_config`, never a hardcoded allow-list. A merchant-facing
-   read exposes which currencies are live.
-2. **Capability-driven methods.** Payment methods offered to a merchant come from
-   `provider_capabilities`; an absent capability means the method is not offered. Do **not**
-   seed a capability Flutterwave has not confirmed — that is `FLW-METHODS` / `FLW-VA-SPLIT`
-   territory and must stay blocked, not faked.
-3. **Dormant currencies stay dormant honestly.** USD/EUR/GBP appear in configuration as
-   disabled; enabling one is a configuration change plus, where money movement is involved,
-   confirmed provider support. Payout subaccount wallets are NGN-only (recorded in Phase 1),
-   so a non-NGN settlement path is not implied by merely enabling a display currency.
+1. **End-to-end happy path**, sandbox: create a payment → issue the account → deliver an
+   authenticated inbound webhook → verify → credit → ledger balanced → balance reflects it
+   → outbound webhook enqueued and signed. Assert the money and the audit trail together.
+2. **Failure injection.** Provider timeout ⇒ 202 and the idempotency key stays held;
+   duplicate reference ⇒ 409 with no driver detail; unbalanced ledger ⇒ refused at commit;
+   a disabled currency and an unconfirmed production capability ⇒ refused. Prove each is the
+   database or the gate refusing, not the application hoping.
+3. **Blocked paths stay tagged, never faked.** The live-provider suites remain
+   `[BLOCKED:FLW-*]`; Phase 15 exercises everything that does not require live credentials.
 
-**Verify before claiming Phase 13 complete:** enabling/disabling a currency is a
-`currency_config` write with no code branch; a method is offered only when a
-`provider_capabilities` row exists; and no unconfirmed provider capability was seeded.
+**Verify before claiming Phase 15 complete:** the end-to-end path asserts money movement,
+ledger balance AND the audit rows; every failure mode has a test that proves the refusal;
+and no blocked dependency was unblocked by faking a provider response.
+
+## 5-000. Phase 13–14's own instructions, for reference
+
+**Goal:** currency/capability configuration (13) and security hardening + audit logging (14).
+
+Steps taken: `payments/capability.ts` resolves currency enablement (`currency_config`) and
+provider capability (`provider_capabilities`, seeded empty) — sandbox permits an unconfirmed
+capability for integration, production refuses it, and a confirmed row enables it with no
+engine change; `assertCollectionAllowed` gates `createPayment` and `assertCurrencyEnabled`
+gates link creation; `GET /v1/currencies` and `collect-merchant/lib/currencies.ts` make the
+dashboard read availability instead of hard-coding it. Then `auditFromRequest` wired
+`recordAudit` into login/MFA/logout, API-key create/revoke, webhook endpoint changes and
+payment creation; a per-IP limiter guards the auth endpoints; HSTS is sent where HTTPS is
+required; and `api_logs` records one masked access row per request. `provider_capabilities`
+stayed empty, no provider fee or capability was assumed, and every existing ledger,
+reconciliation, authorization and idempotency invariant was preserved.
 
 ## 5-0. Phase 11–12's own instructions, for reference
 

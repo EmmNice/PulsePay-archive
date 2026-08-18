@@ -40,6 +40,7 @@ import type { Actor, RoleMatrix } from "../rbac/permissions.js";
 import { ApiError, errors } from "./errors.js";
 import type { HandlerContext, RouteDefinition, Router } from "./router.js";
 import { type CollectRequest, type HttpResponse, json } from "./request.js";
+import { recordApiLog } from "./apiLog.js";
 
 /** Everything the pipeline and handlers need from the outside world. */
 export interface AppDeps {
@@ -60,6 +61,21 @@ export interface AppDeps {
   /** Injected so tests control time rather than sleeping. */
   readonly now: () => Date;
   readonly rateLimiter: RateLimiter;
+  /**
+   * Per-IP limiter for the unauthenticated auth endpoints.
+   *
+   * Separate from `rateLimiter` because it is keyed on the IP rather than a credential —
+   * there is none yet on a login — and typically has a stricter budget.
+   */
+  readonly authRateLimiter: RateLimiter;
+  /**
+   * Whether to write an `api_logs` access row per request.
+   *
+   * On in production for the request audit trail; off by default under test so the 900+
+   * existing behavioural tests are not each also asserting a log write. A dedicated test
+   * turns it on to prove the writer.
+   */
+  readonly requestLog: boolean;
   /** Best-effort work that must not delay a response. Awaitable at shutdown. */
   readonly background: BackgroundTasks;
   /** Attributes for the session cookie, decided once at boot from the environment. */
@@ -200,6 +216,10 @@ export async function handleRequest(
   deps: AppDeps,
   request: CollectRequest,
 ): Promise<HttpResponse> {
+  const startedAt = deps.now();
+  // The most-decorated context the pipeline reached, captured for the access log. Null
+  // until a request matches a route and enters the pipeline.
+  let observed: RequestContext | null = null;
   try {
     const matched = router.match(request.method, request.path);
 
@@ -276,22 +296,34 @@ export async function handleRequest(
       matrix: null,
       body: undefined,
     };
+    observed = initial;
 
-    // Built back to front so the first middleware in the list runs first.
-    let chain: Next = async (context) => context.route.handler(context);
+    // Built back to front so the first middleware in the list runs first. The innermost
+    // wrapper captures the context the handler saw — the one carrying the resolved actor
+    // and tenant — for the access log, without mutating anything upstream.
+    let chain: Next = async (context) => {
+      observed = context;
+      return context.route.handler(context);
+    };
     for (let index = middleware.length - 1; index >= 0; index -= 1) {
       const stage = middleware[index]!;
       const downstream = chain;
       chain = (context) => stage.run(context, downstream);
     }
 
-    const response = await chain(initial);
-    return withStandardHeaders(request, response);
+    const response = withStandardHeaders(request, await chain(initial));
+    recordApiLog(deps, request, observed, response, startedAt);
+    return response;
   } catch (thrown) {
     // Anything that is not already an ApiError is a defect on our side, and the only
     // record of it will be this call.
     if (!(thrown instanceof ApiError)) deps.onInternalError(thrown, request);
-    return respondWithError(request, thrown);
+    const response = respondWithError(request, thrown);
+    // Log the failure too — a rejected request (401/403/429/500) is exactly what an
+    // incident review needs. `observed` is null only for a request that never matched a
+    // route, which has no context to log against.
+    if (observed) recordApiLog(deps, request, observed, response, startedAt);
+    return response;
   }
 }
 

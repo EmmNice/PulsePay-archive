@@ -35,6 +35,7 @@ import { effectivePermissions, loadRoleMatrix } from "../rbac/permissions.js";
 import { buildSessionCookie, clearSessionCookie } from "../http/cookies.js";
 import { errors } from "../http/errors.js";
 import { type RequestContext, ok } from "../http/pipeline.js";
+import { auditFromRequest } from "../audit/context.js";
 import { type HttpResponse, header, parseJsonBody } from "../http/request.js";
 import { parseCookies } from "../http/middleware/authenticate.js";
 import type { RouteDefinition } from "../http/router.js";
@@ -97,7 +98,17 @@ export const loginRoute: RouteDefinition<RequestContext> = {
          * One answer for both. A locked account and a wrong password are indistinguishable
          * to the caller, so the endpoint cannot be used to enumerate accounts or to probe
          * which ones are currently locked.
+         *
+         * Audited distinctly, though — the trail SHOULD separate a wrong password from a
+         * lockout even where the caller's response does not. The attempted email is the
+         * label; no business is named because none is established (and naming one would be
+         * an enumeration oracle in the trail itself).
          */
+        auditFromRequest(context, {
+          action: result.outcome === "locked_out" ? "auth.locked_out" : "auth.login_failed",
+          actorType: "system",
+          actorLabel: body.email,
+        });
         throw errors.authentication("Invalid email or password.");
 
       case "business_selection_required":
@@ -109,22 +120,30 @@ export const loginRoute: RouteDefinition<RequestContext> = {
         });
 
       case "mfa_required":
-        return withCookie(
-          ok({ status: "mfa_required" }),
-          setCookie(context, result.session.token),
-        );
-
       case "mfa_enrollment_required":
-        return withCookie(
-          ok({ status: "mfa_enrollment_required" }),
-          setCookie(context, result.session.token),
-        );
-
-      case "success":
-        return withCookie(
-          ok({ status: "authenticated" }),
-          setCookie(context, result.session.token),
-        );
+      case "success": {
+        /*
+         * The password was accepted in all three — a login succeeded, whether or not a
+         * second factor is still outstanding. Recorded once here with the business and the
+         * user now known. MFA completion is a separate `mfa.verified` event.
+         */
+        auditFromRequest(context, {
+          action: "auth.login_succeeded",
+          actorType: "business_user",
+          actorId: `business_user:${result.businessUserId}`,
+          actorLabel: body.email,
+          businessId: result.businessId,
+          targetType: "session",
+          after: { pendingSecondFactor: result.outcome !== "success" },
+        });
+        const status =
+          result.outcome === "success"
+            ? "authenticated"
+            : result.outcome === "mfa_required"
+              ? "mfa_required"
+              : "mfa_enrollment_required";
+        return withCookie(ok({ status }), setCookie(context, result.session.token));
+      }
     }
   },
 };
@@ -144,7 +163,16 @@ export const mfaVerifyRoute: RouteDefinition<RequestContext> = {
     if (session.principal.mfaSatisfied) return ok({ status: "authenticated" });
 
     const verification = await verifyMfaCode(mfaDeps(context), session.principal.businessUserId, body.code);
-    if (!verification.ok) throw mfaError(verification.reason);
+    if (!verification.ok) {
+      auditFromRequest(context, {
+        action: verification.reason === "replayed" ? "mfa.replay_detected" : "mfa.failed",
+        actorType: "business_user",
+        actorId: `business_user:${session.principal.businessUserId}`,
+        businessId: session.principal.businessId,
+        targetType: "session",
+      });
+      throw mfaError(verification.reason);
+    }
 
     /*
      * The token is ROTATED on success, not merely flagged.
@@ -158,6 +186,14 @@ export const mfaVerifyRoute: RouteDefinition<RequestContext> = {
       now: context.deps.now(),
     });
     if (!rotated) throw errors.authentication("Sign in again.");
+
+    auditFromRequest(context, {
+      action: "mfa.verified",
+      actorType: "business_user",
+      actorId: `business_user:${session.principal.businessUserId}`,
+      businessId: session.principal.businessId,
+      targetType: "session",
+    });
 
     return withCookie(ok({ status: "authenticated" }), setCookie(context, rotated.token));
   },
@@ -216,6 +252,14 @@ export const mfaConfirmRoute: RouteDefinition<RequestContext> = {
     });
     if (!rotated) throw errors.authentication("Sign in again.");
 
+    auditFromRequest(context, {
+      action: "mfa.enrolled",
+      actorType: "business_user",
+      actorId: `business_user:${session.principal.businessUserId}`,
+      businessId: session.principal.businessId,
+      targetType: "session",
+    });
+
     return withCookie(ok({ status: "authenticated" }), setCookie(context, rotated.token));
   },
 };
@@ -231,7 +275,16 @@ export const logoutRoute: RouteDefinition<RequestContext> = {
       const session = await verifySession(context.deps.db, token, context.deps.now());
       // Revoke server-side so the token is dead even if the cleared cookie is ignored —
       // a cookie deletion the client discards would otherwise leave a working session.
-      if (session.ok) await revokeSession(context.deps.db, session.principal.sessionId, "logout");
+      if (session.ok) {
+        await revokeSession(context.deps.db, session.principal.sessionId, "logout");
+        auditFromRequest(context, {
+          action: "auth.logout",
+          actorType: "business_user",
+          actorId: `business_user:${session.principal.businessUserId}`,
+          businessId: session.principal.businessId,
+          targetType: "session",
+        });
+      }
     }
     // Always clear, and always answer 204, whether or not there was a session. Logout is
     // not a place to report that the caller was not logged in.

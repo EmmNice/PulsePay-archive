@@ -14,6 +14,7 @@ import {
 import type { TransitionActor } from "../payments/store.js";
 import { errors } from "../http/errors.js";
 import { type RequestContext, created, ok, requireActor } from "../http/pipeline.js";
+import { auditFromRequest } from "../audit/context.js";
 import type { RouteDefinition } from "../http/router.js";
 
 /**
@@ -63,6 +64,13 @@ export const createPaymentRoute: RouteDefinition<RequestContext> = {
       transitionActorFor(context),
       apiKeyIdOf(context),
     );
+
+    auditFromRequest(context, {
+      action: "payment.created",
+      targetType: "payment",
+      targetId: payment.id,
+      after: { reference: payment.reference, amount: payment.amount, currency: payment.currency },
+    });
 
     return created({ payment });
   },

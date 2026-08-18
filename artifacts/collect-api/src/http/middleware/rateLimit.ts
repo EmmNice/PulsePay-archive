@@ -79,21 +79,42 @@ export function memoryRateLimiter(max: number, windowMs: number): RateLimiter {
   };
 }
 
+/**
+ * The unauthenticated auth endpoints, keyed by IP.
+ *
+ * These are the brute-force / credential-stuffing surface: a password or a second-factor
+ * code is checked, and there is no credential yet to key a limit on. Deliberately NOT the
+ * webhook path — those arrive from a small set of provider IPs and would collapse into one
+ * exhausted bucket — nor logout/`/v1/me`, which are not guessing targets.
+ */
+const AUTH_LIMITED_PATHS: ReadonlySet<string> = new Set([
+  "/v1/auth/login",
+  "/v1/auth/mfa",
+  "/v1/auth/mfa/setup",
+  "/v1/auth/mfa/confirm",
+]);
+
 export const rateLimit: Middleware = {
   name: "rateLimit",
   async run(context: RequestContext, next: Next) {
-    const { actor, deps, request } = context;
+    const { actor, deps, request, route } = context;
 
     /*
-     * An unauthenticated request is not limited here.
+     * An unauthenticated request is not limited PER CREDENTIAL here — there is none.
      *
-     * There is nothing stable to key on, and keying on IP would put the provider's
+     * But the auth endpoints ARE limited, per IP, because they are the brute-force
+     * surface. Keying every other unauthenticated path on IP would put the provider's
      * webhook deliveries — which all arrive from a small set of addresses — into one
-     * bucket that a busy day would exhaust, dropping real payment notifications. The
-     * webhook path has its own protection: an unauthenticated delivery is rejected
-     * before it touches the database, and deduplication is a unique constraint.
+     * bucket that a busy day would exhaust, dropping real payment notifications, so this
+     * targets only the credential-checking routes.
      */
-    if (!actor) return next(context);
+    if (!actor) {
+      if (request.ip && AUTH_LIMITED_PATHS.has(route.path)) {
+        const decision = deps.authRateLimiter.consume(`authip:${request.ip}`, deps.now());
+        if (!decision.allowed) throw errors.rateLimited(decision.retryAfterSeconds);
+      }
+      return next(context);
+    }
 
     const key =
       actor.kind === "api_key"
@@ -107,7 +128,6 @@ export const rateLimit: Middleware = {
       throw errors.rateLimited(decision.retryAfterSeconds);
     }
 
-    void request;
     return next(context);
   },
 };

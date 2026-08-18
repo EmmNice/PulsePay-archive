@@ -17,6 +17,7 @@ import { issueApiKey, revokeApiKey } from "../auth/apiKeys.js";
 import * as schema from "../db/schema/index.js";
 import { errors } from "../http/errors.js";
 import { type RequestContext, created, ok, requireActor } from "../http/pipeline.js";
+import { auditFromRequest } from "../audit/context.js";
 import type { RouteDefinition } from "../http/router.js";
 
 const scopeSchema = z.enum([API_KEY_SCOPES[0], ...API_KEY_SCOPES.slice(1)]);
@@ -87,6 +88,15 @@ export const createApiKeyRoute: RouteDefinition<RequestContext> = {
       return rows[0]!;
     });
 
+    // The secret is never audited — `after` carries only the non-sensitive descriptor,
+    // and `recordAudit` would redact it regardless.
+    auditFromRequest(context, {
+      action: "api_key.created",
+      targetType: "api_key",
+      targetId: row.publicId,
+      after: { label: row.label, scopes: row.scopes, keyType: row.keyType, last4: row.last4 },
+    });
+
     /*
      * The secret is in the body EXACTLY here. The frontend must surface it as "copy this
      * now, you will not see it again" — the same contract as a webhook signing secret.
@@ -138,6 +148,12 @@ export const revokeApiKeyRoute: RouteDefinition<RequestContext> = {
       apiKeyId: found.id,
       revokedBy: actor.kind === "business_user" ? String(actor.businessUserId) : "system",
       reason: "Revoked from the developer dashboard.",
+    });
+
+    auditFromRequest(context, {
+      action: "api_key.revoked",
+      targetType: "api_key",
+      targetId: context.params.keyId!,
     });
 
     return { status: 204, headers: {}, body: undefined };

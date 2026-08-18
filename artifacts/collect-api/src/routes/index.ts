@@ -60,6 +60,7 @@ import {
   listDiscrepanciesRoute,
   revokeApiKeyRoute,
 } from "./apiKeys.js";
+import { listCurrenciesRoute } from "./config.js";
 
 const listQuerySchema = z
   .object({
@@ -99,6 +100,9 @@ export function buildRouter(): Router<RequestContext> {
 
     // -- Balance (derived from the ledger) ---------------------------------
     getBalanceRoute,
+
+    // -- Configuration (currency availability, read-only) ------------------
+    listCurrenciesRoute,
 
     // -- Customers ---------------------------------------------------------
     withSchemas(createCustomerRoute, { body: createCustomerSchema }),

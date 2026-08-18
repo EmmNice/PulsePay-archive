@@ -41,6 +41,7 @@ import {
   toStoredMinor,
 } from "../money/index.js";
 import * as schema from "../db/schema/index.js";
+import { assertCollectionAllowed } from "./capability.js";
 import { type TransitionActor, transitionWith } from "./store.js";
 
 /**
@@ -162,7 +163,15 @@ export async function createPayment(
     ? new Date(now.getTime() + input.expiresInSeconds * 1000)
     : null;
 
-  await assertCurrencyEnabled(deps, currency);
+  // Currency enablement AND provider-capability confirmation, in one gate. A disabled
+  // currency is refused for everyone; an unconfirmed capability is refused in production
+  // and permitted in sandbox so integration can proceed. Neither assumes provider
+  // behaviour — the adapter's own capability still gates the actual account creation.
+  await assertCollectionAllowed(deps, {
+    currency,
+    method: input.method ?? "bank_transfer",
+    environment: tenant.environment,
+  });
 
   const created = await deps.db.withTenant(tenant, async ({ tx }) => {
     let customerId: number | null = null;
@@ -488,29 +497,6 @@ function serialisePayment(
   };
 }
 
-/**
- * Refuse a currency the platform is represented for but has not enabled.
- *
- * §16 requires USD, EUR and GBP to exist in the schema while only NGN is active. The
- * check reads `currency_config` rather than a constant, so enabling one is a
- * configuration change — and a disabled currency fails with a clear reason instead of
- * a foreign-key error from three layers down.
- */
-async function assertCurrencyEnabled(
-  deps: CollectionDeps,
-  currency: CurrencyCode,
-): Promise<void> {
-  const enabled = await deps.db.withService(async ({ tx }) => {
-    const rows = await tx
-      .select({ enabled: schema.currencyConfig.enabled })
-      .from(schema.currencyConfig)
-      .where(eq(schema.currencyConfig.currency, currency))
-      .limit(1);
-    return rows[0]?.enabled ?? false;
-  });
-  if (!enabled) {
-    throw errors.validation(
-      `${currency} is represented but not enabled for collection on this platform.`,
-    );
-  }
-}
+// Currency enablement and provider-capability resolution now live in `capability.ts`,
+// shared with the payment-link route and the `/v1/currencies` read, so the rule has one
+// home rather than a copy per call site.

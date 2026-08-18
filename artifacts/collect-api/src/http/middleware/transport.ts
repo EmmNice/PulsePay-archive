@@ -84,9 +84,26 @@ export function transportSecurity(settings: HttpSettings): Middleware {
       }
 
       const response = await next(context);
-      return { ...response, headers: { ...corsHeaders(settings, origin), ...response.headers } };
+      return {
+        ...response,
+        headers: { ...corsHeaders(settings, origin), ...hstsHeader(settings), ...response.headers },
+      };
     },
   };
+}
+
+/**
+ * HSTS, only where HTTPS is required.
+ *
+ * Sent in development would tell a browser to force HTTPS on `localhost`, breaking local
+ * work, so it is gated on the same flag that refuses plaintext. One year with subdomains
+ * included, matching the subdomain deployment the CORS notes describe. Not preloaded —
+ * preload is a deliberate, irreversible registry submission, not a header default.
+ */
+function hstsHeader(settings: HttpSettings): Record<string, string> {
+  return settings.requireHttps
+    ? { "strict-transport-security": "max-age=31536000; includeSubDomains" }
+    : {};
 }
 
 /**

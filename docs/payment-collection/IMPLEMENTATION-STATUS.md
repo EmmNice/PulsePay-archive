@@ -1,10 +1,10 @@
 # PulsePay Payment Collection — Implementation Status
 
 **Living document.** Updated at the end of every phase, per prompt §35.
-**Current position:** Phase 12 complete (merchant dashboard + developer dashboard/API keys/API reference).
-**Next: Phase 13 — currency/capability configuration; dormant USD/EUR/GBP.**
+**Current position:** Phase 14 complete (currency/capability configuration; security hardening + audit logging).
+**Next: Phase 15 — integration, E2E and failure testing.**
 
-**Backend tests: 929 passing, 14 reported-blocked, 0 failing. Merchant dashboard tests: 36 passing.
+**Backend tests: 948 passing, 14 reported-blocked, 0 failing. Merchant dashboard tests: 41 passing.
 Typecheck clean (collect-api, collect-merchant, workspace libs). Merchant build succeeds.**
 
 Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blockers),
@@ -28,9 +28,9 @@ Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blo
 | 10 | Settlement / reconciliation | ✅ **Complete** (framework) | Reconciliation classifier + run persistence; settlement recording posts only on disclosed membership. Live pulls blocked by `FLW-CRED` / `FLW-SETTLEMENT-APPROVAL` |
 | 11 | Merchant dashboard | ✅ **Complete** | `collect-merchant` app; real Collection API only; balance/payments/transactions/customers/links/discrepancies; 36 tests |
 | 12 | Developer dashboard + documentation | ✅ **Complete** | API-key CRUD (secret shown once) + webhook endpoints + API reference, folded into `collect-merchant`; backend `routes/apiKeys.ts` (7 tests) |
-| 13 | Currency/capability config; dormant USD/EUR/GBP | ⬜ Next | NGN on; others present and disabled |
-| 14 | Security hardening + audit logging | ⬜ Not started | Built per-feature throughout, audited here |
-| 15 | Integration, E2E and failure testing | ⬜ Not started | Blocked items tagged, never faked |
+| 13 | Currency/capability config; dormant USD/EUR/GBP | ✅ **Complete** | NGN enabled; USD/EUR/GBP represented+disabled; capability resolution reads `provider_capabilities` (empty), sandbox-permissive/production-confirmed; `GET /v1/currencies`; dashboard reads availability |
+| 14 | Security hardening + audit logging | ✅ **Complete** | `recordAudit` wired into every privileged action; per-IP auth brute-force limit; HSTS; `api_logs` access log |
+| 15 | Integration, E2E and failure testing | ⬜ Next | Blocked items tagged, never faked |
 | 16 | Final requirements audit | ⬜ Not started | Full matrix against every prompt requirement |
 
 Legend: ✅ complete · 🟡 in progress · ⬜ not started · 🔴 blocked
@@ -503,6 +503,57 @@ merchant / admin / checkout. Backend support is `routes/apiKeys.ts`.
 
 ---
 
+## Phase 13 checklist (per §35)
+
+Currency availability and payment-method capability are configuration, resolved by
+`payments/capability.ts` and read from the database — not hard-coded, and not assumed of
+the provider.
+
+| Requirement (§16, §17) | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| NGN enabled; USD/EUR/GBP represented but disabled | `currency_config` seed (unchanged) | ✅ | `capability.test.ts`, `config.test.ts` | NGN `enabled=true`; USD/EUR/GBP present, `enabled=false` |
+| Enabling a currency is configuration, not code | `assertCurrencyEnabled` reads `currency_config` | ✅ | `capability.test.ts` | a disabled currency fails with a reason; no allow-list constant |
+| Backend refuses collection in a disabled/unsupported currency | `assertCollectionAllowed` in `createPayment`; `assertCurrencyEnabled` in link creation | ✅ | `api.test.ts` (USD 400), `merchantResources.test.ts` | a disabled currency is refused at payment AND at link creation, not only in the UI |
+| `provider_capabilities` stays empty until confirmed | `resolveCollectionCapability` reads it; nothing seeds it | ✅ | `capability.test.ts` | no row is written; an absent row means unconfirmed |
+| Unconfirmed capability is refused in production, permitted in sandbox | `resolveCollectionCapability` environment branch | ✅ | `capability.test.ts` | production refuses (`capability_unconfirmed`); sandbox permits (`confirmed:false`) so integration proceeds; the adapter's own capability still gates the real call |
+| USD/EUR/GBP can be enabled later without an engine change | a confirmed `provider_capabilities` row flips the decision | ✅ | `capability.test.ts` | inserting an enabled row makes production `allowed:confirmed`; no code path changed |
+| The dashboard reads availability, not a hard-coded list | `GET /v1/currencies` + `collect-merchant/lib/currencies.ts` | ✅ | `config.test.ts`, `currencies.test.ts` | availability comes from the API; disabled currencies shown as not-yet-enabled, not hidden |
+
+## Phase 14 checklist (per §35)
+
+Security is applied per-feature throughout; this phase is the consolidation: the audit
+facility built in Phase 3 is finally invoked, and the transport gets its brute-force and
+HSTS hardening plus an access log.
+
+| Requirement (§25, §26, §28) | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| §26 privileged actions are audited | `audit/context.ts` `auditFromRequest`, wired into every privileged route | ✅ | `audit/wiring.test.ts` | rows land for login (success/failed), API key create/revoke, webhook endpoint changes, MFA, logout, payment creation |
+| §26 the trail never carries a secret | `recordAudit` `redactSecrets` + callers pass only descriptors | ✅ | `audit/wiring.test.ts` | the API-key secret appears in no audit row |
+| §26 a failed login does not enumerate | failed/locked login audited with no business named | ✅ | `audit/wiring.test.ts` | `business_id` null, actor `system`, attempted email as the label |
+| §25 brute-force resistance on auth | per-IP limiter on the auth endpoints (`rateLimit.ts`) | ✅ | `hardening.test.ts` | a spent per-IP budget returns 429 before the handler; authenticated calls are unaffected |
+| §25 HSTS where HTTPS is required | `transport.ts` `hstsHeader` | ✅ | `hardening.test.ts` | sent in production/sandbox; absent in development so it cannot pin HTTPS on localhost |
+| §28 request access log | `http/apiLog.ts` + `handleRequest` capture | ✅ | `hardening.test.ts` | one `api_logs` row per request; a success stores no body; a failure stores the masked error code |
+| Audit/log writes never fail a request | background dispatch + `recordAudit`/`writeApiLog` swallow | ✅ | full suite | a logging failure is stderr, never a customer-facing error |
+
+### Gaps found during the Phase 13–14 self-audit, and closed
+
+| Gap | Consequence had it shipped | Fix |
+|---|---|---|
+| Enablement was enforced only at payment creation, not at payment-link creation | A merchant could create a link in a disabled currency that could never be paid — a dead end discovered only by a payer | `createPaymentLinkRoute` now calls `assertCurrencyEnabled`, refusing the link up front |
+| The access log's `environment` column is NOT NULL, but an unauthenticated request has no tenant | Every unauthenticated request's `api_logs` write would fail silently, so 401s and probes — the rows an incident review most wants — would be missing | `recordApiLog` falls back to the deployment's own environment (`deps.environment`) |
+| A capability gate keyed only on the adapter would let production collect on an unconfirmed capability | Real money moved on an assumption about provider support | Production requires a confirmed `provider_capabilities` row; sandbox stays permissive for integration, and the adapter capability still gates the real call |
+
+### Deliberately deferred from Phases 13–14
+
+| Item | To | Why |
+|---|---|---|
+| A currency/capability admin mutation surface | with `collect-admin` | Enabling a currency or recording a confirmed capability is a service-role/admin write; the read side and the enforcement exist now, the admin UI belongs with that app |
+| Shared rate-limit store (Redis) | pre-production infra | `OPS-RATE-LIMIT-STORE`: both limiters are per-process; the `RateLimiter` interface is the swap point. Per-IP auth limiting is now present but shares that limitation |
+| DNS-rebinding-proof webhook egress | 15 / infra | `WEBHOOK-EGRESS-SSRF`, unchanged: literal-address refusal at registration stands; a resolving transport or egress proxy is the fix |
+| `api_logs` retention / rotation | ops | The rows accrue; a retention policy (`DATA_RETENTION_POLICIES`) is an operational decision, recorded not implemented |
+
+---
+
 ## Requirement → phase map
 
 Used in Phase 16 to prove nothing was missed.
@@ -549,13 +600,13 @@ Run: `pnpm --filter @workspace/collect-api run test`
 
 | | Count |
 |---|---|
-| Passing | **929** |
+| Passing | **948** |
 | Blocked (external dependency, reported) | **14** |
 | Failing | **0** |
 
-Merchant dashboard (`pnpm --filter @workspace/collect-merchant run test`): **36 passing** across
-`money.test.ts`, `api.test.ts`, `session.test.ts`, `apiReference.test.ts` (node-env pure tests,
-no jsdom — mirrors the `pulsepay-web` convention).
+Merchant dashboard (`pnpm --filter @workspace/collect-merchant run test`): **41 passing** across
+`money.test.ts`, `api.test.ts`, `session.test.ts`, `apiReference.test.ts`, `currencies.test.ts`
+(node-env pure tests, no jsdom — mirrors the `pulsepay-web` convention).
 
 | Suite | Tests | What it establishes |
 |---|---|---|
@@ -602,6 +653,10 @@ no jsdom — mirrors the `pulsepay-web` convention).
 | `payments/ledger.test.ts` | 12 | balanced postings, provider-reported fee only, cap, DB-enforced balance, idempotent |
 | `routes/balance.test.ts` | 4 | balance derived from the ledger; finance-gated; tenant-isolated |
 | `routes/apiKeys.test.ts` | 7 | key create (session-only, idempotent)/list/revoke; `last4`-only; discrepancies read via `settlements:read` |
+| `payments/capability.test.ts` | 7 | currency enablement; sandbox-permissive vs production-confirmed capability; confirmed row flips production; disabled row refuses |
+| `routes/config.test.ts` | 2 | `GET /v1/currencies` authenticated; every represented currency with enablement + display metadata |
+| `audit/wiring.test.ts` | 4 | audit rows land for login (success/failed), API key create+revoke (no secret), webhook create |
+| `http/hardening.test.ts` | 6 | per-IP auth 429; authed calls unlimited; HSTS present/absent; `api_logs` success + error-code rows |
 | `payments/reconciliation.test.ts` | 10 | pure classifier: missing/mismatch/reversed/duplicate, signed delta |
 | `payments/reconciliationRun.test.ts` | 17 + 2 blocked | run persistence, discrepancy queue, dedup, settlement posting |
 | `__tests__/blocked-by-provider.test.ts` | 2 + 9 blocked | blocker registry complete, reported, and documented |
@@ -636,9 +691,12 @@ rather than reconstructing intent later. None fakes a provider response.
 ### Files touched outside `artifacts/collect-api`
 
 Phases 11–12 add a new deployable, `artifacts/collect-merchant`, and touch `pnpm-lock.yaml`
-(a package was added). `artifacts/*` is already a workspace glob, so **`pnpm-workspace.yaml`
-needed no edit**, and `lib/db`, `artifacts/api-server`, `artifacts/pulsepay-web` and
-`artifacts/pulsepay-mobile` remain untouched — the protected-path check
+(a package was added). Phases 13–14 touch only `artifacts/collect-api` and
+`artifacts/collect-merchant` (a new currency read and its dashboard surface) — **no new
+dependency**, so `pnpm-lock.yaml` is unchanged by this batch. `artifacts/*` is already a
+workspace glob, so **`pnpm-workspace.yaml` needed no edit**, and `lib/db`,
+`artifacts/api-server`, `artifacts/pulsepay-web` and `artifacts/pulsepay-mobile` remain
+untouched — the protected-path check
 `git status --short -- artifacts/api-server artifacts/pulsepay-web artifacts/pulsepay-mobile lib/ pnpm-workspace.yaml tsconfig.base.json railway.toml vercel.json`
 returns nothing.
 

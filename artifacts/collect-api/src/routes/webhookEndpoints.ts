@@ -18,6 +18,7 @@ import { assertSafeWebhookUrl } from "../webhooks/transport.js";
 import { ConfigError } from "../config/env.js";
 import { errors } from "../http/errors.js";
 import { type RequestContext, created, ok, requireActor } from "../http/pipeline.js";
+import { auditFromRequest } from "../audit/context.js";
 import type { RouteDefinition } from "../http/router.js";
 
 const eventTypeSchema = z.enum([WEBHOOK_EVENT_TYPES[0], ...WEBHOOK_EVENT_TYPES.slice(1)]);
@@ -113,6 +114,13 @@ export const createEndpointRoute: RouteDefinition<RequestContext> = {
       return inserted[0]!;
     });
 
+    auditFromRequest(context, {
+      action: "webhook.endpoint_created",
+      targetType: "webhook_endpoint",
+      targetId: endpoint.publicId,
+      after: { url: endpoint.url, events: endpoint.enabledEvents },
+    });
+
     /*
      * The secret is in the response body EXACTLY here and nowhere else. A merchant copies
      * it now to verify signatures; if they lose it they rotate rather than retrieve, the
@@ -164,6 +172,14 @@ export const rotateEndpointSecretRoute: RouteDefinition<RequestContext> = {
     });
 
     if (!rotated) throw errors.notFound("Webhook endpoint");
+
+    auditFromRequest(context, {
+      action: "webhook.endpoint_updated",
+      targetType: "webhook_endpoint",
+      targetId: rotated.publicId,
+      after: { rotated: "signing_secret", secretLast4: rotated.secretLast4 },
+    });
+
     return ok({ webhookEndpoint: serialise(rotated), signingSecret: secret });
   },
 };
@@ -180,7 +196,7 @@ export const deleteEndpointRoute: RouteDefinition<RequestContext> = {
      * foreign key. Deactivating stops future fan-out — `emitWebhookEvent` only considers
      * active endpoints — while preserving the record of what was sent.
      */
-    const affected = await context.deps.db.withTenant(tenant, async ({ tx }) => {
+    const deactivated = await context.deps.db.withTenant(tenant, async ({ tx }) => {
       const rows = await tx
         .update(schema.webhookEndpoints)
         .set({
@@ -190,11 +206,18 @@ export const deleteEndpointRoute: RouteDefinition<RequestContext> = {
           updatedAt: context.deps.now(),
         })
         .where(eq(schema.webhookEndpoints.publicId, context.params.endpointId!))
-        .returning({ id: schema.webhookEndpoints.id });
-      return rows.length;
+        .returning({ publicId: schema.webhookEndpoints.publicId });
+      return rows[0] ?? null;
     });
 
-    if (affected === 0) throw errors.notFound("Webhook endpoint");
+    if (!deactivated) throw errors.notFound("Webhook endpoint");
+
+    auditFromRequest(context, {
+      action: "webhook.endpoint_deleted",
+      targetType: "webhook_endpoint",
+      targetId: deactivated.publicId,
+    });
+
     return { status: 204, headers: {}, body: undefined };
   },
 };

@@ -55,6 +55,9 @@ export interface CreateAppOptions {
   readonly encryptionKey?: Buffer | null;
   readonly now?: () => Date;
   readonly rateLimiter?: RateLimiter;
+  readonly authRateLimiter?: RateLimiter;
+  /** Write an `api_logs` row per request. Defaults on; a test can leave it off. */
+  readonly requestLog?: boolean;
   readonly background?: BackgroundTasks;
   readonly onInternalError?: (error: unknown, request: { requestId: string }) => void;
 }
@@ -82,6 +85,10 @@ export function createApp(options: CreateAppOptions): CollectApp {
     cookie: { secure: settings.requireHttps, sameSite: settings.sessionCookieSameSite },
     rateLimiter:
       options.rateLimiter ?? memoryRateLimiter(settings.rateLimit.max, settings.rateLimit.windowMs),
+    authRateLimiter:
+      options.authRateLimiter ??
+      memoryRateLimiter(settings.authRateLimit.max, settings.authRateLimit.windowMs),
+    requestLog: options.requestLog ?? true,
     background:
       options.background ??
       backgroundTasks((error) => {
