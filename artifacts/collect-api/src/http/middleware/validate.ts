@@ -62,12 +62,47 @@ export const validate: Middleware = {
 };
 
 /**
+ * A zod message with the REJECTED VALUE removed.
+ *
+ * This function exists because the intent below was not actually being met. Not
+ * including `issue.received` is necessary but not sufficient: zod embeds the rejected
+ * value inside `issue.message` itself for several issue codes — an enum failure reads
+ * `Invalid enum value. Expected 'low' | 'high', received '<img src=x onerror=…>'`. So
+ * simply forwarding `issue.message` reflected attacker-controlled input straight back
+ * into the response body, and into whatever logs that response, while the comment
+ * claimed otherwise.
+ *
+ * It is not an XSS vector on its own — the response is JSON with `nosniff` and a
+ * `default-src 'none'` policy — but on a payments API the rejected value can be a card
+ * number or an amount, and reflecting it is exactly what this code set out not to do.
+ */
+function safeMessage(issue: { readonly code: string; readonly message: string }): string {
+  /*
+   * An enum failure is told by its OPTIONS, which are ours and safe to state, rather
+   * than by what arrived. This is also the more useful message: an integrator needs to
+   * know what is permitted, not to be shown their own typo.
+   */
+  const options = (issue as { readonly options?: readonly unknown[] }).options;
+  if (options && options.length > 0) {
+    return `Expected one of: ${options.map((option) => String(option)).join(", ")}.`;
+  }
+
+  /*
+   * Backstop for every other code. zod's convention is `…, received X`, so truncating
+   * there keeps the useful half ("Expected string.") and drops the reflected half. Applied
+   * generally rather than per code, so a zod upgrade that adds a message of this shape is
+   * covered without anyone noticing it needed to be.
+   */
+  const marker = issue.message.indexOf(", received");
+  return marker === -1 ? issue.message : `${issue.message.slice(0, marker)}.`;
+}
+
+/**
  * Run a schema and convert a failure into the taxonomy.
  *
  * The issues are flattened into `details.fields` so a client can render per-field
- * errors. zod's own message strings are used, but the `received` values are NOT
- * included: on this API the rejected value can be a card number or an amount, and
- * echoing it puts it in the response body and in whatever logs that response.
+ * errors. The rejected values are NOT included — neither via `issue.received` nor
+ * embedded in a message; see `safeMessage`.
  */
 function parse<T>(schema: ZodType<T>, value: unknown, location: "body" | "query"): T {
   try {
@@ -77,7 +112,7 @@ function parse<T>(schema: ZodType<T>, value: unknown, location: "body" | "query"
     const fields = thrown.issues.map((issue) => ({
       path: issue.path.length > 0 ? issue.path.join(".") : location,
       code: issue.code,
-      message: issue.message,
+      message: safeMessage(issue),
     }));
     throw errors.validation(
       `The request ${location} is not valid.`,
