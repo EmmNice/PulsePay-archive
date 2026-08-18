@@ -1,8 +1,10 @@
 # PulsePay Payment Collection — Implementation Status
 
 **Living document.** Updated at the end of every phase, per prompt §35.
-**Current position:** Phase 1 complete (audit + architecture plan). **Awaiting approval to begin Phase 2.**
-**No implementation code has been written.**
+**Current position:** Phase 2 complete (database and domain model). **Next: Phase 3 — authentication,
+authorization, merchant isolation, roles and permissions.**
+
+**Tests: 144 passing, 7 reported-blocked, 0 failing. Typecheck clean. Workspace typecheck clean.**
 
 Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blockers),
 `HANDOFF.md` (how to continue).
@@ -14,8 +16,8 @@ Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blo
 | # | Phase | Status | Notes |
 |---|---|---|---|
 | 1 | Repository audit + architecture plan | ✅ **Complete** | This document set. Superseded `docs/discovery/` (PR #26) |
-| 2 | Database / domain model + migrations | ⬜ Not started | Fork-tolerant per `FLW-MERCHANT-STRUCTURE` |
-| 3 | Auth, authorization, merchant isolation, RBAC | ⬜ Not started | RLS proven by tests before anything relies on it |
+| 2 | Database / domain model + migrations | ✅ **Complete** | 37 tables, RLS enforced and proven, money module, 144 tests |
+| 3 | Auth, authorization, merchant isolation, RBAC | ⬜ Next | RLS foundation and permission matrix already in place |
 | 4 | Provider abstraction + Flutterwave adapter | ⬜ Not started | Partly blocked: `FLW-CRED`, `FLW-MERCHANT-STRUCTURE` |
 | 5 | Payment engine + transaction lifecycle | ⬜ Not started | Testable against a boundary double |
 | 6 | API keys + merchant API | ⬜ Not started | Fully buildable now |
@@ -72,6 +74,81 @@ Legend: ✅ complete · 🟡 in progress · ⬜ not started · 🔴 blocked
 
 ---
 
+## Phase 2 checklist (per §35)
+
+| Requirement | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| §9 merchants/workspaces | `collect.businesses` | ✅ | `schema-constraints` | live access gated on `approved` by check constraint |
+| §9 merchant users | `business_users`, `business_invites` | ✅ | `schema-constraints` | last-owner trigger blocks lockout |
+| §9 roles/permissions | `business_role` enum, `role_permissions` | ✅ | `schema-invariants` | 6 roles seeded; owner widest; viewer has no `:write` |
+| §9 customers | `customers` | ✅ | drift | per-business, case-insensitive email uniqueness |
+| §9 payment requests | `payments` | ✅ | `schema-constraints` | `(business_id, environment, reference)` unique |
+| §9 transactions | `transactions` | ✅ | `schema-constraints` | status progresses; gross/fees/net all stored |
+| §9 payment attempts | `payment_attempts` | ✅ | `schema-constraints` | append-only enforced by trigger |
+| §9 payment references | `payments.reference`, `transactions.pulsepay_reference` | ✅ | `schema-constraints` | two merchants may share a reference |
+| §9 currencies | `currency_config` | ✅ | `schema-invariants` | NGN enabled; USD/EUR/GBP present, disabled |
+| §9 payment methods | `payment_methods` (table, not enum) | ✅ | `schema-invariants` | 4 seeded; new method needs no migration |
+| §9 provider accounts/subaccounts | `provider_accounts` | ✅ | `blocked-by-provider` | all 3 structures representable |
+| §9 provider transactions | `provider_transactions` | ✅ | drift | reconciliation spine; `discovered_via` recorded |
+| §9 fees | `fee_rules`, `transaction_fees` | ✅ | drift | basis points; `fee_source` distinguishes reported vs calculated |
+| §9 refunds | `refunds` | ✅ | drift | per-business reference uniqueness |
+| §9 settlements | `settlements` | ✅ | drift | provider status kept verbatim alongside ours |
+| §9 settlement items | `settlement_items` | ✅ | drift | populated only when the provider discloses membership |
+| §9 ledger entries | `ledger_accounts`, `ledger_transactions`, `ledger_entries` | ✅ | `schema-constraints` | balance enforced at commit; unbalanced, one-sided and mixed-currency all rejected |
+| §9 API keys | `api_keys` | ✅ | drift | hash-only, `last4`, rotation window, revocation |
+| §9 webhook endpoints | `webhook_endpoints` | ✅ | drift | encrypted signing secret, auto-disable counter |
+| §9 webhook events | `webhook_events`, `provider_webhook_events` | ✅ | `schema-constraints` | provider event id is a unique mutex; amount stored |
+| §9 webhook delivery attempts | `webhook_deliveries` | ✅ | drift | per-attempt row, retry schedule |
+| §9 API request logs | `api_logs` | ✅ | drift | masked excerpts |
+| §9 audit logs | `audit_logs` | ✅ | drift | actor, action, target, before/after |
+| §9 environment/test-mode | `environment` enum on 30 tables | ✅ | `schema-invariants` | NOT NULL asserted per table |
+| §9 configuration/capabilities | `currency_config`, `provider_capabilities`, `platform_config`, `kyb_requirements` | ✅ | `schema-invariants` | capabilities seeded **empty** — none confirmed |
+| §9 no floating point for money | `BIGINT` minor units | ✅ | `schema-invariants` | every `*_minor` is bigint; no `real`/`double`/`money` anywhere |
+| §9 currency stored with value | `currency` on every table with an amount | ✅ | `schema-invariants` | swept across the whole schema |
+| §10 transaction fields | `transactions` | ✅ | drift | all 18 listed fields present |
+| §10 lifecycle + reversal/refund/chargeback | `transaction_status` × `settlement_status`, `refunds`, `disputes` | ✅ | `schema-constraints` | `settled` requires `successful` |
+| §16 multi-currency, NGN only | `currency_config` | ✅ | `schema-invariants` | activation is configuration |
+| §17 capability-driven methods | `provider_capabilities` | ✅ | `blocked-by-provider` | absent capability ⇒ not offered |
+| §18 fee model | `fee_rules`, `transaction_fees` | ✅ | drift | provider vs platform fee separable |
+| §19 settlement/reconciliation | `settlements`, `settlement_items`, `reconciliation_runs` | ✅ | drift | `amount_delta_minor` makes drift a number |
+| §20 ledger immutability + reversal | append-only triggers, `reverses_ledger_transaction_id` | ✅ | `schema-constraints` | update and delete both refused |
+| §6 tenant isolation server-side | RLS + composite uniqueness + two roles | ✅ | `tenant-isolation` (17 tests) | unfiltered read, IDOR, cross-tenant update/delete/insert, reassignment all blocked |
+| §14 test/live isolation | `environment` column + `COLLECT_APP_ENV` | ✅ | `schema-constraints` | sandbox and production references are separate namespaces |
+| §25 opaque non-sequential ids | `db/ids.ts` | ✅ | `ids.test` | prefixed, rejection-sampled, unbiased |
+| §29 unit + integration tests | 8 suites | ✅ | — | 144 passing |
+| §32 no placeholders | — | ✅ | `blocked-by-provider` | 7 blocked tests named and reported, none faked |
+
+### Gaps found during Phase 2 self-audit, and closed
+
+1. **`schema_migrations` was unprotected.** The RLS guard in migration 0002 caught it on first run —
+   the runner creates it in the `collect` schema before 0001. Now the one documented exception:
+   privileges revoked from both app roles, RLS enabled but not forced (forcing it would lock out the
+   migration connection that owns it).
+2. **`provider_accounts.split_flat_minor` had no currency.** Found by the "every amount has a
+   currency" invariant test. Added a `currency` column plus a check constraint that a flat split
+   amount cannot exist without one. This is also semantically necessary: payout subaccount wallets are
+   NGN-only at the provider.
+3. **`ledger_transactions` had no `business_id`,** so the group could not be tenant-scoped by RLS —
+   only its entries could. Added, nullable, since a settlement group can span merchants.
+4. **The blocked-test summary never printed.** Vitest skips a file whose every test is skipped,
+   *hooks included*, so the `afterAll` that reported blockers vanished exactly when it was needed.
+   Each blocked suite now carries one active test that asserts the registry and prints it.
+5. **No public-id generator existed.** Added `db/ids.ts` with per-resource prefixes and rejection
+   sampling. A biased id generator is invisible in review, so its distribution is tested.
+6. **`vitest.config.ts` used a removed option.** `test.poolOptions` was silently ignored in Vitest 4;
+   moved to top-level `maxWorkers`.
+
+### Deliberately deferred from Phase 2
+
+| Item | To phase | Why |
+|---|---|---|
+| Chart-of-accounts seeding (clearing, settled cash, revenue accounts) | 9 | Account codes should be defined by the posting logic that uses them, not guessed in advance. |
+| Legal payment state-transition enforcement | 5 | Belongs with the payment engine that performs the transitions. |
+| `can_request_live()` server function | 3 | The `kyb_requirements` catalogue it reads is in place. |
+| Drizzle relations / query helpers | 3 | Added per-repository as the data-access layer is built. |
+
+---
+
 ## Requirement → phase map
 
 Used in Phase 16 to prove nothing was missed.
@@ -114,23 +191,37 @@ Used in Phase 16 to prove nothing was missed.
 
 ## Tests
 
+Run: `pnpm --filter @workspace/collect-api run test`
+
 | | Count |
 |---|---|
-| Passing | 0 |
-| Blocked (external dependency) | 0 |
-| Failing | 0 |
+| Passing | **144** |
+| Blocked (external dependency, reported) | **7** |
+| Failing | **0** |
 
-No tests yet — Phase 1 produced documentation only.
+| Suite | Tests | What it establishes |
+|---|---|---|
+| `money/money.test.ts` | 49 | exact arithmetic, currency safety, allocation invariant, rate rounding |
+| `db/ids.test.ts` | 13 | opaque prefixed ids, unbiased distribution, key format |
+| `db/migrations/runner.test.ts` | 10 | apply, idempotence, checksum drift, out-of-order refusal, rollback |
+| `db/schema/schema-drift.test.ts` | 5 | Drizzle matches the SQL, both directions, plus enum values |
+| `__tests__/schema-invariants.test.ts` | 16 | RLS coverage, money representation, environment columns, currency config |
+| `__tests__/tenant-isolation.test.ts` | 17 | the cross-tenant security proof |
+| `__tests__/schema-constraints.test.ts` | 33 | constraints and triggers, including ledger balance and append-only |
+| `__tests__/blocked-by-provider.test.ts` | 1 + 7 blocked | blocker registry is complete and reported |
 
-**Anticipated blocked tests** (tagged, reported, never faked):
+**Blocked tests** — written out in full and type-checked, so unblocking one means deleting a wrapper
+rather than reconstructing intent later. None fakes a provider response.
 
 | Test | Blocker |
 |---|---|
-| live charge create/verify round-trip | `FLW-CRED` |
-| provider merchant provisioning | `FLW-MERCHANT-STRUCTURE`, `FLW-CRED` |
-| payout leaves our network to a real bank | `FLW-EGRESS-IP`, `FLW-CRED` |
-| real settlement read | `FLW-SETTLEMENT-APPROVAL` |
-| signature verification against a real delivery | `FLW-WEBHOOK-SIG`, `FLW-CRED` |
+| enables exactly the payment methods Flutterwave confirmed | `FLW-METHODS` |
+| provisions a merchant using the confirmed subaccount structure | `FLW-MERCHANT-STRUCTURE` |
+| creates a virtual account against the provider sandbox | `FLW-CRED` |
+| verifies a collection before crediting anything | `FLW-CRED` |
+| authenticates a real inbound webhook delivery | `FLW-WEBHOOK-SIG` |
+| submits a payout that actually leaves our network | `FLW-EGRESS-IP` |
+| reads a real settlement and reconciles it | `FLW-SETTLEMENT-APPROVAL` |
 
 ---
 
@@ -138,8 +229,16 @@ No tests yet — Phase 1 produced documentation only.
 
 | Item | Why deferred | Trigger to revisit |
 |---|---|---|
-| Converge `collect-api/src/money` with `api-server/src/money.ts` into a shared package | Extraction from `api-server` is deferred while mobile PR #191 is active; Collect additionally needs multi-currency minor units | after PR #191 merges |
+| Converge `collect-api/src/money` with `api-server/src/money.ts` into a shared package | Extraction from `api-server` is deferred while mobile PR #191 is active; Collect additionally needs multi-currency minor units and integer basis points, which the NGN/kobo module does not have | after PR #191 merges |
 | Share the inbound webhook pipeline as a package | same conflict constraint | after PR #191 merges |
+
+### Files touched outside `artifacts/collect-api`
+
+Exactly one: `pnpm-lock.yaml`, unavoidably, because a package was added. `artifacts/*` is already a
+workspace glob, so **`pnpm-workspace.yaml` needed no edit**, and `lib/db`, `artifacts/api-server`,
+`artifacts/pulsepay-web` and `artifacts/pulsepay-mobile` are untouched —
+`git status --short -- artifacts/api-server artifacts/pulsepay-web artifacts/pulsepay-mobile lib/`
+returns nothing.
 
 ---
 

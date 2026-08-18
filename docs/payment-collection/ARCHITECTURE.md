@@ -136,9 +136,16 @@ Postgres schema **`collect`**, same database instance. No FK crosses into the co
 
 ### 4.1 Conventions
 
-- **Money:** stored as `NUMERIC(20,4)` *plus* an explicit `currency CHAR(3)`. All arithmetic in
-  **integer minor units** in application code. Never floating point. Every monetary column is
-  accompanied by its currency — no implicit NGN.
+- **Money:** stored as **`BIGINT` minor units** in a column suffixed `_minor`, *plus* an explicit
+  `currency CHAR(3)` on the same row. Never floating point, and never `NUMERIC`.
+
+  > **Changed during Phase 2.** The original plan was `NUMERIC(20,4)`. That was wrong: four decimal
+  > places permit a *fractional minor unit*, and there is no such thing as half a kobo — any value
+  > with one is the residue of floating-point arithmetic upstream. `BIGINT` makes that
+  > unrepresentable rather than merely discouraged, and its range (~₦92 quadrillion in kobo) is far
+  > beyond any real amount. Two invariant tests enforce this across the whole schema: every
+  > `*_minor` column is `bigint`, and every table holding one also has a `currency` column. A third
+  > asserts no `real`, `double precision` or `money` column exists anywhere.
 - **Environment:** every table holding money, credentials or events carries
   `environment collect.environment NOT NULL` (`sandbox` | `production`), enforced in every query path.
 - **Tenancy:** every business-owned table carries `business_id NOT NULL`, and **every unique
@@ -193,6 +200,18 @@ attempt history:
   amount, provider references, settlement linkage.
 - **`provider_transactions`** — the provider-side reconciliation spine.
 
+**Transaction state is two columns, not one.** Prompt §10 describes the lifecycle as
+`Created → Pending → Successful → Awaiting Settlement → Settled`, but settlement progress is
+*orthogonal* to payment outcome: a successful payment can be unsettled, settling, settled or flagged,
+and a reversal can arrive after settlement. Folding both into a single enum produces a combinatorial
+explosion in which illegal states become representable. `status` (`transaction_status`) and
+`settlement_status` keep every real state expressible and every illegal one absent, with a check
+constraint forbidding `settled` on a transaction that is not `successful`.
+
+**Gross, every fee component, and net are all stored on the transaction.** The consumer platform
+records only the net credit and keeps the fee in a separate revenue table, so gross is recoverable
+only by joining two tables — which makes fee reconciliation needlessly hard. Not repeated here.
+
 ### 4.4 Money module
 
 `collect-api/src/money/` — a new module, **not** shared with `api-server/src/money.ts`.
@@ -225,12 +244,38 @@ breach:
    tenant's data.
 4. **404, not 403,** for another tenant's resource — a 403 confirms existence.
 
-**RLS caveats that must be handled, not assumed:**
-- `SET LOCAL` is transaction-scoped, so every request must run inside a transaction on a dedicated
-  connection. A pooled connection without a transaction silently loses the setting.
-- Table owners and superusers **bypass RLS by default**. The application's database role must be a
-  non-owner with `FORCE ROW LEVEL SECURITY` applied.
-- Both properties are proven by tests before anything relies on them (Phase 3).
+**Verified empirically in Phase 2 before any of it was relied upon:**
+
+| Finding | Consequence for the design |
+|---|---|
+| `current_setting('app.business_id', true)` returns the **empty string** when unset, not NULL. A bare `::bigint` cast raises `22P02` and **aborts the transaction**. | Every policy uses `NULLIF(current_setting(...), '')::bigint`, via the single `collect.current_business_id()` function. Unset scope yields NULL, the predicate is NULL, and **zero rows** are visible — fail-closed *and* clean. |
+| `USING` alone does not stop a forged INSERT. | Every tenant policy has **both `USING` and `WITH CHECK`**. Without the latter, one merchant can plant rows in another's account; with it, Postgres raises `42501`. |
+| `ENABLE ROW LEVEL SECURITY` does not apply to the table owner. | `FORCE ROW LEVEL SECURITY` is also set on every table. |
+| A **superuser bypasses RLS even with FORCE**. | The application must not connect as a superuser or the table owner. Enforced operationally by two separate connection strings — see `DB-ROLES` in `EXTERNAL-DEPENDENCIES.md`. |
+| `SET LOCAL` does **not** survive `COMMIT`. | Tenant scope cannot leak between requests sharing a pooled connection. Asserted by test. |
+
+**Two database roles, not one:**
+
+| Role | Used by | RLS |
+|---|---|---|
+| `collect_app` | request handling | enforced; sees only `app.business_id` |
+| `collect_service` | webhook ingestion, reconciliation, settlement sync, platform admin | permitted across tenants by an explicit policy |
+
+The service role is granted access through a **visible permissive policy** rather than the
+`BYPASSRLS` role attribute, deliberately: `BYPASSRLS` needs superuser to grant and is invisible in
+the schema, whereas a policy is reviewable in a migration and greppable in the database. A separate
+role is genuinely necessary — an inbound webhook has no tenant context until it has been attributed.
+
+On **platform-owned tables** (`currency_config`, `provider_webhook_events`, `reconciliation_runs`,
+…) the tenant role's privileges are **revoked outright** rather than left policy-less. No policy
+would give zero rows, which is safe but indistinguishable from "nothing is configured" — so a query
+issued under the wrong role would look like a config problem and be debugged in the wrong place.
+Revoking makes the same mistake fail immediately with a privilege error naming the table.
+
+Migration 0002 ends with a **guard that fails the migration** if any table in the schema lacks RLS
+enabled and forced. It caught a real omission on first run: `schema_migrations`, created by the
+runner itself, which is now the one documented exception (privileges revoked instead, because
+forcing RLS on it would lock out the migration connection that owns it).
 
 ### 5.2 Migrations
 
@@ -239,9 +284,21 @@ records applied versions and refuses to run out of order. Reasons for not using 
 RLS policies, triggers, partial indexes and enum changes are not expressible through push, and a
 financial schema needs a reviewable, replayable audit trail.
 
-A dedicated `lib/db/drizzle.collect.config.ts` scopes drizzle-kit to the Collect schema so **no edit
-to the existing `lib/db/src/schema/index.ts` is required**, eliminating a merge-conflict surface with
-the active mobile PR.
+> **Changed during Phase 2.** The plan was a `lib/db/drizzle.collect.config.ts`. In the event,
+> `collect-api` owns its Drizzle definitions and its migrations entirely, and **`lib/db` is not
+> touched at all** — not even its `package.json`. That is strictly better: it removes the last
+> merge-conflict surface with the active mobile PR, and it makes the "never read consumer tables"
+> boundary structural rather than a rule, because `collect-api` does not even depend on
+> `@workspace/db`.
+
+The runner guarantees: one transaction per migration; an advisory lock so two booting instances
+cannot both apply the same version; **checksum verification** of applied migrations, so editing one
+after it has run is an error rather than a silent divergence; and refusal to apply a migration
+numbered below one already applied, since its author assumed a schema state that never existed.
+
+The Drizzle table definitions are a typed *view* onto the SQL, not the source of truth. A drift test
+compares them against the live catalogue in both directions — a declared column that does not exist,
+and a real column that is not declared, are both failures — and also compares every enum's values.
 
 ---
 
@@ -682,6 +739,13 @@ can never disagree.
 | 12 | Multi-currency model from day one; NGN enabled, USD/EUR/GBP dormant. | prompt §16 |
 | 13 | Real outbound webhook worker with retries and idempotency. | owner |
 | 14 | Supersede `docs/discovery/` (PR #26); it is stale and partly incorrect. | this document |
+| 15 | Money is `BIGINT` minor units + explicit currency, **not** `NUMERIC(20,4)`. | Phase 2 §4.1 |
+| 16 | `collect-api` owns its schema and migrations; `lib/db` is never touched. | Phase 2 §5.2 |
+| 17 | Two database roles (`collect_app`, `collect_service`); the app never connects as owner or superuser. | Phase 2 §5.1 |
+| 18 | Transaction state is two columns (`status` + `settlement_status`), not one exploded enum. | Phase 2 §4.3 |
+| 19 | Rates are integer **basis points**, never decimal fractions. | Phase 2 money module |
+| 20 | Hand-written SQL migrations with a checksummed runner, not `drizzle-kit push`. | Phase 2 §5.2 |
+| 21 | "Customer" in the virtual-account flow means the **merchant**; dynamic VAs are the default, static supported later. | owner |
 
 ---
 

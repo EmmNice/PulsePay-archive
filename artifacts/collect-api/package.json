@@ -1,0 +1,29 @@
+{
+  "name": "@workspace/collect-api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PulsePay Payment Collection — merchant acquiring backend. Separate product from the consumer neobank; never reads or writes consumer tables.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate": "tsx src/db/cli/migrate.ts",
+    "db:status": "tsx src/db/cli/status.ts"
+  },
+  "dependencies": {
+    "drizzle-orm": "catalog:",
+    "pg": "^8.22.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.4",
+    "@types/node": "catalog:",
+    "@types/pg": "^8.20.0",
+    "tsx": "catalog:",
+    "vitest": "^4.1.10"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

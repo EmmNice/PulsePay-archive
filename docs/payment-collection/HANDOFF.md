@@ -3,8 +3,31 @@
 **Written for a coding agent or engineer taking over with no prior context.** Read this file first,
 then `ARCHITECTURE.md`, then `EXTERNAL-DEPENDENCIES.md`, then `IMPLEMENTATION-STATUS.md`.
 
-**Position at handoff:** Phase 1 complete. Architecture agreed in documentation form.
-**No implementation code exists yet.** Phase 2 has not started.
+**Position at handoff:** Phases 1 and 2 complete. The `collect` schema exists, row-level security is
+enforced and proven, and the money module is in place.
+**144 tests passing, 7 reported-blocked, 0 failing. Typecheck clean.**
+**Next: Phase 3 — authentication, authorization, merchant isolation, roles and permissions.**
+
+## 0. Running it
+
+```bash
+# Node is not on the default PATH in this sandbox.
+export PATH="/root/.nvm/versions/node/v22.23.2/bin:$PATH"
+
+cd /path/to/PulsePay
+pnpm install
+
+pnpm --filter @workspace/collect-api run typecheck
+pnpm --filter @workspace/collect-api run test      # 144 pass, 7 reported blocked
+
+# Against a real database:
+export COLLECT_APP_ENV=development
+export COLLECT_DATABASE_URL=postgres://…          # MUST be collect_app, not the owner
+pnpm --filter @workspace/collect-api run db:migrate
+pnpm --filter @workspace/collect-api run db:status
+```
+
+The test suite needs no database: it runs real Postgres in-process via PGlite.
 
 ---
 
@@ -114,37 +137,78 @@ docs/payment-collection/            these documents
 
 ---
 
-## 4. Phase 2 — exactly what to do next
+## 4. What Phase 2 built
 
-**Goal:** the `collect` Postgres schema, migrations, and the money module, with tests.
+```
+artifacts/collect-api/
+  migrations/
+    0001_collect_schema.sql     37 tables, 30 enums, triggers, seed configuration
+    0002_collect_rls.sql        roles, policies, and a guard that fails on an unprotected table
+  src/
+    config/env.ts               fail-closed environment parsing
+    money/                      multi-currency exact arithmetic (49 tests)
+    db/
+      ids.ts                    opaque prefixed public ids (13 tests)
+      migrations/               checksummed forward-only runner (10 tests)
+      schema/                   Drizzle view onto the SQL + drift test (5 tests)
+      cli/                      db:migrate, db:status
+    __tests__/
+      support/database.ts       PGlite harness with asTenant / asService
+      support/blocked.ts        blocked-test registry and reporting
+      tenant-isolation.test.ts  the cross-tenant security proof (17 tests)
+      schema-invariants.test.ts schema-wide sweeps (16 tests)
+      schema-constraints.test.ts constraints and triggers (33 tests)
+      blocked-by-provider.test.ts 7 blocked, 1 reporting
+```
 
-**Do not start until the two questions in §6 are answered**, or until the owner explicitly says to
-proceed with the fork-tolerant design as specified.
+### Five things about this schema that are load-bearing
+
+1. **Money is `BIGINT` minor units plus an explicit `currency`.** Never `NUMERIC`, never float. A
+   fractional minor unit is always the residue of float arithmetic upstream, so it is made
+   unrepresentable. Three invariant tests sweep the whole schema for violations.
+2. **RLS is enforced with two roles.** `collect_app` is tenant-scoped; `collect_service` spans tenants
+   for webhook ingestion and reconciliation. **The application must not connect as the database owner
+   or a superuser** — RLS does not apply to them even with FORCE. See `DB-ROLES`.
+3. **Policies use `NULLIF(current_setting('app.business_id', true), '')::bigint`.** A bare cast raises
+   `22P02` and aborts the transaction when scope is unset; the NULLIF form yields zero rows instead.
+4. **Every tenant policy has `WITH CHECK`, not just `USING`.** `USING` alone permits a forged
+   cross-tenant INSERT.
+5. **Financial history is append-only by trigger**, and the ledger's balance rule is a deferred
+   constraint trigger, so a multi-line group is validated once at commit.
+
+## 5. Phase 3 — exactly what to do next
+
+**Goal:** merchant authentication, the permission matrix, and the tenant-scoped data-access layer that
+every later phase builds on.
 
 Steps:
 
-1. Create `artifacts/collect-api` with `package.json`, `tsconfig.json`, vitest config. Register in
-   `pnpm-workspace.yaml`. One commit.
-2. Implement `src/money/` first — multi-currency integer minor units with a per-currency exponent.
-   Carry over the consumer module's proven properties: digit-by-digit string parsing (never
-   `parseFloat`), an explicit safe-range assertion, half-up rounding in exactly one place, comparison
-   helpers. **Unit-test this before anything depends on it.**
-3. Write migration `0001_collect_schema.sql`: the `collect` schema, enums, and the entity list in
-   `ARCHITECTURE.md` §4.2. Every money column paired with an explicit currency. Every business-owned
-   table with `business_id NOT NULL` and composite unique constraints. `environment` on every table
-   holding money, credentials or events.
-4. Write migration `0002_collect_rls.sql`: enable and **force** RLS on every `collect` table, with
-   policies keyed to `app.business_id`.
-5. Build the migration runner: records applied versions, refuses out-of-order application, runs inside
-   a transaction.
-6. Add Drizzle table definitions mirroring the SQL, and `lib/db/drizzle.collect.config.ts`.
-7. Tests: migrations apply cleanly to an empty database and are idempotent; every table has RLS
-   enabled **and forced**; money module unit tests; a constraint test proving two businesses can hold
-   the same `reference` and that a duplicate within one business is rejected.
-8. Update all four documents in `docs/payment-collection/`. Then, and only then, Phase 2 is complete.
+1. **Tenant-scoped database client.** A `withTenant(businessId, fn)` helper that opens a transaction,
+   issues `SET LOCAL ROLE collect_app` and `SET LOCAL app.business_id`, and runs the callback. And a
+   `withService(fn)` counterpart. Every repository takes `businessId` as a **required** argument —
+   there must be no method that can query a business-owned table without one.
+   *Test:* the same cross-tenant assertions as `tenant-isolation.test.ts`, but through the client
+   rather than raw SQL.
+2. **Password authentication** for `business_users`: bcrypt cost 12, email verification, brute-force
+   lockout using `failed_login_count` / `locked_until`. Session cookie separate from every consumer
+   cookie name.
+3. **TOTP MFA**, mandatory for `owner` and `finance`. Secret encrypted with `COLLECT_ENCRYPTION_KEY`
+   into `business_users.mfa_secret_enc`.
+4. **Permission middleware** reading `role_permissions`. Declared per route, never checked inside a
+   handler where it can be forgotten. Read via the **service role** — the tenant role has no
+   privilege on that table by design.
+5. **API key verification**, following `ARCHITECTURE.md` §6.2 exactly: cheap malformed rejection
+   before any database hit, `SHA-256(pepper ‖ secret)` lookup, timing-safe comparison, expiry check,
+   **environment gate**, then bind `business_id` + `scopes` + `environment` to the request.
+   Use `newApiKeySecret()` and `last4()` from `db/ids.ts`.
+6. **`can_request_live(businessId)`** — one server-side function returning the list of unmet
+   requirements, reading `kyb_requirements`. Both the merchant checklist and the admin review screen
+   must call it, so they cannot disagree.
+7. **Audit rows** for login, MFA enrolment, key creation and key revocation.
 
-**Verify before claiming completion:** a table without `business_id`, without `environment`, without
-RLS forced, or with a money column lacking a currency column is a Phase 2 defect.
+**Verify before claiming Phase 3 complete:** a revoked key must stop authenticating; a sandbox key
+must be refused on a production deployment and vice versa; a `viewer` must be unable to reach any
+write route; and a cross-tenant read must return 404 rather than 403.
 
 ---
 
@@ -173,37 +237,58 @@ default, and fails closed with a named error.
 
 ## 6. Open questions the owner must answer
 
+Settled since Phase 1:
+- **"Customer" means the merchant** in the virtual-account flow. Dynamic VAs are the default; static
+  VAs are supported by the schema and gated behind `FLW-VA-STATIC-IDENTITY`.
+- **The settlement destination is configurable** per provider account, so an alternative can be
+  introduced without a migration.
+
+Still open:
+
 1. **`FLW-MERCHANT-STRUCTURE`** — which v3 subaccount product is the platform model? Prompt §7 says
    "a supported subaccount structure … on v3"; prompt §19 says funds settle into "Flutterwave MFB
    wallets" and *not* to each merchant's own bank account. Those point at two different documented
-   products with different money flows. The schema tolerates all three candidates without change, but
-   the answer determines which strategy is implemented first. See `EXTERNAL-DEPENDENCIES.md`.
+   products with different money flows. `provider_accounts.structure` represents all three, so this
+   does not block Phase 3 — but it must be answered before provider provisioning is built.
 2. **`FLW-ACCOUNT-SEPARATION`** — separate Flutterwave account for Collect, or shared with the
    consumer app? Recommendation: separate. Sharing risks webhook cross-delivery, a shared secret hash,
    and commingled settlement reporting.
 3. **Frontend packaging** — confirm that `collect-web` with `APP_TARGET ∈ {merchant, admin}` (two
    domains, two bundles, zero shared code path, bundle-separation test) satisfies the "standalone
    admin application" requirement, or whether the admin panel should be a wholly separate package.
+   Needed before Phase 11.
+4. **`DB-ROLES`** — who provisions the `collect_app` login and confirms it is not a superuser? This is
+   the single most important operational requirement: getting it wrong leaves every isolation policy in
+   place and silently inert.
 
 ---
 
 ## 7. How to verify the current state yourself
 
 ```bash
+export PATH="/root/.nvm/versions/node/v22.23.2/bin:$PATH"
 cd /path/to/PulsePay
 
-# Confirm no Collect implementation code exists yet
-ls artifacts/                       # expect: api-server, mockup-sandbox, pulsepay-mobile, pulsepay-web
-ls docs/payment-collection/         # expect: the four markdown documents
+# Consumer and mobile code must be untouched — expect NO output
+git status --short -- artifacts/api-server artifacts/pulsepay-web \
+                      artifacts/pulsepay-mobile lib/ pnpm-workspace.yaml
 
-# Confirm the consumer app is untouched
-git diff --stat main -- artifacts/ lib/    # expect: no output
+# The suite, and the blocked-dependency report it prints
+pnpm --filter @workspace/collect-api run test
+pnpm --filter @workspace/collect-api run typecheck
+pnpm run typecheck:libs
 
 # Re-derive the audit figures in ARCHITECTURE.md §2
 find artifacts/api-server/src -name '*.ts' -not -path '*__tests__*' | wc -l   # 165
-grep -cE 'app\.(get|post|put|patch|delete)\("/' -r artifacts/api-server/src   # 366 total
-grep -rcE 'app\.(get|post|put|patch|delete)\("/v1' artifacts/api-server/src   # 0 versioned
+grep -rE 'app\.(get|post|put|patch|delete)\("/' artifacts/api-server/src | wc -l   # 366
+grep -rE 'app\.(get|post|put|patch|delete)\("/v1' artifacts/api-server/src | wc -l # 0
 ```
+
+To confirm tenant isolation yourself rather than trusting this document, read
+`src/__tests__/tenant-isolation.test.ts`. It asserts, through the application's own database role,
+that an unfiltered `SELECT` returns only one merchant's rows, that another merchant's row addressed by
+primary key returns nothing, that scope left unset returns nothing, and that cross-tenant update,
+delete, insert and reassignment are all refused.
 
 ---
 

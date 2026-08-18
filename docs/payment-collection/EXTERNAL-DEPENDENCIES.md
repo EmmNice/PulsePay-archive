@@ -230,3 +230,71 @@ provider call.
 | **Env var** | `COLLECT_VA_MODE` = `dynamic_only` \| `dynamic_and_static` |
 | **Blocked** | static per-merchant virtual accounts |
 | **Not blocked** | dynamic VA per payment, which is the default checkout path |
+
+
+---
+
+## Added during Phase 2 (database and configuration)
+
+### 🔴 `DB-ROLES` — two database connections, and the app must not be the owner
+
+| | |
+|---|---|
+| **What is needed** | A Postgres role `collect_app` for the application and a separate owner-rights connection for migrations. |
+| **Why it is critical, not cosmetic** | Verified empirically: **a superuser bypasses row-level security even with `FORCE ROW LEVEL SECURITY` set.** If the application connects as the database owner or a superuser, every tenant-isolation policy remains visible in the schema and silently does nothing. Tenant isolation would appear correct in review and be absent in production. |
+| **Env vars** | `COLLECT_DATABASE_URL` — must authenticate as `collect_app`.<br>`COLLECT_MIGRATION_DATABASE_URL` — owner rights; required outside `development`. |
+| **Unblock steps** | 1. Run migrations, which create the `collect_app` and `collect_service` roles idempotently. 2. Give `collect_app` a password / login: `ALTER ROLE collect_app LOGIN PASSWORD '…'`. 3. Point `COLLECT_DATABASE_URL` at it. 4. Confirm it is **not** a superuser and **not** the owner of the `collect` schema. 5. Keep the owner connection only in `COLLECT_MIGRATION_DATABASE_URL`. |
+| **Verification** | `SELECT rolsuper FROM pg_roles WHERE rolname = current_user;` must return `false` on the runtime connection. |
+| **Design accommodation** | `config/env.ts` requires the two URLs separately and refuses to fall back outside development. The service role is granted cross-tenant access by an explicit policy rather than `BYPASSRLS`, so it needs no superuser to provision. |
+| **Note** | Managed Postgres commonly hands out a superuser as the default user. Using it as `COLLECT_DATABASE_URL` would disable tenant isolation. This is the single most important operational requirement in this document. |
+
+### 🟡 `COLLECT-APP-ENV` — the environment must be stated, never inferred
+
+| | |
+|---|---|
+| **Env var** | `COLLECT_APP_ENV` ∈ `development` \| `sandbox` \| `production` — **no default** |
+| **Why** | Flutterwave v3 has no separate sandbox host, so nothing about the deployment reveals which environment it is. The only source of truth is this variable. |
+| **Behaviour** | Validated against an allow-list at boot, **after trimming**, and the process refuses to start on an unrecognised value. A `NODE_ENV` of `"production "` — one trailing space — once silently disabled CORS, cookie `Secure` and HSTS in this repository; every read here trims and rejects rather than falling through to the least-safe branch. |
+| **Derived** | `dataEnvironment()` maps `development`/`sandbox` → `sandbox` data and `production` → `production` data, so a developer running locally cannot read live rows even holding a live credential. |
+
+### 🟡 `SECRETS-KMS` — encryption keys (expanded from Phase 1)
+
+| | |
+|---|---|
+| **Env vars** | `COLLECT_ENCRYPTION_KEY` — director BVN/NIN, TOTP secrets, webhook signing secrets.<br>`COLLECT_API_KEY_PEPPER` — mixed into the API key hash so a database leak yields no usable credential. |
+| **Schema support** | Columns are `bytea` behind a distinct Drizzle `encrypted()` type, so reading one without going through the decryption helper is visible in review. `business_directors` has a check constraint keeping ciphertext and its display `*_last4` consistent, so a display value can never exist without the ciphertext it came from. |
+| **Do not** | reuse the consumer platform's `KYC_ENCRYPTION_KEY` |
+
+### Environment variables introduced so far
+
+| Variable | Required in | Purpose |
+|---|---|---|
+| `COLLECT_APP_ENV` | all | explicit environment; no default |
+| `COLLECT_DATABASE_URL` | all | runtime connection, **as `collect_app`** |
+| `COLLECT_MIGRATION_DATABASE_URL` | sandbox, production | migrations, owner rights |
+| `COLLECT_ENCRYPTION_KEY` | sandbox, production | encryption at rest |
+| `COLLECT_API_KEY_PEPPER` | sandbox, production | API key hashing |
+| `COLLECT_FLW_SECRET_KEY` | when provider is wired | see `FLW-CRED` |
+| `COLLECT_FLW_PUBLIC_KEY` | when provider is wired | see `FLW-CRED` |
+| `COLLECT_FLW_ENCRYPTION_KEY` | when provider is wired | see `FLW-CRED` |
+| `COLLECT_FLW_SECRET_HASH` | when provider is wired | webhook authentication |
+| `COLLECT_FLW_BASE_URL` | when provider is wired | provider host |
+| `COLLECT_FLW_MERCHANT_STRUCTURE` | before provisioning | see `FLW-MERCHANT-STRUCTURE` |
+| `COLLECT_FLW_EGRESS_MODE` | before payouts | `direct` \| `proxy` |
+| `COLLECT_FLW_EGRESS_PROXY_URL` | when `proxy` | fixed-IP egress |
+| `COLLECT_FLW_SETTLEMENT_DESTINATION` | before settlement | `wallet` \| `bank_account` |
+| `COLLECT_FLW_PAYOUT_SOURCE` | before payouts | source of funds |
+| `COLLECT_FLW_REFERENCE_PREFIX` | all | namespaces Collect references (default `PPC`) |
+| `COLLECT_VA_MODE` | before static VAs | `dynamic_only` \| `dynamic_and_static` |
+| `COLLECT_PAYOUT_MIN_MINOR` | before payouts | no default; see `FLW-LIMITS-FEES` |
+| `COLLECT_PAYOUT_MAX_MINOR` | before payouts | no default |
+| `COLLECT_PAYOUT_DAILY_CAP_MINOR` | before payouts | no default |
+| `COLLECT_SETTLEMENT_SIMULATION_ENABLED` | sandbox only | must be inert in production |
+| `COLLECT_API_BASE_URL` | all | public API host |
+| `COLLECT_DASHBOARD_URL` | all | merchant dashboard host |
+| `COLLECT_CHECKOUT_BASE_URL` | all | checkout host |
+| `COLLECT_ADMIN_URL` | all | admin panel host |
+| `COLLECT_CORS_ALLOWED_ORIGINS` | all | explicit allow-list, fails closed |
+
+Only the first five are read by code today. The rest are declared here so the deployment checklist is
+complete and nothing is discovered late; each is introduced by the phase that uses it.
