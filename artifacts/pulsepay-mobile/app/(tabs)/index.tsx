@@ -93,6 +93,14 @@ export default function HomeScreen() {
         <View style={styles.headerBtns}>
           <TouchableOpacity
             style={[styles.notifBtn, { backgroundColor: colors.muted, borderRadius: 12 }]}
+            onPress={() => router.push('/money-ai')}
+            accessibilityRole="button"
+            accessibilityLabel="Ask Fin, your money assistant"
+          >
+            <Feather name="zap" size={20} color={colors.mutedForeground} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.notifBtn, { backgroundColor: colors.muted, borderRadius: 12 }]}
             onPress={() => router.push('/notifications')}
             accessibilityRole="button"
             accessibilityLabel={
