@@ -201,6 +201,9 @@ importers:
       '@workspace/nigeria':
         specifier: workspace:*
         version: link:../../lib/nigeria
+      '@workspace/onboarding-profile':
+        specifier: workspace:*
+        version: link:../../lib/onboarding-profile
       bcryptjs:
         specifier: ^3.0.3
         version: 3.0.3
@@ -511,6 +514,9 @@ importers:
       '@workspace/kyc-tier2':
         specifier: workspace:*
         version: link:../../lib/kyc-tier2
+      '@workspace/onboarding-profile':
+        specifier: workspace:*
+        version: link:../../lib/onboarding-profile
       expo:
         specifier: ~54.0.35
         version: 54.0.35(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.17)(react@19.1.0))(react@19.1.0)(typescript@5.9.3)
@@ -647,6 +653,9 @@ importers:
       '@workspace/nigeria':
         specifier: workspace:*
         version: link:../../lib/nigeria
+      '@workspace/onboarding-profile':
+        specifier: workspace:*
+        version: link:../../lib/onboarding-profile
       success:
         specifier: ^0.1.0
         version: 0.1.0
@@ -887,6 +896,8 @@ importers:
   lib/kyc-tier2: {}
 
   lib/nigeria: {}
+
+  lib/onboarding-profile: {}
 
   scripts:
     devDependencies:

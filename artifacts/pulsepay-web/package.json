@@ -79,6 +79,7 @@
   "dependencies": {
     "@workspace/kyc-tier2": "workspace:*",
     "@workspace/nigeria": "workspace:*",
+    "@workspace/onboarding-profile": "workspace:*",
     "success": "^0.1.0"
   },
   "engines": {
