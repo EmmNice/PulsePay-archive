@@ -43,6 +43,7 @@ export default function MoreScreen() {
       color: colors.primary,
     },
     { icon: 'list', label: 'Transactions', route: '/transactions', color: colors.primary },
+    { icon: 'repeat', label: 'Subscriptions', route: '/subscriptions', color: colors.primary },
     { icon: 'bell', label: 'Notifications', route: '/notifications', color: colors.primary },
     { icon: 'gift', label: 'Referrals', route: '/referrals', color: colors.primary },
     { icon: 'help-circle', label: 'Help & support', route: '/support', color: colors.primary },
