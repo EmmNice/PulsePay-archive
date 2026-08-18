@@ -170,20 +170,37 @@ describe("backward compatibility and defaults", () => {
 });
 
 describe("the route and the adapter agree", () => {
-  it("uses the same four codes the PSB adapter validates against", async () => {
-    // PsbAdapter has its own ID_TYPES map. If the two ever diverge, a customer
-    // passes this validator and is then rejected by the adapter — the exact
-    // class of failure this module exists to remove.
+  /*
+   * This test used to read PsbAdapter's source and check that its own private
+   * `ID_TYPES` map listed the same four codes as this module. That guarded a real
+   * hazard — two copies of the same vocabulary, and a customer who passes this
+   * validator only to be rejected by the adapter — but it guarded it by grepping
+   * source text, and it could only ever detect divergence, never prevent it.
+   *
+   * The adapter now imports KYC_ID_TYPES directly, so divergence is impossible by
+   * construction rather than merely detected. The remaining risk is that someone
+   * reintroduces a private copy, so that is what is asserted: the adapter derives
+   * the codes from here and does not restate them.
+   *
+   * Acceptance of each individual code is proven behaviourally, against the real
+   * adapter, in payment/__tests__/psb-tier-upgrade.test.ts.
+   */
+  it("derives its codes from this module instead of keeping a second copy", async () => {
     const fs = await import("fs");
     const path = await import("path");
     const src = fs.readFileSync(
       path.join(__dirname, "..", "payment", "adapters", "PsbAdapter.ts"),
       "utf8",
     );
-    const block = src.slice(src.indexOf("const ID_TYPES"), src.indexOf("const ID_TYPES") + 400);
-    for (const code of Object.keys(KYC_ID_TYPES)) {
-      expect(block, `adapter must accept idType ${code}`).toContain(`"${code}"`);
-    }
+
+    expect(src, "adapter must import the shared id-type vocabulary").toMatch(
+      /import\s*{[^}]*KYC_ID_TYPES[^}]*}\s*from\s*"\.\.\/\.\.\/kyc-id-types\.js"/s,
+    );
+    // A second, private map is the precise regression this guards.
+    expect(src, "adapter must not declare its own ID_TYPES map").not.toMatch(/const ID_TYPES/);
+    // The conditional-expiry rule must also come from the shared table rather than
+    // being restated as a magic literal.
+    expect(src, "expiry rule must read requiresExpiry").toContain("requiresExpiry");
   });
 
   it("does not send a non-NIN number in the provider's nin field", async () => {

@@ -3,12 +3,17 @@
  *
  * ## Why this exists
  *
- * 9PSB WaaS v3.1 §6a accepts four ID types, as numeric codes:
+ * 9PSB WaaS v3.1 §6a accepts four ID types, as numeric codes carried in a String:
  *
- *   1 – National ID (NIN)
+ *   1 – National ID (NIN)   ← "NIN is Recommended"
  *   2 – Driver's Licence
  *   3 – Voter's Card
  *   4 – International Passport
+ *
+ * CONFIRMED BY 9PSB in writing, in answer to "what is the exact idType value for
+ * NIN": the field is Mandatory, typed String, "should be 1, 2, 3 or 4", with that
+ * mapping, and NIN recommended. So `"1"` — a string, not a number — is right, and
+ * this is no longer an inference from the PDF.
  *
  * `PsbAdapter` already validated `idType` against exactly this set. The
  * customer-facing route did not: `POST /api/kyc/nin` required

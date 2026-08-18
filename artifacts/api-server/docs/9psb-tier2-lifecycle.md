@@ -145,23 +145,32 @@ here because several of them had been guessed at in code comments before.
 | Specific sandbox test NIN values? | No, use the number provided | No change; the diff script already uses it. |
 | Are `identity/initiate` / `identity/verify-otp` officially supported? | Answered by describing their behaviour: staging OTP is always `123456`; in production the OTP goes to the phone tied to the NIN/BVN | Settles it — they are real. Two stale comments claiming the endpoint was "invented"/"UNSUPPORTED" corrected in `kyc.ts` and `PsbAdapter.ts`. Both UIs already tell the customer the code went to their BVN-registered number, and `sandboxOtpForClient()` already returns `123456`. |
 | What causes response code `02` ("Fee debit failed")? | Asked us for the request payload | Payload prepared in `docs/9psb-response-code-02-fee-debit.md`. Still open. |
-| Exact `idType` value for NIN | "As shown in the attached screenshot" | **STILL OPEN** — see below. |
+| Exact `idType` value for NIN | Screenshot of §6a: Mandatory, type String, "should be 1, 2, 3 or 4" — `1` National ID (NIN), `2` Driver's License, `3` Voter's Card, `4` International Passport, "NIN is Recommended" | **CLOSED.** Matches what we already send. No behaviour change. |
 
-### Open: the `idType` value for NIN
+### Closed: the `idType` value for NIN
 
-We currently send `idType: "1"`, sourced from WaaS v3.1 §6a (`1` National ID, `2`
-Driver's Licence, `3` Voter's Card, `4` International Passport). 9PSB's answer points
-at a screenshot that has not reached us, so this is unconfirmed.
+9PSB supplied the §6a table. It confirms, exactly as built:
 
-If it turns out to differ, the value is defined in **two** places and both must change
-together:
+- the field is **Mandatory** and typed **String** — so `"1"`, not `1`
+- the mapping is `1` NIN, `2` Driver's License, `3` Voter's Card, `4` International Passport
+- **NIN is recommended**, which is our `DEFAULT_KYC_ID_TYPE`
 
-- `src/kyc-id-types.ts` — `KYC_ID_TYPES`, the documented single source of truth
-- `src/payment/adapters/PsbAdapter.ts` — a local `ID_TYPES` map used for validation
+No behaviour change was required. Two things were tightened off the back of it:
 
-The duplication is itself a hazard: changing one and not the other produces a request
-that passes our validation and is rejected by the provider, or vice versa. Worth
-collapsing to the single source when this is settled.
+The codes had been written out in **three** places — `kyc-id-types.ts` (which declares
+itself the single source of truth), a private `ID_TYPES` map inside `PsbAdapter`, and
+the test cases. `PsbAdapter` now imports the shared table, and the conditional-expiry
+rule reads `requiresExpiry` from it instead of re-testing `idType !== "1"`. Divergence
+is now impossible by construction rather than merely detectable.
+
+The test that guarded the old duplication read the adapter's source and checked its
+private map listed the same four codes. That test could only ever detect divergence
+after the fact, and it broke the moment the duplication was removed — which is how the
+refactor was caught. It now asserts the structural property instead (the adapter
+imports the shared table and declares no private map), while
+`psb-tier-upgrade.test.ts` derives its cases from `KYC_ID_TYPES` and drives the real
+adapter with each one, additionally asserting the code reaches the provider as a
+String.
 
 ## Go-live verification checklist
 

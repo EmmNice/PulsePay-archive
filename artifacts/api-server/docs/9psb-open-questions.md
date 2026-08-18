@@ -32,12 +32,11 @@ build polling before go-live.
 
 ## Contract details we are currently inferring
 
-**4. The exact `idType` value for NIN.**
+**4. ~~The exact `idType` value for NIN.~~ ANSWERED — closed.**
 
-Your answer referred to an attached screenshot, which did not reach us. Please send the
-literal value as text. We currently send `"1"`, based on §6a:
-`1` National ID (NIN), `2` Driver's Licence, `3` Voter's Card, `4` International
-Passport. Please confirm that mapping too.
+9PSB supplied the §6a table: Mandatory, String, "should be 1, 2, 3 or 4", `1` National
+ID (NIN) … `4` International Passport, NIN recommended. Matches what we send. No
+change needed.
 
 **5. Gender mapping — your collection contradicts itself.**
 

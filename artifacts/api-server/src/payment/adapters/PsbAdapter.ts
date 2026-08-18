@@ -35,6 +35,12 @@
 
 import * as psb from "../../psb-waas.js";
 import { toPsbDateOfBirth, toPsbGender, toPsbIdDate } from "../../psb-format.js";
+import {
+  KYC_ID_TYPES,
+  DEFAULT_KYC_ID_TYPE,
+  isKycIdTypeCode,
+  listKycIdTypes,
+} from "../../kyc-id-types.js";
 import { classifyProviderError, UnsupportedOperationError, ValidationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
 import type {
@@ -325,23 +331,23 @@ export class PsbAdapter implements IPaymentProvider {
      * naming the field. Validating locally turns a provider rejection into a
      * message that says what the value must be.
      */
-    const ID_TYPES: Record<string, string> = {
-      "1": "National ID (NIN)",
-      "2": "Driver's Licence",
-      "3": "Voter's Card",
-      "4": "International Passport",
-    };
-    // Default to NIN, which is the type 9PSB recommends and the one our KYC flow
-    // already collects.
-    const idType = String(d.idType ?? "1").trim();
-    if (!ID_TYPES[idType]) {
+    /*
+     * The codes come from `kyc-id-types.ts`, which declares itself the single
+     * source of truth for them. This function used to keep its own private copy of
+     * the same four codes, which made that claim false: a change to one map and not
+     * the other yields a request that passes our validation and is rejected by the
+     * provider, or one the customer-facing route rejects while the provider would
+     * have accepted it. Same values, two places, no test that they agree.
+     */
+    const idType = String(d.idType ?? DEFAULT_KYC_ID_TYPE).trim();
+    if (!isKycIdTypeCode(idType)) {
       return {
         status: "FAILED",
         message:
-          `idType must be one of ${Object.entries(ID_TYPES)
-            .map(([k, v]) => `${k} (${v})`)
+          `idType must be one of ${listKycIdTypes()
+            .map((t) => `${t.code} (${t.label})`)
             .join(", ")} — received "${d.idType}".`,
-        meta: { field: "idType", received: d.idType, allowed: Object.keys(ID_TYPES) },
+        meta: { field: "idType", received: d.idType, allowed: Object.keys(KYC_ID_TYPES) },
       };
     }
 
@@ -370,8 +376,12 @@ export class PsbAdapter implements IPaymentProvider {
      * idExpiryDate is "Mandatory, Optional for NIN" (§6a). A NIN does not expire,
      * so requiring it for type 1 would make Tier 2 impossible; not requiring it
      * for the other three guarantees a provider rejection.
+     *
+     * Read from `requiresExpiry` rather than re-testing `idType !== "1"`, so the
+     * rule lives with the codes it describes instead of being restated as a magic
+     * literal here.
      */
-    if (idType !== "1") {
+    if (KYC_ID_TYPES[idType].requiresExpiry) {
       required.push(["idExpiryDate", d.idExpiryDate]);
     }
     if (params.tier === "3") {
