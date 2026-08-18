@@ -53,6 +53,22 @@ function record(name: string, matters: string, ok: boolean, detail: string): voi
 }
 
 async function main(): Promise<void> {
+  /*
+   * Read-only, so this one CAN take a differently-named variable without any risk — but it
+   * still says which it used, because a verdict about the wrong database is worse than no
+   * verdict.
+   */
+  if (!process.env.DATABASE_URL && !process.env.PRIMARY_DATABASE_URL) {
+    const alt = Object.keys(process.env).find(
+      (k) => /DATABASE_URL|POSTGRES_URL|PG_URL/i.test(k) && process.env[k],
+    );
+    if (alt) {
+      console.log(`Using ${alt} (no DATABASE_URL set). This check is read-only.`);
+      console.log("");
+      process.env.DATABASE_URL = process.env[alt];
+    }
+  }
+
   const url = resolveDatabaseUrl(process.env);
   assertParseableConnectionString(url.connectionString);
   const { ssl, reason } = resolveSsl(url.connectionString, process.env);

@@ -32,7 +32,40 @@
 import { describeTarget, resolveDatabaseUrl } from "../src/dbConfig";
 import { LEGACY_TABLE, runPushDevicesMigration } from "../src/migrate_push_devices";
 
+/**
+ * Say something useful when only STAGING_DATABASE_URL is set.
+ *
+ * The app reads DATABASE_URL or PRIMARY_DATABASE_URL, so a deployment that stores its
+ * staging connection string under a different name gets "No database configured" from a
+ * script it just supplied a database to. That reads like a broken script rather than a
+ * variable-name mismatch.
+ *
+ * It is NOT picked up automatically, deliberately. This command drops a table, so which
+ * database it runs against should be a decision somebody made in the command they typed,
+ * not something inferred from whatever happened to be in the environment.
+ */
+function hintOnMissingUrl(env: NodeJS.ProcessEnv): void {
+  if (env.DATABASE_URL || env.PRIMARY_DATABASE_URL) return;
+
+  const alternatives = Object.keys(env).filter(
+    (k) => /DATABASE_URL|POSTGRES_URL|PG_URL/i.test(k) && env[k],
+  );
+  if (alternatives.length === 0) return;
+
+  console.error("No DATABASE_URL is set, but these look like connection strings:");
+  for (const name of alternatives) console.error(`  ${name}`);
+  console.error("");
+  console.error("This command drops a table, so it will not guess. Name the target:");
+  console.error(`  DATABASE_URL="$${alternatives[0]}" pnpm run migrate:push`);
+  console.error("");
+  // Exit here rather than falling through to resolveDatabaseUrl's throw. The hint above is
+  // the actionable message; a stack trace after it only buries it.
+  process.exit(1);
+}
+
 async function main(): Promise<void> {
+  hintOnMissingUrl(process.env);
+
   // Resolved before anything else so a missing or unparseable URL is one clear line.
   const url = resolveDatabaseUrl(process.env);
 
