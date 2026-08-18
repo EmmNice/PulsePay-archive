@@ -196,3 +196,37 @@ worker · fee engine · double-entry ledger · reconciliation logic · currency/
 merchant dashboard · developer dashboard and docs · checkout UI and state machine · platform admin ·
 audit logging · observability · and every unit/integration/failure test that does not require a live
 provider call.
+
+---
+
+## Added during bank-transfer / virtual-account design (see `MONEY-FLOW.md`)
+
+### 🔴 `COLLECT-CUSTOMER-SEMANTICS` — who "customer" means in the virtual-account flow
+
+| | |
+|---|---|
+| **What is missing** | Confirmation of which party gets a virtual account and whose balance is credited. |
+| **Why it matters** | "Customer" resolves three ways: the **merchant** (consistent with Collect), the merchant's **end payer** (a wallet product, not collections), or a **consumer app user** (would contradict `FlutterwaveInboundWebhook.ts:4-7`, which prohibits Flutterwave bank-transfer inflows to a NUBAN because 9PSB owns them, and would breach the instruction to keep the two products separate). |
+| **Working assumption** | Merchant. `MONEY-FLOW.md` is written on that basis and must not be implemented until confirmed. |
+| **Blocked** | virtual-account provisioning, attribution, and which balance the ledger credits |
+
+### 🟠 `FLW-MFB-ACCOUNT-IDENTITY` — which "Flutterwave MFB account" is the settlement destination
+
+| | |
+|---|---|
+| **What is missing** | Which Flutterwave product the phrase "our own Flutterwave-powered Microfinance Bank account" refers to. |
+| **Why it matters** | `"bank_name": "Flutterwave MFB"` appears in **three** products' responses: virtual accounts, payout subaccount (PSA) wallets, and settlement destinations. Each implies a different settlement configuration and a different payout source of funds. |
+| **Unblock steps** | Confirm the configured settlement destination in the Flutterwave dashboard and record whether payouts debit the F4B/payout balance or a PSA wallet. |
+| **Env var** | `COLLECT_FLW_SETTLEMENT_DESTINATION`, `COLLECT_FLW_PAYOUT_SOURCE` |
+| **Design accommodation** | The payout source is an adapter-level strategy detail; the ledger's `FLW Settled Cash` account is the same either way. |
+
+### 🟠 `FLW-VA-STATIC-IDENTITY` — BVN/NIN for static virtual accounts
+
+| | |
+|---|---|
+| **What is missing** | A decision on whose BVN/NIN is used for a per-merchant **static** virtual account. |
+| **Why blocked** | Flutterwave requires a BVN or NIN to create a static NGN virtual account. A business does not have one; a director does. |
+| **Unblock steps** | Either (a) offer **dynamic** VAs only, which need no BVN — recommended default; or (b) confirm that a director's BVN/NIN may be collected and used, with consent and encryption at rest. |
+| **Env var** | `COLLECT_VA_MODE` = `dynamic_only` \| `dynamic_and_static` |
+| **Blocked** | static per-merchant virtual accounts |
+| **Not blocked** | dynamic VA per payment, which is the default checkout path |
