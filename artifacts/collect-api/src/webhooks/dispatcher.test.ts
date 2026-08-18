@@ -61,6 +61,22 @@ const fail500 = (): WebhookResponse => ({ status: 500, bodyExcerpt: "err", durat
 const noResponse = (): WebhookResponse => ({ status: null, bodyExcerpt: null, durationMs: 5, error: "ETIMEDOUT" });
 const gone410 = (): WebhookResponse => ({ status: 410, bodyExcerpt: "gone", durationMs: 5, error: null });
 
+/**
+ * The instant the dispatcher runs at.
+ *
+ * DERIVED FROM THE REAL CLOCK, DELIBERATELY, and this was a bug worth recording. A delivery
+ * is enqueued inside the credit transaction with the real wall clock, and the dispatcher
+ * only picks up rows whose `next_retry_at <= now`. This file used to dispatch at a
+ * HARDCODED `2026-08-18T12:05:00Z`, so it selected nothing — and every dispatch assertion
+ * failed — from 12:05 UTC onwards, every single day. It passed in the morning and failed
+ * after lunch, which is the worst kind of flake: one that looks like a real regression.
+ *
+ * Five minutes ahead of now keeps a just-enqueued delivery due whenever the suite runs.
+ * The signature timestamp and its verification both read this same instant, so the
+ * replay window still lines up.
+ */
+const dispatchNow = () => new Date(Date.now() + 5 * 60_000);
+
 async function seedEndpoint(options: { events?: string[]; url?: string } = {}): Promise<{
   endpointId: number;
   secret: string;
@@ -199,7 +215,7 @@ describe("dispatching", () => {
     const { secret } = await seedEndpoint({ events: ["payment.succeeded"] });
     await creditPayment();
 
-    const now = new Date("2026-08-18T12:05:00Z");
+    const now = dispatchNow();
     const { transport, calls } = fakeTransport(ok200);
     await dispatchDueWebhooks({
       db: database.collect,
@@ -237,7 +253,7 @@ describe("dispatching", () => {
       db: database.collect,
       transport: fakeTransport(ok200).transport,
       encryptionKey: TEST_ENCRYPTION_KEY,
-      now: () => new Date("2026-08-18T12:05:00Z"),
+      now: dispatchNow,
     });
 
     const rows = await deliveriesFor(paymentId);
@@ -262,7 +278,7 @@ describe("dispatching", () => {
       db: database.collect,
       transport: fakeTransport(fail500).transport,
       encryptionKey: TEST_ENCRYPTION_KEY,
-      now: () => new Date("2026-08-18T12:05:00Z"),
+      now: dispatchNow,
       jitter: () => 0.5,
     });
 
@@ -281,7 +297,7 @@ describe("dispatching", () => {
       db: database.collect,
       transport: fakeTransport(noResponse).transport,
       encryptionKey: TEST_ENCRYPTION_KEY,
-      now: () => new Date("2026-08-18T12:05:00Z"),
+      now: dispatchNow,
     });
     const rows = await deliveriesFor(paymentId);
     expect(rows.some((r) => r.status === "pending" && r.attempt_no === 2)).toBe(true);
@@ -294,7 +310,7 @@ describe("dispatching", () => {
       db: database.collect,
       transport: fakeTransport(gone410).transport,
       encryptionKey: TEST_ENCRYPTION_KEY,
-      now: () => new Date("2026-08-18T12:05:00Z"),
+      now: dispatchNow,
     });
     const rows = await deliveriesFor(paymentId);
     // Exhausted on the first attempt, with no attempt 2 enqueued.
@@ -320,7 +336,7 @@ describe("a persistently failing endpoint", () => {
       db: database.collect,
       transport: fakeTransport(fail500).transport,
       encryptionKey: TEST_ENCRYPTION_KEY,
-      now: () => new Date("2026-08-18T12:05:00Z"),
+      now: dispatchNow,
     });
 
     const endpoint = await database.query<{ is_active: boolean; disabled_reason: string | null }>(
@@ -345,7 +361,7 @@ describe("a persistently failing endpoint", () => {
       db: database.collect,
       transport,
       encryptionKey: TEST_ENCRYPTION_KEY,
-      now: () => new Date("2026-08-18T12:05:00Z"),
+      now: dispatchNow,
     });
 
     // The disabled endpoint's delivery is retired, not sent — no HTTP call for it.

@@ -1,14 +1,16 @@
 # PulsePay Payment Collection — Implementation Status
 
 **Living document.** Updated at the end of every phase, per prompt §35.
-**Current position:** Phase 14 complete (currency/capability configuration; security hardening + audit logging).
-**Next: Phase 15 — integration, E2E and failure testing.**
+**Current position:** Phase 16 complete — the integration/E2E + failure-testing gate has PASSED and
+the full requirements audit is recorded in `REQUIREMENTS-AUDIT.md`.
+**Next: the Enterprise UI/UX design phase for `collect-merchant`, `collect-checkout` and `collect-admin`.**
 
-**Backend tests: 948 passing, 14 reported-blocked, 0 failing. Merchant dashboard tests: 41 passing.
-Typecheck clean (collect-api, collect-merchant, workspace libs). Merchant build succeeds.**
+**Backend tests: 986 passing, 17 reported-blocked, 0 failing. Merchant dashboard tests: 41 passing.
+Typecheck clean (collect-api, collect-merchant, workspace libs). Merchant build succeeds.
+Phase 15 found and fixed 2 defects — see "Defects found by Phase 15" below.**
 
 Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blockers),
-`HANDOFF.md` (how to continue).
+`HANDOFF.md` (how to continue), `REQUIREMENTS-AUDIT.md` (the Phase 16 audit).
 
 ---
 
@@ -30,8 +32,8 @@ Companion documents: `ARCHITECTURE.md` (design), `EXTERNAL-DEPENDENCIES.md` (blo
 | 12 | Developer dashboard + documentation | ✅ **Complete** | API-key CRUD (secret shown once) + webhook endpoints + API reference, folded into `collect-merchant`; backend `routes/apiKeys.ts` (7 tests) |
 | 13 | Currency/capability config; dormant USD/EUR/GBP | ✅ **Complete** | NGN enabled; USD/EUR/GBP represented+disabled; capability resolution reads `provider_capabilities` (empty), sandbox-permissive/production-confirmed; `GET /v1/currencies`; dashboard reads availability |
 | 14 | Security hardening + audit logging | ✅ **Complete** | `recordAudit` wired into every privileged action; per-IP auth brute-force limit; HSTS; `api_logs` access log |
-| 15 | Integration, E2E and failure testing | ⬜ Next | Blocked items tagged, never faked |
-| 16 | Final requirements audit | ⬜ Not started | Full matrix against every prompt requirement |
+| 15 | Integration, E2E and failure testing | ✅ **Complete** | Full flow proven end to end; 23 deliberate failure cases; ledger-consistency sweeps; **2 defects found and fixed**; 17 blocked tests reported, none faked |
+| 16 | Final requirements audit | ✅ **Complete** | `REQUIREMENTS-AUDIT.md` — §-by-§ matrix, evidence per requirement, blockers, limitations, gaps, defects |
 
 Legend: ✅ complete · 🟡 in progress · ⬜ not started · 🔴 blocked
 
@@ -503,6 +505,58 @@ merchant / admin / checkout. Backend support is `routes/apiKeys.ts`.
 
 ---
 
+## Phase 15 checklist (per §35)
+
+Three end-to-end suites in `src/__tests__/`, exercising the real HTTP pipeline against real
+Postgres. Every one asserts the money, the ledger and the merchant's view **together** — which is
+how both Phase 15 defects were found.
+
+| Requirement (§29, §30) | Implementation | Status | Test | Result |
+|---|---|---|---|---|
+| The complete flow, in one run | `e2e-financial-flow.test.ts` | ✅ | 3 tests | payment → account → webhook → verify → credit → ledger → balance → outbound event → audit, asserted link by link |
+| Payer is quoted the fee-inclusive amount | same | ✅ | `e2e-financial-flow` | ₦5,102 quoted against a ₦5,000 request, and the two asserted different |
+| Balance equals the ledger, independently computed | same | ✅ | `e2e-financial-flow` | endpoint answer compared against a raw SQL sum of the payable account |
+| Duplicate provider events credit once | `e2e-failure-modes.test.ts` | ✅ | 23 tests | same event id ⇒ `duplicate`; a *different* id for an already-credited payment ⇒ `duplicate`; ledger unchanged both times |
+| Provider verification failures never credit | same | ✅ | same | declined, indeterminate and verify-error each leave zero ledger rows and the balance untouched |
+| Amount/currency disagreement holds | same | ✅ | same | under-payment, over-payment and currency mismatch all `held` with an open discrepancy, never credited |
+| Unauthenticated / malformed deliveries persist nothing | same | ✅ | same | 401 not acknowledged, 400 before any store touch, row counts unchanged |
+| Idempotency under retry | same | ✅ | same | replay returns the stored response (`x-idempotent-replay`), different body ⇒ 409, `indeterminate` held and not re-executed |
+| Authorization boundaries | same | ✅ | same | cross-tenant ⇒ 404 (never 403), missing scope ⇒ 403, unauthenticated ⇒ 401, revoked key dead next request |
+| No inconsistent balance or unbalanced ledger, ever | same | ✅ | same | five sweeps: unbalanced refused **at COMMIT by the database**, no unbalanced group, no mixed currency, no negative payable, no success without a posting |
+| Reconciliation detects but never moves money | `e2e-reconciliation-settlement.test.ts` | ✅ | 12 tests | mismatch / missing / reversed each queue an item with the balance asserted unchanged; re-runs do not stack |
+| Settlement never touches the payable | same | ✅ | same | disclosed member posts `settled_cash` + `provider_fee_expense`; payable unchanged; no-membership stored-not-posted; re-record idempotent |
+| Blocked paths stay blocked | same | 🔴 | 3 blocked + reporting test | live listing (`FLW-CRED`), real settlement (`FLW-SETTLEMENT-APPROVAL`), settled-vs-collection fee (`FLW-LIMITS-FEES`) |
+
+## Phase 16 checklist (per §35)
+
+| Requirement | Where | Status |
+|---|---|---|
+| §-by-§ matrix against every prompt requirement | `REQUIREMENTS-AUDIT.md` §1 | ✅ 35 rows, each with the test that establishes it |
+| Every passing test enumerated | `REQUIREMENTS-AUDIT.md` (counts) + "Tests" below | ✅ 986 across 51 files |
+| Every blocked dependency reported | `REQUIREMENTS-AUDIT.md` §3 | ✅ 17 tests, 8 blockers, all documented |
+| Every limitation stated | `REQUIREMENTS-AUDIT.md` §4 | ✅ 6 limitations, none hidden |
+| Gaps: built vs not built | `REQUIREMENTS-AUDIT.md` §5 | ✅ incl. 7 permissions with no route yet |
+| Defects disclosed | `REQUIREMENTS-AUDIT.md` §6 | ✅ 2, both fixed, one with a verified regression guard |
+| What the audit does NOT claim | `REQUIREMENTS-AUDIT.md` §7 | ✅ no live provider, load, deployment or visual verification |
+
+### Defects found by Phase 15
+
+| # | Defect | Severity | Fix |
+|---|---|---|---|
+| D1 | `creditCollection` never set `gross_amount_minor` / `net_amount_minor` / `platform_fee_minor`, so the transaction kept the **requested** amount while the payer had sent the **fee-inclusive** amount the ledger credited | **Material.** Reconciliation would report a false `amount_mismatch` on *every* fee-inclusive collection, and `GET /v1/transactions` returned `netAmount: 0` for every successful transaction — a ₦0.00 net shown to merchants on money they had received | `postCollectionCredit` now runs first and the transaction row records gross from the verification and net/platform fee **from the posting result**, so the row and the ledger cannot drift. Regression guard verified to fail without the fix |
+| D2 | `dispatcher.test.ts` dispatched at a hardcoded `12:05:00Z` while deliveries enqueue on the real clock | Test-only, but a daily false failure: all 7 dispatch assertions failed from 12:05 UTC onwards (observed passing 11:58, failing 12:08) | One derived clock (`dispatchNow`) replacing all seven instants, with the reason recorded in the file; no other test file uses a hardcoded injected clock |
+
+### Deliberately deferred from Phases 15–16
+
+| Item | To | Why |
+|---|---|---|
+| `collect-checkout` and `collect-admin` apps | UI/UX phase and beyond | The checkout **API** is proven (`checkout.test.ts`); the deployables are separate surfaces |
+| Refunds / payouts / disputes / team / KYB APIs | later phases | Tables and RBAC exist; no service or route yet — enumerated in `REQUIREMENTS-AUDIT.md` §5 |
+| Clock injection on the credit path | when next touched | `creditCollection` uses wall-clock `new Date()`; a `now` option on `createPaymentStore` is the fix. Recorded as the root cause behind D2 |
+| Load / performance testing | ops | No load test was run; the audit says so explicitly |
+
+---
+
 ## Phase 13 checklist (per §35)
 
 Currency availability and payment-method capability are configuration, resolved by
@@ -600,9 +654,10 @@ Run: `pnpm --filter @workspace/collect-api run test`
 
 | | Count |
 |---|---|
-| Passing | **948** |
-| Blocked (external dependency, reported) | **14** |
+| Passing | **986** |
+| Blocked (external dependency, reported) | **17** |
 | Failing | **0** |
+| Test files | **51** |
 
 Merchant dashboard (`pnpm --filter @workspace/collect-merchant run test`): **41 passing** across
 `money.test.ts`, `api.test.ts`, `session.test.ts`, `apiReference.test.ts`, `currencies.test.ts`
@@ -657,6 +712,9 @@ Merchant dashboard (`pnpm --filter @workspace/collect-merchant run test`): **41 
 | `routes/config.test.ts` | 2 | `GET /v1/currencies` authenticated; every represented currency with enablement + display metadata |
 | `audit/wiring.test.ts` | 4 | audit rows land for login (success/failed), API key create+revoke (no secret), webhook create |
 | `http/hardening.test.ts` | 6 | per-IP auth 429; authed calls unlimited; HSTS present/absent; `api_logs` success + error-code rows |
+| `__tests__/e2e-financial-flow.test.ts` | 3 | the whole flow in one run; gross/net regression guard; balance = an independent SQL sum of the ledger |
+| `__tests__/e2e-failure-modes.test.ts` | 23 | duplicates, declines, indeterminate, under/overpay, currency mismatch, unauthenticated, malformed, idempotency, authorization, five ledger-consistency sweeps |
+| `__tests__/e2e-reconciliation-settlement.test.ts` | 12 + 3 blocked | reconciliation detects without moving money; settlement posts only on disclosed membership and never touches the payable |
 | `payments/reconciliation.test.ts` | 10 | pure classifier: missing/mismatch/reversed/duplicate, signed delta |
 | `payments/reconciliationRun.test.ts` | 17 + 2 blocked | run persistence, discrepancy queue, dedup, settlement posting |
 | `__tests__/blocked-by-provider.test.ts` | 2 + 9 blocked | blocker registry complete, reported, and documented |
@@ -678,6 +736,15 @@ rather than reconstructing intent later. None fakes a provider response.
 | a real sandbox key builds a provider that reaches the API | `FLW-CRED` |
 | the confirmed structure provisions a merchant | `FLW-MERCHANT-STRUCTURE` |
 | a payout from the whitelisted address is not IP-rejected | `FLW-EGRESS-IP` |
+| pulls the real provider listing for a window and reconciles it | `FLW-CRED` |
+| records a real settlement and reconciles its membership | `FLW-SETTLEMENT-APPROVAL` |
+| reconciles a window against a LIVE listing rather than an injected one (E2E) | `FLW-CRED` |
+| reads a REAL settlement report and reconciles it end to end (E2E) | `FLW-SETTLEMENT-APPROVAL` |
+| confirms the settled provider fee equals the fee reported at collection (E2E) | `FLW-LIMITS-FEES` |
+
+Totals by blocker: `FLW-CRED` 5, `FLW-SETTLEMENT-APPROVAL` 3, `FLW-LIMITS-FEES` 2,
+`FLW-MERCHANT-STRUCTURE` 2, `FLW-EGRESS-IP` 2, `FLW-METHODS` 1, `FLW-WEBHOOK-SIG` 1,
+`FLW-VA-SPLIT` 1 — **17 tests, 8 blockers**.
 
 ---
 

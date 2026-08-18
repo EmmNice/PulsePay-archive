@@ -1520,3 +1520,66 @@ outermost point of `handleRequest` from the most-decorated context the pipeline 
 it needs no new pipeline stage and adds nothing to the ordered security boundary. Its
 `environment` falls back to the deployment's own when a request established no tenant, so an
 unauthenticated 401 — exactly the row an incident review wants — is still recorded.
+
+
+---
+
+## 29. The end-to-end test architecture, as built in Phase 15
+
+The per-layer suites were already thorough — 948 tests before this phase. Phase 15 exists because
+thoroughness per layer is not the same property as correctness across layers, and the two defects
+it found had each survived six phases of layer-local tests that were all passing.
+
+### 29.1 The organising principle: assert money, ledger and view together
+
+Each E2E test ends by asking the same question from three directions at once: what does the
+*transaction* say, what does the *ledger* say, and what does the *merchant* see. A discrepancy
+between any two is a defect, and neither of the Phase 15 defects was visible from one direction
+alone:
+
+- The transaction recorded the amount the merchant **requested**; the ledger recorded the amount
+  actually **collected**. Each was internally consistent. Comparing them is what exposed it.
+- The merchant's transaction list reported `netAmount: 0` while the balance endpoint reported the
+  correct figure. Both read the database faithfully — from different columns.
+
+### 29.2 Three suites, three questions
+
+| Suite | Question it answers |
+|---|---|
+| `e2e-financial-flow.test.ts` | Does the whole chain work, and do all three views agree? |
+| `e2e-failure-modes.test.ts` | When something fails, does the money survive untouched? |
+| `e2e-reconciliation-settlement.test.ts` | Do detection and settlement stay out of the money? |
+
+They run over the real HTTP pipeline (`app.handle`) against real Postgres (PGlite, in-process), so
+authentication, tenant scope, authorization, rate limiting, idempotency and validation all execute
+as they do in production. The only double is the `CollectionProvider`, which is the boundary the
+whole architecture exists to keep replaceable.
+
+### 29.3 The consistency sweeps
+
+Five assertions run *after* every provoked failure, over the entire database rather than one row:
+
+1. No ledger group is unbalanced.
+2. No ledger group mixes currencies.
+3. No merchant payable is negative.
+4. No `successful` transaction lacks a collection posting.
+5. An unbalanced posting is refused **at COMMIT, by the database**, asserted against the database's
+   own message rather than an application check.
+
+Each sweep also asserts it is non-vacuous — a sweep over an empty table passes trivially and proves
+nothing, which is its own failure mode.
+
+### 29.4 What the failure suite deliberately provokes
+
+Duplicate provider events (the same event id, and a *different* id for an already-credited
+payment); a provider-reported decline; an indeterminate verification; a verify call that errors;
+under-payment, over-payment and currency mismatch; an unauthenticated delivery; a malformed body; an
+unattributable inflow; idempotent replay, fingerprint conflict, and a held `indeterminate` key; and
+four authorization boundaries including a revoked key. Every one asserts zero ledger movement.
+
+### 29.5 Blocked paths are declared, not skipped quietly
+
+The three live-provider E2E paths use the same `blockedTest` harness as the rest of the suite, with
+their bodies written out, and the file carries an **active** reporting test — because Vitest skips a
+file whose every test is skipped, hooks included, so a suite made only of blocked tests would report
+nothing exactly when reporting matters most.

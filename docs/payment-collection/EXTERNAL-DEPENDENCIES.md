@@ -730,3 +730,42 @@ No new secret and no new provider credential is introduced. Currency and capabil
 configuration is data in `currency_config` / `provider_capabilities`, changed by a
 service-role/admin write (the admin surface for it lands with `collect-admin`); the audit
 and access logs write with the service role to tables that already existed since Phase 2.
+
+
+---
+
+## Reaffirmed in Phases 15–16 (integration/E2E testing, requirements audit)
+
+**No new external dependency, and none removed.** The end-to-end suites were written specifically
+so that proving the financial flow did NOT require unblocking anything: the provider is exercised
+through the `CollectionProvider` interface with a double that returns only figures a real provider
+reports. Nothing was faked to make an E2E test pass.
+
+The blocked set grew from 14 tests to **17**, because three live-provider paths that only become
+meaningful end to end were added and immediately declared blocked:
+
+| New blocked test | Blocker |
+|---|---|
+| reconciles a window against a LIVE provider listing rather than an injected one | `FLW-CRED` |
+| reads a REAL settlement report and reconciles it end to end | `FLW-SETTLEMENT-APPROVAL` |
+| confirms the settled provider fee equals the fee reported at collection | `FLW-LIMITS-FEES` |
+
+Totals: **17 blocked tests across 8 blockers** — `FLW-CRED` 5, `FLW-SETTLEMENT-APPROVAL` 3,
+`FLW-LIMITS-FEES` 2, `FLW-MERCHANT-STRUCTURE` 2, `FLW-EGRESS-IP` 2, `FLW-METHODS` 1,
+`FLW-WEBHOOK-SIG` 1, `FLW-VA-SPLIT` 1. Every id still has documented unblock steps in this
+document, which a test asserts.
+
+### `FLW-LIMITS-FEES` — the last unguessed number, now with a test waiting for it
+
+Phase 15 added the comparison this blocker ultimately needs: at collection we post only the
+provider's **reported** fee; at settlement the provider reveals what it actually took. Whether
+those two agree is the question, and it now has a written-out test that runs the moment the fee
+schedule is confirmed. Until then the design does not depend on knowing it — which is why nothing
+is waiting on it.
+
+### A note on what the audit does not claim
+
+`REQUIREMENTS-AUDIT.md` §7 states it explicitly, and it belongs here too: no live provider
+behaviour is verified, no load characteristics are established, and no production deployment is
+exercised. `DB-ROLES`, `SECRETS-KMS`, `DNS-DOMAINS` and the egress items remain documented runbooks
+rather than tested infrastructure.

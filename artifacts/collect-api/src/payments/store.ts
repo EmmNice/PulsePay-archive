@@ -362,33 +362,14 @@ export function createPaymentStore(
         { businessId: attributed.businessId, environment: attributed.environment },
         evidence,
         async ({ tx }) => {
-          const updatedTxn = await tx
-            .update(schema.transactions)
-            .set({
-              status: "successful",
-              // Both are required by `transactions_successful_needs_provider_id`. There is
-              // deliberately no way to record a success without what proves it.
-              providerTransactionId: verified.providerTransactionId,
-              completedAt: verified.paidAt ?? new Date(),
-              providerReference: verified.reference,
-              providerSessionRef: verified.providerSessionRef,
-              // Provider-reported, never recomputed. `fee_source` on the fee rows carries
-              // that distinction.
-              providerFeeMinor: verified.providerFee ? toStoredMinor(verified.providerFee) : 0,
-              paymentMethodCode: verified.method,
-              settlementStatus: "awaiting_settlement",
-              updatedAt: new Date(),
-            })
-            .where(eq(schema.transactions.id, attributed.transactionId))
-            .returning({ provider: schema.transactions.provider });
           // The provider name is read from the record rather than named here, so the store
           // stays provider-agnostic — it never hard-codes which provider a transaction used.
-          const providerName = updatedTxn[0]?.provider ?? "unknown";
-
-          await tx
-            .update(schema.payments)
-            .set({ status: "succeeded", updatedAt: new Date() })
-            .where(eq(schema.payments.id, attributed.paymentId));
+          const existing = await tx
+            .select({ provider: schema.transactions.provider })
+            .from(schema.transactions)
+            .where(eq(schema.transactions.id, attributed.transactionId))
+            .limit(1);
+          const providerName = existing[0]?.provider ?? "unknown";
 
           /*
            * The double-entry posting, in the SAME transaction as the credit. A merchant's
@@ -396,8 +377,15 @@ export function createPaymentStore(
            * the deferred balance trigger refuses the group if it does not sum to zero, so
            * a bug here cannot commit an unbalanced ledger. The provider fee used is the
            * one the provider REPORTED; none is invented (`FLW-LIMITS-FEES`).
+           *
+           * It runs BEFORE the transaction row is updated because its result — the platform
+           * fee it resolved and the payable it derived — is what that row must record. The
+           * two must not be able to disagree, and the only way to guarantee that is for one
+           * to be computed from the other rather than alongside it. (The status triggers
+           * fire `ON UPDATE OF status`, so ordering the posting first changes nothing about
+           * the transition evidence, which is transaction-local and already declared.)
            */
-          await postCollectionCredit(tx, {
+          const posting = await postCollectionCredit(tx, {
             businessId: attributed.businessId,
             environment: attributed.environment,
             transactionId: attributed.transactionId,
@@ -409,6 +397,48 @@ export function createPaymentStore(
             providerSessionRef: verified.providerSessionRef,
             now: new Date(),
           });
+
+          await tx
+            .update(schema.transactions)
+            .set({
+              status: "successful",
+              // Both are required by `transactions_successful_needs_provider_id`. There is
+              // deliberately no way to record a success without what proves it.
+              providerTransactionId: verified.providerTransactionId,
+              completedAt: verified.paidAt ?? new Date(),
+              providerReference: verified.reference,
+              providerSessionRef: verified.providerSessionRef,
+              /*
+               * THE AMOUNT ACTUALLY COLLECTED, not the amount originally requested.
+               *
+               * A dynamic virtual account is quoted fee-inclusive, so the payer sends MORE
+               * than the payment's face amount — ₦5,102 against a ₦5,000 request. The face
+               * amount stays on `payments.amount_minor`, which is the merchant's intent;
+               * this column is the financial record of what arrived, and it must agree with
+               * what the ledger posted.
+               *
+               * Leaving it at the face amount made reconciliation report an `amount_mismatch`
+               * against the provider for EVERY fee-inclusive collection, and showed the
+               * merchant a net amount of zero. Found by the Phase 15 end-to-end suite.
+               */
+              grossAmountMinor: toStoredMinor(verified.amount),
+              // Provider-reported, never recomputed. `fee_source` on the fee rows carries
+              // that distinction.
+              providerFeeMinor: verified.providerFee ? toStoredMinor(verified.providerFee) : 0,
+              // Both taken from the posting, so the transaction row and the ledger cannot
+              // drift apart. Zero platform fee when no rule applies — never a guessed rate.
+              platformFeeMinor: toStoredMinor(posting.platformFee),
+              netAmountMinor: toStoredMinor(posting.merchantPayable),
+              paymentMethodCode: verified.method,
+              settlementStatus: "awaiting_settlement",
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.transactions.id, attributed.transactionId));
+
+          await tx
+            .update(schema.payments)
+            .set({ status: "succeeded", updatedAt: new Date() })
+            .where(eq(schema.payments.id, attributed.paymentId));
 
           // Enqueued in the SAME transaction as the credit: no credit without an event,
           // no event without a credit.

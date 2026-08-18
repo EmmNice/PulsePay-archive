@@ -3,16 +3,21 @@
 **Written for a coding agent or engineer taking over with no prior context.** Read this file first,
 then `ARCHITECTURE.md`, then `EXTERNAL-DEPENDENCIES.md`, then `IMPLEMENTATION-STATUS.md`.
 
-**Position at handoff:** Phases 1–14 complete. The backend (`collect-api`) provides the full
+**Position at handoff:** Phases 1–16 complete. The integration/E2E + failure-testing gate has
+PASSED and the full requirements audit is in `REQUIREMENTS-AUDIT.md`. Phase 15 found and fixed
+**two real defects** — read `REQUIREMENTS-AUDIT.md` §6 before touching the credit path.
+**Next: the Enterprise UI/UX design phase** for `collect-merchant`, `collect-checkout` and
+`collect-admin`.
+
+Earlier position, for continuity: Phases 1–14 complete. The backend (`collect-api`) provides the full
 collection engine — provider abstraction, DB-enforced payment lifecycle, HTTP/API layer, checkout,
 webhooks, double-entry ledger, reconciliation and settlement — plus currency/capability
 configuration and the security/audit hardening (audit trail wired into every privileged action,
 per-IP auth brute-force limiting, HSTS, an `api_logs` access log). The first frontend deployable,
 the merchant dashboard (`collect-merchant`), carries the developer surface (API keys, webhook
 endpoints, API reference) and reads currency availability from the backend.
-**Backend: 948 tests passing, 14 reported-blocked, 0 failing. Merchant dashboard: 41 passing.
-Typecheck clean (collect-api, collect-merchant, workspace libs); merchant build succeeds.**
-**Next: Phase 15 — integration, E2E and failure testing.**
+**Backend: 986 tests passing across 51 files, 17 reported-blocked, 0 failing. Merchant dashboard:
+41 passing. Typecheck clean (collect-api, collect-merchant, workspace libs); merchant build succeeds.**
 
 ## 0. Running it
 
@@ -24,7 +29,7 @@ cd /path/to/PulsePay
 pnpm install
 
 pnpm --filter @workspace/collect-api run typecheck
-pnpm --filter @workspace/collect-api run test      # 948 pass, 14 reported blocked
+pnpm --filter @workspace/collect-api run test      # 986 pass, 17 reported blocked
 
 # The merchant dashboard (separate deployable):
 pnpm --filter @workspace/collect-merchant run typecheck
@@ -557,27 +562,85 @@ Phase 14 wired the audit trail into every privileged action and hardened the tra
 
 ---
 
-## 5. Phase 15 — exactly what to do next
+## 4i. What Phases 15–16 added
 
-**Goal:** integration, end-to-end and failure testing — the consolidation phase. The unit
-and per-feature tests exist throughout; Phase 15 is where the whole path is exercised and
-the failure modes are deliberately provoked.
+Phase 15 built the end-to-end and failure suites; Phase 16 is the audit
+(`REQUIREMENTS-AUDIT.md`). Between them they found **two real defects**.
 
-Steps:
+| File | What it is |
+|---|---|
+| `src/__tests__/e2e-financial-flow.test.ts` | the whole chain in one run, asserting money + ledger + balance + outbound event + audit together |
+| `src/__tests__/e2e-failure-modes.test.ts` | 23 deliberate failures, each ending in "did the money survive?" |
+| `src/__tests__/e2e-reconciliation-settlement.test.ts` | reconciliation and settlement on top of a genuinely credited collection, + 3 blocked live paths |
+| `docs/payment-collection/REQUIREMENTS-AUDIT.md` | the §-by-§ audit: evidence, blockers, limitations, gaps, defects |
 
-1. **End-to-end happy path**, sandbox: create a payment → issue the account → deliver an
-   authenticated inbound webhook → verify → credit → ledger balanced → balance reflects it
-   → outbound webhook enqueued and signed. Assert the money and the audit trail together.
-2. **Failure injection.** Provider timeout ⇒ 202 and the idempotency key stays held;
-   duplicate reference ⇒ 409 with no driver detail; unbalanced ledger ⇒ refused at commit;
-   a disabled currency and an unconfirmed production capability ⇒ refused. Prove each is the
-   database or the gate refusing, not the application hoping.
-3. **Blocked paths stay tagged, never faked.** The live-provider suites remain
-   `[BLOCKED:FLW-*]`; Phase 15 exercises everything that does not require live credentials.
+### Five things in Phases 15–16 that are load-bearing
 
-**Verify before claiming Phase 15 complete:** the end-to-end path asserts money movement,
-ledger balance AND the audit rows; every failure mode has a test that proves the refusal;
-and no blocked dependency was unblocked by faking a provider response.
+1. **The E2E suites assert money, ledger and the merchant's view TOGETHER.** That is the whole
+   point, and it is why both defects surfaced here rather than in production: each layer had been
+   correct in isolation for six phases.
+2. **`transactions.gross_amount_minor` is the amount ACTUALLY COLLECTED**, not the amount
+   requested. A dynamic account is quoted fee-inclusive, so the payer sends more than the face
+   amount; the face amount lives on `payments.amount_minor`. Getting this wrong broke reconciliation
+   and showed merchants a zero net (defect D1). The transaction row now takes its net and platform
+   fee **from the posting result**, so it cannot drift from the ledger.
+3. **Every failure path asserts the ledger is untouched.** Held, declined, indeterminate, duplicate
+   and unauthenticated must all be indistinguishable from "nothing happened", money-wise.
+4. **Five ledger sweeps run after all the provoked failures**: no unbalanced group, no mixed
+   currency, no negative payable, no success without a posting, and an unbalanced posting refused
+   at COMMIT by the database itself. The sweeps assert they are non-vacuous.
+5. **Do not hardcode an instant as an injected clock in a test.** The credit path enqueues on the
+   real wall clock, so a fixed dispatch time made `dispatcher.test.ts` fail every day after 12:05
+   UTC (defect D2). Derive it from `Date.now()`.
+
+---
+
+## 5. The Enterprise UI/UX design phase — exactly what to do next
+
+**Goal:** a genuine production design pass across all three deployables, not cosmetic styling. The
+backend gate has passed, so this is now the highest-value work.
+
+`collect-merchant` exists and is functionally correct but visually plain. `collect-checkout` and
+`collect-admin` **do not exist yet** — their APIs do (`checkout.test.ts` proves the checkout
+contract, including that the payer must be shown `nextAction.amountToTransfer`).
+
+Scope, per the owner's instruction:
+
+1. **Design system / tokens** — colour, typography scale, spacing scale, radii, elevation, motion.
+   One shared source, not three divergent stylesheets.
+2. **Navigation and layout** — responsive from phone to desktop.
+3. **Tables and forms** — the dashboard is mostly both; they carry most of the perceived quality.
+4. **Financial displays** — amounts must stay integer-minor-unit formatted (`lib/money.ts`), right
+   aligned, currency explicit. Never introduce a float or a display-to-amount inverse.
+5. **State coverage** — loading/skeleton, empty, error, confirmation. The honest-empty-state rule
+   from Phase 11 is a design requirement, not a placeholder: never render a fabricated number.
+6. **Accessibility** — semantic markup, focus order, contrast, keyboard paths, ARIA where needed.
+7. **Dark mode** where appropriate, and consistent PulsePay branding across all three.
+
+**Hard constraints that do not change:** three separate deployables (no shared bundle, no shared
+domain — the admin-on-a-customer-domain incident is why); `COLLECT_API_BASE_URL` stays a required
+build variable; checkout stays read-only and must display the fee-inclusive transfer amount; the
+half-MFA session is granted no permissions.
+
+**Verify before claiming the UI/UX phase complete:** every state (loading/empty/error) is designed
+rather than defaulted; no amount is formatted by anything but the money module; the three apps still
+build independently; and no fabricated statistic appears anywhere.
+
+## 5-0000. Phase 15–16's own instructions, for reference
+
+**Goal:** prove the complete financial flow end to end, test failure deliberately, then audit every
+requirement.
+
+Steps taken: three E2E suites over the real HTTP pipeline and real Postgres, covering the happy
+path (payment → account → webhook → verify → credit → ledger → balance → outbound event → audit),
+23 deliberate failures (duplicate events, declines, indeterminate verification, under/overpayment,
+currency mismatch, unauthenticated and malformed deliveries, idempotency replay/conflict/held,
+authorization boundaries), and reconciliation/settlement on a genuinely credited collection — each
+asserting the balance and ledger were untouched by anything that did not complete. Five
+ledger-consistency sweeps close every suite. Two defects were found and fixed (D1: the transaction
+recorded the requested rather than the collected amount; D2: a hardcoded test clock). The blocked
+Flutterwave dependencies stayed blocked — 17 tests, 8 blockers, all reported by name — and Phase 16
+recorded the full audit in `REQUIREMENTS-AUDIT.md`.
 
 ## 5-000. Phase 13–14's own instructions, for reference
 
