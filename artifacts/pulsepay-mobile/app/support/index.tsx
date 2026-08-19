@@ -48,7 +48,7 @@ export default function SupportHomeScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      <ScreenHeader title="PulsePay Support" subtitle="Powered by Pulse Assist" />
+      <ScreenHeader title="PulsePay Support" subtitle="Powered by PulseAssist" />
 
       <FlatList
         data={shown}
