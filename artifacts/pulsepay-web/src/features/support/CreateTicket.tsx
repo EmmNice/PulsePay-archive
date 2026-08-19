@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
-import { ArrowLeft, Loader2, ShieldCheck } from "lucide-react";
+import { Loader2, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -95,14 +95,6 @@ export function CreateTicket({
 
   return (
     <div className="mx-auto w-full max-w-lg space-y-5">
-      <button
-        onClick={onCancel}
-        className="flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
-        data-testid="btn-cancel-create-ticket"
-      >
-        <ArrowLeft className="h-4 w-4" /> Back
-      </button>
-
       <div>
         <h2 className="text-xl font-bold text-foreground">Report an issue</h2>
         <p className="mt-1 text-sm text-muted-foreground">
