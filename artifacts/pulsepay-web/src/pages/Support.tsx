@@ -2,13 +2,12 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
 import { format } from "date-fns";
-import { ChevronRight, CircleHelp, Loader2, Mail, Plus } from "lucide-react";
+import { ChevronRight, CircleHelp, Headset, Loader2, Mail, Plus } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { PulseAssistMark } from "@/components/brand/AssistMark";
 import { useAuth } from "@/hooks/use-auth";
 import { apiRequest } from "@/lib/queryClient";
 import { CreateTicket } from "@/features/support/CreateTicket";
@@ -103,11 +102,11 @@ export default function Support() {
         {/* ── Identity ─────────────────────────────────────────────────────── */}
         <div className="flex items-start gap-3">
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary-surface text-primary">
-            <PulseAssistMark size={22} />
+            <Headset size={22} />
           </span>
           <div className="min-w-0">
             <h1 className="text-xl font-bold text-foreground">PulsePay Support</h1>
-            <p className="mt-0.5 text-label text-muted-foreground">Powered by Pulse Assist</p>
+            <p className="mt-0.5 text-label text-muted-foreground">Powered by PulseAssist</p>
           </div>
         </div>
 

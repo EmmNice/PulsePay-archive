@@ -5,7 +5,7 @@ import { format } from "date-fns";
 import {
   ArrowLeft,
   CheckCircle2,
-  Headphones,
+  Headset,
   Loader2,
   RotateCcw,
   Send,
@@ -18,7 +18,6 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { PulseAssistMark } from "@/components/brand/AssistMark";
 import { apiRequest } from "@/lib/queryClient";
 import { toUserMessage } from "@/lib/errors";
 import { useToast } from "@/hooks/use-toast";
@@ -350,11 +349,7 @@ export default function TicketDetail() {
                 >
                   {!mine && (
                     <span className="mt-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-fill text-primary-foreground">
-                      {m.author === "ai" ? (
-                        <PulseAssistMark size={15} />
-                      ) : (
-                        <Headphones className="h-3.5 w-3.5" />
-                      )}
+                      <Headset className="h-3.5 w-3.5" />
                     </span>
                   )}
                   <div
@@ -420,69 +415,7 @@ export default function TicketDetail() {
           )}
         </Card>
 
-        {/* ── Assistance ──────────────────────────────────────────────────── */}
-        {ticket.assistantAvailable && (
-          <Card className="px-card py-card" data-testid="ticket-assist-panel">
-            <div className="flex items-start gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary-surface text-primary">
-                <PulseAssistMark size={18} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="text-body-strong text-foreground">Need help with this case?</p>
-                <p className="mt-0.5 text-label text-muted-foreground">
-                  PulseAssist has already read your report{ticket.transaction ? " and the transaction" : ""}.
-                </p>
-
-                {showAssist ? (
-                  <div className="mt-3 space-y-2">
-                    <Textarea
-                      value={assistQuestion}
-                      onChange={(e) => setAssistQuestion(e.target.value)}
-                      rows={3}
-                      placeholder="Ask about this case…"
-                      data-testid="input-assist-question"
-                    />
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        onClick={() => askAssistant.mutate()}
-                        disabled={!assistQuestion.trim() || askAssistant.isPending}
-                        data-testid="btn-ask-assist"
-                      >
-                        {askAssistant.isPending ? (
-                          <>
-                            <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Thinking…
-                          </>
-                        ) : (
-                          "Ask PulseAssist"
-                        )}
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setShowAssist(false)}>
-                        Cancel
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <Button size="sm" onClick={() => setShowAssist(true)} data-testid="btn-open-assist">
-                      Ask PulsePay Support
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => requestHuman.mutate()}
-                      disabled={requestHuman.isPending}
-                      data-testid="btn-request-human"
-                    >
-                      <Headphones className="mr-1.5 h-3.5 w-3.5" />
-                      Talk to a human
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
-          </Card>
-        )}
+        {/* ── Assistance panel removed: all tickets go directly to human agents ── */}
 
         <p className="flex items-center justify-center gap-1.5 pb-2 text-center text-micro text-muted-foreground">
           <ShieldCheck className="h-3 w-3" />
