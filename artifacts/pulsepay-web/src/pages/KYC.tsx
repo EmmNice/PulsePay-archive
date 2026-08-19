@@ -13,7 +13,7 @@ import { Tier2Wizard } from "@/features/kyc/Tier2Wizard";
 import { tier2MilestoneState } from "@workspace/kyc-tier2";
 import {
   ShieldCheck, CheckCircle2, Loader2, Clock,
-  XCircle, Upload, FileText, ChevronRight, ArrowLeft,
+  XCircle, Upload, FileText, ChevronRight,
 } from "lucide-react";
 
 const NG_STATES = [
@@ -31,6 +31,16 @@ export default function KYC() {
   const queryClient = useQueryClient();
 
   const [view, setView] = useState<View>("checklist");
+
+  /**
+   * The Tier 2 wizard's step-back handler, published by the wizard itself.
+   *
+   * The wizard owns its five-step draft, so only it knows what "back" means at a
+   * given step; the header chevron lives out here. The ref is the join between
+   * them, and it exists so there is exactly ONE back control on that screen
+   * instead of the two the customer reported.
+   */
+  const tier2BackRef = useRef<(() => void) | null>(null);
 
   const [bvn, setBvn] = useState("");
   const [dob, setDob] = useState("");
@@ -287,7 +297,29 @@ export default function KYC() {
 
   if (view === "bvn") {
     return (
-      <Layout>
+      /*
+       * The header chevron is the only back control on this view.
+       *
+       * It is given an explicit handler because this page navigates within itself
+       * with `view`/`otpStep` state, not the router: browser history would leave
+       * KYC altogether, so the OTP step used to carry its own "Back to BVN form"
+       * link under the shell's chevron. Two back controls, one of which silently
+       * left the page. Now the chevron steps back through the flow — OTP entry to
+       * the BVN form, and the BVN form to the checklist.
+       */
+      <Layout
+        onBack={() => {
+          if (otpStep) {
+            setOtpStep(false);
+            setOtpValue("");
+            setOtpError("");
+            setTransactionRef("");
+            setMaskedPhone("");
+            return;
+          }
+          setView("checklist");
+        }}
+      >
         <div className="max-w-md mx-auto select-none">
           {identityRecovery ? (
             <>
@@ -386,7 +418,7 @@ export default function KYC() {
                   <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-warning-surface border border-warning/30 text-xs text-muted-foreground">
                     <ShieldCheck className="w-4 h-4 shrink-0 text-warning" />
                     <span>
-                      Sandbox: 9PSB sends the code to the test record's own phone
+                      Sandbox: our banking partner sends the code to the test record's own phone
                       {maskedPhone ? <> ({maskedPhone})</> : null}, so use the fixed test code{" "}
                       <strong className="text-foreground">{sandboxOtp}</strong>. The session expires after 15 minutes.
                     </span>
@@ -434,21 +466,7 @@ export default function KYC() {
                   )}
                 </Button>
 
-                <div className="text-center pt-1">
-                  <button
-                    onClick={() => {
-                      setOtpStep(false);
-                      setOtpValue("");
-                      setOtpError("");
-                      setTransactionRef("");
-                      setMaskedPhone("");
-                    }}
-                    className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mx-auto transition-colors"
-                    data-testid="button-otp-back"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5" /> Back to BVN form
-                  </button>
-                </div>
+                {/* No inline back link: the header chevron returns to the BVN form. */}
               </div>
             </>
           ) : (
@@ -514,8 +532,15 @@ export default function KYC() {
    */
   if (view === "nin") {
     return (
-      <Layout>
+      /*
+       * The chevron drives the wizard's own step-back (see `backRef` on
+       * Tier2Wizard), falling back to the checklist before the wizard has
+       * published a handler. The wizard no longer draws a second Back button of
+       * its own directly beneath it.
+       */
+      <Layout onBack={() => (tier2BackRef.current ? tier2BackRef.current() : setView("checklist"))}>
         <Tier2Wizard
+          backRef={tier2BackRef}
           idTypes={idTypes}
           defaultIdType={defaultIdType}
           onCancel={() => setView("checklist")}
@@ -539,9 +564,9 @@ export default function KYC() {
 
   if (view === "address") {
     return (
-      <Layout>
+      /* Back to the checklist, not out of KYC — this view is a `view` state, not a route. */
+      <Layout onBack={() => setView("checklist")}>
         <div className="max-w-md mx-auto select-none">
-          {/* Layout header back arrow handles navigation */}
           <h2 className="text-xl font-bold mb-1">Document & Address Verification</h2>
           <p className="text-sm text-muted-foreground mb-6">Provide your residential address and a supporting document to unlock unlimited limits.</p>
 
@@ -728,18 +753,11 @@ export default function KYC() {
   );
 }
 
-function BackButton({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      className="flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors mb-6"
-      data-testid="button-back-to-checklist"
-    >
-      <ArrowLeft className="w-4 h-4" />
-      Back
-    </button>
-  );
-}
+/*
+ * `BackButton` used to be declared here. It was never rendered — dead since the
+ * views were given the shell header — and leaving a ready-made inline back
+ * control in the file is an invitation to reintroduce the double back arrow.
+ */
 
 function MilestoneRow({
   num,

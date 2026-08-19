@@ -2094,7 +2094,9 @@ export default function VirtualCards() {
 
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground leading-relaxed">
             {newCurrency === "USD"
-              ? `USD cards are powered by Allawee and funded from your wallet at the current NGN/USD rate${pricing?.ngnPerUsd ? ` (₦${pricing.ngnPerUsd.toLocaleString("en-NG")}/$1)` : ""} plus our FX spread.${
+              /* Issuer not named: which licensed partner issues the card is our
+                 arrangement, and the customer's relationship is with PulsePay. */
+              ? `USD cards are issued by our licensed card partner and funded from your wallet at the current NGN/USD rate${pricing?.ngnPerUsd ? ` (₦${pricing.ngnPerUsd.toLocaleString("en-NG")}/$1)` : ""} plus our FX spread.${
                   pricing ? ` The first ${pricing.maintenance.USD.freeForFirstDays} days are free; after that, an unpaid maintenance fee suspends the card after ${pricing.nonPayment.warningAfterDays} days and terminates it after ${pricing.nonPayment.terminatedAfterDays}.` : ""
                 }`
               : "NGN cards are funded directly from your wallet in Naira with no FX conversion, and carry no recurring maintenance fee."}

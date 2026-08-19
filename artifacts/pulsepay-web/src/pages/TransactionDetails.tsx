@@ -7,7 +7,6 @@ import { format } from "date-fns";
 import {
   ArrowDownLeft,
   ArrowUpRight,
-  ArrowLeft,
   Copy,
   Share2,
   CheckCircle2,
@@ -140,14 +139,15 @@ export default function TransactionDetails() {
   return (
     <Layout title="Transaction Details">
       <div className="px-4 py-4 space-y-4">
-        {/* Back button */}
-        <button
-          onClick={() => navigate("/transactions")}
-          className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Back to Transactions
-        </button>
+        {/*
+          No inline "Back to Transactions" here.
+
+          The shell header already renders a back chevron above this content, so
+          the two sat stacked — the double back arrow the customer reported. The
+          "Transaction Not Found" state below keeps its button, because that is a
+          dead end with nothing else on the screen to act on, not a second copy of
+          a control that is already present.
+        */}
 
         {/* Main card */}
         <div className="rounded-2xl bg-card border border-border/60 overflow-hidden">

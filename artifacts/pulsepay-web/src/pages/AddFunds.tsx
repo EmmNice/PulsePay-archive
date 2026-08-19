@@ -125,7 +125,9 @@ function PayWithCard({ walletId }: { walletId?: number }) {
         </div>
         <div>
           <p className="font-semibold text-sm">Pay with Debit / Credit Card</p>
-          <p className="text-xs text-muted-foreground">Instant funding via Flutterwave — all Nigerian cards accepted</p>
+          {/* No processor named: which gateway clears the card is our arrangement,
+              not something the customer chose or can act on. */}
+          <p className="text-xs text-muted-foreground">Instant funding — all Nigerian cards accepted</p>
         </div>
       </div>
 
@@ -173,7 +175,7 @@ function PayWithCard({ walletId }: { walletId?: number }) {
         </Button>
 
         <p className="text-caption text-center text-muted-foreground">
-          Secured by Flutterwave · 256-bit SSL encryption
+          Secured payment · 256-bit SSL encryption
         </p>
       </div>
     </div>

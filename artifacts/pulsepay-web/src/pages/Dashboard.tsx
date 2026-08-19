@@ -253,7 +253,9 @@ export default function Dashboard() {
     : "text-subheading";
 
   const accountNumber = virtualAccount?.accountNumber;
-  const bankName = virtualAccount?.bankName || "9 Payment Service Bank";
+  // The provider's own bank name is the customer's actual bank and is shown as
+  // given; only the placeholder for a record we do not have yet is generic.
+  const bankName = virtualAccount?.bankName || "Partner Bank";
 
   function copyAccount() {
     if (!accountNumber) return;
