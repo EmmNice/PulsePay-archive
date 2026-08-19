@@ -18,9 +18,9 @@ import { cn } from "@/lib/utils";
 import { NIGERIA_STATES, lgasForState } from "@workspace/nigeria";
 import {
   PEP_OPTIONS,
-  TIER2_IMAGE_FIELDS,
   TIER2_IMAGE_SPEC,
   TIER2_STEPS,
+  TIER2_STEP_IMAGES,
   TIER2_STEP_LABELS,
   buildTier2Documents,
   emptyTier2Draft,
@@ -54,6 +54,20 @@ import { DocumentUpload } from "./DocumentUpload";
  * The field list, the per-step rules and the payload builder live in
  * `@workspace/kyc-tier2`, shared with the mobile app. Two copies of that list is
  * precisely how the clients drifted from the provider in the first place.
+ *
+ * ## Three steps, not five
+ *
+ * This was `document → photos → address → declaration → review`. A customer who came
+ * to verify a NIN counted five screens and said so: *"NIN verification should be one
+ * step not 4 … I thought it NIN other ID and Utility?"* The steps now follow that
+ * framing — `identity`, `selfie`, `residence` — and the images travel with what they
+ * are a photo of, so the ID scans sit under the ID number and the utility bill sits
+ * under the address it proves.
+ *
+ * Nothing was removed from the payload; 9PSB rejects an incomplete §6a bundle, so it
+ * could not be. The `review` screen is gone as a step but its summary is not: it is
+ * rendered compactly above the submit button on `residence`, where the customer can
+ * still check what is about to be sent without being charged a page number for it.
  */
 export function Tier2Wizard({
   idTypes,
@@ -78,9 +92,9 @@ export function Tier2Wizard({
    * chevron the app shell already renders — two back controls a few pixels apart,
    * which is what the customer reported on "Upgrade to Tier 2". Only one of them
    * could be removed: the shell's chevron falls back to browser history, which
-   * leaves the page entirely instead of returning to step 3 of 5.
+   * leaves the page entirely instead of returning to the previous step.
    *
-   * The step state has to stay here — it is a five-part draft, not something the
+   * The step state has to stay here — it is one multi-step draft, not something the
    * page should own — so the handler is passed up through a ref instead. The ref
    * is written in an effect rather than during render so the value the page reads
    * always matches the step that is actually on screen.
@@ -89,7 +103,7 @@ export function Tier2Wizard({
 }) {
   const queryClient = useQueryClient();
 
-  const [step, setStep] = useState<Tier2Step>("document");
+  const [step, setStep] = useState<Tier2Step>("identity");
   const [draft, setDraft] = useState<Tier2Draft>(() => emptyTier2Draft(defaultIdType || "1"));
   const [showErrors, setShowErrors] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -154,7 +168,9 @@ export function Tier2Wizard({
         setSubmitError(
           `Our banking partner still needs: ${missing.join(", ")}. Please check the earlier steps.`,
         );
-        setStep("review");
+        // Stay on `residence` — it carries the submit button and the summary, so the
+        // customer reads the missing list next to the thing it is about.
+        setStep("residence");
         setShowErrors(true);
         return;
       }
@@ -172,7 +188,7 @@ export function Tier2Wizard({
   };
 
   const goBack = useCallback(() => {
-    if (step === "document") {
+    if (step === TIER2_STEPS[0]) {
       onCancel();
       return;
     }
@@ -239,12 +255,12 @@ export function Tier2Wizard({
         </div>
       )}
 
-      {/* ── Step 1: document ─────────────────────────────────────────────── */}
-      {step === "document" && (
+      {/* ── Step 1: identity — the ID's details AND its two scans ────────── */}
+      {step === "identity" && (
         <div className="space-y-4">
           <StepIntro
-            title="Your identity document"
-            body="Our banking partner accepts a NIN, driver's licence, voter's card or international passport."
+            title="Your ID"
+            body="Enter the details, then photograph both sides. Our banking partner accepts a NIN, driver's licence, voter's card or international passport."
           />
           <Field label="Document type" error={err("idType")}>
             <Select
@@ -308,42 +324,44 @@ export function Tier2Wizard({
           <p className="text-xs text-muted-foreground">
             A NIN does not expire, so no expiry date is needed for it.
           </p>
-        </div>
-      )}
 
-      {/* ── Step 2: photos ──────────────────────────────────────────────── */}
-      {step === "photos" && (
-        <div className="space-y-4">
-          <StepIntro
-            title="Photos of you and your document"
-            body="Five images are required by our banking partner. Keep each one clear and readable."
+          {/*
+            The ID card scans, directly under the number they carry. These used to be
+            two of five uploads on a separate "Photos" screen, which meant the
+            customer typed a number here and photographed the card it came from two
+            screens later.
+          */}
+          <StepImages
+            fields={TIER2_STEP_IMAGES.identity}
+            draft={draft}
+            onChange={setImage}
+            error={err("images") ? errors.images : undefined}
           />
-          {TIER2_IMAGE_FIELDS.map((field) => (
-            <DocumentUpload
-              key={field}
-              label={TIER2_IMAGE_SPEC[field].label}
-              help={TIER2_IMAGE_SPEC[field].help}
-              value={draft.images[field]}
-              onChange={(image) => setImage(field, image)}
-            />
-          ))}
-          {err("images") && (
-            <p className="text-sm text-destructive" role="alert">
-              {errors.images}
-            </p>
-          )}
-          <p className="text-center text-xs text-muted-foreground">
-            Attached so far: {Math.round(totalImageBytes(draft.images) / 1024)} KB
-          </p>
         </div>
       )}
 
-      {/* ── Step 3: address ─────────────────────────────────────────────── */}
-      {step === "address" && (
+      {/* ── Step 2: selfie — the two pictures of the person ──────────────── */}
+      {step === "selfie" && (
         <div className="space-y-4">
           <StepIntro
-            title="Your residential address"
-            body="This must match the address on the utility bill you attached."
+            title="Your photo"
+            body="A picture of your face and a picture of your signature. Both must be clear and well lit."
+          />
+          <StepImages
+            fields={TIER2_STEP_IMAGES.selfie}
+            draft={draft}
+            onChange={setImage}
+            error={err("images") ? errors.images : undefined}
+          />
+        </div>
+      )}
+
+      {/* ── Step 3: residence — address, utility bill, PEP, summary, submit ─ */}
+      {step === "residence" && (
+        <div className="space-y-4">
+          <StepIntro
+            title="Where you live"
+            body="This must match the address on the utility bill you attach below."
           />
           <Field label="House number" error={err("houseNumber")}>
             <Input
@@ -431,99 +449,81 @@ export function Tier2Wizard({
               data-testid="input-place-of-birth"
             />
           </Field>
-        </div>
-      )}
-
-      {/* ── Step 4: declaration ─────────────────────────────────────────── */}
-      {step === "declaration" && (
-        <div className="space-y-3">
-          <StepIntro
-            title="Regulatory declaration"
-            body="Nigerian regulation requires us to ask whether you are a politically exposed person. Answering yes does not stop your upgrade — it only adds a compliance review."
+          {/*
+            The utility bill sits with the address it is evidence for, rather than
+            three screens away in a bundle of five unrelated uploads.
+          */}
+          <StepImages
+            fields={TIER2_STEP_IMAGES.residence}
+            draft={draft}
+            onChange={setImage}
+            error={err("images") ? errors.images : undefined}
           />
-          {PEP_OPTIONS.map((option) => {
-            const active = draft.pep === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                onClick={() => set("pep", option.value)}
-                className={cn(
-                  "flex w-full items-center gap-3 rounded-xl border px-4 py-3.5 text-left text-sm transition-colors",
-                  active
-                    ? "border-primary bg-primary-surface font-semibold text-foreground"
-                    : "border-border bg-card text-muted-foreground hover:bg-muted",
-                )}
-                data-testid={`pep-${option.value}`}
-                role="radio"
-                aria-checked={active}
-              >
-                <span
-                  className={cn(
-                    "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2",
-                    active ? "border-primary bg-primary-fill text-primary-foreground" : "border-border",
-                  )}
-                >
-                  {active && <Check className="h-3 w-3" />}
-                </span>
-                {option.label}
-              </button>
-            );
-          })}
-          {err("pep") && (
-            <p className="text-sm text-destructive" role="alert">
-              {errors.pep}
+
+          {/*
+            The PEP declaration. This had its own screen, which is hard to justify for
+            one radio group — and it is a question about the customer's standing, which
+            belongs with the rest of their circumstances rather than alone.
+          */}
+          <div className="space-y-2 pt-1">
+            <p className="text-sm font-semibold text-foreground">
+              Are you a politically exposed person?
             </p>
-          )}
-        </div>
-      )}
+            <p className="text-xs text-muted-foreground">
+              Nigerian regulation requires us to ask. Answering yes does not stop your
+              upgrade — it only adds a compliance review.
+            </p>
+            {PEP_OPTIONS.map((option) => {
+              const active = draft.pep === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  onClick={() => set("pep", option.value)}
+                  className={cn(
+                    "flex w-full items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm transition-colors",
+                    active
+                      ? "border-primary bg-primary-surface font-semibold text-foreground"
+                      : "border-border bg-card text-muted-foreground hover:bg-muted",
+                  )}
+                  data-testid={`pep-${option.value}`}
+                  role="radio"
+                  aria-checked={active}
+                >
+                  <span
+                    className={cn(
+                      "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2",
+                      active ? "border-primary bg-primary-fill text-primary-foreground" : "border-border",
+                    )}
+                  >
+                    {active && <Check className="h-3 w-3" />}
+                  </span>
+                  {option.label}
+                </button>
+              );
+            })}
+            {err("pep") && (
+              <p className="text-sm text-destructive" role="alert">
+                {errors.pep}
+              </p>
+            )}
+          </div>
 
-      {/* ── Step 5: review ─────────────────────────────────────────────── */}
-      {step === "review" && (
-        <div className="space-y-4">
-          <StepIntro
-            title="Check your details"
-            body="These go to our banking partner exactly as shown. Use Edit to correct anything."
-          />
-          <ReviewCard
-            title="Document"
-            onEdit={() => setStep("document")}
-            rows={[
-              ["Type", selectedType?.label ?? draft.idType],
-              ["Number", draft.idNumber || "—"],
-              ["Issued", draft.idIssueDate || "—"],
-              ...(requiresExpiry(draft.idType)
-                ? ([["Expires", draft.idExpiryDate || "—"]] as [string, string][])
-                : []),
-            ]}
-          />
-          <ReviewCard
-            title="Photos"
-            onEdit={() => setStep("photos")}
-            rows={TIER2_IMAGE_FIELDS.map((f) => [
-              TIER2_IMAGE_SPEC[f].label,
-              draft.images[f] ? "Attached" : "Missing",
-            ])}
-          />
-          <ReviewCard
-            title="Address"
-            onEdit={() => setStep("address")}
-            rows={[
-              ["House number", draft.houseNumber || "—"],
-              ["Street", draft.streetName || "—"],
-              ["Landmark", draft.nearestLandmark || "—"],
-              ["City", draft.city || "—"],
-              ["State", draft.state || "—"],
-              ["LGA", draft.localGovernment || "—"],
-              ...(draft.placeOfBirth
-                ? ([["Place of birth", draft.placeOfBirth]] as [string, string][])
-                : []),
-            ]}
-          />
-          <ReviewCard
-            title="Declaration"
-            onEdit={() => setStep("declaration")}
-            rows={[["Politically exposed", draft.pep === "true" ? "Yes" : "No"]]}
+          {/*
+            The summary, immediately above submit.
+
+            This is what the `review` step used to be. The check it offered was worth
+            keeping — a customer about to hand over an ID number and five photos should
+            see what is going — but a screen that collected nothing was the fifth of
+            five, and being counted through it is what the complaint was about. So it
+            is one card, not a page: a line per group, with Edit links back to the two
+            steps that are not on screen.
+          */}
+          <SubmitSummary
+            draft={draft}
+            idTypeLabel={selectedType?.label ?? draft.idType}
+            onEditIdentity={() => setStep("identity")}
+            onEditSelfie={() => setStep("selfie")}
           />
 
           {!complete && (
@@ -550,9 +550,9 @@ export function Tier2Wizard({
         </div>
       )}
 
-      {/* Nav */}
+      {/* Nav — the last step submits; every other step continues. */}
       <div className="mt-6 space-y-2">
-        {step === "review" ? (
+        {step === TIER2_STEPS[TIER2_STEPS.length - 1] ? (
           <Button
             className="h-11 w-full font-semibold"
             disabled={submit.isPending}
@@ -616,45 +616,155 @@ function Field({
   );
 }
 
-function ReviewCard({
-  title,
-  rows,
-  onEdit,
+/**
+ * The image capture cards belonging to one step, plus that step's image error.
+ *
+ * Extracted because all three steps now render some images — the old wizard had a
+ * single `photos` screen, so this loop existed once inline. Driven by the shared
+ * `TIER2_STEP_IMAGES` map so a step cannot render a card for an image the shared
+ * validator does not check on that step, or vice versa.
+ *
+ * The running total is the whole bundle's, not this step's: the budget 9PSB enforces
+ * is on the request, so a per-step figure would understate what is being sent.
+ */
+function StepImages({
+  fields,
+  draft,
+  onChange,
+  error,
 }: {
-  title: string;
-  rows: [string, string][];
-  onEdit: () => void;
+  fields: readonly Tier2ImageField[];
+  draft: Tier2Draft;
+  onChange: (field: Tier2ImageField, image: CapturedImage | undefined) => void;
+  error?: string;
 }) {
   return (
-    <div className="rounded-xl border border-border/60 bg-card p-4 space-y-2">
+    <div className="space-y-4">
+      {fields.map((field) => (
+        <DocumentUpload
+          key={field}
+          label={TIER2_IMAGE_SPEC[field].label}
+          help={TIER2_IMAGE_SPEC[field].help}
+          value={draft.images[field]}
+          onChange={(image) => onChange(field, image)}
+        />
+      ))}
+      {error && (
+        <p className="text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+      <p className="text-center text-xs text-muted-foreground">
+        Attached so far: {Math.round(totalImageBytes(draft.images) / 1024)} KB
+      </p>
+    </div>
+  );
+}
+
+/**
+ * A compact "here is what we are about to send", rendered above the submit button.
+ *
+ * One line per group rather than the four expandable cards the `review` screen used,
+ * because this has to fit above the submit button without pushing it off screen — the
+ * point is that the customer can check the summary and submit in one view, instead of
+ * being walked to a fifth page to do it.
+ *
+ * Only `identity` and `selfie` get Edit links. The address, bill and PEP answer are
+ * on this screen already, a scroll away, so a link back to it would be a link to here.
+ */
+function SubmitSummary({
+  draft,
+  idTypeLabel,
+  onEditIdentity,
+  onEditSelfie,
+}: {
+  draft: Tier2Draft;
+  idTypeLabel: string;
+  onEditIdentity: () => void;
+  onEditSelfie: () => void;
+}) {
+  const attached = (field: Tier2ImageField) => !!draft.images[field];
+  const imageSummary = (fields: readonly Tier2ImageField[]) => {
+    const missing = fields.filter((f) => !attached(f));
+    if (!missing.length) return `${fields.length} attached`;
+    return `${missing.map((f) => TIER2_IMAGE_SPEC[f].label).join(", ")} missing`;
+  };
+  const addressLine =
+    [draft.houseNumber, draft.streetName].filter(Boolean).join(" ") +
+    [draft.city, draft.state].filter(Boolean).map((p) => `, ${p}`).join("");
+
+  return (
+    <div
+      className="rounded-xl border border-border/60 bg-card p-3.5 space-y-2"
+      data-testid="tier2-summary"
+    >
       <div className="flex items-center justify-between">
-        <p className="text-sm font-semibold text-foreground">{title}</p>
-        <button
-          type="button"
-          onClick={onEdit}
-          className="text-sm font-semibold text-primary hover:underline"
-        >
-          Edit
-        </button>
+        <p className="text-sm font-semibold text-foreground">What we will send</p>
+        <span className="text-micro uppercase tracking-wide text-muted-foreground">
+          Check before you submit
+        </span>
       </div>
-      <dl className="space-y-1.5">
-        {rows.map(([label, value]) => {
-          const missing = value === "Missing" || value === "—";
-          return (
-            <div key={label} className="flex justify-between gap-3 text-sm">
-              <dt className="text-muted-foreground">{label}</dt>
-              <dd
-                className={cn(
-                  "text-right font-medium",
-                  missing ? "text-destructive" : "text-foreground",
-                )}
-              >
-                {value}
-              </dd>
-            </div>
-          );
-        })}
+      <dl className="space-y-1">
+        <SummaryRow
+          label={idTypeLabel}
+          value={draft.idNumber || "—"}
+          onEdit={onEditIdentity}
+        />
+        <SummaryRow
+          label="ID photos"
+          value={imageSummary(TIER2_STEP_IMAGES.identity)}
+          onEdit={onEditIdentity}
+        />
+        <SummaryRow
+          label="Photo & signature"
+          value={imageSummary(TIER2_STEP_IMAGES.selfie)}
+          onEdit={onEditSelfie}
+        />
+        <SummaryRow label="Address" value={addressLine || "—"} />
+        <SummaryRow label="Local government" value={draft.localGovernment || "—"} />
+        <SummaryRow label="Utility bill" value={imageSummary(TIER2_STEP_IMAGES.residence)} />
+        <SummaryRow
+          label="Politically exposed"
+          value={draft.pep === "true" ? "Yes" : draft.pep === "false" ? "No" : "—"}
+        />
       </dl>
+    </div>
+  );
+}
+
+function SummaryRow({
+  label,
+  value,
+  onEdit,
+}: {
+  label: string;
+  value: string;
+  onEdit?: () => void;
+}) {
+  // "—" and "… missing" both mean the provider would reject this, so both are red.
+  const missing = value === "—" || value.endsWith("missing");
+  return (
+    <div className="flex items-baseline justify-between gap-3 text-sm">
+      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="flex min-w-0 items-baseline gap-2 text-right">
+        <span
+          className={cn(
+            "truncate font-medium",
+            missing ? "text-destructive" : "text-foreground",
+          )}
+        >
+          {value}
+        </span>
+        {onEdit && (
+          <button
+            type="button"
+            onClick={onEdit}
+            className="shrink-0 text-xs font-semibold text-primary hover:underline"
+          >
+            Edit
+          </button>
+        )}
+      </dd>
     </div>
   );
 }

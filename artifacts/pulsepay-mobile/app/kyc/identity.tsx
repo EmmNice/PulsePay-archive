@@ -27,6 +27,7 @@ import {
   stepNumber,
   TIER2_IMAGE_FIELDS,
   TIER2_IMAGE_SPEC,
+  TIER2_STEP_IMAGES,
   TIER2_STEP_LABELS,
   TIER2_STEPS,
   totalImageBytes,
@@ -48,10 +49,24 @@ import {
  * request carrying only an ID number is rejected locally with "Missing required
  * document fields". Collecting all of it is the minimum that works.
  *
- * Fourteen fields and five photos cannot go on one phone screen, so they are split
- * into four short steps plus a review. `lib/kycTier2.ts` owns the field list, the
- * per-step rules and the payload builder, so what the customer is asked for and
- * what the provider is sent can never drift apart.
+ * Fourteen fields and five photos cannot go on one phone screen, so they are split.
+ * `lib/kycTier2.ts` owns the field list, the per-step rules and the payload builder,
+ * so what the customer is asked for and what the provider is sent can never drift
+ * apart.
+ *
+ * ## Three steps, not five
+ *
+ * The split was `document → photos → address → declaration → review`, which followed
+ * the shape of the §6a payload rather than anything a customer recognises. The
+ * complaint was about the count: *"NIN verification should be one step not 4 … I
+ * thought it NIN other ID and Utility?"* Two of those five hardly earned a screen —
+ * `declaration` was one radio group, `review` collected nothing.
+ *
+ * It is now `identity → selfie → residence`, grouped by what the customer is holding,
+ * with each photo on the step for the thing it is a photo of. Nothing left the
+ * payload: 9PSB rejects an incomplete bundle, so this is a regrouping and not a
+ * reduction. The review summary survives as a compact card above the submit button on
+ * `residence`.
  *
  * The state lives in ONE `Tier2Draft` object held for the whole wizard. Going back
  * a step never discards anything — a customer who has photographed four documents
@@ -62,7 +77,7 @@ export default function IdentityScreen() {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
 
-  const [step, setStep] = useState<Tier2Step>('document');
+  const [step, setStep] = useState<Tier2Step>('identity');
   const [draft, setDraft] = useState<Tier2Draft>(() => emptyTier2Draft());
   const [showErrors, setShowErrors] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -174,7 +189,9 @@ export default function IdentityScreen() {
           setSubmitError(
             `Our banking partner still needs: ${missing.join(', ')}. Please check the earlier steps.`,
           );
-          setStep('review');
+          // Stay on `residence`: it holds the submit button and the summary, so the
+          // missing list is read next to the thing it is about.
+          setStep('residence');
           setShowErrors(true);
           return;
         }
@@ -193,7 +210,7 @@ export default function IdentityScreen() {
   };
 
   const goBack = () => {
-    if (step === 'document') {
+    if (step === TIER2_STEPS[0]) {
       router.back();
       return;
     }
@@ -288,12 +305,12 @@ export default function IdentityScreen() {
           />
         ) : null}
 
-        {/* ── Step 1: the document ─────────────────────────────────────────── */}
-        {step === 'document' && (
+        {/* ── Step 1: identity — the ID's details AND its two scans ────────── */}
+        {step === 'identity' && (
           <>
             <StepIntro
-              title="Your identity document"
-              body="Our banking partner accepts a NIN, driver's licence, voter's card or international passport."
+              title="Your ID"
+              body="Enter the details, then photograph both sides. Our banking partner accepts a NIN, driver's licence, voter's card or international passport."
             />
             <SelectField
               label="Document type"
@@ -344,39 +361,43 @@ export default function IdentityScreen() {
             <Text style={[styles.footnote, { color: colors.mutedForeground }]}>
               A NIN does not expire, so no expiry date is needed for it.
             </Text>
-          </>
-        )}
 
-        {/* ── Step 2: photos ───────────────────────────────────────────────── */}
-        {step === 'photos' && (
-          <>
-            <StepIntro
-              title="Photos of you and your document"
-              body="Five images are required by our banking partner. Keep each one clear and readable."
+            {/*
+              The ID card scans, directly under the number they carry. These were two
+              of five uploads on a separate "Photos" screen, so the customer typed a
+              number here and photographed the card it came from two screens later.
+            */}
+            <StepImages
+              fields={TIER2_STEP_IMAGES.identity}
+              draft={draft}
+              onChange={setImage}
+              error={err('images') ? errors.images : undefined}
             />
-            {TIER2_IMAGE_FIELDS.map((field) => (
-              <DocumentCapture
-                key={field}
-                label={TIER2_IMAGE_SPEC[field].label}
-                help={TIER2_IMAGE_SPEC[field].help}
-                selfie={TIER2_IMAGE_SPEC[field].selfie}
-                value={draft.images[field]}
-                onChange={(image) => setImage(field, image)}
-              />
-            ))}
-            {err('images') ? <Banner tone="error" message={errors.images!} /> : null}
-            <Text style={[styles.footnote, { color: colors.mutedForeground }]}>
-              Attached so far: {Math.round(totalImageBytes(draft.images) / 1024)} KB
-            </Text>
           </>
         )}
 
-        {/* ── Step 3: address ──────────────────────────────────────────────── */}
-        {step === 'address' && (
+        {/* ── Step 2: selfie — the two pictures of the person ──────────────── */}
+        {step === 'selfie' && (
           <>
             <StepIntro
-              title="Your residential address"
-              body="This must match the address on the utility bill you attached."
+              title="Your photo"
+              body="A picture of your face and a picture of your signature. Both must be clear and well lit."
+            />
+            <StepImages
+              fields={TIER2_STEP_IMAGES.selfie}
+              draft={draft}
+              onChange={setImage}
+              error={err('images') ? errors.images : undefined}
+            />
+          </>
+        )}
+
+        {/* ── Step 3: residence — address, bill, PEP, summary, submit ──────── */}
+        {step === 'residence' && (
+          <>
+            <StepIntro
+              title="Where you live"
+              body="This must match the address on the utility bill you attach below."
             />
             <FormInput
               label="House number"
@@ -437,95 +458,75 @@ export default function IdentityScreen() {
               onChangeText={(t) => set('placeOfBirth', t)}
               autoCapitalize="words"
             />
-          </>
-        )}
-
-        {/* ── Step 4: declaration ──────────────────────────────────────────── */}
-        {step === 'declaration' && (
-          <>
-            <StepIntro
-              title="Regulatory declaration"
-              body="Nigerian regulation requires us to ask whether you are a politically exposed person. Answering yes does not stop your upgrade — it only adds a compliance review."
-            />
-            {PEP_OPTIONS.map((option) => {
-              const active = draft.pep === option.value;
-              return (
-                <TouchableOpacity
-                  key={option.value}
-                  onPress={() => set('pep', option.value)}
-                  style={[
-                    styles.pepRow,
-                    {
-                      backgroundColor: active ? `${colors.primary}12` : colors.card,
-                      borderColor: active ? colors.primary : colors.border,
-                      borderRadius: colors.radius,
-                    },
-                  ]}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected: active }}
-                >
-                  <Feather
-                    name={active ? 'check-circle' : 'circle'}
-                    size={18}
-                    color={active ? colors.primary : colors.mutedForeground}
-                  />
-                  <Text style={[styles.pepText, { color: colors.foreground }]}>
-                    {option.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-            {err('pep') ? <Banner tone="error" message={errors.pep!} /> : null}
-          </>
-        )}
-
-        {/* ── Step 5: review ──────────────────────────────────────────────── */}
-        {step === 'review' && (
-          <>
-            <StepIntro
-              title="Check your details"
-              body="These go to our banking partner exactly as shown. Tap any section to correct it."
+            {/*
+              The utility bill sits with the address it is evidence for, rather than
+              three screens away in a bundle of five unrelated uploads.
+            */}
+            <StepImages
+              fields={TIER2_STEP_IMAGES.residence}
+              draft={draft}
+              onChange={setImage}
+              error={err('images') ? errors.images : undefined}
             />
 
-            <ReviewCard
-              title="Document"
-              onEdit={() => setStep('document')}
-              rows={[
-                ['Type', selectedType?.label ?? draft.idType],
-                ['Number', draft.idNumber || '—'],
-                ['Issued', draft.idIssueDate || '—'],
-                ...(requiresExpiry(draft.idType)
-                  ? ([['Expires', draft.idExpiryDate || '—']] as [string, string][])
-                  : []),
-              ]}
-            />
-            <ReviewCard
-              title="Photos"
-              onEdit={() => setStep('photos')}
-              rows={TIER2_IMAGE_FIELDS.map((f) => [
-                TIER2_IMAGE_SPEC[f].label,
-                draft.images[f] ? 'Attached' : 'Missing',
-              ])}
-            />
-            <ReviewCard
-              title="Address"
-              onEdit={() => setStep('address')}
-              rows={[
-                ['House number', draft.houseNumber || '—'],
-                ['Street', draft.streetName || '—'],
-                ['Landmark', draft.nearestLandmark || '—'],
-                ['City', draft.city || '—'],
-                ['State', draft.state || '—'],
-                ['LGA', draft.localGovernment || '—'],
-                ...(draft.placeOfBirth
-                  ? ([['Place of birth', draft.placeOfBirth]] as [string, string][])
-                  : []),
-              ]}
-            />
-            <ReviewCard
-              title="Declaration"
-              onEdit={() => setStep('declaration')}
-              rows={[['Politically exposed', draft.pep === 'true' ? 'Yes' : 'No']]}
+            {/*
+              The PEP declaration. This had a screen to itself, which is hard to
+              justify for one radio group — and it is a question about the customer's
+              standing, which belongs with the rest of their circumstances.
+            */}
+            <View style={styles.pepBlock}>
+              <Text style={[styles.pepQuestion, { color: colors.foreground }]}>
+                Are you a politically exposed person?
+              </Text>
+              <Text style={[styles.pepHelp, { color: colors.mutedForeground }]}>
+                Nigerian regulation requires us to ask. Answering yes does not stop your
+                upgrade — it only adds a compliance review.
+              </Text>
+              {PEP_OPTIONS.map((option) => {
+                const active = draft.pep === option.value;
+                return (
+                  <TouchableOpacity
+                    key={option.value}
+                    onPress={() => set('pep', option.value)}
+                    style={[
+                      styles.pepRow,
+                      {
+                        backgroundColor: active ? `${colors.primary}12` : colors.card,
+                        borderColor: active ? colors.primary : colors.border,
+                        borderRadius: colors.radius,
+                      },
+                    ]}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: active }}
+                  >
+                    <Feather
+                      name={active ? 'check-circle' : 'circle'}
+                      size={18}
+                      color={active ? colors.primary : colors.mutedForeground}
+                    />
+                    <Text style={[styles.pepText, { color: colors.foreground }]}>
+                      {option.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+              {err('pep') ? <Banner tone="error" message={errors.pep!} /> : null}
+            </View>
+
+            {/*
+              The summary, immediately above submit.
+
+              This is what the `review` step used to be. The check was worth keeping — a
+              customer about to hand over an ID number and five photos should see what is
+              going — but a screen that collected nothing was the fifth of five, and being
+              counted through it is what the complaint was about. So it is one card, not a
+              page, with taps back to the two steps that are not on screen.
+            */}
+            <SubmitSummary
+              draft={draft}
+              idTypeLabel={selectedType?.label ?? draft.idType}
+              onEditIdentity={() => setStep('identity')}
+              onEditSelfie={() => setStep('selfie')}
             />
 
             {!complete ? (
@@ -544,8 +545,8 @@ export default function IdentityScreen() {
           </>
         )}
 
-        {/* Nav */}
-        {step === 'review' ? (
+        {/* Nav — the last step submits; every other step continues. */}
+        {step === TIER2_STEPS[TIER2_STEPS.length - 1] ? (
           <Button
             title="Submit to our banking partner"
             onPress={() => {
@@ -586,16 +587,97 @@ function StepIntro({ title, body }: { title: string; body: string }) {
   );
 }
 
-function ReviewCard({
-  title,
-  rows,
-  onEdit,
+/**
+ * The capture cards belonging to one step, plus that step's image error.
+ *
+ * Extracted because all three steps now capture something — the old wizard had a
+ * single `photos` screen, so this loop existed once inline. Driven by the shared
+ * `TIER2_STEP_IMAGES` map, so a step cannot show a card for an image the shared
+ * validator does not check on that step, or the other way round.
+ *
+ * The running total is the whole bundle's, not this step's: 9PSB's budget applies to
+ * the request, so a per-step figure would understate what is being sent.
+ */
+function StepImages({
+  fields,
+  draft,
+  onChange,
+  error,
 }: {
-  title: string;
-  rows: [string, string][];
-  onEdit: () => void;
+  fields: readonly (typeof TIER2_IMAGE_FIELDS)[number][];
+  draft: Tier2Draft;
+  onChange: (
+    field: (typeof TIER2_IMAGE_FIELDS)[number],
+    image: CapturedImage | undefined,
+  ) => void;
+  error?: string;
 }) {
   const colors = useColors();
+  return (
+    <>
+      {fields.map((field) => (
+        <DocumentCapture
+          key={field}
+          label={TIER2_IMAGE_SPEC[field].label}
+          help={TIER2_IMAGE_SPEC[field].help}
+          selfie={TIER2_IMAGE_SPEC[field].selfie}
+          value={draft.images[field]}
+          onChange={(image) => onChange(field, image)}
+        />
+      ))}
+      {error ? <Banner tone="error" message={error} /> : null}
+      <Text style={[styles.footnote, { color: colors.mutedForeground }]}>
+        Attached so far: {Math.round(totalImageBytes(draft.images) / 1024)} KB
+      </Text>
+    </>
+  );
+}
+
+/**
+ * A compact "here is what we are about to send", rendered above the submit button.
+ *
+ * One line per group rather than the four cards the `review` screen used, because on a
+ * phone this has to sit above the submit button without burying it — the point is that
+ * the customer checks and submits in one place, instead of being walked to a fifth
+ * screen to do it.
+ *
+ * Only `identity` and `selfie` get Edit taps. The address, bill and PEP answer are on
+ * this screen already, so a link back to it would be a link to here.
+ */
+function SubmitSummary({
+  draft,
+  idTypeLabel,
+  onEditIdentity,
+  onEditSelfie,
+}: {
+  draft: Tier2Draft;
+  idTypeLabel: string;
+  onEditIdentity: () => void;
+  onEditSelfie: () => void;
+}) {
+  const colors = useColors();
+  const imageSummary = (fields: readonly (typeof TIER2_IMAGE_FIELDS)[number][]) => {
+    const missing = fields.filter((f) => !draft.images[f]);
+    if (!missing.length) return `${fields.length} attached`;
+    return `${missing.map((f) => TIER2_IMAGE_SPEC[f].label).join(', ')} missing`;
+  };
+  const addressLine =
+    [draft.houseNumber, draft.streetName].filter(Boolean).join(' ') +
+    [draft.city, draft.state]
+      .filter(Boolean)
+      .map((part) => `, ${part}`)
+      .join('');
+
+  const rows: [string, string, (() => void)?][] = [
+    [idTypeLabel, draft.idNumber || '—', onEditIdentity],
+    ['ID photos', imageSummary(TIER2_STEP_IMAGES.identity), onEditIdentity],
+    ['Photo & signature', imageSummary(TIER2_STEP_IMAGES.selfie), onEditSelfie],
+    ['Address', addressLine || '—'],
+    ['Local government', draft.localGovernment || '—'],
+    ['Utility bill', imageSummary(TIER2_STEP_IMAGES.residence)],
+    ['Politically exposed', draft.pep === 'true' ? 'Yes' : draft.pep === 'false' ? 'No' : '—'],
+  ];
+
   return (
     <View
       style={[
@@ -604,25 +686,33 @@ function ReviewCard({
       ]}
     >
       <View style={styles.reviewHead}>
-        <Text style={[styles.reviewTitle, { color: colors.foreground }]}>{title}</Text>
-        <TouchableOpacity onPress={onEdit} hitSlop={8} accessibilityRole="button">
-          <Text style={[styles.reviewEdit, { color: colors.primary }]}>Edit</Text>
-        </TouchableOpacity>
+        <Text style={[styles.reviewTitle, { color: colors.foreground }]}>What we will send</Text>
+        <Text style={[styles.reviewHint, { color: colors.mutedForeground }]}>
+          Check before you submit
+        </Text>
       </View>
-      {rows.map(([label, value]) => {
-        const missing = value === 'Missing' || value === '—';
+      {rows.map(([label, value, onEdit]) => {
+        // '—' and '… missing' both mean 9PSB would reject this, so both read red.
+        const missing = value === '—' || value.endsWith('missing');
         return (
           <View key={label} style={styles.reviewRow}>
             <Text style={[styles.reviewLabel, { color: colors.mutedForeground }]}>{label}</Text>
-            <Text
-              style={[
-                styles.reviewValue,
-                { color: missing ? colors.destructive : colors.foreground },
-              ]}
-              numberOfLines={2}
-            >
-              {value}
-            </Text>
+            <View style={styles.reviewValueGroup}>
+              <Text
+                style={[
+                  styles.reviewValue,
+                  { color: missing ? colors.destructive : colors.foreground },
+                ]}
+                numberOfLines={2}
+              >
+                {value}
+              </Text>
+              {onEdit ? (
+                <TouchableOpacity onPress={onEdit} hitSlop={8} accessibilityRole="button">
+                  <Text style={[styles.reviewEdit, { color: colors.primary }]}>Edit</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
           </View>
         );
       })}
@@ -647,6 +737,9 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     textAlign: 'center',
   },
+  pepBlock: { gap: 8 },
+  pepQuestion: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  pepHelp: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
   pepRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -658,9 +751,18 @@ const styles = StyleSheet.create({
   reviewCard: { borderWidth: StyleSheet.hairlineWidth, padding: 14, gap: 8 },
   reviewHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   reviewTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
+  reviewHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
   reviewEdit: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   reviewRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
   reviewLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5 },
+  /* Value and its Edit tap share the right-hand column, so the row stays one line. */
+  reviewValueGroup: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 8,
+    flexShrink: 1,
+    justifyContent: 'flex-end',
+  },
   reviewValue: {
     fontFamily: 'PlusJakartaSans_500Medium',
     fontSize: 12.5,

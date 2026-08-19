@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import {
   TIER2_IMAGE_FIELDS,
+  TIER2_STEPS,
   buildTier2Documents,
   emptyTier2Draft,
   isTier2Complete,
@@ -28,6 +29,9 @@ const SRC = join(__dirname, "..");
 const kycPage = readFileSync(join(SRC, "pages", "KYC.tsx"), "utf8");
 const wizard = readFileSync(join(SRC, "features", "kyc", "Tier2Wizard.tsx"), "utf8");
 const upload = readFileSync(join(SRC, "features", "kyc", "DocumentUpload.tsx"), "utf8");
+
+/** Fixed so the issue-date and expiry rules do not drift with the wall clock. */
+const NOW = new Date("2026-08-18T12:00:00.000Z");
 
 const img = (bytes = 1000): CapturedImage => ({ uri: "data:image/jpeg;base64,AAAA", base64: "AAAA", bytes });
 
@@ -80,6 +84,117 @@ describe("web Tier 2 submission", () => {
   it("surfaces the provider's missing-field list by name", () => {
     expect(wizard).toContain("missing");
     expect(wizard).toMatch(/still needs/i);
+  });
+});
+
+/**
+ * Three steps, not five.
+ *
+ * The wizard was `document → photos → address → declaration → review`, split along the
+ * sections of the §6a payload. The customer counted the screens and said so: "NIN
+ * verification should be one step not 4 … I thought it NIN other ID and Utility?"
+ * `declaration` was a single radio group and `review` collected nothing at all.
+ *
+ * Source-level for the same reason as the rest of this file: the failure mode is a page
+ * that stops rendering a section of the bundle, which is only visible in what the page
+ * renders. The behavioural half — that each mandatory field is still validated by
+ * exactly one step, and that dropping any one of them leaves the draft incomplete — is
+ * pinned against the adapter's own requirement list in the shared package's suite,
+ * `artifacts/pulsepay-mobile/lib/__tests__/kycTier2.test.ts`. It is asserted once
+ * because there is one implementation; two copies of that table is how the clients
+ * drifted from the provider in the first place.
+ */
+describe("web Tier 2 is three steps", () => {
+  it("exposes exactly three steps from the shared package", () => {
+    expect(TIER2_STEPS.length).toBe(3);
+    expect([...TIER2_STEPS]).toEqual(["identity", "selfie", "residence"]);
+  });
+
+  it("renders a branch for each of the three, and none for the two that were dropped", () => {
+    for (const step of TIER2_STEPS) {
+      expect(wizard, `step "${step}" must render`).toContain(`step === "${step}"`);
+    }
+    // A screen that collects nothing, and a screen holding one radio group.
+    expect(wizard).not.toContain('step === "review"');
+    expect(wizard).not.toContain('step === "declaration"');
+    expect(wizard).not.toContain('step === "photos"');
+  });
+
+  it("draws the rail and the step counter from TIER2_STEPS, so it shows 3", () => {
+    // Derived, not hard-coded — the rail cannot disagree with the wizard.
+    expect(wizard).toContain("TIER2_STEPS.map");
+    expect(wizard).toContain("{TIER2_STEPS.length}");
+    expect(wizard).not.toMatch(/Step \{stepNumber\(step\)\} of 5/);
+  });
+
+  it("puts each image on the step that owns it, per the shared map", () => {
+    // The five uploads used to sit together on their own screen, which is why that
+    // screen existed. They now travel with what they are a photo of.
+    expect(wizard).toContain("TIER2_STEP_IMAGES.identity");
+    expect(wizard).toContain("TIER2_STEP_IMAGES.selfie");
+    expect(wizard).toContain("TIER2_STEP_IMAGES.residence");
+    // Rendering the whole list on one step would be the old screen coming back.
+    expect(wizard).not.toContain("TIER2_IMAGE_FIELDS.map");
+  });
+
+  it("keeps the PEP question on residence rather than giving it a screen", () => {
+    const residence = wizard.slice(wizard.indexOf('step === "residence"'));
+    expect(residence).toContain("PEP_OPTIONS.map");
+    expect(residence).toContain('data-testid={`pep-${option.value}`}');
+  });
+
+  it("shows the summary immediately above the submit button", () => {
+    // The review screen's one useful job, kept — without a page number of its own.
+    const summaryAt = wizard.indexOf("<SubmitSummary");
+    const submitAt = wizard.indexOf('data-testid="button-submit-tier2"');
+    expect(summaryAt).toBeGreaterThan(-1);
+    expect(submitAt).toBeGreaterThan(-1);
+    expect(summaryAt).toBeLessThan(submitAt);
+    // And it summarises rather than collects: no inputs inside it.
+    const summary = wizard.slice(wizard.indexOf("function SubmitSummary"));
+    expect(summary.slice(0, summary.indexOf("function SummaryRow"))).not.toContain("<Input");
+  });
+
+  it("submits from the last step, whichever step that is", () => {
+    // Naming "review" here is what made the submit button unreachable when the step
+    // list changed; deriving it from the array cannot go stale.
+    expect(wizard).toContain("step === TIER2_STEPS[TIER2_STEPS.length - 1]");
+    expect(wizard).toContain("if (step === TIER2_STEPS[0])");
+  });
+
+  it("still gates submit on the whole bundle, not just the visible step", () => {
+    // `residence` validates its own fields only, so submit must ask isTier2Complete.
+    expect(wizard).toContain("isTier2Complete(draft)");
+    expect(wizard).toMatch(/if \(!complete\) \{\s*setShowErrors\(true\);/);
+  });
+
+  it("keeps the single back control introduced alongside this wizard", () => {
+    // The header chevron drives goBack through backRef; the wizard draws no button.
+    expect(wizard).toContain("backRef.current = goBack");
+    expect(wizard).not.toContain('data-testid="button-tier2-back"');
+  });
+});
+
+describe("no mandatory field lost in the regrouping", () => {
+  it("is incomplete when any single image is dropped", () => {
+    // Cheap, table-free companion to the shared suite's full field matrix: each of the
+    // five images now lives on a different step than it used to, and any one of them
+    // missing must still block submission — 9PSB rejects a short bundle.
+    for (const field of TIER2_IMAGE_FIELDS) {
+      const draft = completeDraft();
+      delete draft.images[field];
+      expect(isTier2Complete(draft, NOW), `${field} must still be mandatory`).toBe(false);
+    }
+  });
+
+  it("is incomplete when the PEP answer is lost with its old screen", () => {
+    // The `declaration` step is gone; the question it asked is not.
+    expect(isTier2Complete({ ...completeDraft(), pep: "" }, NOW)).toBe(false);
+  });
+
+  it("is incomplete when an address field is lost with the review gate", () => {
+    expect(isTier2Complete({ ...completeDraft(), nearestLandmark: "" }, NOW)).toBe(false);
+    expect(isTier2Complete({ ...completeDraft(), localGovernment: "" }, NOW)).toBe(false);
   });
 });
 
