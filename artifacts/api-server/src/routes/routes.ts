@@ -6237,7 +6237,7 @@ export async function registerRoutes(
       let cvvVal: string | null = null;
       try {
         // Live cards only: ask the issuer. Mock cards have no issuer to ask.
-        const live = await cardAdapter.getCard(cardId);
+        const live = await cardAdapter.getCard(cardId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
         cvvVal = (live as any)?.cvv ?? null;
       } catch {
         cvvVal = null;
@@ -7742,7 +7742,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (!card) { res.status(404).json({ message: "Card not found." }); return; }
       if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
 
-      const tokens = await cardAdapter.getMerchantTokens(cardId);
+      const tokens = await cardAdapter.getMerchantTokens(cardId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
       res.json(tokens);
     } catch (e: any) { internalError(res, e); }
   });
@@ -7760,7 +7760,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
       if (card.status === "frozen") { res.status(400).json({ message: "Unfreeze your card before revoking merchant access." }); return; }
 
-      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId);
+      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
 
       // PCI DSS / CBN Security audit event — log masked merchant identity, never card credentials
       logSecurityEvent("card_token_revoked", {
@@ -7792,7 +7792,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, targetUserId)));
       if (!card) { res.status(404).json({ message: "Card not found for this user." }); return; }
 
-      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId);
+      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
 
       // Security event: admin override with both admin ID and user ID
       logSecurityEvent("card_token_revoked", {

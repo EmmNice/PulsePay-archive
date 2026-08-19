@@ -25,8 +25,11 @@ class PaymentProviderFactoryImpl {
 
   constructor() {
     // Register all built-in providers.
-    // 9PSB is the primary banking provider; Allawee owns virtual cards;
-    // Flutterwave is the fallback for card funding + bills only.
+    // 9PSB is the primary banking provider, and — as of 2026-08-19 — the
+    // intended issuer of NGN virtual cards (not yet live; see
+    // IPaymentProvider.ts's ProviderName doc and cards/provider-routing.ts).
+    // Allawee issues USD virtual cards. Flutterwave is the fallback for card
+    // funding + bills only.
     this.register("psb", PsbAdapter);
     this.register("allawee", AllaweeAdapter);
     this.register("flutterwave", FlutterwaveAdapter);

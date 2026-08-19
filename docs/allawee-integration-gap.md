@@ -5,6 +5,13 @@ engineering audit. Nothing here is speculative: the customer-registration row wa
 confirmed against the live provider, and the rest is a direct reading of
 [the Allawee API docs](https://docs.allawee.com/).
 
+**Scope update, 2026-08-19:** product decision moved NGN virtual card issuance
+to 9PSB (see `docs/9psb-card-issuance-open-questions.md`); Allawee is now the
+issuer for USD cards only. Everything below is unaffected by that split — the
+gap is in Allawee's own request/response contract and applies to whichever
+currency Allawee issues, so it must still be fixed before any real Allawee
+card can be created.
+
 ## Why this was invisible
 
 Every card in the database is a `MOCK-USD-…` / `MOCK-NGN-…` card left over from

@@ -294,10 +294,11 @@ export async function transition(req: TransitionRequest): Promise<TransitionResu
 
   if (providerBacked) {
     try {
+      const cardCurrency = (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN";
       const result =
-        action === "FREEZE" ? await cardAdapter.freezeCard(cardId)
-        : action === "UNFREEZE" ? await cardAdapter.unfreezeCard(cardId)
-        : await cardAdapter.terminateCard(cardId);
+        action === "FREEZE" ? await cardAdapter.freezeCard(cardId, cardCurrency)
+        : action === "UNFREEZE" ? await cardAdapter.unfreezeCard(cardId, cardCurrency)
+        : await cardAdapter.terminateCard(cardId, cardCurrency);
       providerOutcome = "SUCCESS";
       providerResponse = truncate(result ?? { ok: true });
     } catch (e: any) {
@@ -459,7 +460,7 @@ export async function reconcileCard(cardId: string): Promise<ReconcileOutcome> {
 
   let providerCard: any;
   try {
-    providerCard = await cardAdapter.getCard(cardId);
+    providerCard = await cardAdapter.getCard(cardId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
   } catch (e: any) {
     await db.update(virtualCards)
       .set({

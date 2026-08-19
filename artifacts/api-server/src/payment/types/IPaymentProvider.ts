@@ -42,7 +42,19 @@ export type { HealthCheckDTO };
  * Provider scope (do not widen without explicit product-owner approval):
  *   psb         — 9PSB WAAS. Banking: wallets/NUBANs, identity, disbursements,
  *                 transaction verification, statements. PRIMARY.
- *   allawee     — virtual (USD/NGN) cards only.
+ *                 ALSO the intended issuer of NGN virtual cards (product
+ *                 decision, 2026-08-19) — but 9PSB's card-issuance API is not
+ *                 yet documented anywhere PulsePay has access to. Every card
+ *                 method on PsbAdapter throws UnsupportedOperationError until
+ *                 that changes. See docs/9psb-card-issuance-open-questions.md
+ *                 for the exact questions blocking implementation, and
+ *                 `cards/provider-routing.ts` for how NGN card creation is
+ *                 gated on this being ready (NGN_CARDS_VIA_9PSB env var).
+ *   allawee     — virtual USD cards ONLY (as of 2026-08-19; previously issued
+ *                 both currencies). NGN card issuance is moving to 9PSB — see
+ *                 above. Allawee's own integration has separately never worked
+ *                 even for USD (docs/allawee-integration-gap.md); that gap is
+ *                 unrelated to and unaffected by the currency-provider split.
  *   flutterwave — FALLBACK, scoped to ATM/debit-card wallet funding and bills.
  *   mock        — tests only.
  *
@@ -169,6 +181,12 @@ export interface IPaymentProvider {
   verifyCardPayment(reference: string): Promise<CardPaymentVerifyDTO>;
 
   // ── Virtual Cards ──────────────────────────────────────────────────────────
+  // As of 2026-08-19: Allawee issues USD cards, 9PSB is the intended issuer of
+  // NGN cards (pending their card-issuance API docs — see the ProviderName
+  // comment above and cards/provider-routing.ts). Every adapter must still
+  // implement the full set below; an adapter that does not yet support cards
+  // (e.g. PsbAdapter today, FlutterwaveAdapter always) throws
+  // UnsupportedOperationError rather than omitting the method.
   createVirtualCard(params: {
     userId: string;
     currency: string;

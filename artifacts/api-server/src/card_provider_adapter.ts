@@ -11,6 +11,7 @@
 
 import { PaymentProviderFactory } from "./payment/PaymentProviderFactory";
 import { paymentConfig } from "./payment/config/PaymentConfig";
+import { cardProviderNameFor } from "./cards/provider-routing";
 import type { MerchantTokenDTO } from "./payment/types/dtos";
 
 /*
@@ -58,8 +59,22 @@ export interface CardProviderResult {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function getAllawee() {
-  return PaymentProviderFactory.getProvider("allawee");
+/**
+ * Resolve the issuer for a currency.
+ *
+ * USD → Allawee. NGN → 9PSB once `NGN_CARDS_VIA_9PSB=true` is set (which
+ * requires 9PSB's card methods to actually be implemented first — they all
+ * throw `UnsupportedOperationError` today), Allawee otherwise. See
+ * `cards/provider-routing.ts` for the full rationale.
+ *
+ * Every function below that touches an existing card MUST resolve the
+ * provider from THAT CARD'S OWN currency, not assume Allawee — a card created
+ * before a routing flip and one created after it can sit side by side with
+ * different issuers, and freezing/funding/terminating the wrong one is a
+ * silent no-op at best and a wrong-provider API call at worst.
+ */
+function getCardProvider(currency: "USD" | "NGN") {
+  return PaymentProviderFactory.getProvider(cardProviderNameFor(currency));
 }
 
 // ── Card Management ───────────────────────────────────────────────────────────
@@ -70,7 +85,7 @@ export async function createCard(params: {
   nameOnCard: string;
   fundingAmountUsd?: number;
 }): Promise<CardProviderResult> {
-  const card = await getAllawee().createVirtualCard(params);
+  const card = await getCardProvider(params.currency).createVirtualCard(params);
   return {
     cardId: card.cardId,
     maskedNumber: card.maskedNumber,
@@ -88,13 +103,13 @@ export async function createCard(params: {
   };
 }
 
-export async function freezeCard(cardId: string): Promise<{ status: string }> {
-  const result = await getAllawee().freezeVirtualCard(cardId);
+export async function freezeCard(cardId: string, currency: "USD" | "NGN"): Promise<{ status: string }> {
+  const result = await getCardProvider(currency).freezeVirtualCard(cardId);
   return { status: result.status };
 }
 
-export async function unfreezeCard(cardId: string): Promise<{ status: string }> {
-  const result = await getAllawee().unfreezeVirtualCard(cardId);
+export async function unfreezeCard(cardId: string, currency: "USD" | "NGN"): Promise<{ status: string }> {
+  const result = await getCardProvider(currency).unfreezeVirtualCard(cardId);
   return { status: result.status };
 }
 
@@ -106,17 +121,17 @@ export async function unfreezeCard(cardId: string): Promise<{ status: string }> 
  * instead of hitting the provider. Returns null when the issuer has nothing to
  * say — callers must degrade rather than fabricate.
  */
-export async function getCard(cardId: string): Promise<{ cvv?: string; status?: string } | null> {
+export async function getCard(cardId: string, currency: "USD" | "NGN"): Promise<{ cvv?: string; status?: string } | null> {
   try {
-    const card = await getAllawee().getVirtualCard(cardId);
+    const card = await getCardProvider(currency).getVirtualCard(cardId);
     return (card as { cvv?: string; status?: string }) ?? null;
   } catch {
     return null;
   }
 }
 
-export async function terminateCard(cardId: string): Promise<void> {
-  await getAllawee().terminateVirtualCard(cardId);
+export async function terminateCard(cardId: string, currency: "USD" | "NGN"): Promise<void> {
+  await getCardProvider(currency).terminateVirtualCard(cardId);
 }
 
 /**
@@ -136,25 +151,37 @@ export async function fundCardUsdAtIssuer(params: {
   cardId: string;
   amountUsd: number;
 }): Promise<void> {
-  // Delegate real API call to AllaweeAdapter (handles mock internally)
-  await getAllawee().fundVirtualCard(params.cardId, params.amountUsd);
+  // USD is not currency-routed — see getCardProvider — Allawee issues every
+  // USD card regardless of the NGN_CARDS_VIA_9PSB flag, so this can call it
+  // directly rather than resolving through the same helper as NGN calls.
+  await getCardProvider("USD").fundVirtualCard(params.cardId, params.amountUsd);
 }
 
 /**
  * Fund a NGN card directly (no FX conversion, 1:1 NGN).
+ *
+ * NGN cards are always stored locally — no provider API call needed today.
+ * This predates the 9PSB routing split and is unchanged by it: nothing in
+ * 9PSB's available documentation describes a "fund a card" call, so this
+ * function does not speculatively invent one. If 9PSB's card-issuance API
+ * turns out to require an explicit funding call once their docs arrive, this
+ * is the one place to add it — see docs/9psb-card-issuance-open-questions.md.
  */
 export async function fundCardNgn(params: {
   cardId: string;
   amountNgn: number;
 }): Promise<{ amountNgn: number }> {
-  // NGN cards are always stored locally — no provider API call needed
   return { amountNgn: params.amountNgn };
 }
 
 /**
  * Withdraw from card back to wallet.
- * USD card → converts at the wholesale rate (no markup on the way out).
- * NGN card → 1:1.
+ * USD card → converts at the wholesale rate (no markup on the way out), and
+ * calls the issuer (Allawee).
+ * NGN card → 1:1, and — same reasoning as `fundCardNgn` above — does NOT call
+ * the issuer. This was true before the 9PSB routing split (NGN withdrawal has
+ * never called Allawee either) and stays true after it, pending 9PSB's actual
+ * card API contract.
  *
  * The rate is passed in rather than read here, because `cards/fx.ts` is the only
  * module that reads it.
@@ -171,25 +198,26 @@ export async function withdrawFromCard(params: {
       : params.amount;
 
   if (params.currency === "USD") {
-    await getAllawee().withdrawFromVirtualCard(params.cardId, params.amount);
+    await getCardProvider("USD").withdrawFromVirtualCard(params.cardId, params.amount);
   }
 
   return { amountNgn };
 }
 
-export async function getCardTransactions(cardId: string): Promise<any[]> {
-  return getAllawee().getCardTransactions(cardId);
+export async function getCardTransactions(cardId: string, currency: "USD" | "NGN"): Promise<any[]> {
+  return getCardProvider(currency).getCardTransactions(cardId);
 }
 
 // ── Merchant Token Management ─────────────────────────────────────────────────
 
-export async function getMerchantTokens(cardId: string): Promise<MerchantTokenDTO[]> {
-  return getAllawee().listMerchantTokens(cardId);
+export async function getMerchantTokens(cardId: string, currency: "USD" | "NGN"): Promise<MerchantTokenDTO[]> {
+  return getCardProvider(currency).listMerchantTokens(cardId);
 }
 
 export async function revokeMerchantToken(
   cardId: string,
   tokenId: string,
+  currency: "USD" | "NGN",
 ): Promise<{ success: boolean; merchantName: string }> {
-  return getAllawee().revokeMerchantToken(cardId, tokenId);
+  return getCardProvider(currency).revokeMerchantToken(cardId, tokenId);
 }
