@@ -2,11 +2,21 @@ import React, { useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
+import * as Clipboard from 'expo-clipboard';
 import { Feather } from '@expo/vector-icons';
 import { formatNaira } from '@/lib/api';
 
 interface BalanceCardProps {
   balance: number;
+  /** The customer's NUBAN, when one has been provisioned. */
+  accountNumber?: string;
+  /**
+   * The real bank name from the provider. Only the FALLBACK is generic — naming
+   * our provider on a record that has not come back yet tells the customer
+   * nothing and puts a third party's brand in front of them. Same reasoning as
+   * web's AccountState.
+   */
+  bankName?: string;
 }
 
 /**
@@ -27,18 +37,27 @@ interface BalanceCardProps {
  * sitting on top of it. Both circles are now `pointerEvents="none"`, and they
  * are rendered FIRST so the paint order matches the intent as well.
  *
- * ## What is shown, and what is deliberately not
+ * ## What is shown
  *
  * Matches web: "TOTAL BALANCE" / "NGN Wallet", the amount (masked as `₦ *****`
- * when hidden), then Add Money + Send Money.
+ * when hidden), the account-number chip, then Add Money + Send Money.
  *
- * The account number is deliberately NOT shown here. Web renders an
- * `<AccountState/>` chip in this position, but on mobile the customer asked for
- * it to stay off the home screen — it is one tap away under Add Money, which is
- * the only place it is actually needed (to receive a transfer).
+ * The account chip mirrors web's `<AccountState/>`: "Bank | 1234567890" with a
+ * tap-to-copy, because that number is what the customer reads out to receive
+ * money. When no account has been provisioned yet it points at identity
+ * verification rather than rendering an empty gap — an empty space where an
+ * account number should be tells the customer nothing about why it is missing.
  */
-export function BalanceCard({ balance }: BalanceCardProps) {
+export function BalanceCard({ balance, accountNumber, bankName }: BalanceCardProps) {
   const [hidden, setHidden] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const copyAccount = async () => {
+    if (!accountNumber) return;
+    await Clipboard.setStringAsync(accountNumber);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
 
   return (
     <LinearGradient
@@ -79,6 +98,41 @@ export function BalanceCard({ balance }: BalanceCardProps) {
       <Text style={styles.balance} accessibilityLabel={hidden ? 'Balance hidden' : formatNaira(balance)}>
         {hidden ? '₦ *****' : formatNaira(balance)}
       </Text>
+
+      {/*
+        The account number. Deliberately NOT masked by the eye toggle: hiding the
+        balance is about the amount, and a customer who has hidden their balance
+        still needs to be able to read out their account number to receive money.
+      */}
+      {accountNumber ? (
+        <TouchableOpacity
+          style={styles.acctChip}
+          onPress={copyAccount}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel={`Copy account number ${accountNumber}`}
+        >
+          <Text style={styles.acctText}>
+            {bankName || 'Partner Bank'} | {accountNumber}
+          </Text>
+          <Feather
+            name={copied ? 'check' : 'copy'}
+            size={12}
+            color={copied ? '#8FE3B0' : 'rgba(255,255,255,0.6)'}
+          />
+        </TouchableOpacity>
+      ) : (
+        <TouchableOpacity
+          style={styles.acctChip}
+          onPress={() => router.push('/kyc')}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Verify your identity to get your account number"
+        >
+          <Feather name="shield" size={12} color="rgba(255,255,255,0.7)" />
+          <Text style={styles.acctText}>Verify to get your account number</Text>
+        </TouchableOpacity>
+      )}
 
       {/* Add Money / Send Money — the same two primary actions, in the same
           order, as web's balance card. */}
@@ -147,6 +201,19 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     letterSpacing: -0.5,
   },
+  acctChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  acctText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, color: 'rgba(255,255,255,0.92)' },
   actions: { flexDirection: 'row', gap: 12 },
   actionBtn: {
     flex: 1,

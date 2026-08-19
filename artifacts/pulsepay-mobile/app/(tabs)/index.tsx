@@ -159,7 +159,13 @@ export default function HomeScreen() {
       {walletQ.isLoading ? (
         <View style={[styles.balanceSkeleton, { backgroundColor: colors.muted, borderRadius: 20 }]} />
       ) : (
-        <BalanceCard balance={walletQ.data?.balance ?? 0} />
+        <BalanceCard
+          balance={walletQ.data?.balance ?? 0}
+          /* `virtualAccount` is the provisioned NUBAN; `user.accountNumber` is
+             the fallback the wallet endpoint does not always populate. */
+          accountNumber={walletQ.data?.virtualAccount?.accountNumber || user?.accountNumber}
+          bankName={walletQ.data?.virtualAccount?.bankName}
+        />
       )}
 
       {/* Admin-posted promo banners. Renders nothing when there are none, so
