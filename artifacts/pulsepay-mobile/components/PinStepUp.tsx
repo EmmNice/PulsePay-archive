@@ -41,13 +41,34 @@ import { PinPad } from '@/components/PinPad';
  * funding failed with PIN_REQUIRED even when the customer typed the right PIN.
  */
 export function PinStepUp({
+  title = 'Confirm with your transaction PIN',
   summary,
   onComplete,
   error,
   loading,
   attemptsLeft,
   note,
+  footer,
 }: {
+  /**
+   * Which PIN is being asked for.
+   *
+   * There are TWO four-digit PINs in PulsePay and they do different jobs, so the
+   * heading has to name the right one or the customer will type the wrong secret:
+   *
+   *   • **Transaction PIN** — one per account. Authorises money leaving the
+   *     wallet: transfers, card funding, revealing card credentials, terminating
+   *     a card. This is the default.
+   *   • **Card PIN** — one per card. Authorises payments made WITH the card at an
+   *     ATM, a POS terminal, or online. It never authorises anything inside the
+   *     app.
+   *
+   * Getting this wrong is not cosmetic: a customer who types their transaction PIN
+   * into a card-PIN prompt has spent an attempt on the counter that pauses
+   * money-out for 24 hours, and has probably also just set their wallet PIN as
+   * their card PIN.
+   */
+  title?: string;
   /** What the PIN authorises, stated concretely. */
   summary: string;
   onComplete: (pin: string) => void;
@@ -57,6 +78,8 @@ export function PinStepUp({
   attemptsLeft?: number | null;
   /** Extra reassurance under the summary, e.g. where the money goes. */
   note?: string;
+  /** Replaces the standing anti-phishing line when a different one fits better. */
+  footer?: string;
 }) {
   const colors = useColors();
 
@@ -80,9 +103,7 @@ export function PinStepUp({
           <Feather name="shield" size={18} color={colors.primary} />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={[styles.reasonTitle, { color: colors.foreground }]}>
-            Confirm with your transaction PIN
-          </Text>
+          <Text style={[styles.reasonTitle, { color: colors.foreground }]}>{title}</Text>
           <Text style={[styles.reasonBody, { color: colors.mutedForeground }]}>{summary}</Text>
           {note ? (
             <Text style={[styles.reasonNote, { color: colors.mutedForeground }]}>{note}</Text>
@@ -115,7 +136,7 @@ export function PinStepUp({
       ) : null}
 
       <Text style={[styles.footer, { color: colors.mutedForeground }]}>
-        PulsePay will never ask for your PIN by call, SMS or email.
+        {footer ?? 'PulsePay will never ask for your PIN by call, SMS or email.'}
       </Text>
     </ScrollView>
   );

@@ -108,7 +108,7 @@ export default function SecurityCenterScreen() {
             <Text style={[styles.postureText, { color: colors.mutedForeground }]}>{posture.message}</Text>
             {!hasPin ? (
               <Button
-                title="Set your transfer PIN"
+                title="Set your transaction PIN"
                 variant="outline"
                 size="sm"
                 onPress={() => router.push('/(auth)/pin-setup')}
@@ -129,12 +129,35 @@ export default function SecurityCenterScreen() {
         {/* Sign-in & authorisation */}
         <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Sign-in & authorisation</Text>
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          {/*
+            Named "Transaction PIN", and it says what it does NOT cover.
+
+            PulsePay has two four-digit PINs. This one authorises money leaving the
+            wallet. A separate CARD PIN, set per card under Cards → Card Settings,
+            authorises payments made with the card at an ATM, a POS terminal or
+            online. Calling this one "Transfer PIN" with no mention of the other
+            left a customer with two identical-looking secrets and nothing telling
+            them which was which — and typing the wrong one into a card-PIN prompt
+            means handing the secret that moves your money to every terminal you
+            ever tap.
+          */}
           <Row
             icon="key"
-            title="Transfer PIN"
-            subtitle={hasPin ? 'Change or reset your 4-digit PIN' : 'Required to authorise every payment'}
+            title="Transaction PIN"
+            subtitle={
+              hasPin
+                ? 'Authorises transfers and card funding. Not your card PIN.'
+                : 'Required to authorise every payment. Separate from your card PIN.'
+            }
             badge={hasPin ? { label: 'Set', tone: colors.success } : { label: 'Not set', tone: colors.warning }}
             onPress={() => router.push('/(auth)/pin-setup')}
+            colors={colors}
+          />
+          <Row
+            icon="credit-card"
+            title="Card PIN"
+            subtitle="Set per card, for ATM, POS and online card payments"
+            onPress={() => router.push('/(tabs)/cards')}
             colors={colors}
           />
           <Row

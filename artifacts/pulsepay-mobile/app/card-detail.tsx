@@ -4,6 +4,7 @@ import {
   Alert,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
   View,
@@ -22,7 +23,8 @@ import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { computeFundPreview, formatCardAmount, type CardFx } from '@/lib/cardFx';
 import { toUserMessage } from '@/lib/errors';
-import type { Card, CardReveal } from '@/lib/types';
+import { PinPad } from '@/components/PinPad';
+import type { Card, CardReveal, MerchantToken } from '@/lib/types';
 
 /**
  * Card detail — balance, fund, withdraw, reveal, and Card Settings.
@@ -53,7 +55,31 @@ import type { Card, CardReveal } from '@/lib/types';
  * on its own step that states what it authorises, and the PIN travels WITH the
  * debit so the server verifies it once.
  */
-type Mode = 'detail' | 'fund' | 'fund-pin' | 'withdraw' | 'reveal-pin' | 'settings';
+type Mode =
+  | 'detail'
+  | 'fund'
+  | 'fund-pin'
+  | 'withdraw'
+  | 'reveal-pin'
+  | 'settings'
+  /** Set or change the CARD PIN — the one used at ATMs, POS and online. */
+  | 'card-pin'
+  /** Online payments, contactless, per-transaction limit. */
+  | 'card-controls'
+  /** Merchants holding a stored-credential token against this card. */
+  | 'merchants'
+  /** The transaction PIN that authorises irreversible termination. */
+  | 'terminate-pin';
+
+/**
+ * Where the CARD PIN flow is up to.
+ *
+ * Three steps because two different secrets are involved and conflating them would
+ * be a real hazard — see the note on `PinStepUp`'s `title`. The customer chooses a
+ * new CARD PIN, confirms it, and then authorises the change with their
+ * TRANSACTION PIN, which is what the server requires (`pin` + `transferPin`).
+ */
+type CardPinStep = 'enter' | 'confirm' | 'authorise';
 
 /** "4514 1712 3456 5647" — grouped for reading. The raw digits are what gets copied. */
 function groupPan(pan?: string | null): string {
@@ -75,6 +101,14 @@ export default function CardDetailScreen() {
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState<CardReveal | null>(null);
   const [actionError, setActionError] = useState('');
+
+  // Card PIN flow
+  const [cardPinStep, setCardPinStep] = useState<CardPinStep>('enter');
+  const [newCardPin, setNewCardPin] = useState('');
+  const [cardPinError, setCardPinError] = useState('');
+
+  // Card controls
+  const [limitInput, setLimitInput] = useState('');
 
   const cardsQ = useQuery({
     queryKey: ['cards'],
@@ -151,6 +185,17 @@ export default function CardDetailScreen() {
           { text: 'Set PIN', onPress: () => router.push('/security') },
         ],
       );
+      return true;
+    }
+    /*
+     * Termination verifies the transaction PIN with its own bcrypt comparison
+     * rather than through `checkPinForDebit`, so it answers `PIN_INVALID` and
+     * carries no attempt budget. Handled explicitly: falling through to the
+     * generic branch would show "something went wrong" for a mistyped digit.
+     */
+    if (code === 'PIN_INVALID') {
+      setAttemptsLeft(null);
+      setPinError(data.message ?? 'Incorrect transaction PIN.');
       return true;
     }
     if (code === 'ACCOUNT_LOCKED') {
@@ -286,25 +331,150 @@ export default function CardDetailScreen() {
     }
   };
 
+  /**
+   * Set or change the CARD PIN.
+   *
+   * `pin` is the new card PIN; `transferPin` is the account's transaction PIN,
+   * which the server requires as authorisation. Two different secrets in one
+   * request — see `CardPinStep` and the note on `PinStepUp`'s `title` for why the
+   * UI keeps them visibly distinct.
+   */
+  const submitCardPin = async (transferPin: string) => {
+    setBusy(true);
+    setPinError('');
+    try {
+      await api.post(`/api/cards/${cardId}/pin/set`, { pin: newCardPin, transferPin });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await refreshCard();
+      setNewCardPin('');
+      setCardPinStep('enter');
+      resetPinState();
+      setMode('detail');
+      Alert.alert(
+        'Card PIN set',
+        'Use this PIN for ATM, POS and online card payments. It is separate from your PulsePay transaction PIN.',
+      );
+    } catch (err: any) {
+      if (handlePinFailure(err)) return;
+      setPinError(toUserMessage(err, 'card'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Terminate. Irreversible at the issuer, so it takes the transaction PIN. */
+  const submitTerminate = async (transferPin: string) => {
+    setBusy(true);
+    setPinError('');
+    try {
+      await api.delete(`/api/cards/${cardId}`, { transferPin });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await refreshCard();
+      resetPinState();
+      Alert.alert(
+        'Card terminated',
+        'The card was permanently cancelled with the issuer and can no longer be used.',
+      );
+      router.replace('/(tabs)/cards');
+    } catch (err: any) {
+      if (handlePinFailure(err)) return;
+      setPinError(toUserMessage(err, 'card'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Card controls. No PIN — and that is the server's position too.
+   *
+   * Every one of these is RESTRICTIVE or trivially reversible: blocking online
+   * payments, blocking contactless, capping a per-transaction amount. Making a card
+   * safer should never be harder than making it riskier, so a customer who has just
+   * spotted something wrong can clamp down immediately.
+   */
+  const updateControls = async (patch: Record<string, unknown>) => {
+    setBusy(true);
+    setActionError('');
+    try {
+      await api.patch(`/api/cards/${cardId}/controls`, patch);
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      await refreshCard();
+    } catch (err: any) {
+      setActionError(toUserMessage(err, 'card'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /*
+   * Merchants holding a stored credential against this card.
+   *
+   * Fetched from the ISSUER, not from our database, so it reflects what can
+   * actually charge the card rather than what we happen to have recorded.
+   */
+  const merchantsQ = useQuery({
+    queryKey: ['card-merchants', cardId],
+    queryFn: () => api.get<MerchantToken[]>(`/api/cards/${cardId}/merchant-tokens`),
+    enabled: mode === 'merchants' && !!cardId,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const revokeMerchant = async (token: MerchantToken) => {
+    setBusy(true);
+    setActionError('');
+    try {
+      const result = await api.delete<{ merchantName: string }>(
+        `/api/cards/${cardId}/merchant-tokens/${token.id}`,
+      );
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await merchantsQ.refetch();
+      Alert.alert(
+        'Access revoked',
+        `${result?.merchantName ?? token.merchantName} can no longer charge this card.`,
+      );
+    } catch (err: any) {
+      setActionError(toUserMessage(err, 'card'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const balance = card ? (typeof card.balance === 'string' ? parseFloat(card.balance) : card.balance) : 0;
   const last4 = (card?.maskedNumber ?? '').replace(/\D/g, '').slice(-4) || '••••';
 
-  const headerTitle =
-    mode === 'settings'
-      ? 'Card Settings'
-      : mode === 'fund' || mode === 'fund-pin'
-        ? 'Fund Card'
-        : mode === 'withdraw'
-          ? 'Withdraw to Wallet'
-          : mode === 'reveal-pin'
-            ? 'Card Details'
-            : 'Cards';
+  const HEADER_TITLES: Record<Mode, string> = {
+    detail: 'Cards',
+    fund: 'Fund Card',
+    'fund-pin': 'Fund Card',
+    withdraw: 'Withdraw to Wallet',
+    'reveal-pin': 'Card Details',
+    settings: 'Card Settings',
+    'card-pin': 'Card PIN',
+    'card-controls': 'Card Controls',
+    merchants: 'Connected Subscriptions',
+    'terminate-pin': 'Terminate Card',
+  };
+  const headerTitle = HEADER_TITLES[mode];
 
   const goBack = () => {
     setActionError('');
     resetPinState();
     if (mode === 'fund-pin') { setMode('fund'); return; }
     if (mode === 'detail') { router.back(); return; }
+    /*
+     * The card-PIN flow steps BACKWARDS through its own stages rather than
+     * abandoning the whole thing, so a mistyped confirmation does not throw away
+     * the PIN the customer already chose.
+     */
+    if (mode === 'card-pin' && cardPinStep === 'authorise') { setCardPinStep('confirm'); setCardPinError(''); return; }
+    if (mode === 'card-pin' && cardPinStep === 'confirm') { setCardPinStep('enter'); setCardPinError(''); return; }
+    if (mode === 'card-pin') { setNewCardPin(''); setCardPinStep('enter'); setMode('settings'); return; }
+    // The rest are reached from Card Settings, so that is where back goes.
+    if (mode === 'card-controls' || mode === 'merchants' || mode === 'terminate-pin') {
+      setMode('settings');
+      return;
+    }
     setMode('detail');
   };
 
@@ -700,39 +870,35 @@ export default function CardDetailScreen() {
                         ? 'Change your card PIN for POS & ATM'
                         : 'Set a PIN to authorise card payments'
                     }
-                    /*
-                     * Not yet built on mobile. Stated plainly and pointed at web
-                     * rather than rendered as a row that does nothing when tapped —
-                     * a dead control is worse than an honest absence.
-                     */
-                    onPress={() =>
-                      Alert.alert(
-                        'Card PIN',
-                        'Setting a card PIN is available on the PulsePay web app for now. We are bringing it to mobile shortly.',
-                      )
-                    }
+                    onPress={() => {
+                      setNewCardPin('');
+                      setCardPinStep('enter');
+                      setCardPinError('');
+                      resetPinState();
+                      setMode('card-pin');
+                    }}
                   />
                   <SettingsRow
                     icon="sliders"
                     label="Card Controls"
                     hint="Online payments, contactless & spending limits"
-                    onPress={() =>
-                      Alert.alert(
-                        'Card Controls',
-                        'Online payment, contactless and spending-limit controls are available on the PulsePay web app for now.',
-                      )
-                    }
+                    onPress={() => {
+                      // Seed the input from the card's current limit, so opening the
+                      // screen and saving cannot silently clear a limit already set.
+                      setLimitInput(
+                        card.spendingLimitUsd === null || card.spendingLimitUsd === undefined
+                          ? ''
+                          : String(card.spendingLimitUsd),
+                      );
+                      setActionError('');
+                      setMode('card-controls');
+                    }}
                   />
                   <SettingsRow
                     icon="link-2"
                     label="Connected Subscriptions"
                     hint="Manage & revoke merchant billing access"
-                    onPress={() =>
-                      Alert.alert(
-                        'Connected Subscriptions',
-                        'Reviewing and revoking merchant billing access is available on the PulsePay web app for now.',
-                      )
-                    }
+                    onPress={() => { setActionError(''); setMode('merchants'); }}
                   />
                   <SettingsRow
                     icon="help-circle"
@@ -750,17 +916,15 @@ export default function CardDetailScreen() {
                         'Terminate this card?',
                         'The card will be cancelled with our card issuer and will stop working immediately.\n\n' +
                           'This cannot be undone — a terminated card can never be reactivated.\n\n' +
-                          'Withdraw any remaining balance first: terminating does not move funds for you.',
+                          (balance > 0
+                            ? `You still have ${formatCardAmount(balance, card.currency)} on this card. Withdraw it first — terminating does not move funds for you.`
+                            : 'Withdraw any remaining balance first: terminating does not move funds for you.'),
                         [
                           { text: 'Cancel', style: 'cancel' },
                           {
-                            text: 'Terminate',
+                            text: 'Continue',
                             style: 'destructive',
-                            onPress: () =>
-                              Alert.alert(
-                                'Terminate on web',
-                                'Terminating a card needs your transaction PIN and is available on the PulsePay web app for now.',
-                              ),
+                            onPress: () => { resetPinState(); setMode('terminate-pin'); },
                           },
                         ],
                       )
@@ -770,9 +934,385 @@ export default function CardDetailScreen() {
                 </View>
               </>
             )}
+
+            {/* ── CARD PIN ── */}
+            {mode === 'card-pin' && (
+              <>
+                {/*
+                  THE TWO PINS, stated before anything is typed.
+
+                  PulsePay has two four-digit secrets and they authorise different
+                  things. Somebody who types their transaction PIN here would set
+                  their wallet PIN as their card PIN — handing the secret that moves
+                  their money to every POS terminal they ever use. So the difference
+                  is spelled out on the screen rather than left to be inferred from
+                  a heading.
+                */}
+                <View
+                  style={[
+                    styles.pinExplain,
+                    { backgroundColor: `${colors.primary}0F`, borderColor: `${colors.primary}2E`, borderRadius: 14 },
+                  ]}
+                >
+                  <Feather name="key" size={17} color={colors.primary} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.pinExplainTitle, { color: colors.foreground }]}>
+                      This is your CARD PIN
+                    </Text>
+                    <Text style={[styles.pinExplainBody, { color: colors.mutedForeground }]}>
+                      You'll use it at ATMs, on POS terminals and for online card payments.
+                      It is <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>not</Text> your
+                      PulsePay transaction PIN, and it never authorises anything inside the app.
+                    </Text>
+                  </View>
+                </View>
+
+                {cardPinStep === 'authorise' ? (
+                  /*
+                   * The last step switches to the TRANSACTION PIN, which is what the
+                   * server requires as authorisation for changing a card PIN
+                   * (`{ pin, transferPin }`). Its own heading names it explicitly so
+                   * the switch between the two secrets is unmistakable.
+                   */
+                  <PinStepUp
+                    title="Now confirm with your transaction PIN"
+                    summary={`Set the card PIN for your card ending ${last4}.`}
+                    note="Your transaction PIN authorises the change. The card PIN you just chose is what you'll use at ATMs and POS."
+                    onComplete={submitCardPin}
+                    error={pinError}
+                    loading={busy}
+                    attemptsLeft={attemptsLeft}
+                  />
+                ) : (
+                  <PinPad
+                    key={cardPinStep}
+                    label={
+                      cardPinStep === 'enter'
+                        ? card.cardPinHash
+                          ? 'Enter your new card PIN'
+                          : 'Choose your card PIN'
+                        : 'Re-enter your card PIN'
+                    }
+                    error={cardPinError}
+                    loading={busy}
+                    onComplete={(pin) => {
+                      if (cardPinStep === 'enter') {
+                        setNewCardPin(pin);
+                        setCardPinError('');
+                        setCardPinStep('confirm');
+                        return;
+                      }
+                      if (pin !== newCardPin) {
+                        /*
+                         * Mismatch returns to the FIRST step, not the second. Asking
+                         * them to re-confirm against a PIN they may have mistyped
+                         * originally would loop them against the wrong target.
+                         */
+                        setCardPinError('Those PINs do not match. Start again.');
+                        setNewCardPin('');
+                        setCardPinStep('enter');
+                        return;
+                      }
+                      setCardPinError('');
+                      resetPinState();
+                      setCardPinStep('authorise');
+                    }}
+                  />
+                )}
+              </>
+            )}
+
+            {/* ── CARD CONTROLS ── */}
+            {mode === 'card-controls' && (
+              <>
+                <Text style={[styles.h2, { color: colors.foreground }]}>Card Controls</Text>
+                <Text style={[styles.subtle, { color: colors.mutedForeground }]}>•••• {last4}</Text>
+
+                <View style={[styles.rows, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                  <ToggleRow
+                    icon="globe"
+                    label="Online Payments"
+                    hint="E-commerce & web purchases"
+                    value={card.onlinePaymentsEnabled !== false}
+                    disabled={busy}
+                    onToggle={(v) => updateControls({ onlinePaymentsEnabled: v })}
+                  />
+                  <ToggleRow
+                    icon="wifi"
+                    label="Contactless / Tap-to-Pay"
+                    hint="NFC & tap payments at POS"
+                    value={card.contactlessEnabled !== false}
+                    disabled={busy}
+                    onToggle={(v) => updateControls({ contactlessEnabled: v })}
+                    last
+                  />
+                </View>
+
+                <View style={[styles.limitCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                  <Text style={[styles.limitLabel, { color: colors.foreground }]}>
+                    Per-Transaction Limit
+                  </Text>
+                  <Text style={[styles.limitHint, { color: colors.mutedForeground }]}>
+                    Max spend per transaction (USD). Leave empty for no limit.
+                  </Text>
+                  <FormInput
+                    label=""
+                    placeholder="e.g. 100"
+                    value={limitInput}
+                    onChangeText={(t) => setLimitInput(t.replace(/[^0-9.]/g, ''))}
+                    keyboardType="decimal-pad"
+                    leftIcon={
+                      <Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>$</Text>
+                    }
+                  />
+                  <View style={styles.actionRow}>
+                    <Button
+                      title="Save limit"
+                      style={styles.halfBtn}
+                      loading={busy}
+                      onPress={() => {
+                        const parsed = parseFloat(limitInput);
+                        if (limitInput.trim() && (!Number.isFinite(parsed) || parsed <= 0)) {
+                          setActionError('Enter a limit greater than zero, or clear it.');
+                          return;
+                        }
+                        // An empty field means "no limit" — sent as an explicit null
+                        // so the server clears it rather than leaving the old value.
+                        void updateControls({
+                          spendingLimitUsd: limitInput.trim() ? parsed : null,
+                        });
+                      }}
+                    />
+                    <Button
+                      title="Clear"
+                      variant="outline"
+                      style={styles.halfBtn}
+                      disabled={busy || !limitInput.trim()}
+                      onPress={() => {
+                        setLimitInput('');
+                        void updateControls({ spendingLimitUsd: null });
+                      }}
+                    />
+                  </View>
+                </View>
+
+                {actionError ? (
+                  <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.destructive} />
+                    <Text style={[styles.noticeText, { color: colors.destructive }]}>{actionError}</Text>
+                  </View>
+                ) : null}
+
+                <View style={[styles.explain, { backgroundColor: colors.muted, borderColor: colors.border, borderRadius: 14 }]}>
+                  <Text style={[styles.explainText, { color: colors.mutedForeground }]}>
+                    Changes take effect immediately. Blocking online payments prevents all
+                    e-commerce purchases but does not affect ATM withdrawals.
+                  </Text>
+                </View>
+              </>
+            )}
+
+            {/* ── CONNECTED SUBSCRIPTIONS ── */}
+            {mode === 'merchants' && (
+              <>
+                <Text style={[styles.h2, { color: colors.foreground }]}>Connected Subscriptions</Text>
+                <Text style={[styles.subtle, { color: colors.mutedForeground }]}>
+                  •••• {last4} · {(card.currency ?? 'USD').toUpperCase()} card
+                </Text>
+
+                {/*
+                  This list comes from the ISSUER, not from our database, so it shows
+                  what can actually charge the card rather than what we happen to
+                  have recorded. Revoking is refused on a frozen card, so that is
+                  said up front instead of surfacing as a failure per row.
+                */}
+                {card.status === 'frozen' && (
+                  <View style={[styles.notice, { backgroundColor: `${colors.warning}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.warning} />
+                    <Text style={[styles.noticeText, { color: colors.foreground }]}>
+                      Unfreeze your card before revoking merchant access.
+                    </Text>
+                  </View>
+                )}
+
+                {merchantsQ.isLoading ? (
+                  <ActivityIndicator color={colors.primary} style={{ marginTop: 24 }} />
+                ) : merchantsQ.isError ? (
+                  <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.destructive} />
+                    <Text style={[styles.noticeText, { color: colors.destructive }]}>
+                      {toUserMessage(merchantsQ.error, 'card')}
+                    </Text>
+                  </View>
+                ) : (merchantsQ.data ?? []).length === 0 ? (
+                  <View style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                    <Feather name="link-2" size={22} color={colors.mutedForeground} />
+                    <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
+                      No merchants connected
+                    </Text>
+                    <Text style={[styles.emptyBody, { color: colors.mutedForeground }]}>
+                      When you save this card with a merchant for recurring billing — a streaming
+                      service, for example — it will appear here and you can revoke it.
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={[styles.rows, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                    {(merchantsQ.data ?? []).map((token, i, arr) => (
+                      <View
+                        key={token.id}
+                        style={[
+                          styles.row,
+                          i < arr.length - 1 && {
+                            borderBottomColor: colors.border,
+                            borderBottomWidth: StyleSheet.hairlineWidth,
+                          },
+                        ]}
+                      >
+                        <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
+                          <Feather name="repeat" size={17} color={colors.primary} />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.rowLabel, { color: colors.foreground }]}>
+                            {token.merchantName}
+                          </Text>
+                          <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                            {token.lastUsedAt
+                              ? `Last charged ${new Date(token.lastUsedAt).toLocaleDateString('en-NG')}`
+                              : 'Can charge this card'}
+                          </Text>
+                        </View>
+                        <TouchableOpacity
+                          onPress={() =>
+                            Alert.alert(
+                              `Revoke ${token.merchantName}?`,
+                              `${token.merchantName} will no longer be able to charge this card. Any active subscription with them may stop working.`,
+                              [
+                                { text: 'Cancel', style: 'cancel' },
+                                {
+                                  text: 'Revoke',
+                                  style: 'destructive',
+                                  onPress: () => void revokeMerchant(token),
+                                },
+                              ],
+                            )
+                          }
+                          disabled={busy || card.status === 'frozen'}
+                          style={[
+                            styles.revokeBtn,
+                            {
+                              borderColor: colors.destructive,
+                              opacity: busy || card.status === 'frozen' ? 0.4 : 1,
+                            },
+                          ]}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Revoke ${token.merchantName}`}
+                        >
+                          <Text style={[styles.revokeText, { color: colors.destructive }]}>Revoke</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                  </View>
+                )}
+
+                {actionError ? (
+                  <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.destructive} />
+                    <Text style={[styles.noticeText, { color: colors.destructive }]}>{actionError}</Text>
+                  </View>
+                ) : null}
+              </>
+            )}
+
+            {/* ── TERMINATE ── */}
+            {mode === 'terminate-pin' && (
+              <>
+                <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+                  <Feather name="alert-triangle" size={16} color={colors.destructive} />
+                  <Text style={[styles.noticeText, { color: colors.destructive }]}>
+                    This cancels the card with our issuer immediately and permanently. A terminated
+                    card can never be reactivated.
+                  </Text>
+                </View>
+
+                <PinStepUp
+                  summary={`Permanently terminate your card ending ${last4}.`}
+                  note={
+                    balance > 0
+                      ? `This card still holds ${formatCardAmount(balance, card.currency)}. Terminating does not move it — withdraw it first.`
+                      : 'Terminating does not move funds. Withdraw any balance first.'
+                  }
+                  onComplete={submitTerminate}
+                  error={pinError}
+                  loading={busy}
+                  attemptsLeft={attemptsLeft}
+                />
+              </>
+            )}
           </>
         )}
       </ScrollView>
+    </View>
+  );
+}
+
+/** A control that can be switched on or off, for the Card Controls screen. */
+function ToggleRow({
+  icon,
+  label,
+  hint,
+  value,
+  onToggle,
+  disabled,
+  last,
+}: {
+  icon: keyof typeof Feather.glyphMap;
+  label: string;
+  hint: string;
+  value: boolean;
+  onToggle: (next: boolean) => void;
+  disabled?: boolean;
+  last?: boolean;
+}) {
+  const colors = useColors();
+  return (
+    <View
+      style={[
+        styles.row,
+        !last && { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
+        disabled && { opacity: 0.6 },
+      ]}
+    >
+      <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
+        <Feather name={icon} size={17} color={colors.primary} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <View style={styles.rowLabelLine}>
+          <Text style={[styles.rowLabel, { color: colors.foreground }]}>{label}</Text>
+          <View
+            style={[
+              styles.rowBadge,
+              { backgroundColor: value ? `${colors.success}1F` : `${colors.destructive}1F` },
+            ]}
+          >
+            <Text
+              style={[
+                styles.rowBadgeText,
+                { color: value ? colors.success : colors.destructive },
+              ]}
+            >
+              {value ? 'ENABLED' : 'BLOCKED'}
+            </Text>
+          </View>
+        </View>
+        <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>{hint}</Text>
+      </View>
+      <Switch
+        value={value}
+        onValueChange={onToggle}
+        disabled={disabled}
+        trackColor={{ false: colors.border, true: `${colors.primary}80` }}
+        thumbColor={value ? colors.primary : colors.mutedForeground}
+      />
     </View>
   );
 }
@@ -969,4 +1509,43 @@ const styles = StyleSheet.create({
   rowBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
   rowBadgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, letterSpacing: 0.5 },
   rowHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16, marginTop: 2 },
+
+  pinExplain: {
+    flexDirection: 'row',
+    gap: 12,
+    padding: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'flex-start',
+  },
+  explain: { padding: 14, borderWidth: StyleSheet.hairlineWidth },
+  explainText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 18 },
+
+  pinExplainTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
+  pinExplainBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18, marginTop: 3 },
+
+  limitCard: { padding: 16, borderWidth: StyleSheet.hairlineWidth, gap: 6 },
+  limitLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  limitHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16, marginBottom: 4 },
+
+  emptyCard: {
+    padding: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 4 },
+  emptyBody: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12.5,
+    lineHeight: 18,
+    textAlign: 'center',
+  },
+
+  revokeBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 9,
+    borderWidth: 1.5,
+  },
+  revokeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
 });

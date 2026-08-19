@@ -1,0 +1,143 @@
+/**
+ * The two PINs must never be confused for each other.
+ *
+ * PulsePay has TWO four-digit secrets, and they authorise different things:
+ *
+ *   • **Transaction PIN** — `users.transfer_pin_hash`, one per account. Authorises
+ *     money leaving the wallet: transfers, card funding, revealing card
+ *     credentials, terminating a card.
+ *   • **Card PIN** — `virtual_cards.card_pin_hash`, one PER CARD. Authorises
+ *     payments made WITH the card at an ATM, a POS terminal or online. It never
+ *     authorises anything inside the app.
+ *
+ * ## Why this is worth a test file of its own
+ *
+ * The failure is silent and expensive. A customer who types their transaction PIN
+ * into a card-PIN prompt has:
+ *
+ *   1. set the secret that moves their money as their card PIN — handing it to
+ *      every POS terminal they ever tap; and
+ *   2. possibly spent an attempt on the counter that pauses money-out for 24 hours.
+ *
+ * Nothing in the UI would report either. Two identical-looking four-digit prompts
+ * are indistinguishable unless the copy distinguishes them, so the copy is the
+ * control, and these assertions are what stop it being quietly reworded away.
+ */
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const read = (relative: string) =>
+  readFileSync(join(__dirname, '..', '..', relative), 'utf8');
+
+/** Comments stripped, so prose about the old behaviour cannot satisfy a check. */
+const codeOnly = (text: string) =>
+  text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+
+describe('the card PIN flow', () => {
+  const cardDetail = read('app/card-detail.tsx');
+
+  it('tells the customer this is the CARD PIN, not the transaction PIN', () => {
+    expect(cardDetail).toContain('This is your CARD PIN');
+    // And says where it is used, so "card PIN" is not just a label.
+    expect(cardDetail).toMatch(/ATMs?, (on )?POS terminals? and for online card payments/i);
+    // And explicitly denies the other one.
+    expect(cardDetail).toContain('PulsePay transaction PIN');
+  });
+
+  it('collects the new card PIN twice before doing anything with it', () => {
+    /*
+     * A mistyped card PIN is not recoverable by the customer — they discover it at
+     * a POS terminal that declines them. Confirmation is the only place to catch it.
+     */
+    expect(cardDetail).toContain("'confirm'");
+    expect(cardDetail).toContain('Re-enter your card PIN');
+    expect(cardDetail).toContain('Those PINs do not match');
+  });
+
+  it('sends BOTH secrets to the server, under their own names', () => {
+    /*
+     * `POST /api/cards/:cardId/pin/set` takes `{ pin, transferPin }`: the new card
+     * PIN, and the transaction PIN that authorises the change. Swapping them would
+     * set the wallet PIN as the card PIN and still return 200.
+     */
+    const code = codeOnly(cardDetail);
+    expect(code).toMatch(/pin\/set`,\s*\{\s*pin:\s*newCardPin,\s*transferPin\s*\}/);
+  });
+
+  it('names the transaction PIN when it switches to asking for it', () => {
+    // The step where the secret being requested changes is the one that must say so.
+    expect(cardDetail).toContain('Now confirm with your transaction PIN');
+  });
+
+  it('returns to the first step on a mismatch, not the second', () => {
+    /*
+     * Re-confirming against a PIN that may itself have been the typo would loop the
+     * customer against the wrong target.
+     */
+    const code = codeOnly(cardDetail);
+    const mismatch = code.slice(code.indexOf('Those PINs do not match'));
+    expect(mismatch.slice(0, 200)).toContain("setCardPinStep('enter')");
+    expect(mismatch.slice(0, 200)).toContain("setNewCardPin('')");
+  });
+});
+
+describe('the security screen distinguishes them', () => {
+  const security = read('app/security.tsx');
+
+  it('calls the wallet PIN a transaction PIN and disclaims the card PIN', () => {
+    expect(security).toContain('Transaction PIN');
+    expect(security).toMatch(/Not your card PIN|Separate from your card PIN/);
+  });
+
+  it('mentions the card PIN as its own, separate thing', () => {
+    expect(security).toContain('Card PIN');
+    expect(security).toMatch(/ATM, POS and online card payments/i);
+  });
+});
+
+describe('PinStepUp names which PIN it wants', () => {
+  const component = read('components/PinStepUp.tsx');
+
+  it('defaults to the transaction PIN', () => {
+    // The overwhelming majority of call sites authorise money-out.
+    expect(component).toContain("title = 'Confirm with your transaction PIN'");
+  });
+
+  it('lets a caller override the heading', () => {
+    // So the card-PIN flow can say which secret it is asking for at each step.
+    expect(component).toContain('title?: string');
+    expect(component).toContain('{title}');
+  });
+});
+
+describe('the destructive and restrictive actions are gated differently', () => {
+  const cardDetail = codeOnly(read('app/card-detail.tsx'));
+
+  it('terminate takes the transaction PIN', () => {
+    // Irreversible at the issuer, so it is gated like money-out.
+    expect(cardDetail).toMatch(/api\/cards\/\$\{cardId\}`,\s*\{\s*transferPin\s*\}/);
+  });
+
+  it('card controls take no PIN at all', () => {
+    /*
+     * Every control is RESTRICTIVE or trivially reversible — blocking online
+     * payments, blocking contactless, capping a per-transaction amount. Making a
+     * card safer must never be harder than making it riskier, so a customer who has
+     * just spotted something wrong can clamp down immediately. The server agrees:
+     * the route carries no PIN middleware.
+     */
+    const controls = cardDetail.slice(cardDetail.indexOf('const updateControls'));
+    const body = controls.slice(0, controls.indexOf('};'));
+    expect(body).toContain('/controls');
+    expect(body).not.toContain('pin');
+  });
+
+  it('freeze takes no PIN either', () => {
+    // A protective action must be instant in an emergency.
+    const freeze = cardDetail.slice(cardDetail.indexOf('const toggleFreeze'));
+    const body = freeze.slice(0, freeze.indexOf('};'));
+    expect(body).toMatch(/freeze|unfreeze/);
+    expect(body).not.toContain('transferPin');
+  });
+});
