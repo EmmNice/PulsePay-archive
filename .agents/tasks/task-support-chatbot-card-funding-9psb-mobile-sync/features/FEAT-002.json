@@ -2,7 +2,7 @@
   "id": "FEAT-002",
   "type": "fix",
   "description": "Card Funding error differentiation and FLW_PUBLIC_KEY. The catch-all 503 'Card funding is temporarily unavailable' at POST /api/wallet/fund-card/initialize hides the real cause. Differentiate three failure modes: (1) Flutterwave not configured (missing FLW_SECRET_KEY), (2) provider rejected the request, (3) network error. Also return publicKey from FLW_PUBLIC_KEY in successful responses for frontend inline checkout.",
-  "status": "pending",
+  "status": "completed",
   "steps": [
     "1. Modify the catch block in POST /api/wallet/fund-card/initialize (routes.ts around line 12153): Instead of a blanket 503, inspect the error: (a) If it is a FlutterwaveError with message containing 'not configured' or httpStatus 503 with the config message, return 503 { message: 'Flutterwave is not configured', code: 'PROVIDER_NOT_CONFIGURED' }, (b) If it is a FlutterwaveError with httpStatus 4xx (provider rejection), return 502 { message: 'Flutterwave rejected the request: <error.message>', code: 'PROVIDER_REJECTED' }, (c) If it is a FlutterwaveError with httpStatus 0 (network failure), return 503 { message: 'Could not reach the payment provider. Please try again.', code: 'PROVIDER_NETWORK_ERROR' }, (d) Otherwise, keep the generic 503 message as fallback.",
     "2. Import PaymentConfig (which has flutterwave.publicKey reading FLW_PUBLIC_KEY) and include publicKey in the successful response. In the FlutterwaveAdapter.initializeCardPayment, add publicKey to the returned DTO. The route already returns init.publicKey in the response (line 12150), so update CardPaymentInitDTO to include an optional publicKey field, and have FlutterwaveAdapter populate it from PaymentConfig.flutterwave.publicKey when available.",
@@ -22,5 +22,5 @@
     "cd artifacts/api-server && ./node_modules/.bin/vitest run"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "CardPaymentInitDTO already had publicKey field. FlutterwaveAdapter now populates it from PaymentConfig.flutterwave.publicKey. Route catch block differentiates FlutterwaveError by httpStatus (503+not configured, 0=network, 4xx=rejected). The error arrives at the route as a PaymentError from classifyProviderError, with FlutterwaveError preserved as originalError. All 99 test files pass (1919 tests)."
 }
