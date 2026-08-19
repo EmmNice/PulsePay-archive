@@ -1,6 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import Svg, { Path } from 'react-native-svg';
 import { formatNaira } from '@/lib/api';
 import type { Card } from '@/lib/types';
 
@@ -9,22 +10,75 @@ interface CardItemProps {
   onPress?: () => void;
 }
 
-const GRADIENTS: [string, string][] = [
-  // First variant is the brand, so a customer's first card is a PulsePay card.
-  // The remaining three are deliberate variety for multiple cards and are not
-  // brand colours, so they are left alone.
-  ['#D86552', '#9F3724'],
-  ['#7C3AED', '#5B21B6'],
-  ['#0891B2', '#0E7490'],
-  ['#059669', '#047857'],
-];
+/**
+ * The two PulsePay mark faces, as flat white fills — the same geometry as
+ * `PulsePayMark` on web (`components/brand/AssistMark.tsx`'s sibling file),
+ * hand-ported because this package has no shared SVG component between the two
+ * apps. Kept in sync manually; if the web mark's path data changes, update here.
+ */
+function PulsePayMarkWhite({ size = 22, opacity = 1 }: { size?: number; opacity?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 64 64" fill="none">
+      <Path
+        d="M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z"
+        fill="#FFFFFF"
+        fillOpacity={opacity}
+      />
+      <Path
+        d="M32 5.5 L15.5 22 A11 11 0 0 0 12 29.9 V40.6 L32 20.6 Z"
+        fill="#FFFFFF"
+        fillOpacity={opacity}
+      />
+      <Path d="M12 47.2 L32 27.2 V43.8 L12 63.8 Z" fill="#FFFFFF" fillOpacity={opacity} />
+    </Svg>
+  );
+}
 
-function getGradient(seed: number): [string, string] {
-  return GRADIENTS[seed % GRADIENTS.length];
+/**
+ * Two card designs, matching the web redesign in `pages/VirtualCards.tsx`
+ * (`CardVisual`) — brushed graphite black for NGN, deep coral-to-espresso for
+ * USD. Previously this used generic multi-colour gradients unrelated to the web
+ * card's artwork, so the same account's card looked like two different products
+ * depending on which app you opened. `expo-linear-gradient` only takes flat colour
+ * stops (no CSS radial/mix-blend layering), so the brushed-metal texture and
+ * screen-blend sheen from the web version are approximated here with a plain
+ * diagonal gradient across the same colour stops. Verified on a rendered
+ * screenshot at this component's fixed size (below), NOT on a physical device —
+ * if it reads flat on an actual phone, revisit with `expo-linear-gradient`'s
+ * dither prop or an added noise overlay.
+ */
+/*
+ * Tuples, not arrays — `LinearGradient` requires at least two colour stops at the
+ * TYPE level (`readonly [ColorValue, ColorValue, ...ColorValue[]]`), so it can
+ * catch a single-colour gradient at compile time. Casting the stop lists to
+ * `string[]` further down (an earlier version of this code did) throws that
+ * guarantee away silently — this keeps it, at the cost of writing the theme
+ * object's return type explicitly below.
+ */
+const NGN_STOPS = ['#1A1A1C', '#0C0C0D', '#050505', '#0A0A0B', '#141416'] as const;
+const NGN_LOCATIONS = [0, 0.3, 0.55, 0.78, 1] as const;
+const USD_STOPS = ['#F0563A', '#DA4A2E', '#B5371F', '#7E2417', '#5C180F'] as const;
+const USD_LOCATIONS = [0, 0.26, 0.52, 0.78, 1] as const;
+
+function getCardTheme(currency: string | undefined): {
+  isUsd: boolean;
+  stops: typeof NGN_STOPS | typeof USD_STOPS;
+  locations: typeof NGN_LOCATIONS | typeof USD_LOCATIONS;
+  labelColor: string;
+  borderColor: string;
+} {
+  const isUsd = (currency ?? 'USD').toUpperCase() === 'USD';
+  return {
+    isUsd,
+    stops: isUsd ? USD_STOPS : NGN_STOPS,
+    locations: isUsd ? USD_LOCATIONS : NGN_LOCATIONS,
+    labelColor: isUsd ? 'rgba(255,255,255,0.75)' : 'rgba(255,255,255,0.42)',
+    borderColor: isUsd ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.07)',
+  };
 }
 
 export function CardItem({ card, onPress }: CardItemProps) {
-  const [c1, c2] = getGradient(card.id);
+  const theme = getCardTheme(card.currency);
   // Extract last 4 from maskedNumber ("**** **** **** 1234" → "1234")
   const last4 = card.maskedNumber?.replace(/\s/g, '').slice(-4) ?? '••••';
   const balance = typeof card.balance === 'string' ? parseFloat(card.balance) : card.balance;
@@ -32,20 +86,37 @@ export function CardItem({ card, onPress }: CardItemProps) {
   return (
     <TouchableOpacity onPress={onPress} activeOpacity={0.9}>
       <LinearGradient
-        colors={[c1, c2]}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={styles.card}
+        colors={theme.stops}
+        locations={theme.locations}
+        start={{ x: 0.1, y: 0 }}
+        end={{ x: 0.95, y: 1 }}
+        style={[styles.card, { borderColor: theme.borderColor }]}
       >
+        {/*
+          Brand watermark, bled off the trailing edge — the same treatment as the
+          web card. Behind the content, clipped by the card's own border radius.
+        */}
+        <View style={styles.watermark} pointerEvents="none">
+          <PulsePayMarkWhite size={150} opacity={theme.isUsd ? 0.11 : 0.075} />
+        </View>
+
         <View style={styles.top}>
-          <Text style={styles.name} numberOfLines={1}>
-            PulsePay {card.currency ?? 'USD'}
-          </Text>
+          <View style={styles.brand}>
+            <PulsePayMarkWhite size={20} />
+            <View style={styles.brandText}>
+              <Text style={styles.name}>PulsePay</Text>
+              <Text style={[styles.sublabel, { color: theme.labelColor }]}>
+                {(card.currency ?? 'USD').toUpperCase()} · VIRTUAL
+              </Text>
+            </View>
+          </View>
           <Text style={styles.status}>
             {card.status === 'active' ? 'Active' : card.status === 'frozen' ? 'Frozen' : 'Inactive'}
           </Text>
         </View>
+
         <Text style={styles.balance}>{formatNaira(balance)}</Text>
+
         <View style={styles.bottom}>
           <Text style={styles.masked}>•••• •••• •••• {last4}</Text>
           {card.expiryMonth ? (
@@ -54,8 +125,6 @@ export function CardItem({ card, onPress }: CardItemProps) {
             </Text>
           ) : null}
         </View>
-        <View style={styles.circle} />
-        <View style={styles.circle2} />
       </LinearGradient>
     </TouchableOpacity>
   );
@@ -63,28 +132,49 @@ export function CardItem({ card, onPress }: CardItemProps) {
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: 16,
+    borderRadius: 18,
     padding: 20,
-    height: 160,
+    height: 168,
     overflow: 'hidden',
     position: 'relative',
     justifyContent: 'space-between',
+    borderWidth: 1,
+    // Premium depth: a soft, wide shadow rather than the flat card-list elevation
+    // used elsewhere in the app — this is the one surface meant to look like a
+    // physical object rather than a UI panel.
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 10,
   },
-  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  name: { fontFamily: 'Outfit_600SemiBold', fontSize: 14, color: '#fff', flex: 1 },
+  watermark: { position: 'absolute', right: -18, top: 6 },
+  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  brandText: { gap: 2 },
+  name: {
+    fontFamily: 'Outfit_700Bold',
+    fontSize: 13,
+    color: '#fff',
+    letterSpacing: 0.4,
+  },
+  sublabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 8.5, letterSpacing: 1.4 },
   status: {
     fontFamily: 'PlusJakartaSans_500Medium',
     fontSize: 11,
-    color: 'rgba(255,255,255,0.75)',
+    color: 'rgba(255,255,255,0.8)',
     backgroundColor: 'rgba(255,255,255,0.15)',
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 20,
   },
-  balance: { fontFamily: 'Outfit_700Bold', fontSize: 24, color: '#fff' },
+  balance: { fontFamily: 'Outfit_700Bold', fontSize: 25, color: '#fff' },
   bottom: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  masked: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, color: 'rgba(255,255,255,0.8)', letterSpacing: 2 },
+  masked: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 13,
+    color: 'rgba(255,255,255,0.85)',
+    letterSpacing: 2,
+  },
   expiry: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, color: 'rgba(255,255,255,0.7)' },
-  circle: { position: 'absolute', width: 120, height: 120, borderRadius: 60, backgroundColor: 'rgba(255,255,255,0.07)', right: -30, top: -30 },
-  circle2: { position: 'absolute', width: 80, height: 80, borderRadius: 40, backgroundColor: 'rgba(255,255,255,0.05)', right: 40, bottom: -20 },
 });

@@ -89,44 +89,50 @@ function MastercardLogo({ size = 36 }: { size?: number }) {
   );
 }
 
+/**
+ * EMV chip — deepened for the premium redesign.
+ *
+ * The previous version was a single flat gradient with two contact lines. A
+ * physical chip catches light from more than one angle, so this adds a highlight
+ * stop on both ends of the sweep (light → mid → deep → light → mid), an inset
+ * shadow on both the light AND dark side (real metal has both), a third contact
+ * line, and a shadowed centre pad so it reads as a die seated in a socket rather
+ * than a flat rounded rectangle.
+ */
 function EMVChip({ variant = "gold" }: { variant?: "gold" | "silver" }) {
   const isGold = variant === "gold";
   const chipBg = isGold
-    ? "linear-gradient(135deg, #d4af37 0%, #f5e47a 30%, #c8970a 55%, #e8c84a 75%, #b8860b 100%)"
-    : "linear-gradient(135deg, #a8a8a8 0%, #e8e8e8 30%, #b0b0b0 55%, #d4d4d4 75%, #909090 100%)";
-  const lineColor = isGold ? "rgba(160,112,16,0.5)" : "rgba(80,80,80,0.5)";
-  const padBg = isGold
-    ? "linear-gradient(135deg, #e8c84a, #c8970a)"
-    : "linear-gradient(135deg, #d0d0d0, #a0a0a0)";
-  const padBorder = isGold ? "0.5px solid rgba(160,112,16,0.4)" : "0.5px solid rgba(80,80,80,0.4)";
+    ? "linear-gradient(150deg, #f0d78a 0%, #d9b654 22%, #c8970a 42%, #f5e47a 58%, #b8860b 78%, #e8c84a 100%)"
+    : "linear-gradient(150deg, #fafafa 0%, #dcdcdc 22%, #b8b8b8 42%, #f0f0f0 58%, #a8a8a8 78%, #e0e0e0 100%)";
+  const lineColor = isGold ? "rgba(0,0,0,0.28)" : "rgba(0,0,0,0.28)";
+  const padBg = "rgba(0,0,0,0.12)";
 
   return (
     <div
-      className="relative rounded-sm overflow-hidden"
+      className="relative rounded-[7px] overflow-hidden"
       style={{
-        width: 42,
-        height: 32,
+        width: 48,
+        height: 37,
         background: chipBg,
-        boxShadow: "inset 0 1px 2px rgba(255,255,255,0.4), 0 1px 3px rgba(0,0,0,0.5)",
+        boxShadow:
+          "inset 0 1px 2px rgba(255,255,255,0.55), inset 0 -1px 2px rgba(0,0,0,0.25), 0 2px 4px rgba(0,0,0,0.5)",
       }}
     >
-      {/* Horizontal lines */}
-      <div className="absolute inset-0 flex flex-col justify-around py-[5px] px-[6px]">
-        {[0,1,2].map(i => (
+      {/* Horizontal contact lines */}
+      <div className="absolute inset-0 flex flex-col justify-around py-[6px] px-[8px]">
+        {[0, 1, 2].map((i) => (
           <div key={i} className="w-full h-px" style={{ backgroundColor: lineColor }} />
         ))}
       </div>
       {/* Vertical divider */}
-      <div className="absolute inset-y-0 left-1/2 w-px" style={{ backgroundColor: lineColor }} />
-      {/* Center contact pad */}
       <div
         className="absolute"
-        style={{
-          top: "25%", left: "28%", right: "28%", bottom: "25%",
-          background: padBg,
-          borderRadius: 2,
-          border: padBorder,
-        }}
+        style={{ top: "15%", bottom: "15%", left: "50%", width: 1, backgroundColor: lineColor }}
+      />
+      {/* Center contact pad, shadowed rather than a flat fill — reads as recessed */}
+      <div
+        className="absolute rounded-[2px]"
+        style={{ top: "26%", left: "30%", right: "30%", bottom: "26%", background: padBg }}
       />
     </div>
   );
@@ -173,26 +179,35 @@ function CardVisual({ card, showDetails, revealedCard }: {
   const cvvDisplay = showDetails && revealedCard?.cvv ? revealedCard.cvv : "\u2022\u2022\u2022";
 
   /*
-   * CARD ARTWORK — two distinct PulsePay products, one brand.
+   * CARD ARTWORK — "premium physical card" redesign.
    *
-   * USD = "Midnight & Aqua": the deep ink navy of the product design system
-   *       (#0B1220 → #111A2E) with an aqua (#00C2A8) edge. International,
-   *       modern, restrained.
-   * NGN = "Premium Dark": a near-black graphite with a colder blue-steel fold and
-   *       a much quieter aqua presence, so the two cards are unmistakably
-   *       different objects while still reading as the same issuer.
+   * Previous version: a shallow single-direction gradient at low contrast, a thin
+   * sheen, and a flat EMV chip — closer to a UI card component than a bank card.
+   * The customer's own reference (a black card and a red card, both with a
+   * genuine metal-and-light read) is the bar this now aims for.
    *
-   * Both use one directional gradient plus a single sheen — no neon, no glass.
-   * Frozen and terminated states desaturate rather than restyle, so status is
-   * legible at a glance without the card becoming a different design.
+   * NGN = brushed graphite black. A near-black gradient with a highlight at the
+   *       top-left as if lit from one source, a repeating diagonal hairline
+   *       texture standing in for a brushed-metal finish, and the brand coral
+   *       held to a quiet ember at the bottom-left fold and along the right edge
+   *       — visible, not decorative.
+   * USD = deep coral-to-espresso. The brand colour taken all the way to a dark
+   *       espresso corner rather than staying one flat hue, so it reads as a
+   *       lacquered or anodised surface rather than a solid fill. This is the
+   *       "global / premium" card, so it carries the stronger colour.
+   *
+   * Three light layers per card rather than one: a diagonal sheen (mix-blend
+   * screen, so it lightens rather than muddies), a corner-to-corner accent
+   * wedge, and a bottom-left glow. Frozen and terminated states still desaturate
+   * to the previous flatter treatment rather than gaining this depth, so a
+   * disabled card visibly recedes instead of competing with an active one.
    */
-  // USD leads with the brand: deep ink warmed toward coral, coral accent.
-  // NGN is the darker sibling — charcoal into burgundy — so the two are
-  // unmistakably different objects that still share one issuer's accent.
   const usdActiveBg =
-    "linear-gradient(135deg, #14100F 0%, #241512 38%, #3A1D18 62%, #170F0E 100%)";
+    "radial-gradient(circle at 85% 92%, rgba(0,0,0,0.28), transparent 45%), " +
+    "linear-gradient(150deg, #F0563A 0%, #DA4A2E 26%, #B5371F 52%, #7E2417 78%, #5C180F 100%)";
   const ngnActiveBg =
-    "linear-gradient(135deg, #121013 0%, #21161A 40%, #2C1119 70%, #0E0C0F 100%)";
+    "radial-gradient(circle at 15% 8%, rgba(255,255,255,0.05), transparent 40%), " +
+    "linear-gradient(160deg, #1A1A1C 0%, #0C0C0D 30%, #050505 55%, #0A0A0B 78%, #141416 100%)";
 
   const activeBg = isUsd ? usdActiveBg : ngnActiveBg;
 
@@ -202,18 +217,16 @@ function CardVisual({ card, showDetails, revealedCard }: {
     ? "linear-gradient(135deg, #241A1B 0%, #2E2124 45%, #1D1617 100%)"
     : activeBg;
 
-  // Aqua is the shared brand accent. On NGN it is deliberately weaker, with a
-  // steel-blue supporting tone, so the currency is distinguishable in the dark.
-  // Pulse Coral #E85D4A. Named `aqua` historically; kept as the single accent
-  // channel for the card artwork so both card designs share one brand accent.
+  // Pulse Coral #E85D4A — the one accent channel shared by both card designs.
+  // Named `aqua` historically; kept so the diff against the prior version stays
+  // legible rather than renaming a variable threaded through the whole file.
   const aqua = "232,93,74";
-  const accentStrength = isUsd ? 0.5 : 0.26;
-  const labelColor = isUsd ? "rgba(148,196,190,0.66)" : "rgba(168,178,192,0.6)";
+  const labelColor = isUsd ? "rgba(255,255,255,0.75)" : "rgba(255,255,255,0.42)";
   const borderAccent = terminated
     ? "rgba(255,255,255,0.06)"
     : isUsd
-      ? `rgba(${aqua},0.22)`
-      : "rgba(255,255,255,0.09)";
+      ? "rgba(255,255,255,0.14)"
+      : "rgba(255,255,255,0.07)";
 
   return (
     <div
@@ -223,19 +236,36 @@ function CardVisual({ card, showDetails, revealedCard }: {
         boxShadow: terminated
           ? "0 10px 24px rgba(0,0,0,0.35)"
           : isUsd
-            ? `0 24px 48px -18px rgba(4,10,20,0.85), 0 6px 16px rgba(0,0,0,0.4), inset 0 1px 0 rgba(${aqua},0.14)`
-            : "0 24px 48px -18px rgba(0,0,0,0.8), 0 6px 16px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.05)",
+            ? "0 32px 56px -18px rgba(122,32,21,0.75), 0 8px 20px rgba(0,0,0,0.45), inset 0 1.5px 0 rgba(255,255,255,0.22), inset 0 -1px 0 rgba(0,0,0,0.25)"
+            : "0 32px 56px -18px rgba(0,0,0,0.95), 0 8px 20px rgba(0,0,0,0.55), inset 0 1.5px 0 rgba(255,255,255,0.09), inset 0 -1px 0 rgba(0,0,0,0.4)",
         border: `1px solid ${borderAccent}`,
       }}
     >
-      {/* Single directional sheen — the only decorative layer. */}
+      {/*
+        Brushed-metal texture — a repeating diagonal hairline at near-zero
+        opacity. On its own it is barely visible; combined with the sheen below
+        it is what stops the surface reading as a flat CSS gradient.
+      */}
       {!terminated && (
         <div
           className="absolute inset-0 pointer-events-none"
           style={{
+            backgroundImage: `repeating-linear-gradient(100deg, rgba(255,255,255,${isUsd ? 0.02 : 0.012}) 0px, rgba(255,255,255,${isUsd ? 0.02 : 0.012}) 1px, transparent 1px, transparent 3px)`,
+          }}
+        />
+      )}
+
+      {/* Diagonal sheen — screen blend so it lightens the surface it crosses
+          rather than desaturating it, which is what made the old sheen look
+          like a low-opacity white rectangle instead of light on metal. */}
+      {!terminated && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            mixBlendMode: "screen",
             background: isUsd
-              ? `linear-gradient(125deg, transparent 28%, rgba(${aqua},0.05) 46%, rgba(${aqua},0.09) 51%, rgba(${aqua},0.04) 58%, transparent 72%)`
-              : "linear-gradient(125deg, transparent 30%, rgba(255,255,255,0.035) 47%, rgba(255,255,255,0.055) 52%, rgba(255,255,255,0.03) 58%, transparent 72%)",
+              ? `linear-gradient(115deg, transparent 22%, rgba(255,255,255,0.10) 40%, rgba(255,255,255,0.20) 48%, rgba(255,255,255,0.06) 56%, transparent 70%)`
+              : "linear-gradient(115deg, transparent 22%, rgba(255,255,255,0.045) 40%, rgba(255,255,255,0.09) 48%, rgba(255,255,255,0.03) 56%, transparent 70%)",
           }}
         />
       )}
@@ -252,7 +282,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
         style={{
           right: "-14%",
           top: "6%",
-          opacity: terminated ? 0.05 : isUsd ? 0.14 : 0.1,
+          opacity: terminated ? 0.05 : isUsd ? 0.11 : 0.075,
           filter: "saturate(0.2)",
         }}
         aria-hidden="true"
@@ -269,7 +299,9 @@ function CardVisual({ card, showDetails, revealedCard }: {
             right: 0,
             width: "40%",
             height: "100%",
-            background: `linear-gradient(155deg, transparent 45%, rgba(${aqua},${accentStrength * 0.24}) 50%, transparent 55%)`,
+            background: isUsd
+              ? "linear-gradient(155deg, transparent 42%, rgba(20,8,6,0.22) 49%, rgba(20,8,6,0.06) 54%, transparent 60%)"
+              : `linear-gradient(155deg, transparent 42%, rgba(${aqua},0.16) 49%, rgba(${aqua},0.04) 54%, transparent 60%)`,
           }}
         />
       )}
@@ -283,7 +315,9 @@ function CardVisual({ card, showDetails, revealedCard }: {
             left: 0,
             width: "34%",
             height: "34%",
-            background: `radial-gradient(ellipse at 0% 100%, rgba(${aqua},${accentStrength * 0.3}), transparent 70%)`,
+            background: isUsd
+              ? "radial-gradient(ellipse at 0% 100%, rgba(20,8,6,0.3), transparent 68%)"
+              : `radial-gradient(ellipse at 0% 100%, rgba(${aqua},0.22), transparent 68%)`,
           }}
         />
       )}
@@ -333,7 +367,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
           {/* NFC / contactless icon */}
           <Wifi
             className="w-5 h-5 rotate-90"
-            style={{ color: isUsd ? `rgba(${aqua},0.4)` : "rgba(190,198,210,0.28)" }}
+            style={{ color: isUsd ? "rgba(255,255,255,0.55)" : `rgba(${aqua},0.5)` }}
           />
         </div>
 
