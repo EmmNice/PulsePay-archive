@@ -50,12 +50,58 @@ describe("the device hash", () => {
     expect(computeDeviceHash({ ...base, deviceId: "other" })).not.toBe(computeDeviceHash(base));
   });
 
-  it("changes when the user agent changes, so a replayed id alone is not enough", () => {
+  it("changes when the user agent changes to a different browser, so a replayed id alone is not enough", () => {
     /*
      * The point of the whole exercise: a stolen device id presented from a different
      * browser produces a different hash and meets the step-up.
      */
     expect(computeDeviceHash({ ...base, userAgent: "curl/8.4.0" })).not.toBe(computeDeviceHash(base));
+  });
+
+  it("does NOT change when only the browser's version number changes", () => {
+    /*
+     * The bug this exists to prevent, reported as: log out, log back in on the SAME
+     * phone days later, and be asked for a new-device code anyway. Chrome on Android
+     * auto-updates in the background on its own schedule — the customer does nothing
+     * to cause this — and the version number is embedded in the raw UA string.
+     *
+     * `computeDeviceHash` used to fold in the raw header, so a version bump alone
+     * produced a different hash: the same physical phone looked unrecognised purely
+     * because its browser updated itself. This is the regression guard.
+     */
+    const olderChrome = { ...base, userAgent: "Mozilla/5.0 (Linux; Android 13) Chrome/118.0.5993.111 Mobile Safari/537.36" };
+    const newerChrome = { ...base, userAgent: "Mozilla/5.0 (Linux; Android 13) Chrome/124.0.6367.207 Mobile Safari/537.36" };
+    expect(computeDeviceHash(olderChrome)).toBe(computeDeviceHash(newerChrome));
+  });
+
+  it("does NOT change when the underlying OS ships a point release", () => {
+    // iOS 17.0 → 17.4 is the same install, same device, same browser choice.
+    const iosOld = { ...base, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)" };
+    const iosNew = { ...base, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)" };
+    expect(computeDeviceHash(iosOld)).toBe(computeDeviceHash(iosNew));
+  });
+
+  it("STILL changes for a genuinely different browser on the same OS", () => {
+    // Switching from Chrome to Firefox on the same Android handset is a different
+    // browser profile and must still be caught — normalising away the version must
+    // not normalise away the identity of the browser itself.
+    const chrome = { ...base, userAgent: "Mozilla/5.0 (Linux; Android 13) Chrome/124.0.0.0 Mobile Safari/537.36" };
+    const firefox = { ...base, userAgent: "Mozilla/5.0 (Android 13; Mobile) Firefox/125.0" };
+    expect(computeDeviceHash(chrome)).not.toBe(computeDeviceHash(firefox));
+  });
+
+  it("STILL changes for a genuinely different OS", () => {
+    const android = { ...base, userAgent: "Mozilla/5.0 (Linux; Android 13) Chrome/124.0.0.0 Mobile Safari/537.36" };
+    const ios = { ...base, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) CriOS/124.0.0.0 Mobile Safari/537.36" };
+    expect(computeDeviceHash(android)).not.toBe(computeDeviceHash(ios));
+  });
+
+  it("does not mistake Edge or Samsung Internet for Chrome, though both carry a chrome/safari token", () => {
+    // Both vendors include "Chrome" and "Safari" tokens in their UA for site
+    // compatibility. Matching on the first token found would misclassify them.
+    const edge = { ...base, userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0" };
+    const chrome = { ...base, userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36" };
+    expect(computeDeviceHash(edge)).not.toBe(computeDeviceHash(chrome));
   });
 
   it("ignores header casing and whitespace, which vary without the device changing", () => {

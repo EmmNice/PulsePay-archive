@@ -26,6 +26,15 @@
  * the cost of a replay from zero to "reproduce the victim's headers", and it is one
  * signal among several rather than an authorisation decision on its own.
  *
+ * The user-agent contribution is the browser/OS/device-class FAMILY
+ * (`normaliseUserAgent`, below), not the raw header. The raw header carries the
+ * browser's own version number, and Chrome/Safari update themselves in the
+ * background on their own schedule — so hashing the raw string made the same
+ * physical phone look unrecognised purely because its browser had updated between
+ * two logins, with the customer having done nothing to cause it. That was a real,
+ * reported bug: a customer signing back into the SAME device shortly after
+ * signing out kept landing on the new-device step-up.
+ *
  * ## Why IP is compared by prefix
  *
  * Nigerian mobile data reassigns addresses constantly; a customer's IP can change
@@ -39,6 +48,79 @@ import crypto from "node:crypto";
 
 /** How many recent device hashes to remember per account. */
 const MAX_KNOWN_DEVICES = 5;
+
+/**
+ * Reduce a User-Agent string to browser family + OS family + device class,
+ * with every version number stripped.
+ *
+ * ## The bug this fixes
+ *
+ * The hash used to fold in the RAW User-Agent header, verbatim. That string
+ * contains the browser's own version — `Chrome/120.0.6099.230` — and Chrome on
+ * Android auto-updates in the background on its own schedule, typically every few
+ * weeks, with no action from the customer and no way for them to know it happened.
+ * Safari and Samsung Internet do the same.
+ *
+ * So a customer signing back into the SAME phone, days apart, could get a
+ * different raw UA purely because the browser updated itself in between — and the
+ * hash changed, and the server genuinely could not tell that apart from a login on
+ * a different device. The customer's report was exactly this: log out, log back
+ * in later on the same handset, and land back on "New Device Verification" for no
+ * reason they did anything to cause.
+ *
+ * It is not a hypothetical: this file's own test suite asserted a UA change
+ * produces a different hash, intending to prove a REPLAYED device id from a
+ * different browser gets caught — true, but the same mechanism also caught a
+ * browser that updated itself.
+ *
+ * ## What is kept, and why it is still a real signal
+ *
+ * Browser family (Chrome / Safari / Firefox / Edge / Samsung Internet / …), OS
+ * family (Android / iOS / Windows / macOS / …), and whether the UA advertises
+ * itself as Mobile. None of those change when a browser auto-updates. All three
+ * DO change when the login genuinely comes from a different device or a different
+ * browser on the same device — switching from Chrome to Firefox, or from a phone
+ * to a laptop, is still caught, which is the property this exists to keep.
+ *
+ * Order-independent extraction (regex over the whole string, not positional
+ * parsing) because UA string field order is not something any of these vendors
+ * treat as a stable contract.
+ */
+export function normaliseUserAgent(userAgent: string | null | undefined): string {
+  const ua = (userAgent ?? "").trim();
+  if (!ua) return "";
+
+  const browser = (() => {
+    // Checked in an order that resolves the UA strings that legitimately claim
+    // several tokens at once — Edge and Samsung Internet both include "Chrome" and
+    // "Safari" in their own UA for compatibility, so the vendor-specific tokens are
+    // tested first.
+    if (/edg\//i.test(ua)) return "edge";
+    if (/samsungbrowser\//i.test(ua)) return "samsung-internet";
+    if (/opr\/|opera/i.test(ua)) return "opera";
+    if (/firefox\//i.test(ua)) return "firefox";
+    if (/crios\//i.test(ua)) return "chrome-ios";
+    if (/fxios\//i.test(ua)) return "firefox-ios";
+    if (/chrome\//i.test(ua)) return "chrome";
+    // Safari's token is present in Chrome's UA too, so it is checked last —
+    // reaching here means none of the above matched.
+    if (/safari\//i.test(ua)) return "safari";
+    return "other";
+  })();
+
+  const os = (() => {
+    if (/android/i.test(ua)) return "android";
+    if (/iphone|ipad|ipod|cpu os/i.test(ua)) return "ios";
+    if (/windows/i.test(ua)) return "windows";
+    if (/mac os x|macintosh/i.test(ua)) return "macos";
+    if (/linux/i.test(ua)) return "linux";
+    return "other";
+  })();
+
+  const deviceClass = /mobile/i.test(ua) ? "mobile" : "desktop";
+
+  return `${browser}|${os}|${deviceClass}`;
+}
 
 export interface DeviceSignals {
   /** The client-supplied id (localStorage UUID / SecureStore value). May be absent. */
@@ -57,9 +139,12 @@ export interface DeviceSignals {
 export function computeDeviceHash(signals: DeviceSignals): string {
   const parts = [
     signals.deviceId ?? "",
-    // Normalised because header casing and spacing vary between clients without the
-    // device having changed.
-    (signals.userAgent ?? "").trim().toLowerCase(),
+    // Browser family + OS family + device class — see normaliseUserAgent's
+    // docblock. NOT the raw header: the raw header carries the browser's own
+    // version number, which changes on a silent auto-update with no action from
+    // the customer, and previously made the same physical device look unrecognised
+    // days or weeks apart.
+    normaliseUserAgent(signals.userAgent),
     (signals.acceptLanguage ?? "").trim().toLowerCase().split(",")[0] ?? "",
   ];
   return crypto.createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 32);
