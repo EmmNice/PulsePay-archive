@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeFundPreview, type CardFx } from '../cardFx';
+import { computeFundPreview, formatCardAmount, type CardFx } from '../cardFx';
 
 const baseFx: CardFx = {
   baseRate: 1650,
@@ -64,5 +64,37 @@ describe('computeFundPreview', () => {
     const preview = computeFundPreview(noBoundsFx, 10);
     expect(preview?.belowMin).toBe(false);
     expect(preview?.aboveMax).toBe(false);
+  });
+});
+
+
+describe('formatCardAmount', () => {
+  it('uses a dollar sign for a USD card', () => {
+    expect(formatCardAmount(2.18, 'USD')).toBe('$2.18');
+  });
+
+  it('uses a naira sign for an NGN card', () => {
+    expect(formatCardAmount(2.18, 'NGN')).toBe('₦2.18');
+  });
+
+  it('is case-insensitive about the currency code', () => {
+    expect(formatCardAmount(5, 'usd')).toBe('$5.00');
+    expect(formatCardAmount(5, 'ngn')).toBe('₦5.00');
+  });
+
+  it('always shows two decimal places', () => {
+    expect(formatCardAmount(1000, 'NGN')).toBe('₦1,000.00');
+    expect(formatCardAmount(0, 'USD')).toBe('$0.00');
+  });
+
+  it('does NOT fall back to naira for an unknown or missing currency', () => {
+    // The original bug was labelling everything naira. An unknown currency must
+    // show its code rather than guess a symbol.
+    expect(formatCardAmount(2.18, 'GBP')).toBe('GBP 2.18');
+    expect(formatCardAmount(2.18, undefined)).toBe('2.18');
+  });
+
+  it('treats a non-finite amount as zero rather than rendering NaN', () => {
+    expect(formatCardAmount(NaN, 'USD')).toBe('$0.00');
   });
 });

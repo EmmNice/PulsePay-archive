@@ -9,8 +9,6 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
-import { Image } from 'expo-image';
-import { SvgUri } from 'react-native-svg';
 import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -18,30 +16,13 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { BalanceCard } from '@/components/BalanceCard';
+import { PromoBanner } from '@/components/PromoBanner';
+import { HomeReferralCard } from '@/components/HomeReferralCard';
+import { Avatar } from '@/components/Avatar';
 import { TransactionItem } from '@/components/TransactionItem';
 import { unreadCount, type InboxNotification } from '@/lib/notificationsLogic';
 import { initials } from '@/lib/profileLogic';
 import type { Transaction, Wallet } from '@/lib/types';
-
-/** Small header avatar — tapping it opens the account hub, mirroring web's AvatarButton. */
-function Avatar({
-  url,
-  fallback,
-  colors,
-}: {
-  url?: string | null;
-  fallback: string;
-  colors: ReturnType<typeof useColors>;
-}) {
-  const isSvg = !!url && url.startsWith('http') && url.includes('dicebear');
-  if (url && isSvg) return <SvgUri width={40} height={40} uri={url} />;
-  if (url) return <Image source={{ uri: url }} style={{ width: 40, height: 40, borderRadius: 12 }} contentFit="cover" />;
-  return (
-    <View style={[styles.avatarFallback, { backgroundColor: colors.primaryFill }]}>
-      <Text style={[styles.avatarInitials, { color: colors.primaryForeground }]}>{fallback}</Text>
-    </View>
-  );
-}
 
 interface QuickAction {
   icon: keyof typeof Feather.glyphMap;
@@ -137,7 +118,7 @@ export default function HomeScreen() {
           accessibilityRole="button"
           accessibilityLabel="My account"
         >
-          <Avatar url={user?.profileImageUrl} fallback={initials(user ?? {})} colors={colors} />
+          <Avatar url={user?.profileImageUrl} size={40} fallback={initials(user ?? {})} radius={12} />
         </TouchableOpacity>
         <View style={{ flex: 1 }}>
           <Text style={[styles.greeting, { color: colors.mutedForeground }]}>
@@ -178,14 +159,12 @@ export default function HomeScreen() {
       {walletQ.isLoading ? (
         <View style={[styles.balanceSkeleton, { backgroundColor: colors.muted, borderRadius: 20 }]} />
       ) : (
-        <BalanceCard
-          balance={walletQ.data?.balance ?? 0}
-          name={`${user?.firstName ?? ''} ${user?.lastName ?? ''}`}
-          accountNumber={
-            walletQ.data?.virtualAccount?.accountNumber || user?.accountNumber
-          }
-        />
+        <BalanceCard balance={walletQ.data?.balance ?? 0} />
       )}
+
+      {/* Admin-posted promo banners. Renders nothing when there are none, so
+          this adds no empty space on a dashboard with no active campaign. */}
+      <PromoBanner />
 
       {/* Quick actions — wraps to a second row rather than a single scrolling
           line, since there are 7 now instead of 3. */}
@@ -204,6 +183,11 @@ export default function HomeScreen() {
           </TouchableOpacity>
         ))}
       </View>
+
+      {/* Refer & Earn — the code was previously only reachable via
+          Services → Referrals, so it never appeared on the screen customers
+          actually open. Renders nothing until the server has issued a code. */}
+      <HomeReferralCard />
 
       {/* Transactions */}
       <View style={styles.section}>

@@ -108,7 +108,7 @@ function AirtelMark({ className }: { className?: string }) {
 
 function NineMobileMark({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 48 48" className={className} role="img" aria-label="9mobile">
+    <svg viewBox="0 0 48 48" className={className} role="img" aria-label="T2">
       <circle cx="24" cy="24" r="24" fill="#0A8B3C" />
       <text
         x="24"

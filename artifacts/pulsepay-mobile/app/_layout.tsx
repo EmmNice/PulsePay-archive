@@ -21,6 +21,7 @@ import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider } from '@/context/AuthContext';
 import { ThemeProvider } from '@/context/ThemeContext';
+import { AppLockGate } from '@/components/AppLockGate';
 import { useNotificationTaps } from '@/hooks/useNotificationTaps';
 import { configureNotifications } from '@/lib/notifications';
 
@@ -132,7 +133,17 @@ export default function RootLayout() {
               */}
               <ThemeProvider>
                 <AuthProvider>
-                  <RootLayoutNav />
+                  {/*
+                    Inside AuthProvider because the lock only applies to a
+                    signed-in session, and OVER the navigator rather than around
+                    a screen — a lock that lives on one route can be navigated
+                    past. See components/AppLockGate.tsx: the whole lock system
+                    existed but had never been mounted anywhere, which is why
+                    the biometric toggle appeared to do nothing.
+                  */}
+                  <AppLockGate>
+                    <RootLayoutNav />
+                  </AppLockGate>
                 </AuthProvider>
               </ThemeProvider>
             </KeyboardProvider>

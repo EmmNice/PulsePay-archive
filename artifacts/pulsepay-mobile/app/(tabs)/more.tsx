@@ -8,6 +8,8 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { VaultItem } from '@/components/VaultItem';
+import { Avatar } from '@/components/Avatar';
+import { initials } from '@/lib/profileLogic';
 import { TIER_DISPLAY } from '@/lib/kyc';
 import type { Vault } from '@/lib/types';
 
@@ -46,9 +48,21 @@ export default function MoreScreen() {
    * two places at once.
    */
   const settings: SettingRow[] = [
+    /*
+     * Bills and top-ups lead the list, mirroring web's SERVICE_GROUPS ordering
+     * ("Payments and bills" first). These are also the first four Quick Actions
+     * on Home — that duplication is deliberate and matches web, which surfaces
+     * them both on the dashboard and in the Services hub. What was NOT
+     * acceptable was spending a whole bottom-tab slot on them as well, which is
+     * why the Bills tab is gone (see the note in (tabs)/_layout.tsx).
+     */
+    { icon: 'smartphone', label: 'Airtime', route: '/airtime', color: colors.primary },
+    { icon: 'wifi', label: 'Data', route: '/data-plans', color: colors.primary },
+    { icon: 'zap', label: 'Electricity', route: '/electricity', color: colors.primary },
+    { icon: 'tv', label: 'Cable TV', route: '/cable', color: colors.primary },
     { icon: 'list', label: 'Transactions', route: '/transactions', color: colors.primary },
     { icon: 'repeat', label: 'Subscriptions', route: '/subscriptions', color: colors.primary },
-    { icon: 'zap', label: 'Ask Fin (Money AI)', route: '/money-ai', color: colors.primary },
+    { icon: 'cpu', label: 'Ask Fin (Money AI)', route: '/money-ai', color: colors.primary },
     { icon: 'gift', label: 'Referrals', route: '/referrals', color: colors.primary },
     { icon: 'help-circle', label: 'Help & support', route: '/support', color: colors.primary },
   ];
@@ -77,11 +91,7 @@ export default function MoreScreen() {
         accessibilityRole="button"
         accessibilityLabel="My account"
       >
-        <View style={[styles.avatar, { backgroundColor: `${colors.primary}20` }]}>
-          <Text style={[styles.avatarText, { color: colors.primary }]}>
-            {(user?.firstName?.[0] ?? '') + (user?.lastName?.[0] ?? '')}
-          </Text>
-        </View>
+        <Avatar url={user?.profileImageUrl} size={52} fallback={initials(user ?? {})} radius={26} />
         <View style={styles.profileInfo}>
           <Text style={[styles.profileName, { color: colors.foreground }]}>
             {user?.firstName} {user?.lastName}

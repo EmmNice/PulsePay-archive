@@ -16,6 +16,15 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { useThemePreference, type ThemePreference } from '@/context/ThemeContext';
+import { Avatar } from '@/components/Avatar';
+import { initials } from '@/lib/profileLogic';
+import {
+  LOCK_MODES,
+  LOCK_MODE_LABELS,
+  readLockMode,
+  writeLockMode,
+  type LockMode,
+} from '@/lib/appLock';
 import { enablePush, getPushState } from '@/lib/notifications';
 import { describePushState, type PushState } from '@/lib/notificationsLogic';
 
@@ -33,6 +42,22 @@ export default function SettingsScreen() {
   const [biometricToggling, setBiometricToggling] = useState(false);
   const [push, setPush] = useState<PushState | null>(null);
   const [pushToggling, setPushToggling] = useState(false);
+  const [lockMode, setLockMode] = useState<LockMode>('immediately');
+
+  useEffect(() => {
+    let cancelled = false;
+    void readLockMode().then((mode) => {
+      if (!cancelled) setLockMode(mode);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLockModeChange = async (mode: LockMode) => {
+    setLockMode(mode);
+    await writeLockMode(mode);
+  };
 
   // Read the live OS permission rather than a stored preference. A preference goes
   // stale the moment notifications are turned off in system settings, and the stale
@@ -215,12 +240,13 @@ export default function SettingsScreen() {
           <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>PROFILE</Text>
           <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
             <View style={styles.profileRow}>
-              <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
-                <Text style={[styles.avatarText, { color: colors.primary }]}>
-                  {(user?.firstName?.[0] ?? '') + (user?.lastName?.[0] ?? '')}
-                </Text>
-              </View>
-              <View>
+              {/*
+                The real profile picture. This previously rendered initials and
+                nothing else — there was no image branch at all — so a customer
+                who had set a photo still saw their initials here forever.
+              */}
+              <Avatar url={user?.profileImageUrl} size={52} fallback={initials(user ?? {})} radius={26} />
+              <View style={{ flex: 1 }}>
                 <Text style={[styles.name, { color: colors.foreground }]}>{user?.firstName} {user?.lastName}</Text>
                 <Text style={[styles.email, { color: colors.mutedForeground }]}>{user?.email}</Text>
                 <Text style={[styles.acct, { color: colors.mutedForeground }]}>Acc: {user?.accountNumber}</Text>
@@ -247,6 +273,58 @@ export default function SettingsScreen() {
                   thumbColor={biometricEnabled ? colors.primary : colors.mutedForeground}
                   disabled={biometricToggling}
                 />
+              </View>
+            )}
+            {/*
+              How long the app may sit in the background before it locks.
+              `lockPolicy.ts` has supported this from the start and there was no
+              way to set it, so every customer was pinned to the default. Without
+              a control, "Biometric unlock" means "prompt every single time you
+              switch apps", which is what trains people to turn it off.
+            */}
+            {Platform.OS !== 'web' && (
+              <View style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'column', alignItems: 'stretch', gap: 10 }]}>
+                <View style={styles.lockHeadRow}>
+                  <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
+                    <Feather name="clock" size={18} color={colors.primary} />
+                  </View>
+                  <View style={styles.rowText}>
+                    <Text style={[styles.rowLabel, { color: colors.foreground }]}>Lock after</Text>
+                    <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                      {LOCK_MODE_LABELS[lockMode]}
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.lockChips}>
+                  {LOCK_MODES.map((mode) => {
+                    const active = lockMode === mode;
+                    return (
+                      <TouchableOpacity
+                        key={mode}
+                        onPress={() => void handleLockModeChange(mode)}
+                        style={[
+                          styles.lockChip,
+                          {
+                            backgroundColor: active ? `${colors.primary}1E` : colors.background,
+                            borderColor: active ? colors.primary : colors.border,
+                          },
+                        ]}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked: active }}
+                        accessibilityLabel={LOCK_MODE_LABELS[mode]}
+                      >
+                        <Text
+                          style={[
+                            styles.lockChipText,
+                            { color: active ? colors.primary : colors.mutedForeground },
+                          ]}
+                        >
+                          {LOCK_MODE_LABELS[mode]}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
               </View>
             )}
             <TouchableOpacity style={styles.row} onPress={handleSetPin}>
@@ -343,6 +421,10 @@ const styles = StyleSheet.create({
   segmented: { flexDirection: 'row', gap: 4, backgroundColor: 'rgba(128,128,128,0.12)', borderRadius: 10, padding: 4 },
   segment: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8 },
   segmentLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
+  lockHeadRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  lockChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  lockChip: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 20, borderWidth: 1 },
+  lockChipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5 },
   profileRow: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16 },
   avatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
   avatarText: { fontFamily: 'Outfit_700Bold', fontSize: 18 },

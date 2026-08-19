@@ -1,13 +1,12 @@
 import React from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Image } from 'expo-image';
-import { SvgUri } from 'react-native-svg';
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
+import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { TIER_DISPLAY } from '@/lib/kyc';
 import { fullName, initials } from '@/lib/profileLogic';
@@ -79,8 +78,6 @@ export default function AccountScreen() {
   const tier = (user?.kycTier ?? 0) as 0 | 1 | 2 | 3;
   const tierLabel = TIER_DISPLAY[tier]?.label ?? `Tier ${tier}`;
   const name = fullName(user ?? {});
-  const url = user?.profileImageUrl;
-  const isSvg = !!url && url.startsWith('http') && url.includes('dicebear');
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
@@ -95,19 +92,7 @@ export default function AccountScreen() {
           onPress={() => router.push('/profile')}
           activeOpacity={0.8}
         >
-          <View style={styles.identityAvatar}>
-            {url && isSvg ? (
-              <SvgUri width={56} height={56} uri={url} />
-            ) : url ? (
-              <Image source={{ uri: url }} style={{ width: 56, height: 56, borderRadius: 16 }} contentFit="cover" />
-            ) : (
-              <View style={[styles.avatarFallback, { backgroundColor: colors.primaryFill }]}>
-                <Text style={[styles.avatarInitials, { color: colors.primaryForeground }]}>
-                  {initials(user ?? {})}
-                </Text>
-              </View>
-            )}
-          </View>
+          <Avatar url={user?.profileImageUrl} size={56} fallback={initials(user ?? {})} radius={16} />
           <View style={{ flex: 1 }}>
             <Text style={[styles.identityName, { color: colors.foreground }]} numberOfLines={1}>{name}</Text>
             <Text style={[styles.identityEmail, { color: colors.mutedForeground }]} numberOfLines={1}>{user?.email}</Text>

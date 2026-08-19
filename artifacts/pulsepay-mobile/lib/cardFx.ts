@@ -51,3 +51,29 @@ export function computeFundPreview(fx: CardFx | null | undefined, fundNgn: numbe
     acceptable: !belowMin && !aboveMax && amountUsd > 0 && fx.isActive,
   };
 }
+
+
+/**
+ * Format a card's balance in the card's OWN currency.
+ *
+ * `CardItem` used `formatNaira()` unconditionally, so a USD card's balance
+ * rendered as "₦2.18" — the right number labelled as the wrong currency, on the
+ * card face itself. A customer reading that has no way to know whether they
+ * hold two naira or two dollars, and the two differ by ~1,650x.
+ *
+ * Deliberately takes the currency explicitly rather than defaulting: a card
+ * whose currency we do not know must not be silently labelled naira, which is
+ * exactly how the original bug read.
+ */
+export function formatCardAmount(amount: number, currency: string | undefined): string {
+  const value = Number.isFinite(amount) ? amount : 0;
+  const formatted = value.toLocaleString('en-NG', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const code = (currency ?? '').toUpperCase();
+  if (code === 'USD') return `$${formatted}`;
+  if (code === 'NGN') return `₦${formatted}`;
+  // Unknown currency: show the code rather than guessing a symbol.
+  return `${code ? `${code} ` : ''}${formatted}`;
+}

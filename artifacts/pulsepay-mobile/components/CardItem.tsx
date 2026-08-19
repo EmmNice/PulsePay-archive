@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Path } from 'react-native-svg';
-import { formatNaira } from '@/lib/api';
+import { formatCardAmount } from '@/lib/cardFx';
 import type { Card } from '@/lib/types';
 
 interface CardItemProps {
@@ -125,7 +125,9 @@ export function CardItem({ card, onPress }: CardItemProps) {
           </Text>
         </View>
 
-        <Text style={styles.balance}>{formatNaira(balance)}</Text>
+        {/* The card's OWN currency — this used formatNaira() unconditionally,
+            so a USD card showed its dollar balance with a ₦ sign. */}
+        <Text style={styles.balance}>{formatCardAmount(balance, card.currency)}</Text>
 
         <View style={styles.bottom}>
           <Text style={styles.masked}>•••• •••• •••• {last4}</Text>

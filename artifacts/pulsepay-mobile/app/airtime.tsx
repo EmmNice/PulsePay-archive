@@ -17,12 +17,20 @@ import { api } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 
-// Backend enum values (exact casing required by server validation)
+/*
+ * `id` is the BACKEND ENUM VALUE and must stay exactly as the server validates
+ * it. `label` is what the customer reads.
+ *
+ * 9mobile rebranded to T2, so the label is "T2" while the id stays "9mobile" —
+ * changing the id would fail server-side validation and break every airtime
+ * purchase on that network. The two are deliberately allowed to differ for
+ * exactly this reason.
+ */
 const NETWORKS = [
   { id: 'MTN', label: 'MTN', color: '#FFCC00' },
   { id: 'Airtel', label: 'Airtel', color: '#E4003A' },
   { id: 'Glo', label: 'Glo', color: '#40B53A' },
-  { id: '9mobile', label: '9mobile', color: '#00693A' },
+  { id: '9mobile', label: 'T2', color: '#00693A' },
 ];
 
 const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];

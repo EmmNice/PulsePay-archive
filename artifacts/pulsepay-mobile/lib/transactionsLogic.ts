@@ -312,3 +312,105 @@ export function txDescription(tx: RawTransaction, myWalletId?: number | null): s
   if (note) return note;
   return classifyTransaction(tx, myWalletId).label;
 }
+
+
+export interface MoneySummary {
+  moneyIn: number;
+  moneyOut: number;
+  net: number;
+  /** Rows excluded because they had not settled. */
+  unsettledCount: number;
+  /** Rows excluded because they only moved money between the customer's own pots. */
+  internalCount: number;
+}
+
+/**
+ * Money in / money out for a period, with two deliberate exclusions.
+ *
+ * Mirrors web's `summariseMoney` in `lib/transactions.ts`, including both
+ * exclusions and the reason for each:
+ *
+ *   1. **Unsettled rows** (pending, processing, failed) are not money that
+ *      moved. Counting a failed debit as spending tells the customer they spent
+ *      money they still have.
+ *   2. **Internal moves** between the customer's own pots — wallet→card,
+ *      wallet→vault — are neither income nor spending. Counting them would
+ *      inflate BOTH sides: funding a card ₦2,000 would read as ₦2,000 spent,
+ *      and the money has not left the customer.
+ *
+ * Both counts are returned so the screen can disclose what it left out rather
+ * than silently showing a total that does not reconcile with the ledger.
+ */
+export function summariseMoney(txs: RawTransaction[], myWalletId?: number | null): MoneySummary {
+  let moneyIn = 0;
+  let moneyOut = 0;
+  let unsettledCount = 0;
+  let internalCount = 0;
+
+  for (const tx of txs) {
+    if (!isSettled(tx)) {
+      unsettledCount++;
+      continue;
+    }
+    const meta = classifyTransaction(tx, myWalletId);
+    if (meta.internal) {
+      internalCount++;
+      continue;
+    }
+    const amt = Math.abs(parseAmount(tx.amount));
+    if (meta.direction === 'in') moneyIn += amt;
+    else moneyOut += amt;
+  }
+
+  const r = (n: number) => Math.round(n * 100) / 100;
+  return {
+    moneyIn: r(moneyIn),
+    moneyOut: r(moneyOut),
+    net: r(moneyIn - moneyOut),
+    unsettledCount,
+    internalCount,
+  };
+}
+
+export interface CategorySpend {
+  category: TxCategory;
+  label: string;
+  total: number;
+  count: number;
+  /** Share of total spending, 0–100. */
+  percent: number;
+}
+
+/**
+ * Spending broken down by category, largest first.
+ *
+ * Outgoing, settled, non-internal rows only — the same three filters
+ * `summariseMoney` applies, so the category totals always add up to that
+ * function's `moneyOut`. If they did not, the screen would show a breakdown
+ * that contradicted the headline figure directly above it.
+ */
+export function spendByCategory(txs: RawTransaction[], myWalletId?: number | null): CategorySpend[] {
+  const buckets = new Map<TxCategory, { total: number; count: number }>();
+
+  for (const tx of txs) {
+    if (!isSettled(tx)) continue;
+    const meta = classifyTransaction(tx, myWalletId);
+    if (meta.internal || meta.direction !== 'out') continue;
+    const amt = Math.abs(parseAmount(tx.amount));
+    const existing = buckets.get(meta.category) ?? { total: 0, count: 0 };
+    buckets.set(meta.category, { total: existing.total + amt, count: existing.count + 1 });
+  }
+
+  const grand = Array.from(buckets.values()).reduce((acc, b) => acc + b.total, 0);
+
+  return Array.from(buckets.entries())
+    .map(([category, b]) => ({
+      category,
+      label: categoryLabel(category),
+      total: Math.round(b.total * 100) / 100,
+      count: b.count,
+      // Guard the divide: with no spending at all every share is 0, not NaN.
+      percent: grand > 0 ? Math.round((b.total / grand) * 1000) / 10 : 0,
+    }))
+    .sort((a, b) => b.total - a.total);
+}
