@@ -42,20 +42,38 @@ interface QuickAction {
  * not a state, so tinting it doesn't communicate anything and just makes the
  * row look like unrelated chips instead of one product.
  *
- * All 7 are shown directly rather than behind a "see more" toggle: the mobile
- * screen is a single column with the tab bar for primary navigation, so a 7-item
- * wrap grid still fits without web's argument for progressive disclosure (web
- * is optimising a wider one-page dashboard with more competing content above
- * the fold).
+ * All 8 are shown directly rather than behind a "see more" toggle: the mobile
+ * screen is a single column with the tab bar for primary navigation, so an
+ * 8-item wrap grid still fits without web's argument for progressive disclosure
+ * (web is optimising a wider one-page dashboard with more competing content
+ * above the fold).
+ *
+ * ## The order
+ *
+ * Eight items across a four-column grid means two full rows, so the order is not
+ * cosmetic — it decides which four a customer sees first and whether the second
+ * row reads as a group or as leftovers. It was previously an arbitrary sequence
+ * that split the bills (Airtime, Data, then Transfer, then Electricity and Cable
+ * TV) and left Cards stranded on its own row.
+ *
+ * Now:
+ *   Row 1 — moving and spending money: Transfer, Airtime, Data, Cards.
+ *   Row 2 — bills and money set aside: Electricity, Cable TV, Subscriptions, Vault.
+ *
+ * Transfer leads because it is the single most-used action in the app, and
+ * Subscriptions joins the row it belongs to: it is a recurring bill, and the
+ * screen (`app/subscriptions.tsx`) already existed with no route to it from the
+ * dashboard at all.
  */
 const QUICK_ACTIONS: QuickAction[] = [
+  { icon: 'repeat', label: 'Transfer', route: '/(tabs)/transfer' },
   { icon: 'smartphone', label: 'Airtime', route: '/airtime' },
   { icon: 'wifi', label: 'Data', route: '/data-plans' },
-  { icon: 'repeat', label: 'Transfer', route: '/(tabs)/transfer' },
+  { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards' },
   { icon: 'zap', label: 'Electricity', route: '/electricity' },
   { icon: 'tv', label: 'Cable TV', route: '/cable' },
+  { icon: 'refresh-cw', label: 'Subscriptions', route: '/subscriptions' },
   { icon: 'target', label: 'Vault', route: '/vault-create' },
-  { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards' },
 ];
 
 export default function HomeScreen() {
@@ -173,7 +191,7 @@ export default function HomeScreen() {
       <PromoBanner />
 
       {/* Quick actions — wraps to a second row rather than a single scrolling
-          line, since there are 7 now instead of 3. */}
+          line. Eight items over four columns, so both rows are full. */}
       <View style={styles.actions}>
         {QUICK_ACTIONS.map((a) => (
           <TouchableOpacity
@@ -185,7 +203,15 @@ export default function HomeScreen() {
             <View style={[styles.actionIcon, { backgroundColor: `${colors.primary}18`, borderRadius: 14 }]}>
               <Feather name={a.icon} size={22} color={colors.primary} />
             </View>
-            <Text style={[styles.actionLabel, { color: colors.foreground }]} numberOfLines={1}>{a.label}</Text>
+            {/*
+              Two lines allowed, with the space for both always reserved.
+              At `width: '25%'` a 12pt label has roughly 11 characters before it
+              truncates, so "Subscriptions" would have rendered as
+              "Subscription…". Reserving the second line on EVERY tile is what
+              keeps the two rows aligned — letting only the long one grow would
+              push its neighbours' labels out of line.
+            */}
+            <Text style={[styles.actionLabel, { color: colors.foreground }]} numberOfLines={2}>{a.label}</Text>
           </TouchableOpacity>
         ))}
       </View>
@@ -266,9 +292,17 @@ const styles = StyleSheet.create({
   badgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, color: '#fff' },
   balanceSkeleton: { height: 160 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 16 },
-  actionItem: { alignItems: 'center', gap: 8, width: '25%' },
+  actionItem: { alignItems: 'center', gap: 8, width: '25%', paddingHorizontal: 2 },
   actionIcon: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center' },
-  actionLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
+  actionLabel: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 12,
+    textAlign: 'center',
+    lineHeight: 15,
+    // Room for two lines on every tile, so a long label does not knock its
+    // neighbours out of alignment. See the comment at the call site.
+    height: 30,
+  },
   section: { gap: 4 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 8 },
   sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },

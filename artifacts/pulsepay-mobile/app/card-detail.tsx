@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import * as Clipboard from 'expo-clipboard';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { api, ApiError, formatNaira } from '@/lib/api';
@@ -170,8 +171,13 @@ export default function CardDetailScreen() {
                   <View style={[styles.revealCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
                     <Text style={[styles.revealTitle, { color: colors.foreground }]}>Card Details</Text>
                     {/* Backend returns fullCardNumber, not pan */}
-                    <RevealRow label="Card Number" value={reveal.fullCardNumber} />
-                    <RevealRow label="CVV" value={reveal.cvv} />
+                    <RevealRow
+                      label="Card Number"
+                      value={groupPan(reveal.fullCardNumber)}
+                      copyValue={reveal.fullCardNumber}
+                      copyable
+                    />
+                    <RevealRow label="CVV" value={reveal.cvv} copyable />
                     <RevealRow label="Expiry" value={`${reveal.expiryMonth}/${reveal.expiryYear?.slice(-2)}`} />
                   </View>
                 ) : (
@@ -300,8 +306,13 @@ export default function CardDetailScreen() {
             {mode === 'reveal' && reveal && (
               <View style={[styles.revealCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
                 <Text style={[styles.revealTitle, { color: colors.foreground }]}>Card Details</Text>
-                <RevealRow label="Card Number" value={reveal.fullCardNumber} />
-                <RevealRow label="CVV" value={reveal.cvv} />
+                <RevealRow
+                  label="Card Number"
+                  value={groupPan(reveal.fullCardNumber)}
+                  copyValue={reveal.fullCardNumber}
+                  copyable
+                />
+                <RevealRow label="CVV" value={reveal.cvv} copyable />
                 <RevealRow label="Expiry" value={`${reveal.expiryMonth}/${reveal.expiryYear?.slice(-2)}`} />
                 <Button title="Done" onPress={() => setMode('detail')} style={{ marginTop: 12 }} />
               </View>
@@ -315,18 +326,93 @@ export default function CardDetailScreen() {
   );
 }
 
-function RevealRow({ label, value }: { label: string; value: string }) {
+/**
+ * One revealed field, with a copy button when the value is worth copying.
+ *
+ * ## Why copy matters here
+ *
+ * These three values exist to be typed into somebody else's checkout form. A
+ * 16-digit PAN and a CVV read off the screen and retyped is where card payments
+ * fail, and the customer cannot tell a mistyped digit from a declined card. There
+ * was no way to copy either one.
+ *
+ * `copyValue` is separate from the displayed value: the PAN is shown grouped in
+ * fours because that is how it is checked by eye, but a checkout field wants the
+ * bare digits — pasting the spaced form is rejected by some of them.
+ *
+ * ## Colours
+ *
+ * These rows previously hardcoded `#64748B` and `#E2E8F0`, so on the dark theme
+ * the label was near-invisible against the card and the divider glowed. Every
+ * colour now comes from the theme.
+ */
+function RevealRow({
+  label,
+  value,
+  copyValue,
+  copyable = false,
+}: {
+  label: string;
+  value?: string | null;
+  copyValue?: string | null;
+  copyable?: boolean;
+}) {
+  const colors = useColors();
+  const [copied, setCopied] = useState(false);
+  const shown = value?.trim() ? value : '—';
+  const toCopy = (copyValue ?? value ?? '').trim();
+
+  const handleCopy = async () => {
+    if (!toCopy) return;
+    await Clipboard.setStringAsync(toCopy);
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   return (
-    <View style={revealStyles.row}>
-      <Text style={revealStyles.label}>{label}</Text>
-      <Text style={revealStyles.value}>{value ?? '—'}</Text>
+    <View style={[revealStyles.row, { borderBottomColor: colors.border }]}>
+      <Text style={[revealStyles.label, { color: colors.mutedForeground }]}>{label}</Text>
+      <View style={revealStyles.valueWrap}>
+        <Text style={[revealStyles.value, { color: colors.foreground }]} selectable>
+          {shown}
+        </Text>
+        {copyable && toCopy ? (
+          <TouchableOpacity
+            onPress={handleCopy}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel={`Copy ${label}`}
+          >
+            <Feather
+              name={copied ? 'check' : 'copy'}
+              size={15}
+              color={copied ? colors.success : colors.primary}
+            />
+          </TouchableOpacity>
+        ) : null}
+      </View>
     </View>
   );
 }
 
+/** "4514 1712 3456 5647" — grouped for reading, never for pasting. */
+function groupPan(pan?: string | null): string {
+  const digits = (pan ?? '').replace(/\s+/g, '');
+  if (!digits) return '';
+  return digits.replace(/(.{4})/g, '$1 ').trim();
+}
+
 const revealStyles = StyleSheet.create({
-  row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E2E8F0' },
-  label: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, color: '#64748B' },
+  row: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  label: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  valueWrap: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   value: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
 });
 

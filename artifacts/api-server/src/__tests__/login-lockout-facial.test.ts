@@ -298,19 +298,93 @@ describe("the login handler's use of all this", () => {
 
   it("requires a facial check ONLY when the customer can pass one", () => {
     /*
-     * A gate nobody can open is a permanent lockout. The flag is therefore
-     * conditional on canVerify, and the fallback is the ordinary block with
-     * password-reset recovery.
+     * A gate nobody can open is a permanent lockout, so the FLAG is conditional
+     * on canVerify.
+     *
+     * This used to also assert
+     *   `recovery: facialPossible ? "facial_verification" : "password_reset"`
+     * in the threshold RESPONSE. That assertion has been removed because the
+     * behaviour it pinned was itself an account-existence oracle: an address with
+     * no account behind it has no facial baseline and so could never produce
+     * `"facial_verification"`. Five requests against any address therefore
+     * classified it with certainty. The stored flag still varies by capability;
+     * the response no longer advertises which way it went.
      */
     expect(source).toContain("FacialVerificationService.canVerify");
     expect(source).toContain("facialPossible ? { requiresFacialVerification: true } : {}");
-    expect(source).toContain('recovery: facialPossible ? "facial_verification" : "password_reset"');
+  });
+
+  it("sends an identical block body whether or not the account exists", () => {
+    /*
+     * The threshold response must be indistinguishable from the unknown-address
+     * one, which can only ever carry these four fields. `lockedUntil` and
+     * `requiresFacialVerification` used to appear on the real-account branch and
+     * were the whole tell.
+     */
+    const blockBodies = source.match(/code: "LOGIN_BLOCKED",[\s\S]{0,400}?\}\);/g) ?? [];
+    expect(blockBodies.length).toBeGreaterThanOrEqual(2);
+    for (const body of blockBodies) {
+      expect(body).not.toContain("lockedUntil:");
+      expect(body).not.toContain("requiresFacialVerification:");
+    }
   });
 
   it("refuses password-only sign-in once the lock lapses, if a facial check is required", () => {
     expect(source).toContain("FACIAL_VERIFICATION_REQUIRED");
-    // Checked independently of isLoginBlocked, so a password reset cannot bypass it.
+    // Evaluated independently of isLoginBlocked, so a password reset cannot bypass it.
     expect(source).toContain("user.requiresFacialVerification && !user.isAdmin");
+  });
+
+  it("only discloses userId AFTER the password has been verified", () => {
+    /*
+     * The FACIAL_VERIFICATION_REQUIRED response carries `userId` and
+     * `maskedEmail`. Both 403s used to be sent from the pre-password lockout
+     * block, so anyone who guessed the email address of a previously-locked
+     * account got its internal id for free, unauthenticated.
+     *
+     * The requirement is now recorded into `facialOwed` and answered after
+     * `bcrypt.compare` succeeds. Asserted positionally because that ordering IS
+     * the fix — the response body alone looks identical either way.
+     */
+    const compareAt = source.indexOf("const valid = user.passwordHash ? await bcrypt.compare");
+    expect(compareAt).toBeGreaterThan(0);
+
+    const facialResponseAt = source.indexOf('code: "FACIAL_VERIFICATION_REQUIRED"');
+    expect(facialResponseAt).toBeGreaterThan(compareAt);
+
+    // And the pre-password block only records the decision, never answers it.
+    const preAuth = source.slice(0, compareAt);
+    expect(preAuth).toContain('facialOwed = "after_lockout"');
+    expect(preAuth).not.toContain('code: "FACIAL_VERIFICATION_REQUIRED"');
+  });
+
+  it("gives administrators no exemption from the login lockout", () => {
+    /*
+     * Two exemptions existed and both are gone:
+     *
+     *   1. A pre-password write that cleared isLoginBlocked/passwordAttempts on
+     *      every admin attempt, so the counter reset before it could ever reach
+     *      the threshold.
+     *   2. A bare `res.status(401).json({ message: "Invalid email or password" })`
+     *      in the wrong-password branch, which both skipped the counter AND was a
+     *      response shape no other account produced — so one request revealed
+     *      whether an address was an administrator's.
+     *
+     * Together they made the highest-privilege credentials the only ones
+     * guessable without limit. /api/auth/verify-password removed the same
+     * exemption already.
+     */
+    expect(source).not.toContain("Admin failed login attempt");
+    expect(source).not.toMatch(
+      /isAdmin \|\| user\.isSuperAdmin\) \{[\s\S]{0,200}?set\(\{ isLoginBlocked: false/,
+    );
+
+    // Every failed-password reply on this endpoint carries the same three fields.
+    const invalidBodies = source.match(/code: "INVALID_CREDENTIALS",[\s\S]{0,240}?\}\);/g) ?? [];
+    expect(invalidBodies.length).toBeGreaterThanOrEqual(2);
+    for (const body of invalidBodies) {
+      expect(body).toContain("attemptsRemaining");
+    }
   });
 
   it("does not clear the facial requirement on a password reset", () => {

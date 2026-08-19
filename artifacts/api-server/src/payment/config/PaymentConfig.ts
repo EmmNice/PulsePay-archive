@@ -107,8 +107,31 @@ export const paymentConfig = Object.freeze({
 
   // ── Shared ─────────────────────────────────────────────────────────────────
   shared: {
-    /** Session secret used for HMAC signing (doc tokens, etc.) */
-    get sessionSecret() { return process.env.SESSION_SECRET ?? "dev_session_secret"; },
+    /**
+     * Session secret used for HMAC signing (doc tokens, etc.).
+     *
+     * The literal `"dev_session_secret"` fallback is gone. This value signs
+     * tokens that ARE the authorisation for what they unlock, so a predictable
+     * key means anybody who has read this open-source repository can mint a valid
+     * one. `kyc.ts` removed the identical fallback from its own copy of this
+     * getter and explains why; the module doc at the top of this file claims "no
+     * hardcoded credentials anywhere", and this line was the exception to it.
+     *
+     * Production refuses rather than degrades. Outside production a development
+     * key is still returned, so a local checkout runs without configuration — but
+     * a deployment cannot silently sign with a value from source control.
+     */
+    get sessionSecret() {
+      const secret = process.env.SESSION_SECRET;
+      if (secret && secret.length >= 16) return secret;
+      if (isProduction) {
+        throw new Error(
+          "SESSION_SECRET is not set (or is shorter than 16 characters) — refusing to sign " +
+            "with a predictable key. Set SESSION_SECRET to at least 32 random characters.",
+        );
+      }
+      return "dev_session_secret";
+    },
     /**
      * Allow test-mode card funding (no real payment provider configured).
      * Credits a wallet with no payment behind it, so it is environment-gated as

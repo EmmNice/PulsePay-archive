@@ -179,11 +179,36 @@ describe("the login screen surfaces the lockout regime", () => {
   it("no longer tells every locked customer to email support", () => {
     /*
      * The old banner offered support as the only route for every case, including the
-     * common one where the block lifts on its own. Support is now one of three branches.
+     * common one where the block lifts on its own.
+     *
+     * There were three branches; there are now two. The `facial_verification`
+     * branch is gone from the LOCK banner because the server stopped distinguishing
+     * it there: only a real account can owe a face check, so a lockout response
+     * that said "facial_verification" confirmed the address was registered, and
+     * five failed requests classified any address. A customer who additionally
+     * owes a face check is told so by the separate FACIAL_VERIFICATION_REQUIRED
+     * response, which the server sends only after a correct password — see the
+     * test below, which still covers that path.
      */
     expect(source).toContain('loginBlock.recovery === "password_reset"');
-    expect(source).toContain('loginBlock.recovery === "facial_verification"');
     expect(source).toContain('loginBlock.recovery === "support"');
+    expect(source).not.toContain('loginBlock.recovery === "facial_verification"');
+  });
+
+  it("does not read fields the server only sends for real accounts", () => {
+    /*
+     * `lockedUntil` and `requiresFacialVerification` were removed from the lockout
+     * response because neither can exist for an address with no account behind it.
+     * The banner reads `retryAfterSeconds`, which is sent identically either way.
+     *
+     * Comments are stripped before the absence checks: the removal is documented
+     * in place, and that documentation necessarily names the fields it removed, so
+     * a bare `not.toContain` would match the explanation rather than any code.
+     */
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+    expect(code).toContain("retryAfterSeconds");
+    expect(code).not.toContain("data.lockedUntil");
+    expect(code).not.toContain("data.requiresFacialVerification");
   });
 
   it("routes FACIAL_VERIFICATION_REQUIRED to a capture screen, not an error toast", () => {

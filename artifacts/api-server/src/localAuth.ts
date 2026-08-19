@@ -43,7 +43,7 @@ import {
   ipPrefix,
   rememberDevice,
 } from "./deviceFingerprint";
-import { generateUniqueReferralCode, registerReferral } from "./referral";
+import { ensureReferralCode, registerReferral } from "./referral";
 import {
   issueCode,
   verifyCode,
@@ -377,7 +377,6 @@ export function registerLocalAuthRoutes(app: Express) {
         }).where(eq(users.id, userId));
       } else {
         userId = generateId();
-        const referralCode = await generateUniqueReferralCode();
         const referredBy = incomingReferralCode?.trim().toUpperCase() || null;
         await db.insert(users).values({
           id: userId,
@@ -390,10 +389,24 @@ export function registerLocalAuthRoutes(app: Express) {
           authProvider: "local",
           isVerified: false,
           onboardingStep: "VERIFY",
-          referralCode,
           referredBy,
           ...consent,
         });
+        /*
+         * The code is issued AFTER the insert, not inside it.
+         *
+         * `referral_code` now carries a unique index (see
+         * migrate_referral_cash.ts — without it two concurrent signups could take
+         * the same code and one of them would silently stop earning referrals).
+         * Generating the code inline meant a collision raised a unique violation
+         * on the user INSERT itself, so a promotional code clash would fail an
+         * otherwise valid registration.
+         *
+         * `ensureReferralCode` retries collisions internally and, in the worst
+         * case, returns null — which the referral endpoint heals on first read.
+         * A missing bonus code must never cost somebody their account.
+         */
+        await ensureReferralCode(userId);
       }
 
       /*
@@ -755,7 +768,26 @@ export function registerLocalAuthRoutes(app: Express) {
           ? await db.select().from(users).where(eq(users.email, normalEmail))
           : [undefined as any];
 
-      if (!user) { res.status(404).json({ message: "No account found." }); return; }
+      /*
+       * An unknown address gets the SAME answer as a wrong code.
+       *
+       * This returned `404 { message: "No account found." }`, which made an
+       * unauthenticated, IP-rate-limited endpoint a direct account-existence
+       * oracle: post any email with any six digits and the status code alone told
+       * you whether PulsePay has a customer at that address. `/api/auth/login`
+       * goes to considerable lengths to avoid exactly that — a dummy bcrypt
+       * comparison purely to equalise timing — and this endpoint handed the same
+       * fact over in one request.
+       *
+       * The reply is now indistinguishable from the ordinary wrong-code reply that
+       * `verifyCode` produces below. A caller who genuinely owns the account is not
+       * inconvenienced: they have a real code, and a real code on a real account
+       * still succeeds.
+       */
+      if (!user) {
+        res.status(400).json({ code: "INCORRECT", message: "That code is incorrect or has expired." });
+        return;
+      }
       if (user.phoneVerified) { res.json({ success: true, alreadyVerified: true, onboardingStep: user.onboardingStep }); return; }
       if (!user.phone) { res.status(400).json({ code: "PHONE_MISSING", message: "No phone number is on this account." }); return; }
 
@@ -831,12 +863,30 @@ export function registerLocalAuthRoutes(app: Express) {
         return;
       }
 
-      // Admin accounts: clear any lockout before checking — admins must never
-      // be permanently locked out (ensureAdminAccount also does this on startup).
-      if ((user.isAdmin || user.isSuperAdmin) && (user.isLoginBlocked || (user.passwordAttempts ?? 0) > 0)) {
-        await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null }).where(eq(users.id, user.id));
-        user = { ...user, isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null };
-      }
+      /*
+       * Administrators get NO lockout exemption.
+       *
+       * This block used to clear `isLoginBlocked`, `passwordAttempts` and
+       * `loginBlockedUntil` on EVERY login attempt by an admin, before the
+       * password was checked. Combined with the admin branch further down — which
+       * returned a bare 401 without counting the failure — the accounts with the
+       * most authority in the system were the only ones with no brute-force
+       * protection at all. An attacker who knew an admin address could guess
+       * forever, at whatever rate the IP limiter allowed, and never trip a lock:
+       * the counter was reset at the top of each request and never incremented at
+       * the bottom. That made the super-admin the softest target on the platform.
+       *
+       * `/api/auth/verify-password` removed the identical exemption already and
+       * says the same thing; this is the one that was left.
+       *
+       * An admin can still always get back in without a support ticket:
+       *   • the block lapses on its own after LOGIN_BLOCK_DURATION_MS (24h);
+       *   • a password reset clears it;
+       *   • ADMIN_RESET_SECRET remains as break-glass.
+       *
+       * Locking an admin out for a day is a cost worth paying to stop the
+       * highest-privilege credential in the system being guessable indefinitely.
+       */
 
       /*
        * Brute-force login protection (regular users only).
@@ -852,6 +902,26 @@ export function registerLocalAuthRoutes(app: Express) {
        * A NULL loginBlockedUntil on a blocked account means an administrator
        * imposed it deliberately; that still requires an admin to lift.
        */
+      /*
+       * Whether a facial check is owed. DECIDED here, ANSWERED after the password.
+       *
+       * The two `FACIAL_VERIFICATION_REQUIRED` responses used to be sent from
+       * this block, before `bcrypt.compare` ever ran — and both carry `userId` and
+       * `maskedEmail`. So any unauthenticated caller who guessed an email address
+       * belonging to a previously-locked account was handed that account's
+       * internal id and a partial view of its email, with no password at all. A
+       * user id is the join key for the rest of the API; handing it out for free
+       * to whoever asks is a disclosure, and doing it on a pre-password branch
+       * also re-opens the account-existence oracle this endpoint works hard to
+       * close everywhere else.
+       *
+       * The DECISION still has to happen here, because the lapsed-lock branch
+       * below clears `requiresFacialVerification`'s companion columns and the flag
+       * has to be read before that write. So it is captured into a local and the
+       * 403 is deferred until a correct password has been presented.
+       */
+      let facialOwed: null | "after_lockout" | "standing" = null;
+
       if (user.isLoginBlocked) {
         const until = user.loginBlockedUntil ? new Date(user.loginBlockedUntil) : null;
         if (until && until.getTime() <= Date.now()) {
@@ -877,23 +947,8 @@ export function registerLocalAuthRoutes(app: Express) {
             .where(eq(users.id, user.id));
           user = { ...user, isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null };
 
-          if (user.requiresFacialVerification) {
-            logSecurityEvent("facial_verification_required", {
-              userId: user.id,
-              ipAddress: getClientIp(req),
-              details: "Lockout expired; facial verification required before password sign-in",
-              endpoint: "/api/auth/login",
-            });
-            res.status(403).json({
-              code: "FACIAL_VERIFICATION_REQUIRED",
-              message:
-                "Your 24-hour lock has ended. To protect your account, verify your face to sign in again.",
-              userId: user.id,
-              maskedEmail: maskEmail(user.email ?? ""),
-              recovery: "facial_verification",
-            });
-            return;
-          }
+          // Noted, not answered — see `facialOwed` above.
+          if (user.requiresFacialVerification) facialOwed = "after_lockout";
         } else if (until) {
           res.status(403).json({
             code: "LOGIN_BLOCKED",
@@ -913,28 +968,37 @@ export function registerLocalAuthRoutes(app: Express) {
       }
 
       /*
-       * A facial requirement outlives the lock, so it is checked independently of
+       * A facial requirement outlives the lock, so it is evaluated independently of
        * `isLoginBlocked`. Without this, a password reset — which clears the block —
        * would also bypass the facial gate.
        */
-      if (user.requiresFacialVerification && !user.isAdmin && !user.isSuperAdmin) {
-        res.status(403).json({
-          code: "FACIAL_VERIFICATION_REQUIRED",
-          message: "To protect your account, verify your face to sign in again.",
-          userId: user.id,
-          maskedEmail: maskEmail(user.email ?? ""),
-          recovery: "facial_verification",
-        });
-        return;
+      if (facialOwed === null && user.requiresFacialVerification && !user.isAdmin && !user.isSuperAdmin) {
+        facialOwed = "standing";
       }
 
       const valid = user.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
       if (!valid) {
-        // Admins: never lock out — just return wrong password
-        if (user.isAdmin || user.isSuperAdmin) {
-          logSecurityEvent("failed_login", { userId: user.id, ipAddress: getClientIp(req), details: "Admin failed login attempt", endpoint: "/api/auth/login" });
-          { res.status(401).json({ message: "Invalid email or password" }); return; }
-        }
+        /*
+         * Administrators are counted like everybody else.
+         *
+         * This branch used to be `if (user.isAdmin || user.isSuperAdmin) { return
+         * 401 }` — no counter, and a response body of `{ message }` alone. Two
+         * separate problems:
+         *
+         *   1. No brute-force protection on the highest-privilege accounts. With
+         *      the (now removed) counter reset at the top of the handler, admin
+         *      passwords were guessable indefinitely.
+         *   2. That bare body was a UNIQUE RESPONSE SHAPE. Every other failed
+         *      login returns `{ code, message, attemptsRemaining }`; only an admin
+         *      got `{ message }`. One request with a wrong password therefore
+         *      revealed whether an address belonged to an administrator — the
+         *      single most useful fact an attacker can learn about an address, and
+         *      it was free. The endpoint's whole design is that unknown, ordinary
+         *      and locked accounts are indistinguishable; this was the hole in it.
+         *
+         * Admins now take the identical path, and so produce byte-identical
+         * response shapes.
+         */
         /*
          * Both counters advance on the same failure.
          *
@@ -982,13 +1046,31 @@ export function registerLocalAuthRoutes(app: Express) {
             endpoint: "/api/auth/login",
           });
 
+          /*
+           * The SAME body the unknown-address branch sends when it hits the same
+           * threshold. That is the whole point.
+           *
+           * This used to add `lockedUntil` and `requiresFacialVerification`, and to
+           * vary `recovery` between "facial_verification" and "password_reset". An
+           * address with no account behind it cannot produce any of that — it has
+           * no lock timestamp and no facial baseline — so five requests against any
+           * address classified it with certainty: a real account answered with five
+           * or six fields, a non-existent one with four. Every other divergence on
+           * this endpoint had already been closed; this was the one left, and it
+           * only took five requests to read.
+           *
+           * `recovery: "password_reset"` is now sent in both cases, and it is
+           * accurate for both: a password reset does clear the block. Where a
+           * facial check is additionally owed, the customer is told that AFTER they
+           * present a correct password — see the `facialOwed` branch below, which
+           * is the only place `userId` is disclosed and is now reachable only with
+           * the password in hand.
+           */
           res.status(403).json({
             code: "LOGIN_BLOCKED",
             message: LOGIN_BLOCKED_MESSAGE,
             retryAfterSeconds: Math.round(LOGIN_BLOCK_DURATION_MS / 1000),
-            lockedUntil: blockedUntil.toISOString(),
-            recovery: facialPossible ? "facial_verification" : "password_reset",
-            requiresFacialVerification: facialPossible,
+            recovery: "password_reset",
           });
           return;
         }
@@ -1015,6 +1097,43 @@ export function registerLocalAuthRoutes(app: Express) {
         await db.update(users).set({ passwordAttempts: 0, loginBlockedUntil: null }).where(eq(users.id, user.id));
       }
       await clearLoginAttempts(normalisedEmail);
+
+      /*
+       * NOW answer the facial requirement, with the password already proven.
+       *
+       * Deferred to here from the pre-password branches above, which is the actual
+       * fix: this response carries `userId` and `maskedEmail`, and it used to be
+       * reachable by anyone who could guess the email address of an account that
+       * had once been locked. No password, no session — just the account's internal
+       * id and a partial email, handed to an anonymous caller.
+       *
+       * The gate itself is unchanged in strength. A correct password still does not
+       * sign these customers in; they still have to pass the facial check. What
+       * changed is that the existence of the gate, and the identifiers needed to
+       * approach it, are no longer disclosed to someone who has not authenticated.
+       */
+      if (facialOwed) {
+        logSecurityEvent("facial_verification_required", {
+          userId: user.id,
+          ipAddress: getClientIp(req),
+          details:
+            facialOwed === "after_lockout"
+              ? "Lockout expired; facial verification required before password sign-in"
+              : "Standing facial requirement; password alone is not sufficient",
+          endpoint: "/api/auth/login",
+        }).catch(() => {});
+        res.status(403).json({
+          code: "FACIAL_VERIFICATION_REQUIRED",
+          message:
+            facialOwed === "after_lockout"
+              ? "Your 24-hour lock has ended. To protect your account, verify your face to sign in again."
+              : "To protect your account, verify your face to sign in again.",
+          userId: user.id,
+          maskedEmail: maskEmail(user.email ?? ""),
+          recovery: "facial_verification",
+        });
+        return;
+      }
 
       // Block unverified accounts from logging in
       if (!user.isVerified && !user.isAdmin && !user.isSuperAdmin) {

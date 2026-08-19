@@ -727,8 +727,39 @@ describe("Task E — tamper-proofing", () => {
       }
     }
     const localAuth = readFileSync(join(SRC, "localAuth.ts"), "utf8");
-    // Signup's own write is from generateUniqueReferralCode, not from the request.
-    expect(localAuth).toMatch(/const referralCode = await generateUniqueReferralCode\(\)/);
+    /*
+     * Signup's code is minted SERVER-SIDE, never taken from the request.
+     *
+     * This used to pin the exact line `const referralCode = await
+     * generateUniqueReferralCode()`. Signup now inserts the user without a code
+     * and calls `ensureReferralCode(userId)` immediately afterwards, because
+     * `referral_code` gained a unique index and generating the code inline meant a
+     * collision raised a unique violation on the user INSERT — failing a valid
+     * registration over a promotional code clash.
+     *
+     * The property under test is unchanged and is what is asserted: the value
+     * comes from a server-side generator, and the signup insert does not set
+     * `referralCode` from anything the caller supplied.
+     */
+    expect(localAuth).toMatch(/await ensureReferralCode\(userId\)/);
+    /*
+     * The request's `referralCode` is destructured under a DIFFERENT name and may
+     * only ever reach `referredBy` — the code they were referred BY, which is
+     * legitimately caller-supplied. It must never be assigned to the new account's
+     * own `referralCode`.
+     */
+    expect(localAuth).toMatch(/referralCode: incomingReferralCode,/);
+    expect(localAuth).toMatch(/const referredBy = incomingReferralCode\?\.trim\(\)\.toUpperCase\(\) \|\| null;/);
+    expect(localAuth).not.toMatch(/referralCode: incomingReferralCode\b(?!,)/);
+
+    const signupInsert = localAuth.slice(
+      localAuth.indexOf("userId = generateId();"),
+      localAuth.indexOf("await ensureReferralCode(userId);"),
+    );
+    expect(signupInsert.length).toBeGreaterThan(100);
+    // referredBy IS from the request — that is the code they were referred BY,
+    // which is legitimately caller-supplied. Their OWN code must not be.
+    expect(signupInsert).not.toMatch(/\breferralCode\b/);
   });
 
   it("2. self-referral is blocked", async () => {

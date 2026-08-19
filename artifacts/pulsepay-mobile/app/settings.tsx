@@ -276,11 +276,16 @@ export default function SettingsScreen() {
               </View>
             )}
             {/*
-              How long the app may sit in the background before it locks.
+              How long the app may sit unused before it locks.
               `lockPolicy.ts` has supported this from the start and there was no
               way to set it, so every customer was pinned to the default. Without
               a control, "Biometric unlock" means "prompt every single time you
               switch apps", which is what trains people to turn it off.
+
+              The chosen duration now governs BOTH leaving the app and sitting
+              idle with it open — see `idleLockDelayFor`. Previously it only
+              applied to backgrounding, so choosing "After 1 minute" had no
+              observable effect on an app left open on a desk.
             */}
             {Platform.OS !== 'web' && (
               <View style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'column', alignItems: 'stretch', gap: 10 }]}>
@@ -291,7 +296,11 @@ export default function SettingsScreen() {
                   <View style={styles.rowText}>
                     <Text style={[styles.rowLabel, { color: colors.foreground }]}>Lock after</Text>
                     <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
-                      {LOCK_MODE_LABELS[lockMode]}
+                      {lockMode === 'never'
+                        ? 'PulsePay stays unlocked'
+                        : lockMode === 'immediately'
+                          ? 'Locks as soon as you leave PulsePay'
+                          : `${LOCK_MODE_LABELS[lockMode]} away or inactive`}
                     </Text>
                   </View>
                 </View>

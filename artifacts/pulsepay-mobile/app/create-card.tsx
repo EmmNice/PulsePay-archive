@@ -2,25 +2,56 @@ import React, { useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useQuery } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
 import { Button } from '@/components/Button';
 
-// Backend: POST /api/cards/create { currency }  — nameOnCard derived from user profile
-// Requires kycTier >= 2
+/*
+ * Backend: POST /api/cards/create { currency } — nameOnCard derived from profile.
+ *
+ * NGN is offered here now. The server has accepted it all along
+ * (`normalizedCurrency = currency === "NGN" ? "NGN" : "USD"`, with its own
+ * ₦2,000 issuance fee and its own per-currency card limit) and
+ * `cards/provider-routing.ts` routes NGN to the working provider. Only this
+ * screen's hardcoded single-entry list kept it unreachable, so a customer could
+ * not create a naira card even though every layer beneath was ready for one.
+ */
 const CURRENCIES = [
-  { id: 'USD', label: 'USD · US Dollar', flag: '🇺🇸' },
-];
+  { id: 'NGN', label: 'NGN · Nigerian Naira', flag: '🇳🇬', hint: 'Spend in naira on local sites' },
+  { id: 'USD', label: 'USD · US Dollar', flag: '🇺🇸', hint: 'Pay international sites, funded from your naira wallet' },
+] as const;
+
+const MIN_TIER = 2;
 
 export default function CreateCardScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const [currency, setCurrency] = useState('USD');
+  const [currency, setCurrency] = useState<string>('NGN');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+
+  /*
+   * The customer's own KYC tier, so the Tier 2 requirement is only mentioned to
+   * somebody it actually applies to.
+   *
+   * It used to be stated unconditionally in the info box. A Tier 2 or Tier 3
+   * customer — who has already done the NIN check — was told they still needed
+   * it, which reads as either "this will fail" or "my verification did not
+   * count". Both discourage the action they are already entitled to take.
+   */
+  const { data: profile } = useQuery<{ kycTier?: number | null }>({
+    queryKey: ['auth', 'user'],
+    queryFn: () => api.get('/api/auth/user'),
+    staleTime: 60_000,
+  });
+  const tier = profile?.kycTier ?? 0;
+  // Only claim the requirement is unmet once we actually know the tier.
+  const tierKnown = profile !== undefined;
+  const needsTier = tierKnown && tier < MIN_TIER;
 
   const handleCreate = async () => {
     setError('');
@@ -31,8 +62,7 @@ export default function CreateCardScreen() {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setSuccess(true);
     } catch (err: any) {
-      // Common failure: kycTier < 2
-      setError(err?.message || 'Failed to create card. KYC Tier 2 is required.');
+      setError(err?.message || 'We could not create your card. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -46,7 +76,7 @@ export default function CreateCardScreen() {
         </View>
         <Text style={[styles.successTitle, { color: colors.foreground }]}>Card Created!</Text>
         <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-          Your virtual {currency} card is ready to use
+          Your {currency} card is ready to use
         </Text>
         <Button title="View Cards" onPress={() => router.replace('/(tabs)/cards')} style={{ marginTop: 16, width: '80%' }} />
       </View>
@@ -64,12 +94,31 @@ export default function CreateCardScreen() {
       </View>
 
       <View style={styles.content}>
-        <View style={[styles.infoBox, { backgroundColor: `${colors.primary}10`, borderRadius: colors.radius }]}>
-          <Feather name="info" size={16} color={colors.primary} />
-          <Text style={[styles.infoText, { color: colors.foreground }]}>
-            Virtual cards are USD-denominated and can be used for online payments worldwide. KYC Tier 2 is required.
-          </Text>
-        </View>
+        {/*
+          Shown ONLY to a customer who has not reached Tier 2. Everybody else gets
+          the useful sentence instead of a requirement they have already met.
+        */}
+        {needsTier ? (
+          <TouchableOpacity
+            style={[styles.infoBox, { backgroundColor: `${colors.warning}14`, borderRadius: colors.radius }]}
+            onPress={() => router.push('/kyc')}
+            accessibilityRole="button"
+          >
+            <Feather name="shield" size={16} color={colors.warning} />
+            <Text style={[styles.infoText, { color: colors.foreground }]}>
+              Tier 2 verification (NIN) is needed before you can create a card. Tap to complete it.
+            </Text>
+            <Feather name="chevron-right" size={16} color={colors.warning} />
+          </TouchableOpacity>
+        ) : (
+          <View style={[styles.infoBox, { backgroundColor: `${colors.primary}10`, borderRadius: colors.radius }]}>
+            <Feather name="info" size={16} color={colors.primary} />
+            <Text style={[styles.infoText, { color: colors.foreground }]}>
+              Your card is funded from your PulsePay wallet and works for online payments. You can freeze
+              or terminate it at any time.
+            </Text>
+          </View>
+        )}
 
         <View style={{ gap: 8 }}>
           <Text style={[styles.label, { color: colors.foreground }]}>Currency</Text>
@@ -85,16 +134,30 @@ export default function CreateCardScreen() {
                 },
               ]}
               onPress={() => setCurrency(c.id)}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: currency === c.id }}
             >
               <Text style={styles.flag}>{c.flag}</Text>
-              <Text style={[styles.currencyLabel, { color: colors.foreground }]}>{c.label}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.currencyLabel, { color: colors.foreground }]}>{c.label}</Text>
+                <Text style={[styles.currencyHint, { color: colors.mutedForeground }]}>{c.hint}</Text>
+              </View>
               {currency === c.id && <Feather name="check-circle" size={18} color={colors.primary} />}
             </TouchableOpacity>
           ))}
         </View>
 
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
-        <Button title="Create Card" onPress={handleCreate} loading={loading} size="lg" />
+        <Button
+          title="Create Card"
+          onPress={handleCreate}
+          loading={loading}
+          size="lg"
+          // Disabled rather than allowed to fail at the server: the customer
+          // cannot succeed until Tier 2 is done, and the affordance above is the
+          // route to doing it.
+          disabled={needsTier}
+        />
       </View>
     </View>
   );
@@ -106,12 +169,13 @@ const styles = StyleSheet.create({
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
   content: { padding: 20, gap: 16 },
-  infoBox: { flexDirection: 'row', gap: 10, padding: 14, alignItems: 'flex-start' },
+  infoBox: { flexDirection: 'row', gap: 10, padding: 14, alignItems: 'center' },
   infoText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, flex: 1, lineHeight: 18 },
   label: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   currencyBtn: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderWidth: 1.5 },
   flag: { fontSize: 20 },
-  currencyLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15, flex: 1 },
+  currencyLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
+  currencyHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, marginTop: 2 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   success: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },

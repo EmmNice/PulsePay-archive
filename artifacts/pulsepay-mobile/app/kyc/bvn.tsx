@@ -10,6 +10,7 @@ import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
 import { SelectField } from '@/components/SelectField';
 import { OtpInput } from '@/components/OtpInput';
+import { useSuppressAppLock } from '@/hooks/useSuppressAppLock';
 import { SelfieCapture } from '@/components/SelfieCapture';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { toUserMessage } from '@/lib/errors';
@@ -51,6 +52,12 @@ export default function BvnScreen() {
   const queryClient = useQueryClient();
 
   const [step, setStep] = useState<Step>('form');
+  /*
+   * The BVN OTP arrives by SMS from the identity provider, so the customer has to
+   * leave for their messages app. Suppress the privacy lock only while the OTP
+   * step is actually on screen — see lib/lockSuppression.ts.
+   */
+  useSuppressAppLock(step === 'otp');
   const [bvn, setBvn] = useState('');
   const [dob, setDob] = useState('');
   const [phone, setPhone] = useState('');

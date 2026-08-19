@@ -23,6 +23,13 @@ import {
   readLockMode,
   shouldLockAfterBackground,
 } from '@/lib/appLock';
+import {
+  TRANSIENT_INACTIVE_GRACE_MS,
+  idleLockDelayFor,
+  shouldLockAfterIdle,
+  type LockMode,
+} from '@/lib/lockPolicy';
+import { isLockSuppressed } from '@/lib/lockSuppression';
 
 /**
  * The app lock.
@@ -74,37 +81,66 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   const appState = useRef<AppStateStatus>(AppState.currentState);
   const signedIn = !!user;
 
+  /*
+   * The fuse for a transient `inactive`. See TRANSIENT_INACTIVE_GRACE_MS — a
+   * screenshot, the notification shade and the OS biometric dialog all report
+   * `inactive` without the customer having gone anywhere, so nothing is recorded
+   * until this fires.
+   */
+  const inactiveFuse = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Whether a departure was actually committed, so `active` knows to evaluate. */
+  const departed = useRef(false);
+  /** Wall-clock of the last user interaction, for the idle timeout. */
+  const lastActivity = useRef<number>(Date.now());
+  const [lockMode, setLockMode] = useState<LockMode | null>(null);
+
+  const clearFuse = useCallback(() => {
+    if (inactiveFuse.current) {
+      clearTimeout(inactiveFuse.current);
+      inactiveFuse.current = null;
+    }
+  }, []);
+
+  /** Engage the lock, resetting prompt state only on a real unlocked → locked edge. */
+  const engageLock = useCallback(() => {
+    /*
+     * `setLocked(true)` is idempotent, but resetting the attempt flags is NOT —
+     * and this runs on every return to foreground, including the ones caused by
+     * the biometric prompt itself. iOS reports 'inactive' while a system dialog
+     * is up and 'active' when it closes, so resetting `biometricAttempted`
+     * unconditionally would re-arm the auto-prompt effect the moment the prompt
+     * closed, and prompt again, forever.
+     */
+    setLocked((wasLocked) => {
+      if (!wasLocked) {
+        setBiometricAttempted(false);
+        setShowPasswordEntry(false);
+        setError(null);
+      }
+      return true;
+    });
+  }, []);
+
   /** Ask the policy whether we should be locked right now. */
   const evaluateLock = useCallback(async () => {
     if (!signedIn) return;
+    /*
+     * A screen is deliberately holding the lock open — the OTP flow, which needs
+     * the customer to fetch a code from their email and come back. Locking here
+     * would strand them on an unlock screen over a half-filled form.
+     */
+    if (isLockSuppressed()) return;
     setChecking(true);
     try {
       const [mode, backgroundedAt] = await Promise.all([readLockMode(), readBackgroundedAt()]);
+      setLockMode(mode);
       if (shouldLockAfterBackground({ mode, backgroundedAt, now: Date.now() })) {
-        /*
-         * `setLocked(true)` is idempotent, but resetting the attempt flags is
-         * NOT — and this function runs on every return to foreground, including
-         * the ones caused by the biometric prompt itself. iOS reports 'inactive'
-         * while a system dialog is up and 'active' when it closes, so resetting
-         * `biometricAttempted` here unconditionally would re-arm the auto-prompt
-         * effect the moment the prompt closed, and prompt again, forever.
-         *
-         * So the flags are only reset on a genuine unlocked → locked
-         * transition, which is the only time a fresh prompt is wanted.
-         */
-        setLocked((wasLocked) => {
-          if (!wasLocked) {
-            setBiometricAttempted(false);
-            setShowPasswordEntry(false);
-            setError(null);
-          }
-          return true;
-        });
+        engageLock();
       }
     } finally {
       setChecking(false);
     }
-  }, [signedIn]);
+  }, [signedIn, engageLock]);
 
   /*
    * Evaluate once auth has resolved. Waiting for `isLoading` matters: before it
@@ -121,9 +157,28 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   }, [isLoading, signedIn, evaluateLock]);
 
   /*
-   * The AppState listener. `inactive` is included alongside `background` because
-   * iOS passes through it for the app switcher — which is precisely a moment
-   * somebody else can see the screen.
+   * The AppState listener.
+   *
+   * ## What was wrong
+   *
+   * This used to call `markBackgrounded()` the instant AppState reported
+   * `inactive`, and then lock on the way back. `inactive` is NOT leaving the app.
+   * Both platforms pass through it for things that happen while the customer is
+   * still holding the phone and looking at the screen: taking a screenshot,
+   * pulling down the notification shade, an incoming-call banner, Control Centre,
+   * a permission sheet, and the OS biometric dialog itself. With the default
+   * "lock immediately" that meant screenshotting the app locked it — reported as
+   * biometrics being demanded "even when I don't go" anywhere.
+   *
+   * ## What it does now
+   *
+   *   background        → a real departure. Record immediately, no fuse.
+   *   inactive          → start a fuse. Only a fuse that BURNS records anything.
+   *   active            → cancel the fuse; evaluate only if a departure was
+   *                       actually committed.
+   *
+   * A screenshot therefore records nothing and cannot lock the app, while
+   * genuinely switching away still locks exactly as before.
    */
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
@@ -131,19 +186,103 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
       appState.current = next;
       if (!signedIn) return;
 
-      if (next === 'background' || next === 'inactive') {
+      if (next === 'background') {
+        clearFuse();
+        departed.current = true;
         void markBackgrounded();
         return;
       }
-      if (next === 'active' && (prev === 'background' || prev === 'inactive')) {
-        void evaluateLock();
+
+      if (next === 'inactive') {
+        // Transient until proven otherwise.
+        if (inactiveFuse.current) return;
+        inactiveFuse.current = setTimeout(() => {
+          inactiveFuse.current = null;
+          // Still not active — the customer really did leave.
+          if (appState.current !== 'active') {
+            departed.current = true;
+            void markBackgrounded();
+          }
+        }, TRANSIENT_INACTIVE_GRACE_MS);
+        return;
+      }
+
+      if (next === 'active') {
+        clearFuse();
+        // Coming back from a real departure. A bare inactive→active round trip
+        // (screenshot, shade, biometric dialog) never set this, so it is ignored.
+        if (departed.current) {
+          departed.current = false;
+          void evaluateLock();
+        } else if (prev !== 'active') {
+          // Interaction, not a departure — keep the idle timer honest.
+          lastActivity.current = Date.now();
+        }
       }
     });
-    return () => sub.remove();
-  }, [signedIn, evaluateLock]);
+    return () => {
+      clearFuse();
+      sub.remove();
+    };
+  }, [signedIn, evaluateLock, clearFuse]);
+
+  /*
+   * Load the lock mode up front so the idle timer below has one to work with
+   * before the first background/foreground round trip.
+   */
+  useEffect(() => {
+    if (!signedIn) return;
+    let cancelled = false;
+    void readLockMode().then((mode) => {
+      if (!cancelled) setLockMode(mode);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [signedIn]);
+
+  /*
+   * The IDLE timeout — this is what makes the "After 1 minute / 3 minutes /
+   * 5 minutes" setting mean something.
+   *
+   * The setting previously governed backgrounding only, so a customer who chose
+   * "After 1 minute" and then left the app open on a desk was never locked at
+   * all: the policy was only ever consulted on a foreground transition. An
+   * unattended handset is the main thing a bank's auto-lock is for, so the same
+   * chosen duration now also applies to inactivity while the app is in front.
+   *
+   * Polled on a fixed 15s tick against a wall-clock timestamp rather than armed
+   * as a single long `setTimeout`, because a suspended process does not run
+   * timers — a timer-based countdown silently loses the time the phone was
+   * asleep, which is the direction that fails OPEN.
+   */
+  useEffect(() => {
+    if (!signedIn || locked || !lockMode) return;
+    if (idleLockDelayFor(lockMode) === null) return;
+
+    const tick = setInterval(() => {
+      if (isLockSuppressed()) return;
+      if (appState.current !== 'active') return;
+      if (shouldLockAfterIdle({ mode: lockMode, lastActivityAt: lastActivity.current, now: Date.now() })) {
+        // Persist the moment so a kill-and-relaunch cannot shed the lock.
+        void markBackgrounded();
+        engageLock();
+      }
+    }, 15_000);
+    return () => clearInterval(tick);
+  }, [signedIn, locked, lockMode, engageLock]);
+
+  /** Any touch anywhere counts as activity and defers the idle lock. */
+  const noteActivity = useCallback(() => {
+    lastActivity.current = Date.now();
+  }, []);
 
   const finishUnlock = useCallback(async () => {
     await clearBackgroundedAt();
+    // Unlocking IS activity. Without this the idle timer would still be holding a
+    // timestamp from before the lock and could re-lock on its very next tick.
+    lastActivity.current = Date.now();
+    departed.current = false;
     setLocked(false);
     setPassword('');
     setError(null);
@@ -227,7 +366,13 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   }, [password, unlockWithPassword, finishUnlock, logout]);
 
   return (
-    <View style={styles.flex}>
+    /*
+      `onTouchStart` rather than a responder claim: it observes the touch as it
+      bubbles and never becomes the responder, so scrolling, taps and gestures in
+      the app below behave exactly as they did. Claiming the responder here would
+      swallow the first touch of every interaction.
+    */
+    <View style={styles.flex} onTouchStart={noteActivity}>
       {children}
 
       {locked && (

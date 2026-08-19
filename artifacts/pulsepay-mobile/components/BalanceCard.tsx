@@ -105,21 +105,43 @@ export function BalanceCard({ balance, accountNumber, bankName }: BalanceCardPro
         still needs to be able to read out their account number to receive money.
       */}
       {accountNumber ? (
+        /*
+          Two lines, not one.
+          The bank name and the account number were previously crammed into a
+          single "Bank | 1234567890" string at 11pt with a 12px icon. Both parts
+          competed at the same weight, and the copy affordance was small enough to
+          read as decoration — so the number that is the whole point of this chip
+          was the hardest thing on the card to read out or copy.
+
+          The number now gets its own line with tabular figures and letter
+          spacing, and the copy control is a labelled pill. Both the row and the
+          pill copy, so a tap anywhere sensible works.
+        */
         <TouchableOpacity
-          style={styles.acctChip}
+          style={styles.acctBlock}
           onPress={copyAccount}
           activeOpacity={0.7}
           accessibilityRole="button"
-          accessibilityLabel={`Copy account number ${accountNumber}`}
+          accessibilityLabel={`Account number ${accountNumber?.split('').join(' ')} at ${bankName || 'partner bank'}. Double tap to copy.`}
         >
-          <Text style={styles.acctText}>
-            {bankName || 'Partner Bank'} | {accountNumber}
-          </Text>
-          <Feather
-            name={copied ? 'check' : 'copy'}
-            size={12}
-            color={copied ? '#8FE3B0' : 'rgba(255,255,255,0.6)'}
-          />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.acctBank} numberOfLines={1}>
+              {bankName || 'Partner Bank'}
+            </Text>
+            <Text style={styles.acctNumber} selectable>
+              {accountNumber}
+            </Text>
+          </View>
+          <View style={[styles.copyPill, copied && styles.copyPillDone]}>
+            <Feather
+              name={copied ? 'check' : 'copy'}
+              size={13}
+              color={copied ? '#0E3F26' : '#FFFFFF'}
+            />
+            <Text style={[styles.copyPillText, copied && { color: '#0E3F26' }]}>
+              {copied ? 'Copied' : 'Copy'}
+            </Text>
+          </View>
         </TouchableOpacity>
       ) : (
         <TouchableOpacity
@@ -214,6 +236,47 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.22)',
   },
   acctText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, color: 'rgba(255,255,255,0.92)' },
+  /* The provisioned NUBAN block: bank name, then the number, then a labelled
+     copy pill. Full width rather than `alignSelf: 'flex-start'` so the pill sits
+     at the trailing edge where a control is expected. */
+  acctBlock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  acctBank: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 11.5,
+    color: 'rgba(255,255,255,0.72)',
+    letterSpacing: 0.2,
+  },
+  acctNumber: {
+    fontFamily: 'Outfit_700Bold',
+    fontSize: 17,
+    color: '#FFFFFF',
+    letterSpacing: 1.6,
+    marginTop: 1,
+    // Digits must not jitter in width — this number is read out aloud and
+    // compared against a screenshot more than anything else on the dashboard.
+    fontVariant: ['tabular-nums'],
+  },
+  copyPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 9,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+  },
+  copyPillDone: { backgroundColor: '#8FE3B0' },
+  copyPillText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12, color: '#FFFFFF' },
   actions: { flexDirection: 'row', gap: 12 },
   actionBtn: {
     flex: 1,

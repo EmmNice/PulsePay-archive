@@ -1,11 +1,13 @@
-import React, { useRef, useState } from 'react';
-import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useState } from 'react';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
+import { OtpInput } from '@/components/OtpInput';
+import { useSuppressAppLock } from '@/hooks/useSuppressAppLock';
 
 const OTP_LENGTH = 6;
 
@@ -16,13 +18,32 @@ export default function ReactivateScreen() {
   // Login passes userId (from 202 body) and maskedEmail so we can display it
   const params = useLocalSearchParams<{ userId: string; maskedEmail?: string }>();
 
+  /*
+   * Hold the app lock open for this screen.
+   *
+   * The code is in the customer's email, so completing this screen REQUIRES
+   * leaving the app and coming back — and the lock's default is to engage the
+   * moment you leave. They returned to an unlock screen on top of a half-filled
+   * form, and on a handset with no biometrics enrolled unlocking wants the account
+   * password, which is circular during the one flow whose purpose is proving this
+   * device. See lib/lockSuppression.ts.
+   */
+  useSuppressAppLock();
+
   const [otp, setOtp] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const inputRef = useRef<TextInput>(null);
 
-  const handleReactivate = async () => {
-    if (otp.length < OTP_LENGTH) {
+  /*
+   * `submitted` is passed explicitly by the auto-submit path.
+   *
+   * Reading `otp` from state there would race: the sixth digit arrives in the same
+   * React batch that schedules this call, so state can still hold five digits and
+   * the auto-submit would reject the customer's own complete code as incomplete.
+   */
+  const handleReactivate = async (submitted?: string) => {
+    const code = (submitted ?? otp).trim();
+    if (code.length < OTP_LENGTH) {
       setError('Please enter the complete 6-digit code.');
       return;
     }
@@ -30,7 +51,7 @@ export default function ReactivateScreen() {
     setLoading(true);
     try {
       // Backend: POST /api/auth/reactivate { otp, deviceId }
-      await reactivate(params.userId || '', otp.trim());
+      await reactivate(params.userId || '', code);
       router.replace('/(tabs)');
     } catch (err: any) {
       // The server identifies the account from the session created when the
@@ -46,8 +67,6 @@ export default function ReactivateScreen() {
       setLoading(false);
     }
   };
-
-  const digits = otp.padEnd(OTP_LENGTH, ' ').split('');
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
@@ -75,47 +94,26 @@ export default function ReactivateScreen() {
           </Text>
         </View>
 
-        {/* OTP boxes */}
-        <TouchableOpacity
-          style={styles.otpRow}
-          onPress={() => inputRef.current?.focus()}
-          activeOpacity={1}
-        >
-          {digits.map((d, i) => (
-            <View
-              key={i}
-              style={[
-                styles.otpBox,
-                {
-                  borderColor: i === otp.length ? colors.warning : colors.border,
-                  backgroundColor: colors.card,
-                  borderRadius: colors.radius,
-                },
-              ]}
-            >
-              <Text style={[styles.otpDigit, { color: colors.foreground }]}>
-                {d.trim() ? '•' : ''}
-              </Text>
-            </View>
-          ))}
-        </TouchableOpacity>
-
-        {/* Hidden input */}
-        <TextInput
-          ref={inputRef}
+        {/*
+          The shared OtpInput, rather than the bespoke copy this screen used to
+          carry. That copy drew its own boxes over a 0×0 `opacity: 0` TextInput,
+          which is unreliable to focus on Android and had no way at all to restore
+          focus after the app was switched away from — so once the keyboard went,
+          it stayed gone. OtpInput refocuses on foreground and on screen focus, and
+          stretches the real input across the row so a tap cannot miss it.
+        */}
+        <OtpInput
           value={otp}
-          onChangeText={(t) => {
-            const clean = t.replace(/\D/g, '').slice(0, OTP_LENGTH);
-            setOtp(clean);
+          onChange={(next) => {
+            setOtp(next);
             setError('');
-            if (clean.length === OTP_LENGTH) {
-              setTimeout(() => handleReactivate(), 100);
+            if (next.length === OTP_LENGTH) {
+              setTimeout(() => handleReactivate(next), 100);
             }
           }}
-          keyboardType="number-pad"
-          maxLength={OTP_LENGTH}
-          style={styles.hiddenInput}
-          autoFocus
+          length={OTP_LENGTH}
+          editable={!loading}
+          onSubmit={() => handleReactivate()}
         />
 
         {error ? (
@@ -127,7 +125,7 @@ export default function ReactivateScreen() {
 
         <Button
           title="Activate This Device"
-          onPress={handleReactivate}
+          onPress={() => handleReactivate()}
           loading={loading}
           size="lg"
         />
@@ -144,10 +142,6 @@ const styles = StyleSheet.create({
   iconWrap: { width: 72, height: 72, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   title: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5, textAlign: 'center' },
   subtitle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center', lineHeight: 22 },
-  otpRow: { flexDirection: 'row', gap: 10, justifyContent: 'center' },
-  otpBox: { width: 48, height: 56, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
-  otpDigit: { fontFamily: 'Outfit_700Bold', fontSize: 22 },
-  hiddenInput: { position: 'absolute', opacity: 0, width: 0, height: 0 },
   errorBox: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, flex: 1 },
 });

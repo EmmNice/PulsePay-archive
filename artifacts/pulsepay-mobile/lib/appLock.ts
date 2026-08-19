@@ -52,9 +52,12 @@ export {
   DEFAULT_LOCK_MODE,
   LOCK_MODES,
   LOCK_MODE_LABELS,
+  TRANSIENT_INACTIVE_GRACE_MS,
+  idleLockDelayFor,
   isLockMode,
   lockDelayFor,
   shouldLockAfterBackground,
+  shouldLockAfterIdle,
   type LockMode,
 } from "./lockPolicy";
 

@@ -115,8 +115,12 @@ export function CardItem({ card, onPress }: CardItemProps) {
             <PulsePayMarkWhite size={20} />
             <View style={styles.brandText}>
               <Text style={styles.name}>PulsePay</Text>
+              {/* "USD CARD" / "NGN CARD". Was "USD · VIRTUAL" — the word
+                  "virtual" is already the name of the section the card sits in,
+                  so it spent characters restating context instead of naming the
+                  thing the customer needs to distinguish: which currency. */}
               <Text style={[styles.sublabel, { color: theme.labelColor }]}>
-                {(card.currency ?? 'USD').toUpperCase()} · VIRTUAL
+                {(card.currency ?? 'USD').toUpperCase()} CARD
               </Text>
             </View>
           </View>

@@ -9,6 +9,7 @@ import session from "express-session";
 import type { Express, RequestHandler } from "express";
 import memoize from "memoizee";
 import connectPg from "connect-pg-simple";
+import { enforceAbsoluteSessionLifetime } from "../../sessionLifetime";
 
 /**
  * The customer session cookie.
@@ -168,6 +169,16 @@ export async function setupAuth(app: Express) {
   app.use(getSession());
   app.use(passport.initialize());
   app.use(passport.session());
+  /*
+   * Bound how long any one session may live, regardless of activity.
+   *
+   * Mounted after passport so `session.passport.user` is visible, and before any
+   * route so an over-age session is refused before it can do anything. `rolling`
+   * above keeps an active session alive indefinitely, which is deliberate for
+   * usability but leaves a stolen cookie valid forever if it is used weekly —
+   * see sessionLifetime.ts.
+   */
+  app.use(enforceAbsoluteSessionLifetime);
 
   passport.serializeUser((user: any, cb) => {
     cb(null, JSON.stringify(user));

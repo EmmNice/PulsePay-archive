@@ -8,6 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
 import { Banner } from '@/components/StateViews';
 import { OtpInput } from '@/components/OtpInput';
+import { useSuppressAppLock } from '@/hooks/useSuppressAppLock';
 import { toUserMessage } from '@/lib/errors';
 import {
   classifyCodeFailure,
@@ -45,6 +46,13 @@ export default function OtpScreen() {
     sandboxCode?: string;
     undeliverable?: string;
   }>();
+
+  /*
+   * The code is in the customer's inbox or SMS, so finishing this screen means
+   * leaving the app and returning. The lock must not engage in between — see
+   * lib/lockSuppression.ts.
+   */
+  useSuppressAppLock();
 
   const email = params.email || '';
   const channel: VerificationChannel = params.channel === 'phone' ? 'phone' : 'email';

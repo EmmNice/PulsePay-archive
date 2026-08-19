@@ -70,6 +70,7 @@ import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } 
 import { internalError } from "../http-errors";
 import {
   checkAndProcessMilestone,
+  ensureReferralCode,
   payReferral,
   rejectReferral,
   listReferrals,
@@ -87,7 +88,7 @@ import {
   STATUS_LEGACY_SETTLED,
 } from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
-import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
+import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
 import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts } from "@workspace/db";
@@ -5418,8 +5419,29 @@ export async function registerRoutes(
       if (senderId === toUserId) { res.status(400).json({ message: "Cannot transfer to yourself" }); return; }
 
       const parsed = parseFloat(amount);
-      if (isNaN(parsed) || parsed <= 0) { res.status(400).json({ message: "Invalid amount" }); return; }
+      if (!Number.isFinite(parsed) || parsed <= 0) { res.status(400).json({ message: "Invalid amount" }); return; }
       if (parsed < 10) { res.status(400).json({ message: "Minimum transfer is ₦10" }); return; }
+      /*
+       * Reject sub-kobo precision instead of silently rounding it.
+       *
+       * The amount is written with `.toFixed(2)` further down, so ₦10.999 was
+       * accepted and became a ₦11.00 debit — the customer is charged more than the
+       * number they submitted, with nothing anywhere recording that a different
+       * figure was requested. ₦10.994 rounds the other way and the recipient is
+       * short. Neither direction is defensible in a ledger, and the discrepancy is
+       * invisible to both parties and to reconciliation.
+       *
+       * Naira has two decimal places. An amount with more of them is not a
+       * roundable approximation of an intent, it is a malformed request, and
+       * refusing it is the only answer that cannot quietly move the wrong sum.
+       */
+      if (decimalPlacesOf(amount) > 2) {
+        res.status(400).json({
+          code: "AMOUNT_PRECISION",
+          message: "Enter an amount in naira and kobo — at most two decimal places.",
+        });
+        return;
+      }
 
       // Transfer PIN verification & lockout check — see pinGate.ts. This block
       // used to treat `noPinSet` as permission to proceed, so a wallet with no
@@ -6931,7 +6953,27 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const { cardId } = req.params;
       const { amountNgn } = req.body;
-      if (!amountNgn || parseFloat(amountNgn) <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
+      /*
+       * `Number.isFinite` FIRST, and this is not pedantry.
+       *
+       * The guard was `if (!amountNgn || parseFloat(amountNgn) <= 0)`. For
+       * `amountNgn = "abc"`, `parseFloat` returns NaN, and `NaN <= 0` is **false**
+       * — every numeric comparison against NaN is false. So a non-numeric amount
+       * passed the validation that exists to stop it, and NaN travelled onward into
+       * `fundCardNgn` and into the FX quote. Downstream that becomes the string
+       * "NaN" interpolated into a `::numeric` column, which Postgres rejects
+       * mid-transaction: a debit path failing at an arbitrary point rather than at
+       * its front door, and a 500 where a 400 belongs.
+       *
+       * The sibling withdraw handler below already guards with `Number.isFinite`;
+       * this is the same check, applied before the value is trusted rather than
+       * after. A finite positive number is the only thing that may proceed.
+       */
+      const requestedFundNgn = typeof amountNgn === "number" ? amountNgn : parseFloat(String(amountNgn ?? ""));
+      if (!Number.isFinite(requestedFundNgn) || requestedFundNgn <= 0) {
+        res.status(400).json({ message: "Valid amount required" });
+        return;
+      }
 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
@@ -6942,7 +6984,7 @@ export async function registerRoutes(
 
       if (card.currency === "NGN") {
         // NGN card: fund 1:1 from wallet
-        const { amountNgn: credited } = await cardAdapter.fundCardNgn({ cardId, amountNgn: parseFloat(amountNgn) });
+        const { amountNgn: credited } = await cardAdapter.fundCardNgn({ cardId, amountNgn: requestedFundNgn });
         await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding", { enforceLimitsForUserId: userId });
         // Card balance is incremented in SQL, not computed in JS from the `card`
         // row read further up. The previous form was a read-modify-write across
@@ -6966,7 +7008,8 @@ export async function registerRoutes(
        * USD card. The conversion is computed HERE, from the operator's live
        * configuration, and never from anything the client sent.
        */
-      const requestedNgn = parseFloat(amountNgn);
+      // Already validated as a finite positive number at the top of the handler.
+      const requestedNgn = requestedFundNgn;
       const fxConfig = await cardFx.getFxConfig(db);
       const quote = cardFx.quoteNgnToUsd(fxConfig, requestedNgn);
 
@@ -11125,6 +11168,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .from(users).where(eq(users.id, userId));
       if (!userRow) { res.status(404).json({ message: "User not found" }); return; }
 
+      /*
+       * Issue a code here if the account has none.
+       *
+       * Codes were minted only inside the signup handler, so any account that
+       * predates the referral feature — or that was created by a seed, an admin,
+       * or the OIDC path — had `referral_code = NULL` permanently. This endpoint
+       * returned that null honestly and both apps rendered "No referral code
+       * found", which is what was reported as the referral code not showing.
+       *
+       * `ensureReferralCode` is idempotent and race-safe, so the code a customer
+       * sees here is the same one on every subsequent load and the same one their
+       * friend's `?ref=` link resolves to.
+       */
+      const referralCode = userRow.referralCode ?? (await ensureReferralCode(userId));
+
       const [stats, rewardPerSideNgn, fundingThresholdNgn] = await Promise.all([
         getUserReferralStats(userId),
         getReferralRewardNgn(),
@@ -11132,14 +11190,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       ]);
 
       res.json({
-        referralCode: userRow.referralCode,
+        referralCode,
         // Retained for the transfer flow, which still shows a token balance. The
         // referral reward no longer mints tokens.
         freeTransferTokens: userRow.freeTransferTokens,
         rewardPerSideNgn,
         fundingThresholdNgn,
         stats,
-        shareLink: `https://pulsepay.com.ng/signup?ref=${userRow.referralCode}`,
+        /*
+         * Only a real code produces a link. Interpolating a null yielded
+         * `?ref=null`, a link that looks valid, is shareable, and silently
+         * credits nobody — worse than having no link at all.
+         */
+        shareLink: referralCode
+          ? `https://pulsepay.com.ng/signup?ref=${referralCode}`
+          : null,
       });
     } catch (e: any) { internalError(res, e); }
   });

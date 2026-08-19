@@ -23,12 +23,27 @@ const OTP_SECONDS = 5 * 60;
  * the lock has already expired, in which case the sentence stops short rather than
  * claiming a negative duration.
  */
-function formatLockWindow(lockedUntil: string | null): string {
-  if (!lockedUntil) return " for the next 24 hours";
-  const remainingMs = new Date(lockedUntil).getTime() - Date.now();
-  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return "";
-  const hours = Math.floor(remainingMs / 3_600_000);
-  const minutes = Math.floor((remainingMs % 3_600_000) / 60_000);
+/*
+ * Driven by `retryAfterSeconds`, not by an absolute `lockedUntil` timestamp.
+ *
+ * The server used to send `lockedUntil` (and `requiresFacialVerification`) on the
+ * lockout response. It no longer does, and that removal was a security fix rather
+ * than a tidy-up: an email address with no account behind it has no lock
+ * timestamp and no facial baseline, so those two fields appeared only for real
+ * accounts. Five failed requests against any address therefore revealed whether
+ * PulsePay has a customer at it — the login endpoint goes to considerable
+ * lengths elsewhere to prevent exactly that.
+ *
+ * `retryAfterSeconds` is sent identically whether or not the account exists, so
+ * it is the field this banner can rely on.
+ */
+function formatLockWindow(retryAfterSeconds: number | null): string {
+  if (retryAfterSeconds === null || !Number.isFinite(retryAfterSeconds)) {
+    return " for the next 24 hours";
+  }
+  if (retryAfterSeconds <= 0) return "";
+  const hours = Math.floor(retryAfterSeconds / 3_600);
+  const minutes = Math.floor((retryAfterSeconds % 3_600) / 60);
   if (hours > 0) return ` for about ${hours}h ${minutes}m`;
   return ` for about ${Math.max(1, minutes)} more minute${minutes === 1 ? "" : "s"}`;
 }
@@ -177,7 +192,7 @@ export default function Login() {
    * so the banner has to know which of the two it is offering.
    */
   const [loginBlock, setLoginBlock] = useState<{
-    lockedUntil: string | null;
+    retryAfterSeconds: number | null;
     recovery: "facial_verification" | "password_reset" | "support";
   } | null>(null);
   /**
@@ -250,13 +265,22 @@ export default function Login() {
 
       if (code === "LOGIN_BLOCKED") {
         setAttemptsRemaining(null);
+        /*
+         * `data.requiresFacialVerification` is deliberately no longer read.
+         *
+         * The server stopped sending it, along with `lockedUntil`, because neither
+         * can exist for an address with no account — so their presence identified
+         * real accounts in five requests. A customer who additionally owes a face
+         * check is now told so on a SEPARATE response
+         * (`FACIAL_VERIFICATION_REQUIRED`, handled just below) which the server
+         * only sends once a correct password has been presented. That is a better
+         * place for it anyway: it carries a userId, and it should not be handed to
+         * somebody who has not authenticated.
+         */
         setLoginBlock({
-          lockedUntil: data.lockedUntil ?? null,
-          recovery: data.requiresFacialVerification
-            ? "facial_verification"
-            : data.recovery === "support"
-              ? "support"
-              : "password_reset",
+          retryAfterSeconds:
+            typeof data.retryAfterSeconds === "number" ? data.retryAfterSeconds : null,
+          recovery: data.recovery === "support" ? "support" : "password_reset",
         });
         return;
       }
@@ -610,13 +634,8 @@ export default function Login() {
                 <div className="mb-5 p-4 rounded-lg bg-warning-surface border border-warning/30" role="alert">
                   <p className="text-sm font-semibold text-warning mb-1">Sign-in locked</p>
                   <p className="text-xs text-warning/80 mb-3">
-                    Too many failed attempts. Sign-in is locked{formatLockWindow(loginBlock.lockedUntil)}.
+                    Too many failed attempts. Sign-in is locked{formatLockWindow(loginBlock.retryAfterSeconds)}.
                   </p>
-                  {loginBlock.recovery === "facial_verification" && (
-                    <p className="text-xs text-warning/80 mb-3">
-                      When the lock ends, verify your face to sign in again. We will prompt you automatically.
-                    </p>
-                  )}
                   {loginBlock.recovery === "password_reset" && (
                     <Link href="/forgot-password">
                       <Button size="sm" variant="outline" className="rounded-lg" data-testid="button-login-blocked-reset">

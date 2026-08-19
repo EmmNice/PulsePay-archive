@@ -163,6 +163,82 @@ export async function generateUniqueReferralCode(): Promise<string> {
   return "PP" + Date.now().toString(36).toUpperCase().slice(-6);
 }
 
+/**
+ * Return this user's referral code, minting one if the account does not have it.
+ *
+ * ## Why this exists
+ *
+ * A code was issued in exactly ONE place — the signup handler — so an account
+ * that did not come through that specific path has `referral_code = NULL`
+ * forever. That covers every user who registered before the referral feature
+ * shipped, every account created by an admin or a seed script, and anyone who
+ * arrived through the OIDC/social path. `GET /api/user/referral` then returned
+ * `referralCode: null` truthfully, both apps rendered "No referral code found",
+ * and the share link read `?ref=null`.
+ *
+ * The reported symptom was "referral code is not showing". The screen was fine;
+ * there was genuinely no code to show. Issuing it lazily on first read fixes the
+ * accounts that already exist AND any future path that forgets to mint one,
+ * which a one-off backfill would not.
+ *
+ * ## Why the write is conditional
+ *
+ * The UPDATE carries `AND referral_code IS NULL`, so two concurrent requests for
+ * the same user cannot overwrite each other — the loser's update matches zero
+ * rows and it re-reads the winner's code instead of handing the customer a
+ * second code for the same account. A code that changes between two screens
+ * would look like a bug and, worse, would silently orphan any code already
+ * shared with a friend.
+ *
+ * A collision against the unique index (another user taking the same code
+ * between the availability check and the write) is retried rather than thrown:
+ * the caller asked for a code, and a 1-in-a-billion race is not a reason to
+ * fail a page load.
+ */
+export async function ensureReferralCode(userId: string): Promise<string | null> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const [row] = await db
+      .select({ referralCode: users.referralCode })
+      .from(users)
+      .where(eq(users.id, userId));
+
+    // No such user — the caller decides what that means (the route 404s).
+    if (!row) return null;
+    if (row.referralCode) return row.referralCode;
+
+    const candidate = await generateUniqueReferralCode();
+    try {
+      const updated = rowsOf(
+        await db.execute(sql`
+          UPDATE users
+             SET referral_code = ${candidate}
+           WHERE id = ${userId}
+             AND referral_code IS NULL
+          RETURNING referral_code
+        `),
+      );
+      if (updated.length > 0) {
+        const issued = updated[0].referral_code ?? updated[0].referralCode ?? candidate;
+        console.log(`[Referral] Issued code ${issued} to existing user ${userId}`);
+        return issued;
+      }
+      // Zero rows: another request won the race. Loop re-reads its code.
+    } catch (err: any) {
+      /*
+       * Unique-index collision on the code itself. Retry with fresh entropy.
+       * Anything else is a real fault and must not be swallowed into a null,
+       * which the UI would render as "no code" — the very bug being fixed.
+       */
+      const isUniqueViolation = err?.code === "23505";
+      if (!isUniqueViolation) throw err;
+    }
+  }
+  // Exhausted retries: report honestly rather than inventing a code that may
+  // already belong to somebody else.
+  console.error(`[Referral] Could not issue a referral code for ${userId} after 5 attempts`);
+  return null;
+}
+
 // ─── Referral Registration ────────────────────────────────────────────────────
 
 /**
