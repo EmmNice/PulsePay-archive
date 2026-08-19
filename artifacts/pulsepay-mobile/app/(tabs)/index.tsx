@@ -63,7 +63,6 @@ export default function HomeScreen() {
   }, [walletQ, txQ]);
 
   const quickActions: QuickAction[] = [
-    { icon: 'plus-circle', label: 'Add Money', route: '/add-money', color: colors.success },
     { icon: 'send', label: 'Send', route: '/send-internal', color: colors.primary },
     { icon: 'zap', label: 'Bills', route: '/(tabs)/bills', color: '#F59E0B' },
     { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards', color: '#7C3AED' },

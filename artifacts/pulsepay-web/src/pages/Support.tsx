@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
 import { format } from "date-fns";
-import { ChevronRight, CircleHelp, Headset, Loader2, Mail, Plus } from "lucide-react";
+import { ChevronRight, Headset, Loader2, Mail, Plus } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
@@ -181,23 +181,6 @@ export default function Support() {
 
         {/* ── Self-service ─────────────────────────────────────────────────── */}
         <Card className="overflow-hidden">
-          <Link href="/faq">
-            <button
-              className="flex w-full items-center gap-3.5 px-card py-3.5 text-left transition-colors hover:bg-muted"
-              data-testid="btn-support-faq"
-            >
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-                <CircleHelp className="h-4 w-4" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-body-strong text-foreground">Common questions</span>
-                <span className="mt-0.5 block text-label text-muted-foreground">
-                  Fees, limits, KYC and card answers
-                </span>
-              </span>
-              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            </button>
-          </Link>
           <a href="mailto:support@pulsepay.com.ng" className="block">
             <button
               className="flex w-full items-center gap-3.5 px-card py-3.5 text-left transition-colors hover:bg-muted"
