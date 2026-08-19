@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -42,6 +42,7 @@ export default function SupportChatScreen() {
   const { bottomPad } = useScreenLayout();
   const flatListRef = useRef<FlatList>(null);
 
+  const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
@@ -51,6 +52,20 @@ export default function SupportChatScreen() {
   ]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+
+  // Check AI availability before allowing chat
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const status = await api.get<{ available: boolean }>('/api/ai/status');
+        if (!cancelled) setAiAvailable(status.available !== false);
+      } catch {
+        if (!cancelled) setAiAvailable(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   const send = useCallback(async () => {
     const text = input.trim();
@@ -151,6 +166,31 @@ export default function SupportChatScreen() {
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <ScreenHeader title="Ask PulseAssist" subtitle="Get instant answers" />
 
+      {aiAvailable === null ? (
+        // Loading AI status
+        <View style={styles.centered}>
+          <ActivityIndicator size="large" color={colors.primary} />
+        </View>
+      ) : aiAvailable === false ? (
+        // AI unavailable state
+        <View style={styles.centered}>
+          <Feather name="alert-circle" size={40} color={colors.mutedForeground} />
+          <Text style={[styles.unavailableTitle, { color: colors.foreground }]}>
+            PulseAssist is unavailable
+          </Text>
+          <Text style={[styles.unavailableText, { color: colors.mutedForeground }]}>
+            Our AI assistant is not configured right now. Please report your issue directly from the support page.
+          </Text>
+          <TouchableOpacity
+            onPress={() => router.back()}
+            style={[styles.backButton, { backgroundColor: colors.primary }]}
+          >
+            <Text style={[styles.backButtonText, { color: colors.primaryForeground }]}>
+              Go back
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -220,6 +260,7 @@ export default function SupportChatScreen() {
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
+      )}
     </View>
   );
 }
@@ -279,5 +320,34 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  centered: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 32,
+  },
+  unavailableTitle: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 17,
+    marginTop: 16,
+    marginBottom: 8,
+    textAlign: 'center',
+  },
+  unavailableText: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginBottom: 20,
+  },
+  backButton: {
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 10,
+  },
+  backButtonText: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 14,
   },
 });

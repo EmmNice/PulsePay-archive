@@ -20,7 +20,7 @@ import {
 import { findCategory, findIssue, SUPPORT_CATEGORIES } from "./taxonomy.js";
 import { customerSlaMessage, evaluateSla, isTicketPriority, slaFor, TICKET_PRIORITIES } from "./sla.js";
 import { findResolutionOutcome, listResolutionOutcomes } from "./resolution.js";
-import { publicSupportLimiter } from "../security";
+import { publicSupportLimiter, supportChatLimiter } from "../security";
 import { internalError } from "../http-errors";
 
 /**
@@ -235,13 +235,25 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    * If the assistant decides it cannot resolve the issue it appends [HANDOVER],
    * and we automatically create a ticket and escalate to a human agent.
    */
-  app.post("/api/support/chat", isAuthenticated, async (req: any, res) => {
+  app.post("/api/support/chat", isAuthenticated, supportChatLimiter, async (req: any, res) => {
     try {
       const { message, history } = req.body ?? {};
       if (!message?.trim()) {
         res.status(400).json({ message: "Message required" });
         return;
       }
+
+      // Cap message length to prevent inflated AI prompts (mirrors the 5000-char
+      // limit on the public contact route).
+      if (String(message).trim().length > 5000) {
+        res.status(400).json({ message: "Message is too long — please keep it under 5,000 characters." });
+        return;
+      }
+
+      // Cap history to 20 entries to bound request payload size and AI token cost.
+      const safeHistory: Array<{ role?: string; text?: string }> = Array.isArray(history)
+        ? history.slice(-20)
+        : [];
 
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -276,10 +288,10 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
 
       if (handover) {
         // Build a description from the conversation history
-        const historyLines = Array.isArray(history)
-          ? history
+        const historyLines = safeHistory.length > 0
+          ? safeHistory
               .slice(-10)
-              .map((h: { role?: string; text?: string }) =>
+              .map((h) =>
                 `${h.role === "user" ? "Customer" : "PulseAssist"}: ${h.text ?? ""}`,
               )
               .join("\n")
@@ -289,6 +301,16 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           : `Customer: ${String(message).trim()}\nPulseAssist: ${cleanReply}`;
 
         const actor = actorFromUser(user);
+        /*
+         * Category defaults to "general/question" intentionally. The AI has already
+         * determined this needs human help via [HANDOVER], but extracting a structured
+         * category from freeform conversation would be unreliable and add latency
+         * (another AI call). The ticket subject ("Escalated from PulseAssist chat")
+         * plus the full conversation in the description give the human agent enough
+         * context to triage without a pre-assigned category. This is a known
+         * simplification; if triage becomes a bottleneck we can add category
+         * extraction as a follow-up.
+         */
         const ticket = await TicketService.create(
           {
             userId,
