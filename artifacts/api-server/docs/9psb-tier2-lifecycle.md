@@ -321,15 +321,31 @@ answer:
    `upgrade_status` API disagreed. One or two suggests a read-after-write lag their retry
    resolves; a steady stream means the status API should not be authoritative and
    `confirm()` needs rethinking.
-5. **`idIssueDate` / `idExpiryDate` wire format.** The collection types these as
+5. **`idIssueDate` / `idExpiryDate` wire format.** ~~The collection types these as
    `<dateTime>` with no example; we send `yyyy-MM-dd` via `toPsbIdDate`. Sandbox
    acceptance at submission is not proof it parses at review time. A rejection
-   mentioning dates points at `toPsbIdDate` — one function, one place to change.
-6. **Confirm the gender mapping with 9PSB** (`0 = Male, 1 = Female`). The collection's
-   `open_wallet` example pairs a male name with `gender: 1`, contradicting us. It was
-   left alone deliberately — it is sample data, and a previous fix already corrected
-   this mapping once — but it is unconfirmed, and a wrong mapping is a KYC mismatch
-   that presents as an unexplained decline.
+   mentioning dates points at `toPsbIdDate` — one function, one place to change.~~
+   **CONFIRMED:** `yyyy-MM-dd` is the correct format. `idExpiryDate` is optional for NIN.
+6. **~~Confirm the gender mapping with 9PSB~~ (`0 = Male, 1 = Female`).** **CONFIRMED.**
+   9PSB confirmed 0=Male, 1=Female. The collection's `open_wallet` example that
+   pairs a male name with `gender: 1` was misleading sample data. Our mapping is correct.
+
+## Resubmission after decline
+
+Confirmed by 9PSB: a declined Tier 2 upgrade **can be corrected and resubmitted**.
+
+- The same `wallet_upgrade` endpoint is used for resubmission
+- There is no cooldown period between a decline and a resubmission
+- The full document bundle can be edited before resubmitting
+- There is no limit on the number of resubmission attempts
+
+The backend route (`POST /api/kyc/nin`) does not block resubmission when
+`identityStatus` is `FAILED` - it only checks `kycTier < 1` (must be Tier 1) and
+`kycTier >= 2` (already upgraded). A declined user remains at Tier 1 with
+`identityStatus = FAILED`, so the guards pass and resubmission proceeds normally.
+
+Both clients display the rejection reason (`kycRejectionReason`) in a banner when
+the user enters the Tier 2 wizard after a decline, so they know what to correct.
 
 ## Where this stands
 

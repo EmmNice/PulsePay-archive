@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Check, Loader2, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Check, Loader2, ShieldCheck, AlertTriangle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -60,12 +60,15 @@ export function Tier2Wizard({
   defaultIdType,
   onCancel,
   onSubmitted,
+  rejectionReason,
 }: {
   idTypes: { code: string; label: string; requiresExpiry: boolean; hint: string }[];
   defaultIdType: string;
   onCancel: () => void;
   /** Called with the server message; `pending` is a 202 the §9b webhook settles. */
   onSubmitted: (result: { pending: boolean; message?: string }) => void;
+  /** If the previous submission was declined, this carries the free-text reason from 9PSB. */
+  rejectionReason?: string | null;
 }) {
   const queryClient = useQueryClient();
 
@@ -202,6 +205,22 @@ export function Tier2Wizard({
           );
         })}
       </ol>
+
+      {/* Rejection banner — shown when the user is resubmitting after a decline */}
+      {rejectionReason && (
+        <div className="mb-4 rounded-xl border border-destructive/20 bg-destructive-surface p-3.5">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-destructive mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold text-destructive">Your previous submission was not approved</p>
+              <p className="text-sm text-destructive/80">{rejectionReason}</p>
+              <p className="text-xs text-muted-foreground mt-1">
+                You can correct the issue and resubmit below.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Step 1: document ─────────────────────────────────────────────── */}
       {step === "document" && (

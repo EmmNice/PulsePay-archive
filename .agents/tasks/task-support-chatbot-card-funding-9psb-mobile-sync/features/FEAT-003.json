@@ -2,7 +2,7 @@
   "id": "FEAT-003",
   "type": "docs",
   "description": "9PSB documentation updates and KYC resubmit capability. Update the 9PSB docs with confirmed answers and add resubmit capability for declined KYC customers on both web and mobile.",
-  "status": "pending",
+  "status": "in_progress",
   "steps": [
     "1. Update artifacts/api-server/docs/9psb-open-questions.md: (a) Strike through Q5 (gender mapping) as ANSWERED - confirmed 0=Male, 1=Female. (b) Strike through Q6 (dates) as ANSWERED - confirmed yyyy-MM-dd format. (c) Update Q17 (image limit) to note 500KB per file OR 100k chars (whichever is smaller), we are at 100k chars which is ~75KB, well under 500KB. (d) Update Q11 to note resubmit after decline: YES, wallet_upgrade data can be edited even after DECLINE, no cooldown, resubmit via same wallet_upgrade endpoint. (e) Update Q10 to note 24-48 hours typical approval on production. (f) Update Q16 to note webhook retry count is 5.",
     "2. Update artifacts/api-server/docs/9psb-tier2-lifecycle.md: (a) In the 'Go-live verification checklist' section, update item 6 to mark gender mapping as CONFIRMED (0=Male, 1=Female). (b) In the 'NOT proven' section, update the date format note to mark it as CONFIRMED (yyyy-MM-dd). (c) Add a new section about 'Resubmission after decline' documenting that it is permitted via the same wallet_upgrade endpoint.",
