@@ -217,14 +217,20 @@ function CardVisual({ card, showDetails, revealedCard }: {
     "linear-gradient(160deg, #1A1A1C 0%, #0C0C0D 30%, #050505 55%, #0A0A0B 78%, #141416 100%)";
 
   /*
-   * Currency → colourway assignment. Swapped from the original NGN=graphite /
-   * USD=coral pairing on customer request: NGN now carries the coral/espresso
-   * colourway and USD carries the brushed graphite black. Every visual
-   * decision below reads `coralTheme`, not the currency directly, so a future
-   * re-pairing (e.g. once a physical card exists) only needs this one line
-   * changed.
+   * Currency → colourway assignment: USD carries the coral/espresso colourway,
+   * NGN carries the brushed graphite black. This was briefly swapped the other
+   * way, then reverted: the app's own chrome (header, "Your Cards" hero, nav
+   * accents) is coral, so a coral Naira card sat inside a coral dashboard and
+   * disappeared into it — the card needs to read as a distinct physical object,
+   * not the same colour as the screen around it. USD, which is not the
+   * currency shown on the coral hero balance, is free to carry the brand
+   * colour without that clash.
+   *
+   * Every visual decision below reads `coralTheme`, not the currency directly,
+   * so a future re-pairing (e.g. once a physical card exists) only needs this
+   * one line changed.
    */
-  const coralTheme = !isUsd;
+  const coralTheme = isUsd;
 
   const activeBg = coralTheme ? coralBg : graphiteBg;
 

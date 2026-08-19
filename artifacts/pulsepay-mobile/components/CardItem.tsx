@@ -47,11 +47,13 @@ function PulsePayMarkWhite({ size = 22, opacity = 1 }: { size?: number; opacity?
  * if it reads flat on an actual phone, revisit with `expo-linear-gradient`'s
  * dither prop or an added noise overlay.
  *
- * CURRENCY → COLOURWAY: NGN carries the coral/espresso colourway and USD
- * carries brushed graphite black (swapped from the original NGN=graphite /
- * USD=coral pairing on customer request, ahead of an expected future physical
- * card). `getCardTheme` is the one place that mapping lives — see the mirrored
- * `coralTheme` flag in the web version's `CardVisual`.
+ * CURRENCY → COLOURWAY: USD carries the coral/espresso colourway and NGN
+ * carries brushed graphite black. This was briefly swapped the other way, then
+ * reverted: the app's chrome (header, hero balance card, nav accents) is
+ * coral, so a coral Naira card sat inside a coral dashboard and disappeared
+ * into it instead of reading as its own object. `getCardTheme` is the one
+ * place that mapping lives — see the mirrored `coralTheme` flag in the web
+ * version's `CardVisual`.
  */
 /*
  * Tuples, not arrays — `LinearGradient` requires at least two colour stops at the
@@ -67,7 +69,7 @@ const CORAL_STOPS = ['#F0563A', '#DA4A2E', '#B5371F', '#7E2417', '#5C180F'] as c
 const CORAL_LOCATIONS = [0, 0.26, 0.52, 0.78, 1] as const;
 
 function getCardTheme(currency: string | undefined): {
-  /** Drives every visual choice below. NGN = true (coral), USD = false (graphite). */
+  /** Drives every visual choice below. USD = true (coral), NGN = false (graphite). */
   coralTheme: boolean;
   stops: typeof GRAPHITE_STOPS | typeof CORAL_STOPS;
   locations: typeof GRAPHITE_LOCATIONS | typeof CORAL_LOCATIONS;
@@ -75,8 +77,8 @@ function getCardTheme(currency: string | undefined): {
   borderColor: string;
 } {
   const isUsd = (currency ?? 'USD').toUpperCase() === 'USD';
-  // NGN = coral colourway, USD = graphite colourway.
-  const coralTheme = !isUsd;
+  // USD = coral colourway, NGN = graphite colourway.
+  const coralTheme = isUsd;
   return {
     coralTheme,
     stops: coralTheme ? CORAL_STOPS : GRAPHITE_STOPS,
