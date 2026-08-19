@@ -279,9 +279,18 @@ export function CardItem({ card, onPress, reveal, showMasked = true }: CardItemP
 
       {/* Row 4 — embossed fields and the network mark. */}
       <View style={styles.bottom}>
-        <View style={styles.field}>
+        {/*
+          The holder field takes the remaining width instead of a fixed cap.
+
+          It previously had `maxWidth: 96`, which truncated a perfectly ordinary
+          Nigerian name — "GODSON CHUKWUEMEKA" rendered as "GODSON CHUK…" — while
+          leaving empty space to its right. Found by rendering it, not by reading it.
+          `flex: 1` here is also what pushes the network mark to the trailing edge, so
+          the old `marginLeft: 'auto'` on that is no longer needed.
+        */}
+        <View style={styles.holderField}>
           <Text style={[styles.fieldLabel, { color: theme.labelColor }]}>CARD HOLDER</Text>
-          <Text style={styles.fieldValue} numberOfLines={1}>
+          <Text style={styles.fieldValue} numberOfLines={1} ellipsizeMode="tail">
             {card.nameOnCard?.trim() || '—'}
           </Text>
         </View>
@@ -304,13 +313,28 @@ export function CardItem({ card, onPress, reveal, showMasked = true }: CardItemP
         support to ask why a payment declined.
       */}
       {(theme.frozen || card.status === 'pending') && (
+        /*
+          The status sits in its OWN pill, on a heavier scrim.
+
+          The first version put the icon and the words directly on a 42%-black
+          overlay, and at the vertical centre of the card that is exactly where the
+          card number is — so "CARD FROZEN" rendered straight through
+          "•••• •••• •••• 5647" and neither could be read. A frozen card that cannot
+          be identified as frozen is the specific confusion this overlay exists to
+          prevent, so it was worse than having nothing.
+
+          The scrim is now heavy enough to push the card content back, and the label
+          carries its own background so it stays legible over whatever is beneath it.
+        */
         <View style={styles.stateOverlay} pointerEvents="none">
-          <Feather
-            name={theme.frozen ? 'pause-circle' : 'clock'}
-            size={22}
-            color="rgba(255,255,255,0.9)"
-          />
-          <Text style={styles.stateText}>{theme.frozen ? 'CARD FROZEN' : 'ACTIVATING…'}</Text>
+          <View style={styles.statePill}>
+            <Feather
+              name={theme.frozen ? 'pause-circle' : 'clock'}
+              size={16}
+              color="#FFFFFF"
+            />
+            <Text style={styles.stateText}>{theme.frozen ? 'CARD FROZEN' : 'ACTIVATING…'}</Text>
+          </View>
         </View>
       )}
     </LinearGradient>
@@ -386,29 +410,38 @@ const styles = StyleSheet.create({
     textShadowRadius: 4,
   },
 
-  bottom: { flexDirection: 'row', alignItems: 'flex-end', gap: 16 },
-  field: { gap: 2, flexShrink: 1 },
+  bottom: { flexDirection: 'row', alignItems: 'flex-end', gap: 12 },
+  // Takes the slack, so a long name uses the space that was previously left empty.
+  holderField: { gap: 2, flex: 1, minWidth: 0 },
+  field: { gap: 2, flexShrink: 0 },
   fieldLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 7.5, letterSpacing: 1 },
-  fieldValue: {
-    fontFamily: 'PlusJakartaSans_600SemiBold',
-    fontSize: 11,
-    color: '#FFFFFF',
-    maxWidth: 96,
-  },
+  fieldValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11, color: '#FFFFFF' },
   fieldValueMono: { fontFamily: 'Outfit_600SemiBold', fontSize: 11, color: '#FFFFFF' },
-  network: { marginLeft: 'auto', alignItems: 'flex-end' },
+  network: { alignItems: 'flex-end', flexShrink: 0 },
 
   stateOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.42)',
+    // Heavy enough that the card content reads as "behind glass" rather than
+    // competing with the label. 0.42 was not.
+    backgroundColor: 'rgba(0,0,0,0.62)',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+  },
+  statePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.22)',
   },
   stateText: {
     fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 11,
-    letterSpacing: 1.6,
-    color: 'rgba(255,255,255,0.92)',
+    letterSpacing: 1.4,
+    color: '#FFFFFF',
   },
 });

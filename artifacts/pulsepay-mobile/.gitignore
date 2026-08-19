@@ -44,3 +44,11 @@ yarn-error.*
 .vercel
 
 .env
+
+# Render-harness build output (see .harness/vite.config.ts). The harness SOURCE is
+# committed because it is how card artwork gets visually verified; its generated
+# HTML/bundles are not.
+.harness/dist/
+.harness/dev.log
+.harness/render.html
+.harness/shot.js
