@@ -796,7 +796,9 @@ export default function VirtualCards() {
   })();
 
   const issuanceFeeNgn = pricing ? pricing.issuance[newCurrency].amountNgn : null;
+  const issuancePriced = pricing ? pricing.issuance[newCurrency].priced : null;
   const maintenanceFeeNgn = pricing ? pricing.maintenance[newCurrency].amountNgn : null;
+  const maintenancePriced = pricing ? pricing.maintenance[newCurrency].priced : null;
   const maintenanceEveryDays = pricing ? pricing.maintenance[newCurrency].everyDays : null;
 
   const createMutation = useMutation({
@@ -2067,7 +2069,9 @@ export default function VirtualCards() {
                   ? "…"
                   : issuanceFeeNgn === null
                     ? "Unavailable"
-                    : `₦${issuanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                    : newCurrency === "USD"
+                      ? <>{issuancePriced} <span className="text-xs font-normal text-muted-foreground">(≈ ₦{issuanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })})</span></>
+                      : `₦${issuanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
               </span>
             </div>
             <div className="flex items-center justify-between px-4 py-3.5">
@@ -2081,14 +2085,16 @@ export default function VirtualCards() {
                     ? "Unavailable"
                     : maintenanceFeeNgn === 0
                       ? "Free"
-                      : `₦${maintenanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                      : newCurrency === "USD"
+                        ? <>{maintenancePriced} <span className="text-xs font-normal text-muted-foreground">(≈ ₦{maintenanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })})</span></>
+                        : `₦${maintenanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
               </span>
             </div>
           </div>
 
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground leading-relaxed">
             {newCurrency === "USD"
-              ? `USD cards are powered by Allawee and funded from your wallet at the current NGN/USD rate plus our FX spread.${
+              ? `USD cards are powered by Allawee and funded from your wallet at the current NGN/USD rate${pricing?.ngnPerUsd ? ` (₦${pricing.ngnPerUsd.toLocaleString("en-NG")}/$1)` : ""} plus our FX spread.${
                   pricing ? ` The first ${pricing.maintenance.USD.freeForFirstDays} days are free; after that, an unpaid maintenance fee suspends the card after ${pricing.nonPayment.warningAfterDays} days and terminates it after ${pricing.nonPayment.terminatedAfterDays}.` : ""
                 }`
               : "NGN cards are funded directly from your wallet in Naira with no FX conversion, and carry no recurring maintenance fee."}
@@ -2114,7 +2120,9 @@ export default function VirtualCards() {
                 ? "Pricing unavailable"
                 : issuanceFeeNgn === 0
                   ? `Create ${newCurrency} Card`
-                  : `Create ${newCurrency} Card — ₦${issuanceFeeNgn!.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                  : newCurrency === "USD"
+                    ? `Create ${newCurrency} Card — ${issuancePriced}`
+                    : `Create ${newCurrency} Card — ₦${issuanceFeeNgn!.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
           </Button>
         </div>
       </Layout>
