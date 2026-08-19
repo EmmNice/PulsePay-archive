@@ -31,6 +31,7 @@ import { diagnoseBootFailure } from "./dbConfig";
 import { adminHostBootMessage, adminHostGuard, legacySessionCookieShim } from "./admin-isolation";
 import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning";
 import { runAccountSecurityMigration } from "./migrate_account_security";
+import { runReferralCashMigration } from "./migrate_referral_cash";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -530,6 +531,28 @@ app.use("/api/", generalApiLimiter);
   } catch (e) {
     logger.error({ err: e }, "Account security migration FAILED — refusing to serve without the lockout and restriction columns");
     throw e;
+  }
+  try {
+    /*
+     * Referral cash-reward columns and their operator controls.
+     *
+     * NOT fatal, unlike the migration above: no money-movement control reads these
+     * columns, so a failure means the referral bonus does not work rather than that a
+     * debit escapes a limit check. Refusing to boot the bank over a promotional table
+     * would be the wrong trade.
+     *
+     * It is logged at error level anyway, because the failure is otherwise invisible:
+     * `checkAndProcessMilestone` deliberately catches its own errors so a reward
+     * failure cannot break the BVN verification that triggered it, which means a
+     * missing column would leave every referral stuck at `pending` with nothing
+     * surfacing except this line.
+     */
+    await runReferralCashMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Referral cash migration FAILED — referral rewards will not be recorded or paid",
+    );
   }
   try {
     /*
