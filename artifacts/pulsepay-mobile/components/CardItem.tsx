@@ -36,8 +36,8 @@ function PulsePayMarkWhite({ size = 22, opacity = 1 }: { size?: number; opacity?
 
 /**
  * Two card designs, matching the web redesign in `pages/VirtualCards.tsx`
- * (`CardVisual`) — brushed graphite black for NGN, deep coral-to-espresso for
- * USD. Previously this used generic multi-colour gradients unrelated to the web
+ * (`CardVisual`) — brushed graphite black and deep coral-to-espresso.
+ * Previously this used generic multi-colour gradients unrelated to the web
  * card's artwork, so the same account's card looked like two different products
  * depending on which app you opened. `expo-linear-gradient` only takes flat colour
  * stops (no CSS radial/mix-blend layering), so the brushed-metal texture and
@@ -46,6 +46,12 @@ function PulsePayMarkWhite({ size = 22, opacity = 1 }: { size?: number; opacity?
  * screenshot at this component's fixed size (below), NOT on a physical device —
  * if it reads flat on an actual phone, revisit with `expo-linear-gradient`'s
  * dither prop or an added noise overlay.
+ *
+ * CURRENCY → COLOURWAY: NGN carries the coral/espresso colourway and USD
+ * carries brushed graphite black (swapped from the original NGN=graphite /
+ * USD=coral pairing on customer request, ahead of an expected future physical
+ * card). `getCardTheme` is the one place that mapping lives — see the mirrored
+ * `coralTheme` flag in the web version's `CardVisual`.
  */
 /*
  * Tuples, not arrays — `LinearGradient` requires at least two colour stops at the
@@ -55,25 +61,28 @@ function PulsePayMarkWhite({ size = 22, opacity = 1 }: { size?: number; opacity?
  * guarantee away silently — this keeps it, at the cost of writing the theme
  * object's return type explicitly below.
  */
-const NGN_STOPS = ['#1A1A1C', '#0C0C0D', '#050505', '#0A0A0B', '#141416'] as const;
-const NGN_LOCATIONS = [0, 0.3, 0.55, 0.78, 1] as const;
-const USD_STOPS = ['#F0563A', '#DA4A2E', '#B5371F', '#7E2417', '#5C180F'] as const;
-const USD_LOCATIONS = [0, 0.26, 0.52, 0.78, 1] as const;
+const GRAPHITE_STOPS = ['#1A1A1C', '#0C0C0D', '#050505', '#0A0A0B', '#141416'] as const;
+const GRAPHITE_LOCATIONS = [0, 0.3, 0.55, 0.78, 1] as const;
+const CORAL_STOPS = ['#F0563A', '#DA4A2E', '#B5371F', '#7E2417', '#5C180F'] as const;
+const CORAL_LOCATIONS = [0, 0.26, 0.52, 0.78, 1] as const;
 
 function getCardTheme(currency: string | undefined): {
-  isUsd: boolean;
-  stops: typeof NGN_STOPS | typeof USD_STOPS;
-  locations: typeof NGN_LOCATIONS | typeof USD_LOCATIONS;
+  /** Drives every visual choice below. NGN = true (coral), USD = false (graphite). */
+  coralTheme: boolean;
+  stops: typeof GRAPHITE_STOPS | typeof CORAL_STOPS;
+  locations: typeof GRAPHITE_LOCATIONS | typeof CORAL_LOCATIONS;
   labelColor: string;
   borderColor: string;
 } {
   const isUsd = (currency ?? 'USD').toUpperCase() === 'USD';
+  // NGN = coral colourway, USD = graphite colourway.
+  const coralTheme = !isUsd;
   return {
-    isUsd,
-    stops: isUsd ? USD_STOPS : NGN_STOPS,
-    locations: isUsd ? USD_LOCATIONS : NGN_LOCATIONS,
-    labelColor: isUsd ? 'rgba(255,255,255,0.75)' : 'rgba(255,255,255,0.42)',
-    borderColor: isUsd ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.07)',
+    coralTheme,
+    stops: coralTheme ? CORAL_STOPS : GRAPHITE_STOPS,
+    locations: coralTheme ? CORAL_LOCATIONS : GRAPHITE_LOCATIONS,
+    labelColor: coralTheme ? 'rgba(255,255,255,0.75)' : 'rgba(255,255,255,0.42)',
+    borderColor: coralTheme ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.07)',
   };
 }
 
@@ -97,7 +106,7 @@ export function CardItem({ card, onPress }: CardItemProps) {
           web card. Behind the content, clipped by the card's own border radius.
         */}
         <View style={styles.watermark} pointerEvents="none">
-          <PulsePayMarkWhite size={150} opacity={theme.isUsd ? 0.11 : 0.075} />
+          <PulsePayMarkWhite size={150} opacity={theme.coralTheme ? 0.11 : 0.075} />
         </View>
 
         <View style={styles.top}>

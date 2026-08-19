@@ -186,15 +186,22 @@ function CardVisual({ card, showDetails, revealedCard }: {
    * The customer's own reference (a black card and a red card, both with a
    * genuine metal-and-light read) is the bar this now aims for.
    *
-   * NGN = brushed graphite black. A near-black gradient with a highlight at the
-   *       top-left as if lit from one source, a repeating diagonal hairline
-   *       texture standing in for a brushed-metal finish, and the brand coral
-   *       held to a quiet ember at the bottom-left fold and along the right edge
-   *       — visible, not decorative.
-   * USD = deep coral-to-espresso. The brand colour taken all the way to a dark
-   *       espresso corner rather than staying one flat hue, so it reads as a
-   *       lacquered or anodised surface rather than a solid fill. This is the
-   *       "global / premium" card, so it carries the stronger colour.
+   * There are two colourways, GRAPHITE (brushed graphite black) and CORAL
+   * (deep coral-to-espresso). Which currency gets which is deliberately a
+   * separate decision from the colourway definitions themselves — see
+   * `coralTheme` below — because 9PSB is expected to add a PHYSICAL card in
+   * future, and NGN/USD may need to swap palettes again (as they already have
+   * once) without touching the actual gradient art.
+   *
+   * GRAPHITE = a near-black gradient with a highlight at the top-left as if lit
+   *       from one source, a repeating diagonal hairline texture standing in
+   *       for a brushed-metal finish, and the brand coral held to a quiet
+   *       ember at the bottom-left fold and along the right edge — visible,
+   *       not decorative.
+   * CORAL = the brand colour taken all the way to a dark espresso corner
+   *       rather than staying one flat hue, so it reads as a lacquered or
+   *       anodised surface rather than a solid fill. This is the stronger,
+   *       "premium" colourway.
    *
    * Three light layers per card rather than one: a diagonal sheen (mix-blend
    * screen, so it lightens rather than muddies), a corner-to-corner accent
@@ -202,14 +209,24 @@ function CardVisual({ card, showDetails, revealedCard }: {
    * to the previous flatter treatment rather than gaining this depth, so a
    * disabled card visibly recedes instead of competing with an active one.
    */
-  const usdActiveBg =
+  const coralBg =
     "radial-gradient(circle at 85% 92%, rgba(0,0,0,0.28), transparent 45%), " +
     "linear-gradient(150deg, #F0563A 0%, #DA4A2E 26%, #B5371F 52%, #7E2417 78%, #5C180F 100%)";
-  const ngnActiveBg =
+  const graphiteBg =
     "radial-gradient(circle at 15% 8%, rgba(255,255,255,0.05), transparent 40%), " +
     "linear-gradient(160deg, #1A1A1C 0%, #0C0C0D 30%, #050505 55%, #0A0A0B 78%, #141416 100%)";
 
-  const activeBg = isUsd ? usdActiveBg : ngnActiveBg;
+  /*
+   * Currency → colourway assignment. Swapped from the original NGN=graphite /
+   * USD=coral pairing on customer request: NGN now carries the coral/espresso
+   * colourway and USD carries the brushed graphite black. Every visual
+   * decision below reads `coralTheme`, not the currency directly, so a future
+   * re-pairing (e.g. once a physical card exists) only needs this one line
+   * changed.
+   */
+  const coralTheme = !isUsd;
+
+  const activeBg = coralTheme ? coralBg : graphiteBg;
 
   const cardBg = terminated
     ? "linear-gradient(135deg, #2E2A29 0%, #262322 45%, #1F1D1C 100%)"
@@ -221,10 +238,10 @@ function CardVisual({ card, showDetails, revealedCard }: {
   // Named `aqua` historically; kept so the diff against the prior version stays
   // legible rather than renaming a variable threaded through the whole file.
   const aqua = "232,93,74";
-  const labelColor = isUsd ? "rgba(255,255,255,0.75)" : "rgba(255,255,255,0.42)";
+  const labelColor = coralTheme ? "rgba(255,255,255,0.75)" : "rgba(255,255,255,0.42)";
   const borderAccent = terminated
     ? "rgba(255,255,255,0.06)"
-    : isUsd
+    : coralTheme
       ? "rgba(255,255,255,0.14)"
       : "rgba(255,255,255,0.07)";
 
@@ -235,7 +252,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
         background: cardBg,
         boxShadow: terminated
           ? "0 10px 24px rgba(0,0,0,0.35)"
-          : isUsd
+          : coralTheme
             ? "0 32px 56px -18px rgba(122,32,21,0.75), 0 8px 20px rgba(0,0,0,0.45), inset 0 1.5px 0 rgba(255,255,255,0.22), inset 0 -1px 0 rgba(0,0,0,0.25)"
             : "0 32px 56px -18px rgba(0,0,0,0.95), 0 8px 20px rgba(0,0,0,0.55), inset 0 1.5px 0 rgba(255,255,255,0.09), inset 0 -1px 0 rgba(0,0,0,0.4)",
         border: `1px solid ${borderAccent}`,
@@ -250,7 +267,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
         <div
           className="absolute inset-0 pointer-events-none"
           style={{
-            backgroundImage: `repeating-linear-gradient(100deg, rgba(255,255,255,${isUsd ? 0.02 : 0.012}) 0px, rgba(255,255,255,${isUsd ? 0.02 : 0.012}) 1px, transparent 1px, transparent 3px)`,
+            backgroundImage: `repeating-linear-gradient(100deg, rgba(255,255,255,${coralTheme ? 0.02 : 0.012}) 0px, rgba(255,255,255,${coralTheme ? 0.02 : 0.012}) 1px, transparent 1px, transparent 3px)`,
           }}
         />
       )}
@@ -263,7 +280,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
           className="absolute inset-0 pointer-events-none"
           style={{
             mixBlendMode: "screen",
-            background: isUsd
+            background: coralTheme
               ? `linear-gradient(115deg, transparent 22%, rgba(255,255,255,0.10) 40%, rgba(255,255,255,0.20) 48%, rgba(255,255,255,0.06) 56%, transparent 70%)`
               : "linear-gradient(115deg, transparent 22%, rgba(255,255,255,0.045) 40%, rgba(255,255,255,0.09) 48%, rgba(255,255,255,0.03) 56%, transparent 70%)",
           }}
@@ -282,7 +299,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
         style={{
           right: "-14%",
           top: "6%",
-          opacity: terminated ? 0.05 : isUsd ? 0.11 : 0.075,
+          opacity: terminated ? 0.05 : coralTheme ? 0.11 : 0.075,
           filter: "saturate(0.2)",
         }}
         aria-hidden="true"
@@ -299,7 +316,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
             right: 0,
             width: "40%",
             height: "100%",
-            background: isUsd
+            background: coralTheme
               ? "linear-gradient(155deg, transparent 42%, rgba(20,8,6,0.22) 49%, rgba(20,8,6,0.06) 54%, transparent 60%)"
               : `linear-gradient(155deg, transparent 42%, rgba(${aqua},0.16) 49%, rgba(${aqua},0.04) 54%, transparent 60%)`,
           }}
@@ -315,7 +332,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
             left: 0,
             width: "34%",
             height: "34%",
-            background: isUsd
+            background: coralTheme
               ? "radial-gradient(ellipse at 0% 100%, rgba(20,8,6,0.3), transparent 68%)"
               : `radial-gradient(ellipse at 0% 100%, rgba(${aqua},0.22), transparent 68%)`,
           }}
@@ -367,13 +384,13 @@ function CardVisual({ card, showDetails, revealedCard }: {
           {/* NFC / contactless icon */}
           <Wifi
             className="w-5 h-5 rotate-90"
-            style={{ color: isUsd ? "rgba(255,255,255,0.55)" : `rgba(${aqua},0.5)` }}
+            style={{ color: coralTheme ? "rgba(255,255,255,0.55)" : `rgba(${aqua},0.5)` }}
           />
         </div>
 
         {/* Row 2: EMV Chip */}
         <div className="mt-1">
-          <EMVChip variant={isUsd ? "silver" : "gold"} />
+          <EMVChip variant={coralTheme ? "silver" : "gold"} />
         </div>
         {/* z-index note: the content grid sits above the watermark, so card data
             is always fully legible over the brand mark. */}
@@ -2394,14 +2411,27 @@ export default function VirtualCards() {
                 ))}
               </div>
 
-              {/* Premium dot indicators */}
+              {/*
+                Carousel dot indicators.
+                Previously `bg-primary` (Pulse Coral) for the active dot — the
+                exact hue one of the two card colourways now uses, so the active
+                dot visually merged into a coral card sitting right above it and
+                nearly vanished. These indicators are page chrome, not brand
+                identity, so they deliberately step outside the one-hue rule:
+                a warm gold that exists nowhere in either card colourway
+                (graphite black or coral/espresso) and reads clearly against
+                both the dark and light page canvas.
+              */}
               {safeCards.length > 1 && (
                 <div className="flex justify-center gap-1.5 pt-3">
                   {safeCards.map((_, i) => (
                     <button
                       key={i}
                       onClick={() => scrollToCard(i)}
-                      className={`rounded-full transition-all duration-300 ${i === activeCardIdx ? "w-6 h-2 bg-primary shadow-sm" : "w-2 h-2 bg-muted-foreground/20 hover:bg-muted-foreground/40"}`}
+                      className={`rounded-full transition-all duration-300 ${i === activeCardIdx ? "w-6 h-2 shadow-sm" : "w-2 h-2 hover:opacity-70"}`}
+                      style={{
+                        backgroundColor: i === activeCardIdx ? "#F0B429" : "rgba(150,150,150,0.35)",
+                      }}
                       data-testid={`card-dot-${i}`}
                     />
                   ))}
