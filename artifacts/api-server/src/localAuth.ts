@@ -22,6 +22,16 @@ import {
   redeemBiometricToken,
   revokeBiometricToken,
 } from "./biometricAuth";
+import {
+  issueTxnBiometricToken,
+  redeemTxnBiometricToken,
+  revokeTxnBiometricToken,
+  txnBiometricEnrolmentStatus,
+  issueTxnBiometricGrant,
+  isTxnBiometricScope,
+  TXN_BIOMETRIC_GRANT_TTL_MS,
+} from "./biometricPin";
+import { checkPinForDebit } from "./pinGate";
 import { issueAdminChallengeToken } from "./admin-token";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import { LEGACY_SESSION_COOKIE, USER_SESSION_COOKIE } from "./integrations/auth/oidcAuth";
@@ -1675,6 +1685,301 @@ export function registerLocalAuthRoutes(app: Express) {
     } catch (err: any) {
       console.error("biometric status error:", err);
       res.status(500).json({ message: "Could not read biometric sign-in status." });
+    }
+  });
+
+  /*
+   * ── Biometric authorisation of the TRANSACTION PIN ────────────────────────
+   *
+   * Face ID / Touch ID / fingerprint in place of typing the 4-digit transaction
+   * PIN for transfers, card funding, revealing card credentials and terminating a
+   * card. See biometricPin.ts for the design and for why this is a SEPARATE
+   * credential from quick sign-in above rather than a second use of the same one.
+   *
+   * The one-line version: quick sign-in answers "is this the account holder's
+   * enrolled handset", and the transaction PIN answers "does the person holding it
+   * right now intend to move this money". One credential answering both would mean
+   * a phone unlocked once in the morning could spend all day.
+   *
+   * These endpoints are the ONLY place the long-lived payment token is ever sent.
+   * What travels with an actual debit is a single-use 90-second grant.
+   */
+
+  /**
+   * POST /api/auth/biometric/pin/enroll  { deviceId, pin }
+   *
+   * Turn on Face ID for payments. Requires the CURRENT transaction PIN.
+   *
+   * That requirement is the point: a shortcut to the PIN has to be created by
+   * somebody who knows the PIN. Verified through `checkPinForDebit`, which is the
+   * same gate a transfer goes through — so the lockout applies, the attempt counter
+   * applies, and guessing here is not cheaper than guessing at a transfer. Using
+   * the real gate rather than a bare hash comparison is deliberate: a second,
+   * gentler PIN-checking path is exactly the kind of thing that becomes the easiest
+   * way to brute-force a PIN.
+   */
+  app.post("/api/auth/biometric/pin/enroll", isLocalAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId as string | undefined;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+
+      const deviceId = typeof req.body?.deviceId === "string" ? req.body.deviceId.trim() : "";
+      if (!deviceId) {
+        res.status(400).json({ code: "DEVICE_ID_REQUIRED", message: "A device identifier is required." });
+        return;
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) { res.status(401).json({ message: "Not authenticated" }); return; }
+
+      /*
+       * Not in good standing → refuse.
+       *
+       * Same reasoning as quick-sign-in enrolment, and it bites harder here: this
+       * credential outlives the session and authorises money leaving the wallet, so
+       * an account under suspension or awaiting a facial check must not acquire one.
+       */
+      if (user.isSuspended || user.isLoginBlocked || user.requiresFacialVerification || !user.isVerified) {
+        res.status(403).json({
+          code: "BIOMETRIC_ENROLMENT_REFUSED",
+          message: "Biometric payment approval is not available on this account right now.",
+        });
+        return;
+      }
+
+      /*
+       * The device must be the one bound to the account.
+       *
+       * Without this a session on device A could mint a payment credential for
+       * device B, handing a second handset the ability to spend — in direct
+       * contradiction of the one-account-one-device rule.
+       */
+      if (user.boundDeviceId && user.boundDeviceId !== deviceId) {
+        res.status(403).json({
+          code: "DEVICE_NOT_BOUND",
+          message: "Biometric payment approval can only be set up on your registered device.",
+        });
+        return;
+      }
+
+      // The real money-out gate, including lockout and attempt counting.
+      const gate = await checkPinForDebit(userId, req.body?.pin);
+      if (!gate.ok) {
+        res.status(gate.status).json(gate.body);
+        return;
+      }
+
+      const issued = await issueTxnBiometricToken(userId, deviceId);
+
+      logSecurityEvent("txn_biometric_enrolled", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: "/api/auth/biometric/pin/enroll",
+        severity: "medium",
+        details:
+          `Biometric approval for transaction PIN enabled for device ${deviceId.slice(0, 12)}… ` +
+          `(expires ${issued.expiresAt.toISOString()})`,
+      }).catch(() => {});
+
+      // The raw token is returned exactly once and is never logged.
+      res.json({ token: issued.token, expiresAt: issued.expiresAt.toISOString() });
+    } catch (err: any) {
+      console.error("txn biometric enroll error:", err);
+      res.status(500).json({ message: "Could not enable biometric approval. Please try again." });
+    }
+  });
+
+  /**
+   * POST /api/auth/biometric/pin/authorize  { token, deviceId, scope }
+   *
+   * Exchange the device-held payment token — released by the OS biometric — for a
+   * single-use 90-second grant, and rotate the token.
+   *
+   * `scope` names what the customer is about to do, and the grant will not
+   * authorise anything else. It is validated against a fixed list rather than
+   * trusted: an unrecognised scope has to be refused, because a grant with a scope
+   * no endpoint requires would be a grant nothing could spend, and a client bug
+   * would surface as "Face ID silently stopped working" instead of an error.
+   *
+   * Rate-limited by `authLimiter`. The token is 256 bits so guessing is not the
+   * threat; the limiter is here because this endpoint does a hash lookup and a
+   * write per call and should not be a free amplifier.
+   */
+  app.post("/api/auth/biometric/pin/authorize", authLimiter, isLocalAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId as string | undefined;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+
+      const token = typeof req.body?.token === "string" ? req.body.token : "";
+      const deviceId = typeof req.body?.deviceId === "string" ? req.body.deviceId.trim() : "";
+      const scope = req.body?.scope;
+
+      if (!isTxnBiometricScope(scope)) {
+        res.status(400).json({
+          code: "BIOMETRIC_SCOPE_INVALID",
+          message: "Unsupported authorisation scope.",
+        });
+        return;
+      }
+
+      /*
+       * ONE response for every credential failure.
+       *
+       * "Unknown token" / "wrong device" / "expired" told apart would say which
+       * half of a guess was right. The client's reaction to all of them is
+       * identical anyway — forget the stored token and ask for the PIN — so there is
+       * nothing to gain from distinguishing them. The code says exactly that, so the
+       * app knows to fall back rather than to retry.
+       */
+      const refuse = () => {
+        res.status(401).json({
+          code: "BIOMETRIC_AUTH_UNAVAILABLE",
+          message: "Please confirm with your transaction PIN.",
+        });
+      };
+
+      if (!token || !deviceId) { refuse(); return; }
+
+      const outcome = await redeemTxnBiometricToken(token, deviceId);
+      if (!outcome.ok) {
+        logSecurityEvent("txn_biometric_refused", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/auth/biometric/pin/authorize",
+          severity: outcome.reason === "device_mismatch" ? "high" : "low",
+          details: `Biometric payment approval refused (${outcome.reason}) for scope ${scope}`,
+        }).catch(() => {});
+        refuse();
+        return;
+      }
+
+      /*
+       * The token must belong to the SESSION presenting it.
+       *
+       * `redeemTxnBiometricToken` finds the account from the token alone, which is
+       * what keeps a stolen cookie from being enough. This check is the other
+       * direction: a token belonging to another account must not mint a grant in
+       * this session, because the grant is spent from the session and would
+       * otherwise authorise a debit against the wrong wallet. Treated as
+       * compromise — the credential is destroyed, not merely refused.
+       */
+      if (outcome.userId !== userId) {
+        await revokeTxnBiometricToken(outcome.userId).catch(() => {});
+        logSecurityEvent("txn_biometric_refused", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/auth/biometric/pin/authorize",
+          severity: "critical",
+          details:
+            "Biometric payment token presented by a session belonging to a different " +
+            "account — credential destroyed",
+        }).catch(() => {});
+        refuse();
+        return;
+      }
+
+      /*
+       * Every account-standing check the enrolment ran, re-run at spend time.
+       *
+       * A token minted three weeks ago must not carry a customer past a suspension
+       * or a facial requirement imposed since. On any of these the credential is
+       * destroyed as well as refused: the account needs attention through the normal
+       * path, and a live shortcut would let them keep going round it.
+       */
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user || user.isSuspended || user.isLoginBlocked || user.requiresFacialVerification || !user.isVerified) {
+        await revokeTxnBiometricToken(userId).catch(() => {});
+        refuse();
+        return;
+      }
+      if (user.boundDeviceId && user.boundDeviceId !== deviceId) {
+        await revokeTxnBiometricToken(userId).catch(() => {});
+        refuse();
+        return;
+      }
+
+      const grant = issueTxnBiometricGrant(req.session, scope, deviceId);
+
+      /*
+       * The idle step-up stamp, exactly as a typed PIN sets it.
+       *
+       * `requireRecentActivity` refuses a payment on a session idle for more than
+       * five minutes. Without this the customer would pass Face ID and then be
+       * refused by the idle check with no way to satisfy it — the same unresolvable
+       * loop `requirePinForDebit` stamps to avoid. A live biometric is at least as
+       * strong evidence of presence as four digits typed on the same screen.
+       */
+      req.session.stepUpVerifiedAt = Date.now();
+
+      logSecurityEvent("txn_biometric_authorized", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: "/api/auth/biometric/pin/authorize",
+        severity: "low",
+        details: `Biometric approval granted for ${scope}`,
+      }).catch(() => {});
+
+      /*
+       * Both the grant and the ROTATED token go back.
+       *
+       * Rotation is what makes a captured token unreplayable, so the replacement has
+       * to reach the client or biometric approval works exactly once. A client that
+       * fails to store it falls back to the PIN, which is the safe direction.
+       */
+      res.json({
+        biometricAuthorization: grant.nonce,
+        expiresAt: grant.expiresAt.toISOString(),
+        expiresInMs: TXN_BIOMETRIC_GRANT_TTL_MS,
+        scope,
+        token: outcome.rotated.token,
+        tokenExpiresAt: outcome.rotated.expiresAt.toISOString(),
+      });
+    } catch (err: any) {
+      console.error("txn biometric authorize error:", err);
+      res.status(500).json({ message: "Could not approve with biometrics. Use your transaction PIN." });
+    }
+  });
+
+  /**
+   * POST /api/auth/biometric/pin/revoke — turn biometric payment approval off.
+   *
+   * Deliberately NOT gated on the PIN or on recent activity. Turning a shortcut to
+   * the money-out gate OFF makes the account strictly safer, and making the safe
+   * direction harder than the risky one is how customers end up leaving a
+   * credential live because disabling it was inconvenient.
+   */
+  app.post("/api/auth/biometric/pin/revoke", isLocalAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId as string | undefined;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      await revokeTxnBiometricToken(userId);
+      // Any grant already in flight dies with it, or a payment could still be
+      // approved seconds after the customer switched the feature off.
+      if (req.session) req.session.txnBiometricGrant = null;
+      logSecurityEvent("txn_biometric_revoked", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: "/api/auth/biometric/pin/revoke",
+        severity: "medium",
+        details: "Biometric approval for transaction PIN disabled",
+      }).catch(() => {});
+      res.json({ success: true });
+    } catch (err: any) {
+      console.error("txn biometric revoke error:", err);
+      res.status(500).json({ message: "Could not turn off biometric approval." });
+    }
+  });
+
+  /** GET /api/auth/biometric/pin/status — whether biometric approval is enrolled. */
+  app.get("/api/auth/biometric/pin/status", isLocalAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId as string | undefined;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      const status = await txnBiometricEnrolmentStatus(userId);
+      res.json({ enrolled: status.enrolled, expiresAt: status.expiresAt?.toISOString() ?? null });
+    } catch (err: any) {
+      console.error("txn biometric status error:", err);
+      res.status(500).json({ message: "Could not read biometric approval status." });
     }
   });
 

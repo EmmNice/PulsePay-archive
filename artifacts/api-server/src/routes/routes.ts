@@ -27,7 +27,7 @@ import { setupAuth } from "../integrations/auth";
 import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
-import { checkPinForDebit, requirePinForDebit } from "../pinGate";
+import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization } from "../pinGate";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
@@ -5446,7 +5446,9 @@ export async function registerRoutes(
       // Transfer PIN verification & lockout check — see pinGate.ts. This block
       // used to treat `noPinSet` as permission to proceed, so a wallet with no
       // configured PIN moved money with no verification at all.
-      const intPinGate = await checkPinForDebit(senderId, req.body?.pin);
+      const intPinGate = await checkPinForDebit(senderId, req.body?.pin, {
+        biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
+      });
       if (!intPinGate.ok) { res.status(intPinGate.status).json(intPinGate.body); return; }
       // Satisfies the idle step-up check on the retry — see requireRecentActivity.
       if (req.session) req.session.stepUpVerifiedAt = Date.now();
@@ -5829,7 +5831,9 @@ export async function registerRoutes(
       // swallowed its body, so the 403 below it ran unconditionally and every
       // transfer carrying a PIN was rejected as ACCOUNT_LOCKED while the real
       // wrong-PIN check sat unreachable. See the docblock in pinGate.ts.
-      const extPinGate = await checkPinForDebit(userId, req.body?.pin);
+      const extPinGate = await checkPinForDebit(userId, req.body?.pin, {
+        biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
+      });
       if (!extPinGate.ok) { res.status(extPinGate.status).json(extPinGate.body); return; }
       // Satisfies the idle step-up check on the retry — see requireRecentActivity.
       if (req.session) req.session.stepUpVerifiedAt = Date.now();
@@ -6257,7 +6261,7 @@ export async function registerRoutes(
    * consistent with money-out: an account that cannot authorise a debit should not
    * be able to export a credential that authorises debits elsewhere.
    */
-  app.post("/api/cards/:cardId/reveal", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId), async (req: any, res) => {
+  app.post("/api/cards/:cardId/reveal", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_reveal"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -6871,25 +6875,45 @@ export async function registerRoutes(
         return;
       }
 
-      const [pinRec] = await db.select({ transferPinHash: users.transferPinHash })
-        .from(users).where(eq(users.id, userId));
-      if (pinRec?.transferPinHash) {
-        const supplied = String(req.body?.transferPin ?? "");
-        if (!supplied) {
-          res.status(400).json({ code: "PIN_REQUIRED", message: "Enter your transaction PIN to terminate this card." });
-          return;
-        }
-        const ok = await bcrypt.compare(supplied, pinRec.transferPinHash);
-        if (!ok) {
+      /*
+       * The transaction-PIN gate, through `pinGate.checkPinForDebit`.
+       *
+       * This replaced a hand-written `bcrypt.compare` against `transferPinHash`,
+       * which was wrong in the three ways pinGate.ts exists to prevent:
+       *
+       *   • It was wrapped in `if (pinRec?.transferPinHash)`, so an account with NO
+       *     transaction PIN terminated a card with no verification at all — a
+       *     stolen session was sufficient. "Unset" silently meaning "unprotected"
+       *     is the exact vulnerability that module documents.
+       *   • It never checked the lockout, so an account with money-out paused for
+       *     too many wrong PINs could still be probed here, and probing was free.
+       *   • A wrong PIN did not count against the attempt budget, making this the
+       *     cheapest place in the API to guess a transaction PIN — unlimited tries,
+       *     no lockout, and a clean 401 telling you which guesses were wrong.
+       *
+       * Going through the shared gate fixes all three and means termination now
+       * accepts a biometric approval on the same terms as every other money-out
+       * action.
+       *
+       * `transferPin` is still read as well as `pin`: that is the field name the
+       * shipped mobile and web clients send here, and renaming it server-side
+       * would break termination for everyone who has not updated.
+       */
+      const terminatePin = req.body?.transferPin ?? req.body?.pin;
+      const termPinGate = await checkPinForDebit(userId, terminatePin, {
+        biometricAuthorized: consumeBiometricAuthorization(req, "card_terminate"),
+      });
+      if (!termPinGate.ok) {
+        if (termPinGate.body.code === "WRONG_PIN") {
           logSecurityEvent("card_terminate_bad_pin", {
             userId,
             endpoint: "/api/cards/:cardId",
             severity: "medium",
             details: `Wrong transaction PIN supplied when terminating card ending ${card.maskedNumber?.slice(-4) ?? "????"}`,
           });
-          res.status(401).json({ code: "PIN_INVALID", message: "Incorrect transaction PIN." });
-          return;
         }
+        res.status(termPinGate.status).json(termPinGate.body);
+        return;
       }
 
       const termination = await cardLifecycle.transition({
@@ -7009,7 +7033,7 @@ export async function registerRoutes(
   // instrument usable anywhere, so it carries the same PIN requirement as a
   // transfer. It previously had none — a stolen session could drain a wallet
   // onto a USD card without ever knowing the customer's PIN.
-  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId), idempotent("card.fund", fingerprintOf({ body: ["amountNgn"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
+  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_fund"), idempotent("card.fund", fingerprintOf({ body: ["amountNgn"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;

@@ -46,8 +46,16 @@ describe("the reveal endpoint", () => {
       routes.indexOf('app.get("/api/cards/:cardId/reveal"'),
     );
     expect(handler.length).toBeGreaterThan(200);
-    // The same middleware that guards money-out.
-    expect(handler).toContain("requirePinForDebit(getUserId)");
+    /*
+     * The same middleware that guards money-out.
+     *
+     * The scope argument is asserted too. `requirePinForDebit` takes the scope a
+     * biometric grant must have been minted for, defaulting to "transfer" — and a
+     * reveal accepting a transfer-scoped grant would mean a Face ID prompt shown
+     * for "send ₦5,000" could also hand over the full card number. The scope is
+     * what keeps one authorisation from meaning another.
+     */
+    expect(handler).toContain('requirePinForDebit(getUserId, "card_reveal")');
   });
 
   it("still scopes the card to its owner", () => {

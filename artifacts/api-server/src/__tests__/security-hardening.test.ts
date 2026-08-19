@@ -144,7 +144,12 @@ describe("every money-out endpoint is behind the PIN gate", () => {
   it("routes card funding through requirePinForDebit", () => {
     const fundLine = routes.split("\n").find((l) => l.includes('app.post("/api/cards/:cardId/fund"'));
     expect(fundLine).toBeTruthy();
-    expect(fundLine).toContain("requirePinForDebit(getUserId)");
+    /*
+     * With its own scope. `requirePinForDebit`'s second argument is the scope a
+     * biometric grant must carry, and funding must not be satisfiable by a grant
+     * the customer approved for something else.
+     */
+    expect(fundLine).toContain('requirePinForDebit(getUserId, "card_fund")');
   });
 
   it("rate-limits every route that spends transfer-PIN attempts", () => {
@@ -156,24 +161,48 @@ describe("every money-out endpoint is behind the PIN gate", () => {
      * limiter. POST /api/cards/:cardId/pin/set spends attempts too (it requires the
      * transfer PIN to authorise a card PIN change) and had no limiter at all.
      */
-    expect(routes).not.toContain("requirePinForDebit(getUserId), financialLimiter");
+    expect(routes).not.toMatch(/requirePinForDebit\(getUserId(?:, "\w+")?\), financialLimiter/);
 
     for (const line of routes.split("\n")) {
       if (!line.includes("app.")) continue;
-      const spendsAttempts =
-        line.includes("requirePinForDebit(getUserId)") ||
-        line.includes('app.post("/api/cards/:cardId/pin/set"');
+      /*
+       * Matched with the scope argument optional. The gate now takes the biometric
+       * scope as a second parameter, so `requirePinForDebit(getUserId)` no longer
+       * appears literally on the card routes — and a substring assertion that
+       * silently stopped matching would have quietly excused those routes from the
+       * limiter check rather than failing.
+       */
+      const gateAt = line.search(/requirePinForDebit\(getUserId/);
+      const spendsAttempts = gateAt > -1 || line.includes('app.post("/api/cards/:cardId/pin/set"');
       if (!spendsAttempts) continue;
       expect(line, line.trim().slice(0, 120)).toContain("financialLimiter");
       const limiterAt = line.indexOf("financialLimiter");
-      const gateAt = line.indexOf("requirePinForDebit(getUserId)");
       if (gateAt > -1) expect(limiterAt).toBeLessThan(gateAt);
     }
   });
 
   it("uses the shared gate on both transfer routes rather than inlining it again", () => {
-    expect(routes).toContain("checkPinForDebit(userId, req.body?.pin)");
-    expect(routes).toContain("checkPinForDebit(senderId, req.body?.pin)");
+    /*
+     * Both transfer routes now pass a third argument — the biometric authorisation
+     * this request proved — so the call spans lines. Matched by regex over the
+     * opening of the call rather than by exact substring.
+     */
+    expect(routes).toMatch(/checkPinForDebit\(userId, req\.body\?\.pin,?/);
+    expect(routes).toMatch(/checkPinForDebit\(senderId, req\.body\?\.pin,?/);
+    /*
+     * And the biometric alternative is `consumeBiometricAuthorization`, never a
+     * value read straight off the request. A handler doing
+     * `biometricAuthorized: req.body.useBiometric` would let any client with a
+     * session skip the PIN entirely by setting a flag — which is the one mistake
+     * that would turn this whole feature into a wallet-draining bypass.
+     */
+    const biometricCalls = routes.match(/biometricAuthorized:\s*\w+\([^()]*\)/g) ?? [];
+    expect(biometricCalls.length).toBeGreaterThan(0);
+    for (const call of biometricCalls) {
+      expect(call.replace(/^biometricAuthorized:\s*/, "")).toMatch(
+        /^consumeBiometricAuthorization\(req, "\w+"\)$/,
+      );
+    }
     // The shape that allowed a PIN-less wallet to spend must not come back —
     // including on POST /api/cards/:cardId/pin/set, where the whole gate was
     // wrapped in `if (transferPin)` and so could be skipped by omitting it.

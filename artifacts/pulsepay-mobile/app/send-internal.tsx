@@ -19,7 +19,7 @@ import { useAuth } from '@/context/AuthContext';
 import { api, formatNaira, newIdempotencyKey } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
-import { PinPad } from '@/components/PinPad';
+import { PinStepUp } from '@/components/PinStepUp';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { toUserMessage } from '@/lib/errors';
@@ -170,27 +170,43 @@ export default function SendInternalScreen() {
     setStep('pin');
   };
 
-  const handlePin = async (pin: string) => {
+  /**
+   * Two ways to reach this: a typed PIN, or a biometric grant nonce.
+   *
+   * The typed-PIN path keeps its client-side `verifyPin` pre-check, which exists
+   * so a wrong PIN is caught on THIS screen with the right copy (remaining
+   * attempts, the last-attempt warning) before the transfer endpoint is ever
+   * called. A biometric grant has no such pre-check to run: `verifyPin` calls
+   * `/api/pin/verify`, which knows nothing about biometrics and would simply
+   * report "PIN required" for a request carrying no PIN. The grant was already
+   * proved by Face ID and is single-use, so it goes straight to the transfer,
+   * which accepts it as an alternative through `checkPinForDebit`.
+   */
+  const handlePin = async (pin?: string, biometricAuthorization?: string) => {
     setPinError('');
     setLoading(true);
     try {
-      const pinCheck = await verifyPin(pin);
-      if (!pinCheck.valid) {
-        // Surface the backend's own message: it carries the remaining attempts and,
-        // on the fourth failure, the 24-hour money-out restriction.
-        setPinError(pinCheck.message ?? 'Incorrect PIN');
-        setLoading(false);
-        return;
+      if (pin) {
+        const pinCheck = await verifyPin(pin);
+        if (!pinCheck.valid) {
+          // Surface the backend's own message: it carries the remaining attempts and,
+          // on the fourth failure, the 24-hour money-out restriction.
+          setPinError(pinCheck.message ?? 'Incorrect PIN');
+          setLoading(false);
+          return;
+        }
       }
       const num = parseFloat(amount.replace(/,/g, ''));
-      // Backend requires: toUserId, amount, note (opt), pin (opt)
+      // Backend requires: toUserId, amount, note (opt), pin (opt), or
+      // biometricAuthorization as an alternative to pin.
       await api.post(
         '/api/transfers/internal',
         {
           toUserId: recipient?.id,
           amount: num,
           note: narration || `Transfer to ${recipient?.name ?? recipient?.firstName}`,
-          pin,
+          ...(pin ? { pin } : {}),
+          ...(biometricAuthorization ? { biometricAuthorization } : {}),
         },
         { idempotencyKey: idempotencyKey ?? newIdempotencyKey() },
       );
@@ -328,9 +344,12 @@ export default function SendInternalScreen() {
         )}
 
         {step === 'pin' && (
-          <PinPad
-            label={`Confirm: Send ${formatNaira(parseFloat(amount))} to ${recipient?.name}`}
-            onComplete={handlePin}
+          <PinStepUp
+            title="Confirm with your transaction PIN"
+            summary={`Send ${formatNaira(parseFloat(amount))} to ${recipient?.name}.`}
+            onComplete={(pin) => handlePin(pin)}
+            biometricScope="transfer"
+            onBiometricAuthorized={(nonce) => handlePin(undefined, nonce)}
             error={pinError}
             loading={loading}
           />

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,8 +17,16 @@ import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
+import { PinPad } from '@/components/PinPad';
 import { api, ApiError } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/time';
+import {
+  checkTxnBiometricAvailability,
+  disableTxnBiometric,
+  enrollTxnBiometric,
+  isTxnBiometricEnrolledHere,
+  txnBiometricLabel,
+} from '@/lib/biometricPinAuth';
 import {
   deviceIconName,
   deviceName,
@@ -38,6 +46,96 @@ export default function SecurityCenterScreen() {
 
   const [showPassword, setShowPassword] = useState(false);
   const [biometricBusy, setBiometricBusy] = useState(false);
+
+  /*
+   * Biometric approval of the TRANSACTION PIN — separate from "Biometric login"
+   * below it, which unlocks the APP. This one is a shortcut to the PIN itself,
+   * for transfers, card funding, card reveal and card termination. See
+   * lib/biometricPinAuth.ts and api-server/src/biometricPin.ts for why they are
+   * deliberately two different credentials.
+   */
+  const [txnBioAvailable, setTxnBioAvailable] = useState(false);
+  const [txnBioLabel, setTxnBioLabel] = useState('biometrics');
+  const [txnBioEnrolledHere, setTxnBioEnrolledHere] = useState(false);
+  const [txnBioBusy, setTxnBioBusy] = useState(false);
+  // Enrolling REQUIRES the current transaction PIN — shown inline rather than in
+  // a separate screen, since it is a one-off keypad and nothing else on this
+  // screen needs to be reachable while it is open.
+  const [showTxnBioPinPad, setShowTxnBioPinPad] = useState(false);
+  const [txnBioPinError, setTxnBioPinError] = useState('');
+
+  useEffect(() => {
+    void (async () => {
+      const [avail, enrolledHere] = await Promise.all([
+        checkTxnBiometricAvailability(),
+        isTxnBiometricEnrolledHere(),
+      ]);
+      setTxnBioAvailable(avail.available);
+      if (avail.available) setTxnBioLabel(txnBiometricLabel(avail.kind));
+      setTxnBioEnrolledHere(enrolledHere);
+    })();
+  }, []);
+
+  const toggleTxnBiometric = async (value: boolean) => {
+    if (!value) {
+      setTxnBioBusy(true);
+      try {
+        await disableTxnBiometric();
+        setTxnBioEnrolledHere(false);
+      } finally {
+        setTxnBioBusy(false);
+      }
+      return;
+    }
+    if (!txnBioAvailable) {
+      Alert.alert(
+        `${txnBioLabel} unavailable`,
+        'Set up Face ID or a fingerprint in your device settings first, then try again.',
+      );
+      return;
+    }
+    if (!hasPin) {
+      Alert.alert(
+        'Set your transaction PIN first',
+        'Biometric approval is a shortcut to your transaction PIN, so the PIN has to exist before it can be enrolled.',
+        [
+          { text: 'Not now', style: 'cancel' },
+          { text: 'Set PIN', onPress: () => router.push('/(auth)/pin-setup') },
+        ],
+      );
+      return;
+    }
+    // Enrolling proves knowledge of the PIN — the server re-verifies it through
+    // the real lockout-and-attempts gate, so this is not a decorative check.
+    setTxnBioPinError('');
+    setShowTxnBioPinPad(true);
+  };
+
+  const submitTxnBioEnrol = async (pin: string) => {
+    setTxnBioBusy(true);
+    setTxnBioPinError('');
+    try {
+      const result = await enrollTxnBiometric(pin);
+      if (result.enrolled) {
+        setShowTxnBioPinPad(false);
+        setTxnBioEnrolledHere(true);
+        return;
+      }
+      if (result.reason === 'refused' && result.code) {
+        // WRONG_PIN carries attempts remaining in `result.message` already —
+        // `enrollTxnBiometric` forwards the server's own copy verbatim.
+        setTxnBioPinError(result.message ?? 'Incorrect transaction PIN.');
+        return;
+      }
+      setShowTxnBioPinPad(false);
+      Alert.alert(
+        `Could not enable ${txnBioLabel}`,
+        result.message ?? 'Please try again in a moment.',
+      );
+    } finally {
+      setTxnBioBusy(false);
+    }
+  };
 
   const hasPin = !!user?.transferPinHash;
   const kycTier = user?.kycTier ?? 0;
@@ -177,9 +275,48 @@ export default function SecurityCenterScreen() {
             trailing={biometricBusy ? 'loading' : undefined}
             onPress={() => toggleBiometric(!biometricEnabled)}
             colors={colors}
+          />
+          {/*
+            A separate row from "Biometric login" above, on purpose. That one
+            unlocks the app over a session that already exists. This one is a
+            shortcut to the TRANSACTION PIN — it can approve transfers, card
+            funding, card reveal and card termination. Conflating them in copy
+            would understate what this one actually authorises.
+          */}
+          <Row
+            icon="smartphone"
+            title={`${txnBioLabel.charAt(0).toUpperCase()}${txnBioLabel.slice(1)} for payments`}
+            subtitle={
+              !txnBioAvailable
+                ? 'Set up Face ID or a fingerprint in your device settings to use this'
+                : txnBioEnrolledHere
+                  ? 'Approves transfers, card funding, reveal & termination'
+                  : 'Skip typing your transaction PIN on this device'
+            }
+            badge={txnBioEnrolledHere ? { label: 'On', tone: colors.success } : undefined}
+            trailing={txnBioBusy ? 'loading' : undefined}
+            onPress={() => toggleTxnBiometric(!txnBioEnrolledHere)}
+            colors={colors}
             last
           />
         </View>
+
+        {showTxnBioPinPad && (
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, padding: 16 }]}>
+            <PinPad
+              label={`Enter your transaction PIN to enable ${txnBioLabel}`}
+              onComplete={submitTxnBioEnrol}
+              error={txnBioPinError}
+              loading={txnBioBusy}
+            />
+            <Button
+              title="Cancel"
+              variant="ghost"
+              onPress={() => { setShowTxnBioPinPad(false); setTxnBioPinError(''); }}
+              style={{ marginTop: 4 }}
+            />
+          </View>
+        )}
 
         {/* Sessions */}
         <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Where you're signed in</Text>

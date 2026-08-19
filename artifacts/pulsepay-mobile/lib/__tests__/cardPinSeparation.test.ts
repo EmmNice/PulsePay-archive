@@ -127,9 +127,13 @@ describe('PinStepUp names which PIN it wants', () => {
 describe('the destructive and restrictive actions are gated differently', () => {
   const cardDetail = codeOnly(read('app/card-detail.tsx'));
 
-  it('terminate takes the transaction PIN', () => {
-    // Irreversible at the issuer, so it is gated like money-out.
-    expect(cardDetail).toMatch(/api\/cards\/\$\{cardId\}`,\s*\{\s*transferPin\s*\}/);
+  it('terminate takes the transaction PIN — or a biometric grant scoped to it', () => {
+    // Irreversible at the issuer, so it is gated like money-out. `transferPin` and
+    // `biometricAuthorization` are spread in conditionally, since the server's
+    // `checkPinForDebit` accepts either.
+    const call = cardDetail.slice(cardDetail.indexOf('api.delete(`/api/cards/${cardId}`'));
+    expect(call.slice(0, 200)).toContain('transferPin');
+    expect(call.slice(0, 200)).toContain('biometricAuthorization');
   });
 
   it('card controls take no PIN at all', () => {

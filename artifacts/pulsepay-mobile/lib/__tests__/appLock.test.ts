@@ -257,13 +257,23 @@ describe("call sites cannot truthy-test the outcome object", () => {
     expect(code).not.toMatch(/await\s+verifyPin\(/);
     expect(code).not.toContain("/api/pin/verify");
 
-    // The fund request carries the PIN.
+    /*
+     * The fund request carries the PIN — or, since biometric approval of the
+     * transaction PIN shipped, a biometric grant nonce as an alternative. Both are
+     * spread in conditionally rather than always present, because the server's
+     * `checkPinForDebit` accepts either and a request should not send an empty
+     * `pin: undefined` when it has a grant instead.
+     */
     const fundCall = code.slice(code.indexOf("/api/cards/${cardId}/fund"));
-    expect(fundCall.slice(0, 260)).toContain("pin,");
+    expect(fundCall.slice(0, 300)).toMatch(/pin\s*\}\s*:\s*\{\}/);
+    expect(fundCall.slice(0, 300)).toContain("biometricAuthorization");
 
     // So does reveal, which is now PIN-gated server-side because a full PAN and
-    // CVV are spendable anywhere online.
-    expect(source).toMatch(/\/reveal`, \{ pin \}/);
+    // CVV are spendable anywhere online — and it too accepts the biometric
+    // alternative.
+    const revealCall = code.slice(code.indexOf("/api/cards/${cardId}/reveal"));
+    expect(revealCall.slice(0, 200)).toMatch(/pin\s*\}\s*:\s*\{\}/);
+    expect(revealCall.slice(0, 200)).toContain("biometricAuthorization");
   });
 
   it("card funding validates the amount BEFORE it asks for a PIN", () => {
@@ -291,8 +301,11 @@ describe("call sites cannot truthy-test the outcome object", () => {
      */
     expect(source).toContain("PinStepUp");
     const pinStep = source.slice(source.indexOf("{mode === 'fund-pin' && ("));
-    expect(pinStep.slice(0, 700)).toContain("summary=");
-    expect(pinStep.slice(0, 700)).toContain("attemptsLeft=");
+    // Widened from 700: the biometric props (`biometricScope`,
+    // `onBiometricAuthorized`) added to this same element push `attemptsLeft`
+    // further into the slice.
+    expect(pinStep.slice(0, 1000)).toContain("summary=");
+    expect(pinStep.slice(0, 1000)).toContain("attemptsLeft=");
   });
 
   it("money screens surface the backend's PIN message rather than a generic one", () => {

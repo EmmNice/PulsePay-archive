@@ -53,6 +53,18 @@ export const SECURE_KEYS = {
 export const PREFERENCE_KEYS = {
   /** Whether the customer prefers the biometric prompt. NOT a grant of access. */
   biometricPreferred: "pulsepay_biometric_enabled",
+  /**
+   * Whether THIS install has enrolled Face ID / fingerprint to approve the
+   * TRANSACTION PIN (transfers, card funding, card reveal, card termination).
+   *
+   * A separate flag from `biometricPreferred` above, which is about unlocking the
+   * app. This one answers "should the PIN screen offer a Face ID button at all" —
+   * and it is deliberately just a hint: the real credential lives behind
+   * `requireAuthentication: true` in the Keychain, and reading THAT is what
+   * actually requires the biometric. This flag exists so answering "should we
+   * offer the button" does not itself have to raise an OS prompt.
+   */
+  txnBiometricEnrolled: "pulsepay_txn_biometric_enrolled",
   /** Lock timing choice: immediately | 1min | 5min | 15min | 30min | never. */
   lockMode: "pulsepay_lock_mode",
   /**

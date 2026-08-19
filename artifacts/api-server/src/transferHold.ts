@@ -31,6 +31,7 @@ import { users } from "@workspace/db";
 import { db } from "./db.js";
 import { logSecurityEvent } from "./securityTelemetry.js";
 import { revokeBiometricToken } from "./biometricAuth.js";
+import { revokeTxnBiometricToken } from "./biometricPin.js";
 
 /**
  * How long outgoing transfers are held.
@@ -113,6 +114,36 @@ export async function applyTransferHold(
     console.error(
       `[TransferHold] Failed to revoke biometric sign-in for ${userId} after ${reason} — ` +
         "quick sign-in may still be live on a previously enrolled device:",
+      err,
+    );
+  });
+
+  /*
+   * And it revokes biometric authorisation of the TRANSACTION PIN.
+   *
+   * A separate credential, so a separate revocation — and this one matters more
+   * than the sign-in token above, because it is a shortcut to the money-out gate
+   * rather than to the password.
+   *
+   * The sequence it exists to stop: somebody takes over an account and resets the
+   * transaction PIN. The reset applies this hold, so they cannot spend for twelve
+   * hours — but if the real customer's handset still holds a live biometric payment
+   * credential, the reset has changed the PIN out from under them while leaving a
+   * way to spend that never needed the PIN at all. Revoking it means a PIN change
+   * genuinely means "nothing can spend from this wallet until somebody proves they
+   * know the new PIN".
+   *
+   * Also the right behaviour for the innocent case. A customer who deliberately
+   * changes their PIN expects the old authorisation to stop being good, and the
+   * cost of being right about that is one PIN entry to re-enable Face ID.
+   *
+   * Best-effort for the same reason: the hold is the control, and it is already
+   * applied. Failing to clear a shortcut must not discard the hold. Logged loudly.
+   */
+  await revokeTxnBiometricToken(userId, now).catch((err) => {
+    console.error(
+      `[TransferHold] Failed to revoke biometric PIN authorisation for ${userId} after ${reason} — ` +
+        "Face ID may still authorise payments on a previously enrolled device:",
       err,
     );
   });

@@ -316,6 +316,43 @@ export const users = pgTable("users", {
   biometricTokenExpiresAt: timestamp("biometric_token_expires_at"),
   /** When the current token was issued — every use rotates it, so this moves. */
   biometricTokenIssuedAt: timestamp("biometric_token_issued_at"),
+  // ── Biometric authorisation for the TRANSACTION PIN ──────────────────────
+  //
+  // A SECOND, entirely separate credential. See api-server/src/biometricPin.ts.
+  //
+  // It would have been less code to let the sign-in token above also authorise a
+  // debit, and that is precisely what must not be possible. The sign-in token
+  // stands in for the PASSWORD — knowing it means "this is the account holder's
+  // enrolled handset". The transaction PIN answers a different question: "the
+  // person holding this handset right now intends to move this money." A single
+  // credential answering both would mean a phone unlocked once in the morning
+  // could spend from the wallet all day, and would mean the login token's own
+  // rotation schedule silently set the security of every payment.
+  //
+  // So: separate columns, separate hash lookup, separate expiry, separate
+  // revocation. A sign-in token presented to the payment authorisation endpoint
+  // is not found, because it is not in this column.
+  /**
+   * SHA-256 of the payment-authorisation token. Never the token itself.
+   *
+   * Same reasoning as `biometricTokenHash` for why plain SHA-256 is right on a
+   * 32-byte CSPRNG value. Different column so the two credentials cannot be
+   * confused by a query, and so revoking one does not have to mean revoking both.
+   */
+  txnBiometricTokenHash: text("txn_biometric_token_hash"),
+  /** The device this payment credential is valid from. Checked on every use. */
+  txnBiometricTokenDeviceId: text("txn_biometric_token_device_id"),
+  /**
+   * Hard expiry, shorter than the sign-in token's.
+   *
+   * A customer who never types their transaction PIN forgets it, and forgetting
+   * the transaction PIN is expensive — it needs a reset, which applies a
+   * money-out hold. Expiring the biometric shortcut brings the PIN back into use
+   * before that happens.
+   */
+  txnBiometricTokenExpiresAt: timestamp("txn_biometric_token_expires_at"),
+  /** When the current payment credential was issued — rotated on every use. */
+  txnBiometricTokenIssuedAt: timestamp("txn_biometric_token_issued_at"),
   /** Consecutive failed facial checks, for its own brute-force ceiling. */
   facialVerificationAttempts: integer("facial_verification_attempts").default(0).notNull(),
   facialVerificationBlockedUntil: timestamp("facial_verification_blocked_until"),

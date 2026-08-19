@@ -124,6 +124,22 @@ export const SECRET_USER_FIELDS = [
    */
   "biometricTokenHash",
   "biometricTokenDeviceId",
+  /*
+   * Biometric authorisation of the TRANSACTION PIN (see biometricPin.ts).
+   *
+   * Denied harder than the sign-in pair above, if anything. `txnBiometricTokenHash`
+   * is the stored form of a credential that stands in for the transaction PIN, so
+   * it belongs in the same category as `transferPinHash` — it is the money-out
+   * gate. It is also the LOOKUP KEY for redemption: `redeemTxnBiometricToken`
+   * finds the account by this exact digest, so disclosing it hands over one of the
+   * two things redemption checks.
+   *
+   * `txnBiometricTokenDeviceId` is the other one. Together they are everything the
+   * authorise endpoint verifies apart from the token's pre-image, and there is no
+   * screen that needs either.
+   */
+  "txnBiometricTokenHash",
+  "txnBiometricTokenDeviceId",
 ] as const;
 
 /**
@@ -155,6 +171,17 @@ export const NON_SECRET_SENSITIVE_LOOKING = [
    */
   "biometricTokenExpiresAt",
   "biometricTokenIssuedAt",
+  /*
+   * Biometric PIN-authorisation TIMESTAMPS — safe, for the same reason the sign-in
+   * pair above is: neither is a credential nor an input to one.
+   *
+   * The expiry in particular has to be showable. This credential lapses in 30 days
+   * and the customer is then asked for their PIN again with no warning unless the
+   * security screen can say when that happens. Knowing the date helps redeem
+   * nothing: redemption needs the token and the matching device id, both denied.
+   */
+  "txnBiometricTokenExpiresAt",
+  "txnBiometricTokenIssuedAt",
 ] as const;
 
 export function toSafeUser<T extends Record<string, any>>(user: T): Record<string, any> {

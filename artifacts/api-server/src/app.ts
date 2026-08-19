@@ -33,6 +33,7 @@ import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning"
 import { runAccountSecurityMigration } from "./migrate_account_security";
 import { runReferralCashMigration } from "./migrate_referral_cash";
 import { runBiometricLoginMigration } from "./migrate_biometric_login";
+import { runTxnBiometricMigration } from "./migrate_txn_biometric";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -570,6 +571,27 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "Biometric quick sign-in migration FAILED — biometric login will not be available",
+    );
+  }
+  try {
+    /*
+     * Biometric authorisation of the TRANSACTION PIN — a separate credential from
+     * quick sign-in above, in separate columns, on purpose. A login credential
+     * must never authorise a payment.
+     *
+     * Not fatal, and the failure mode is the safe direction: with these columns
+     * missing, enrolment errors, no grant is ever found, and every money-out
+     * action asks for the 4-digit PIN — which is exactly today's behaviour. The
+     * opposite failure, a debit proceeding without either factor, is not reachable
+     * from here: `checkPinForDebit` requires a positive grant, so absent columns
+     * mean absent grant mean PIN required.
+     */
+    await runTxnBiometricMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Biometric transaction-PIN migration FAILED — biometric payment authorisation " +
+        "will be unavailable and every money-out action will require the 4-digit PIN",
     );
   }
   try {

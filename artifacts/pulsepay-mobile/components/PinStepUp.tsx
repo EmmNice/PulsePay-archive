@@ -1,8 +1,9 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { PinPad } from '@/components/PinPad';
+import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
 
 /**
  * A transaction-PIN prompt that says WHY it is asking.
@@ -49,6 +50,8 @@ export function PinStepUp({
   attemptsLeft,
   note,
   footer,
+  biometricScope,
+  onBiometricAuthorized,
 }: {
   /**
    * Which PIN is being asked for.
@@ -80,8 +83,32 @@ export function PinStepUp({
   note?: string;
   /** Replaces the standing anti-phishing line when a different one fits better. */
   footer?: string;
+  /**
+   * Which action this authorises, for biometric approval.
+   *
+   * When set, this component tries Face ID / fingerprint automatically before
+   * showing the keypad — see `useTxnBiometricStepUp` for why that has to happen
+   * once, on mount, rather than behind a button. Omitted entirely means the
+   * screen behaves exactly as before this feature existed: keypad only.
+   */
+  biometricScope?: TxnBiometricScope;
+  /**
+   * Called with the grant nonce on a successful biometric approval, INSTEAD of
+   * `onComplete`. The caller sends this nonce as `biometricAuthorization`
+   * alongside the same request it would otherwise send `pin` on — the server's
+   * `checkPinForDebit` accepts either. Required whenever `biometricScope` is set.
+   */
+  onBiometricAuthorized?: (nonce: string) => void;
 }) {
   const colors = useColors();
+
+  const biometric = useTxnBiometricStepUp(
+    biometricScope ?? 'transfer',
+    title !== 'Confirm with your transaction PIN' ? title : summary,
+    onBiometricAuthorized,
+  );
+
+  const showRetry = biometricScope && biometric.state === 'failed';
 
   return (
     <ScrollView
@@ -110,6 +137,37 @@ export function PinStepUp({
           ) : null}
         </View>
       </View>
+
+      {/*
+        Biometric-first. Shown only while there is something happening or worth
+        retrying — "unavailable" renders NOTHING here, so an account that never
+        enrolled sees exactly the keypad it always saw, with no dead chrome above
+        it advertising a feature it cannot use.
+      */}
+      {biometricScope && biometric.state === 'checking' ? (
+        <View style={styles.biometricRow}>
+          <ActivityIndicator size="small" color={colors.mutedForeground} />
+          <Text style={[styles.biometricText, { color: colors.mutedForeground }]}>Checking Face ID…</Text>
+        </View>
+      ) : biometricScope && biometric.state === 'prompting' ? (
+        <View style={styles.biometricRow}>
+          <ActivityIndicator size="small" color={colors.primary} />
+          <Text style={[styles.biometricText, { color: colors.foreground }]}>
+            Confirm with {biometric.label}…
+          </Text>
+        </View>
+      ) : showRetry ? (
+        <TouchableOpacity
+          style={[styles.biometricRetry, { borderColor: colors.border, backgroundColor: colors.card }]}
+          onPress={biometric.retry}
+          accessibilityRole="button"
+        >
+          <Feather name="smartphone" size={15} color={colors.primary} />
+          <Text style={[styles.biometricRetryText, { color: colors.primary }]}>
+            Try {biometric.label} again, or enter your PIN below
+          </Text>
+        </TouchableOpacity>
+      ) : null}
 
       <PinPad
         onComplete={onComplete}
@@ -164,6 +222,32 @@ export function PinStepUp({
 
 const styles = StyleSheet.create({
   wrap: { gap: 18, paddingBottom: 24 },
+  biometricRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    marginTop: -6,
+  },
+  biometricText: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 13,
+  },
+  biometricRetry: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginTop: -6,
+  },
+  biometricRetryText: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 12.5,
+  },
   reason: {
     flexDirection: 'row',
     gap: 12,

@@ -34,13 +34,34 @@ const storage = {
   },
 };
 
+/**
+ * Cached device id.
+ *
+ * `apiFetch` sends the device id on EVERY request, and without this that is a
+ * secure-store read per request — on Android a JNI hop into the Keystore, on a
+ * screen that fires five calls on mount. The value never changes for the life of
+ * the install, so reading it once is correct rather than merely faster. The
+ * promise itself is cached, not the resolved string, so concurrent first calls
+ * cannot both generate an id and race to write different ones.
+ */
+let deviceIdPromise: Promise<string> | null = null;
+
 export async function getOrCreateDeviceId(): Promise<string> {
-  const stored = await storage.get(DEVICE_ID_KEY);
-  if (stored) return stored;
-  const id =
-    Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
-  await storage.set(DEVICE_ID_KEY, id);
-  return id;
+  if (deviceIdPromise) return deviceIdPromise;
+  deviceIdPromise = (async () => {
+    const stored = await storage.get(DEVICE_ID_KEY);
+    if (stored) return stored;
+    const id =
+      Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
+    await storage.set(DEVICE_ID_KEY, id);
+    return id;
+  })().catch((err) => {
+    // Never cache a failure: a transient keystore error must not permanently
+    // strip the device id off every subsequent request.
+    deviceIdPromise = null;
+    throw err;
+  });
+  return deviceIdPromise;
 }
 
 export async function getStoredSession(): Promise<string | null> {
@@ -137,6 +158,31 @@ export async function apiFetch(
   }
   if (session) headers['Cookie'] = session;
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+
+  /*
+   * The device id, on every request.
+   *
+   * Added for biometric payment authorisation: a grant minted after Face ID is
+   * bound to the handset that authorised it, and the server re-checks that binding
+   * when the grant is spent (`consumeBiometricAuthorization` in the api-server's
+   * pinGate.ts). Without the header there the check has nothing to compare and is
+   * skipped, so sending it is what makes the binding real rather than documented.
+   *
+   * Sent globally rather than only on money-out calls, because the alternative is
+   * remembering to add it at each new payment endpoint — and the one that gets
+   * forgotten silently loses the binding instead of failing.
+   *
+   * Best-effort: if the id cannot be read, the request still goes. A device id is
+   * not a credential — it identifies hardware and is not secret — so a missing one
+   * must never be the reason a customer cannot see their balance.
+   */
+  if (!headers['X-Device-Id']) {
+    try {
+      headers['X-Device-Id'] = await getOrCreateDeviceId();
+    } catch {
+      /* not fatal — see above */
+    }
+  }
 
   const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
   await persistCookieFromResponse(response.headers);

@@ -186,6 +186,31 @@ export type SecurityEventType =
   /* The customer turned quick sign-in off, or a credential change revoked it. */
   | "biometric_login_revoked"
   /*
+   * ── Biometric approval of the TRANSACTION PIN (see biometricPin.ts) ────────
+   *
+   * A separate credential from quick sign-in above, and a more consequential one:
+   * it is a shortcut to the money-out gate rather than to the password. Kept as
+   * distinct event types precisely so an investigator can tell "a handset was given
+   * the ability to approve payments" apart from "a handset was given the ability to
+   * sign in" — they carry different risk and would be indistinguishable if the
+   * lifecycle reused the sign-in event names.
+   */
+  /* A device was granted a credential that can approve debits without the PIN. */
+  | "txn_biometric_enrolled"
+  /*
+   * A presented payment token was refused.
+   *
+   * Escalated by the caller: "high" for a device mismatch, and "critical" when a
+   * token was presented by a session belonging to a DIFFERENT account — the only
+   * innocent explanation for which is a bug in our own client, and the guilty one
+   * is an attempt to debit the wrong wallet.
+   */
+  | "txn_biometric_refused"
+  /* A biometric approval grant was minted for a specific action. */
+  | "txn_biometric_authorized"
+  /* The customer turned biometric approval off, or a PIN change revoked it. */
+  | "txn_biometric_revoked"
+  /*
    * Outgoing transfers were held after a sensitive credential change. The hold is
    * the control that breaks the change-credential-then-drain sequence, so each
    * application is worth a record.
@@ -276,6 +301,18 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   biometric_login_refused: "low",
   biometric_login_success: "low",
   biometric_login_revoked: "low",
+  /*
+   * Biometric approval of the transaction PIN. Enrolling and revoking are "medium"
+   * where the sign-in equivalents are "low": these change what can move money
+   * without the PIN, so they are the events an investigator wants surfaced when
+   * reconstructing an unauthorised debit. A refusal is usually a lapsed credential,
+   * so "low" by default, escalated by the caller. A grant is routine — it happens
+   * on every biometric payment — so "low", and it is a record rather than a concern.
+   */
+  txn_biometric_enrolled: "medium",
+  txn_biometric_refused: "low",
+  txn_biometric_authorized: "low",
+  txn_biometric_revoked: "medium",
   device_step_up_required: "medium",
   device_recognised: "low",
   transfer_hold_applied: "medium",

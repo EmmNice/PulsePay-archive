@@ -19,7 +19,7 @@ import { useAuth } from '@/context/AuthContext';
 import { api, formatNaira, newIdempotencyKey } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
-import { PinPad } from '@/components/PinPad';
+import { PinStepUp } from '@/components/PinStepUp';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { toUserMessage } from '@/lib/errors';
@@ -190,17 +190,25 @@ export default function SendExternalScreen() {
     setStep('pin');
   };
 
-  const handlePin = async (pin: string) => {
+  /*
+   * Two ways to reach this: a typed PIN, or a biometric grant nonce — see the
+   * matching note in send-internal.tsx. The client-side `verifyPin` pre-check
+   * only makes sense for a typed PIN; a biometric grant was already proved by
+   * Face ID and goes straight to the transfer.
+   */
+  const handlePin = async (pin?: string, biometricAuthorization?: string) => {
     setPinError('');
     setLoading(true);
     try {
-      const pinCheck = await verifyPin(pin);
-      if (!pinCheck.valid) {
-        // Surface the backend's own message: it carries the remaining attempts and,
-        // on the fourth failure, the 24-hour money-out restriction.
-        setPinError(pinCheck.message ?? 'Incorrect PIN');
-        setLoading(false);
-        return;
+      if (pin) {
+        const pinCheck = await verifyPin(pin);
+        if (!pinCheck.valid) {
+          // Surface the backend's own message: it carries the remaining attempts and,
+          // on the fourth failure, the 24-hour money-out restriction.
+          setPinError(pinCheck.message ?? 'Incorrect PIN');
+          setLoading(false);
+          return;
+        }
       }
       await api.post(
         '/api/transfers/external',
@@ -210,7 +218,8 @@ export default function SendExternalScreen() {
           accountName,
           amount: parseFloat(amount),
           narration: narration || `Transfer to ${accountName}`,
-          pin,
+          ...(pin ? { pin } : {}),
+          ...(biometricAuthorization ? { biometricAuthorization } : {}),
         },
         { idempotencyKey: idempotencyKey ?? newIdempotencyKey() },
       );
@@ -377,9 +386,12 @@ export default function SendExternalScreen() {
         )}
 
         {step === 'pin' && (
-          <PinPad
-            label={`Send ${formatNaira(parseFloat(amount || '0'))} to ${accountName}`}
-            onComplete={handlePin}
+          <PinStepUp
+            title="Confirm with your transaction PIN"
+            summary={`Send ${formatNaira(parseFloat(amount || '0'))} to ${accountName}.`}
+            onComplete={(pin) => handlePin(pin)}
+            biometricScope="transfer"
+            onBiometricAuthorized={(nonce) => handlePin(undefined, nonce)}
             error={pinError}
             loading={loading}
           />

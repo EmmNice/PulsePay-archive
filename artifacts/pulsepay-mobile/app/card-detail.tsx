@@ -211,14 +211,20 @@ export default function CardDetailScreen() {
     return false;
   };
 
-  /** Fund. The PIN travels WITH the debit so the server verifies it exactly once. */
-  const submitFund = async (pin: string) => {
+  /**
+   * Fund. The PIN — or a biometric grant nonce — travels WITH the debit so the
+   * server verifies it exactly once. `biometricAuthorization` is optional and
+   * ignored server-side when absent, so this same function serves both the PIN
+   * keypad's `onComplete` and `PinStepUp`'s `onBiometricAuthorized`.
+   */
+  const submitFund = async (pin?: string, biometricAuthorization?: string) => {
     setBusy(true);
     setPinError('');
     try {
       await api.post(`/api/cards/${cardId}/fund`, {
         amountNgn: fundNgn,
-        pin,
+        ...(pin ? { pin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
         ...(isUsd && fundPreview ? { expectedUsd: fundPreview.amountUsd } : {}),
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -254,11 +260,14 @@ export default function CardDetailScreen() {
    * session alone. POST rather than GET because it carries a PIN and must never be
    * cached.
    */
-  const submitReveal = async (pin: string) => {
+  const submitReveal = async (pin?: string, biometricAuthorization?: string) => {
     setBusy(true);
     setPinError('');
     try {
-      const r = await api.post<CardReveal>(`/api/cards/${cardId}/reveal`, { pin });
+      const r = await api.post<CardReveal>(`/api/cards/${cardId}/reveal`, {
+        ...(pin ? { pin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
+      });
       setReveal(r);
       resetPinState();
       setMode('detail');
@@ -398,12 +407,19 @@ export default function CardDetailScreen() {
     }
   };
 
-  /** Terminate. Irreversible at the issuer, so it takes the transaction PIN. */
-  const submitTerminate = async (transferPin: string) => {
+  /**
+   * Terminate. Irreversible at the issuer, so it takes the transaction PIN — or a
+   * biometric grant scoped to "card_terminate", which the server's `DELETE
+   * /api/cards/:cardId` now accepts as an alternative via `checkPinForDebit`.
+   */
+  const submitTerminate = async (transferPin?: string, biometricAuthorization?: string) => {
     setBusy(true);
     setPinError('');
     try {
-      await api.delete(`/api/cards/${cardId}`, { transferPin });
+      await api.delete(`/api/cards/${cardId}`, {
+        ...(transferPin ? { transferPin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
+      });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await refreshCard();
       resetPinState();
@@ -798,7 +814,9 @@ export default function CardDetailScreen() {
                     : `Fund your card with ₦${fundNgn.toLocaleString('en-NG')}.`
                 }
                 note="The money moves from your PulsePay wallet to this card."
-                onComplete={submitFund}
+                onComplete={(pin) => submitFund(pin)}
+                biometricScope="card_fund"
+                onBiometricAuthorized={(nonce) => submitFund(undefined, nonce)}
                 error={pinError}
                 loading={busy}
                 attemptsLeft={attemptsLeft}
@@ -810,7 +828,9 @@ export default function CardDetailScreen() {
               <PinStepUp
                 summary={`Show the full number, expiry and CVV for your card ending ${last4}.`}
                 note="Your card details are shown once and are not stored on this device."
-                onComplete={submitReveal}
+                onComplete={(pin) => submitReveal(pin)}
+                biometricScope="card_reveal"
+                onBiometricAuthorized={(nonce) => submitReveal(undefined, nonce)}
                 error={pinError}
                 loading={busy}
                 attemptsLeft={attemptsLeft}
@@ -1318,7 +1338,9 @@ export default function CardDetailScreen() {
                       ? `This card still holds ${formatCardAmount(balance, card.currency)}. Terminating does not move it — withdraw it first.`
                       : 'Terminating does not move funds. Withdraw any balance first.'
                   }
-                  onComplete={submitTerminate}
+                  onComplete={(pin) => submitTerminate(pin)}
+                  biometricScope="card_terminate"
+                  onBiometricAuthorized={(nonce) => submitTerminate(undefined, nonce)}
                   error={pinError}
                   loading={busy}
                   attemptsLeft={attemptsLeft}

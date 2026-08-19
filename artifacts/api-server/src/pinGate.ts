@@ -50,6 +50,7 @@ import { eq } from "drizzle-orm";
 import { db } from "./db.js";
 import { sendEmail, accountLockedEmailHtml } from "./email.js";
 import { checkLockout, verifyTransferPin } from "./pin.js";
+import { consumeTxnBiometricGrant, type TxnBiometricScope } from "./biometricPin.js";
 
 export interface PinGateRejection {
   status: number;
@@ -81,15 +82,35 @@ export const PIN_GATE_CODES = {
   wrong: "WRONG_PIN",
 } as const;
 
+export interface PinGateOptions {
+  /**
+   * The customer authorised this debit with Face ID / Touch ID / fingerprint,
+   * proven by a grant this request already consumed.
+   *
+   * MUST be the result of `consumeTxnBiometricGrant` (see biometricPin.ts) and
+   * never a flag a client can set. The whole reason it arrives as a boolean is
+   * that the verification belongs at the request boundary, where the session and
+   * the device id live; the decision belongs here, where the lockout does.
+   *
+   * Deliberately accepted AFTER the lockout and after the "no PIN configured"
+   * check, never before. A biometric that got round the 24-hour money-out pause
+   * would void the pause for precisely the customers most likely to have
+   * biometrics enabled, which is most of them.
+   */
+  biometricAuthorized?: boolean;
+}
+
 /**
  * Decide whether `userId` may be debited, given the PIN supplied (if any).
  *
  * Order matters and is asserted by tests: lockout, then presence of a configured
- * PIN, then presence of a submitted PIN, then correctness.
+ * PIN, then a biometric authorisation if one was proven, then presence of a
+ * submitted PIN, then correctness.
  */
 export async function checkPinForDebit(
   userId: string,
   submittedPin: unknown,
+  opts: PinGateOptions = {},
 ): Promise<PinGateOutcome> {
   // 1. Locked accounts are refused without touching the PIN, so probing cannot
   //    extend the lock and a locked account leaks nothing about its PIN.
@@ -139,7 +160,28 @@ export async function checkPinForDebit(
     };
   }
 
-  // 3. A PIN exists but none was supplied.
+  /*
+   * 3. Biometric authorisation, if this request proved one.
+   *
+   * Placed HERE and not earlier is the whole design:
+   *
+   *   • After the lockout, so Face ID cannot walk past a 24-hour money-out pause.
+   *     Putting it first would have made the pause unenforceable on any phone with
+   *     biometrics — which is the phone almost every customer has.
+   *   • After the configured-PIN check, so an account with no transaction PIN
+   *     cannot acquire a way to spend without ever setting one. Enrolment already
+   *     requires the PIN, so this is belt and braces against a PIN being cleared
+   *     while a credential is still live.
+   *
+   * And it deliberately does NOT touch the attempt counter. There is nothing to
+   * count: a grant is single-use and dies on first presentation, correct or not,
+   * so there is no guessing budget to spend. Incrementing `pinAttempts` on a
+   * biometric payment would let a bad grant push a customer towards a lockout they
+   * did nothing to earn.
+   */
+  if (opts.biometricAuthorized === true) return { ok: true };
+
+  // 4. A PIN exists but none was supplied.
   const pin = typeof submittedPin === "string" ? submittedPin.trim() : "";
   if (!pin) {
     return {
@@ -149,7 +191,7 @@ export async function checkPinForDebit(
     };
   }
 
-  // 4. Verify. This is the only path that increments the attempt counter.
+  // 5. Verify. This is the only path that increments the attempt counter.
   const result = await verifyTransferPin(userId, pin);
 
   // A wrong PIN that tripped the threshold locks the account inside
@@ -187,6 +229,50 @@ export async function checkPinForDebit(
 }
 
 /**
+ * Turn a biometric grant nonce on the request into the boolean `checkPinForDebit`
+ * takes — the one place a client-supplied value becomes a proven authorisation.
+ *
+ * ## Why the verification lives here and the decision lives there
+ *
+ * Everything needed to VERIFY a grant is request-shaped: the session that holds
+ * its hash, and the device id header the grant is bound to. Everything needed to
+ * DECIDE whether a verified grant is sufficient is account-shaped: the lockout,
+ * whether a PIN is configured at all. Splitting them this way means
+ * `checkPinForDebit` stays callable with plain values in a test, and it means a
+ * handler cannot accidentally opt into biometrics by passing a truthy literal —
+ * the only way to get `true` is to have consumed a real grant.
+ *
+ * ## Absent is not an error
+ *
+ * A request with no nonce simply gets `false`, and the PIN path runs as it always
+ * has. That is deliberate: the PIN must remain reachable no matter what happens to
+ * the biometric machinery, because it is the fallback the customer is promised
+ * when Face ID fails, when the phone has no biometric hardware, and when their
+ * face is not recognised in the dark. A biometric feature that can BLOCK a payment
+ * is worse than no biometric feature.
+ *
+ * A nonce that is present and wrong also gets `false` rather than an error. The
+ * grant is destroyed either way (see `consumeTxnBiometricGrant`), and the customer
+ * is asked for their PIN — a real refusal, arrived at without a separate failure
+ * mode for the client to handle.
+ */
+export function consumeBiometricAuthorization(req: any, scope: TxnBiometricScope): boolean {
+  const nonce = req?.body?.biometricAuthorization;
+  // Nothing presented: do not touch the session at all. Reading and clearing here
+  // would destroy a live grant belonging to a request the customer is still
+  // completing, whenever any unrelated PIN-gated call went through first.
+  if (typeof nonce !== "string" || nonce.trim() === "") return false;
+
+  const deviceId =
+    typeof req?.headers?.["x-device-id"] === "string"
+      ? (req.headers["x-device-id"] as string).trim()
+      : undefined;
+
+  const result = consumeTxnBiometricGrant(req?.session, nonce, scope, deviceId);
+  return result.ok;
+}
+
+/**
  * Tell the customer their account was locked.
  *
  * Best-effort and deliberately not awaited by the caller's decision: a mail
@@ -217,17 +303,28 @@ async function notifyAccountLocked(userId: string, lockedUntil?: Date): Promise<
  * Express middleware form, for the endpoints that debit without any PIN check
  * today (bills, card funding).
  *
- * Reads the PIN from `req.body.pin`. Placed after `isAuthenticated` so
+ * Reads the PIN from `req.body.pin`, or a biometric grant nonce from
+ * `req.body.biometricAuthorization`. Placed after `isAuthenticated` so
  * `getUserId` is resolvable, and before any handler that moves money.
+ *
+ * `scope` is what the grant must have been minted for. It is a parameter rather
+ * than something read from the request because the SERVER has to decide what an
+ * endpoint authorises — a client naming its own scope would make scoping
+ * decorative.
  */
-export function requirePinForDebit(getUserId: (req: any) => string | undefined) {
+export function requirePinForDebit(
+  getUserId: (req: any) => string | undefined,
+  scope: TxnBiometricScope = "transfer",
+) {
   return async (req: any, res: any, next: any): Promise<void> => {
     const userId = getUserId(req);
     if (!userId) {
       res.status(401).json({ message: "Unauthorized" });
       return;
     }
-    const outcome = await checkPinForDebit(userId, req.body?.pin);
+    const outcome = await checkPinForDebit(userId, req.body?.pin, {
+      biometricAuthorized: consumeBiometricAuthorization(req, scope),
+    });
     if (!outcome.ok) {
       res.status(outcome.status).json(outcome.body);
       return;
