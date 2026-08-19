@@ -264,17 +264,14 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       );
 
       /*
-       * Sensitive cases start with a human rather than the assistant. The
-       * assistant cannot move money, reverse a charge or unlock an account, so
-       * putting it in front of a fraud report only delays the person who can.
+       * All tickets are routed directly to a human agent. AI assistance has
+       * been disabled so every case starts with the support team immediately.
        */
-      if (TicketService.isSensitive({ category: String(category), issueType: String(issueType) })) {
-        await TicketService.escalate(
-          ticket!.id,
-          { type: "system", name: "PulsePay" },
-          "Automatically routed to an agent: sensitive case type",
-        );
-      }
+      await TicketService.escalate(
+        ticket!.id,
+        { type: "system", name: "PulsePay" },
+        "Automatically routed to an agent: all tickets go to human support",
+      );
 
       const fresh = await TicketService.getById(ticket!.id);
       res.status(201).json(toCustomerTicket(fresh));
@@ -354,86 +351,10 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   });
 
   // ── Customer: ask PulseAssist about this case ──────────────────────────
+  // AI assistance has been disabled. All tickets go directly to human agents.
   app.post("/api/support/tickets/:reference/assist", isAuthenticated, checkSuspension, async (req: any, res) => {
-    const ticket = await loadOwnTicket(req, res);
-    if (!ticket) return;
-    const message = String(req.body?.message ?? "").trim();
-    if (!message) {
-      res.status(400).json({ message: "Ask a question first" });
-      return;
-    }
-    if (["RESOLVED", "CLOSED"].includes(ticket.status)) {
-      res.status(409).json({
-        code: "TICKET_NOT_ACTIVE",
-        message: "This case is no longer active. Reopen it if you still need help.",
-      });
-      return;
-    }
-
-    const [user] = await db.select().from(users).where(eq(users.id, ticket.userId!));
-    const history = await TicketService.messages(ticket.id, { includeInternal: false });
-
-    // The customer's question is part of the case record, not a side channel.
-    await TicketService.addMessage({
-      ticketId: ticket.id,
-      authorType: "customer",
-      authorId: ticket.userId,
-      authorName: actorFromUser(user).name,
-      body: message,
-    });
-
-    const result = await AIService.assistWithTicket({
-      message,
-      ticket: {
-        reference: ticket.reference,
-        category: findCategory(ticket.category)?.label ?? ticket.category,
-        issueType: findIssue(ticket.category, ticket.issueType)?.label ?? ticket.issueType,
-        subject: ticket.subject,
-        description: ticket.description,
-        status: customerFacing(ticket.status as TicketStatus).label,
-        createdAt: ticket.createdAt.toISOString().slice(0, 10),
-        transaction: ticket.transactionReference
-          ? {
-              reference: ticket.transactionReference,
-              type: ticket.transactionType,
-              amount: ticket.transactionAmount,
-              status: ticket.transactionStatus,
-              date: ticket.transactionDate ? ticket.transactionDate.toISOString().slice(0, 10) : null,
-              counterparty: ticket.transactionCounterparty,
-              providerReference: ticket.transactionProviderRef,
-            }
-          : null,
-        history: history.map((m) => ({
-          author: m.authorType as "customer" | "agent" | "ai" | "system",
-          body: m.body,
-        })),
-      },
-    });
-
-    await TicketService.addMessage({
-      ticketId: ticket.id,
-      authorType: "ai",
-      authorName: "PulseAssist",
-      body: result.reply,
-    });
-
-    // The assistant asked for a human, so hand the case over rather than leaving
-    // the customer to press the button themselves.
-    if (result.handover) {
-      await TicketService.escalate(
-        ticket.id,
-        { type: "ai", name: "PulseAssist" },
-        "PulseAssist determined this case needs an agent",
-      );
-    }
-
-    const fresh = await TicketService.getById(ticket.id);
-    res.json({
-      reply: result.reply,
-      degraded: result.degraded,
-      ...(result.degraded ? { reason: result.reason } : {}),
-      escalated: result.handover,
-      ticket: toCustomerTicket(fresh),
+    res.status(410).json({
+      message: "AI assistance is not available. Your ticket has been sent to our support team.",
     });
   });
 

@@ -27,7 +27,7 @@ import {
   AlertCircle,
   X,
 } from "lucide-react";
-import { PulseAssistMark } from "@/components/brand/AssistMark";
+import { Headset } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useTheme } from "@/hooks/use-theme";
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
@@ -300,7 +300,7 @@ export function Layout({
                 aria-label="PulsePay Support"
                 onClick={() => navigate("/support")}
               >
-                <PulseAssistMark size={20} className="text-muted-foreground" />
+                <Headset size={20} className="text-muted-foreground" />
               </button>
               <button
                 className="relative flex h-tap w-tap items-center justify-center rounded-md transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
