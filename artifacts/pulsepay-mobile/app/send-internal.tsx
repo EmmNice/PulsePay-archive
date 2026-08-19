@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -10,7 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
@@ -22,6 +22,7 @@ import { Button } from '@/components/Button';
 import { PinPad } from '@/components/PinPad';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
+import { toUserMessage } from '@/lib/errors';
 
 type Step = 'recipient' | 'amount' | 'pin' | 'success' | 'outcome';
 
@@ -40,14 +41,27 @@ export default function SendInternalScreen() {
   const insets = useSafeAreaInsets();
   const { verifyPin } = useAuth();
 
+  /**
+   * An account number handed over by the bank-transfer screen.
+   *
+   * That screen resolves a number, finds it is one of ours, and offers this route
+   * instead. Arriving with an empty field would make the customer retype the ten
+   * digits they had just typed — and give them a fresh chance to mistype one.
+   */
+  const { account } = useLocalSearchParams<{ account?: string }>();
+
   const [step, setStep] = useState<Step>('recipient');
-  const [identifier, setIdentifier] = useState('');
+  const [identifier, setIdentifier] = useState(account ?? '');
   const [recipient, setRecipient] = useState<RecipientInfo | null>(null);
   const [amount, setAmount] = useState('');
   const [narration, setNarration] = useState('');
   const [loading, setLoading] = useState(false);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [error, setError] = useState('');
+  /** Why the automatic account lookup could not finish — kept on screen with a retry. */
+  const [resolveError, setResolveError] = useState('');
+  /** The institution the resolver named, shown beside the account holder. */
+  const [bankLabel, setBankLabel] = useState('');
   const [pinError, setPinError] = useState('');
   const [txRef, setTxRef] = useState('');
   const [outcome, setOutcome] = useState<MoneyErrorView | null>(null);
@@ -76,6 +90,77 @@ export default function SendInternalScreen() {
       setLookupLoading(false);
     }
   };
+
+  /**
+   * Resolve a 10-digit account number to a name, without being asked.
+   *
+   * `/api/transfers/resolve-account` answers with the account holder AND the
+   * institution, and it checks our own accounts before spending a provider name
+   * enquiry — so for the case this screen is for, the answer costs nothing.
+   *
+   * The manual "Look up" button stays for a @tag or an email: those go through
+   * user search, which takes a free-text query and cannot be resolved this way.
+   */
+  const resolveAccountNumber = async (acct: string) => {
+    setLookupLoading(true);
+    setError('');
+    setResolveError('');
+    try {
+      const res = await api.post<{
+        resolved?: boolean;
+        isInternal?: boolean;
+        isSelf?: boolean;
+        userId?: string;
+        accountNumber?: string;
+        accountName?: string;
+        bankName?: string | null;
+      }>('/api/transfers/resolve-account', { accountNumber: acct });
+
+      if (res.resolved && res.isInternal && res.userId) {
+        if (res.isSelf) {
+          setError('That is your own account. Enter someone else\'s account number.');
+          return;
+        }
+        setRecipient({
+          id: res.userId,
+          accountNumber: res.accountNumber ?? acct,
+          name: res.accountName ?? 'PulsePay user',
+        });
+        setBankLabel(res.bankName || 'PulsePay');
+        return;
+      }
+      /*
+       * A real account, but not one of ours. Said as a route rather than a
+       * refusal: the number is fine, it just needs the bank-transfer flow, where
+       * the bank has to be chosen because the provider's name enquiry requires it.
+       */
+      setResolveError('Not a PulsePay account. Send it as a bank transfer instead.');
+    } catch (err: unknown) {
+      setResolveError(toUserMessage(err, 'transfer'));
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  /**
+   * Debounced at 500ms, and only once all 10 digits are in.
+   *
+   * The endpoint is rate-limited, so a request per keystroke would spend the
+   * allowance on partial numbers that cannot resolve and leave the one that
+   * matters to be refused.
+   */
+  useEffect(() => {
+    const acct = identifier.trim();
+    if (!/^\d{10}$/.test(acct)) {
+      setResolveError('');
+      setBankLabel('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      void resolveAccountNumber(acct);
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [identifier]);
 
   const handleAmountNext = () => {
     const num = parseFloat(amount.replace(/,/g, ''));
@@ -147,13 +232,65 @@ export default function SendInternalScreen() {
             <FormInput
               placeholder="Account number, @tag, or email"
               value={identifier}
-              onChangeText={(t) => { setIdentifier(t); setError(''); }}
+              onChangeText={(t) => { setIdentifier(t); setError(''); setRecipient(null); }}
               autoFocus
               autoCapitalize="none"
               leftIcon={<Feather name="search" size={16} color={colors.mutedForeground} />}
             />
+
+            {/*
+              A 10-digit account number resolves on its own, so this area has to
+              account for it out loud: working, found, or stopped and why. The
+              account holder's name is confirmed BEFORE the amount screen — it is
+              the last chance to notice a mistyped digit.
+            */}
+            {lookupLoading ? (
+              <View style={styles.resolvingRow}>
+                <ActivityIndicator size="small" color={colors.primary} />
+                <Text style={[styles.hintText, { color: colors.mutedForeground }]}>
+                  Checking account name…
+                </Text>
+              </View>
+            ) : resolveError ? (
+              <View style={{ gap: 8 }}>
+                <Banner tone="warning" message={resolveError} />
+                <Button
+                  title="Try again"
+                  variant="outline"
+                  onPress={() => void resolveAccountNumber(identifier.trim())}
+                />
+                <Button
+                  title="Send as a bank transfer"
+                  variant="ghost"
+                  onPress={() => router.replace('/send-external')}
+                />
+              </View>
+            ) : recipient ? (
+              <View style={{ gap: 12 }}>
+                <View style={[styles.recipientCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+                  <View style={[styles.recipientAvatar, { backgroundColor: `${colors.primary}18` }]}>
+                    <Text style={[styles.recipientInitial, { color: colors.primary }]}>
+                      {recipient.name?.[0] ?? '?'}
+                    </Text>
+                  </View>
+                  <View>
+                    <Text style={[styles.recipientName, { color: colors.foreground }]}>{recipient.name}</Text>
+                    <Text style={[styles.recipientId, { color: colors.mutedForeground }]}>
+                      {recipient.accountNumber}
+                      {bankLabel ? ` · ${bankLabel}` : ''}
+                    </Text>
+                  </View>
+                </View>
+                <Button title="Continue" onPress={() => { setError(''); setStep('amount'); }} />
+              </View>
+            ) : null}
+
             {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
-            <Button title="Look up" onPress={handleLookup} loading={lookupLoading} />
+
+            {/* Only a @tag or an email needs this — an account number resolves itself. */}
+            {!recipient && !lookupLoading && !/^\d{10}$/.test(identifier.trim()) ? (
+              <Button title="Look up" onPress={handleLookup} loading={lookupLoading} />
+            ) : null}
           </View>
         )}
 
@@ -263,6 +400,8 @@ const styles = StyleSheet.create({
   section: { gap: 14 },
   label: { fontFamily: 'Outfit_600SemiBold', fontSize: 18 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  resolvingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
+  hintText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
   recipientCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderWidth: StyleSheet.hairlineWidth },
   recipientAvatar: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   recipientInitial: { fontFamily: 'Outfit_700Bold', fontSize: 18 },

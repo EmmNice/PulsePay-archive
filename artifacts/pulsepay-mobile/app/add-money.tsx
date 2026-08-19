@@ -140,8 +140,9 @@ export default function AddMoneyScreen() {
 
         {tab === 'card' && (
           <View style={styles.section}>
+            {/* No gateway named — the customer is paying PulsePay, not our processor. */}
             <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-              Fund your wallet instantly using a Nigerian debit card via Flutterwave.
+              Fund your wallet instantly using a Nigerian debit card.
             </Text>
             <FormInput
               label="Amount (₦)"

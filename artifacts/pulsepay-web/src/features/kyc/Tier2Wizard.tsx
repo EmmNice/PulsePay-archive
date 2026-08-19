@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Check, Loader2, ShieldCheck, AlertTriangle } from "lucide-react";
+import { Check, Loader2, ShieldCheck, AlertTriangle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -61,6 +61,7 @@ export function Tier2Wizard({
   onCancel,
   onSubmitted,
   rejectionReason,
+  backRef,
 }: {
   idTypes: { code: string; label: string; requiresExpiry: boolean; hint: string }[];
   defaultIdType: string;
@@ -69,6 +70,22 @@ export function Tier2Wizard({
   onSubmitted: (result: { pending: boolean; message?: string }) => void;
   /** If the previous submission was declined, this carries the free-text reason from 9PSB. */
   rejectionReason?: string | null;
+  /**
+   * Where the wizard publishes its step-back handler, so the page's header
+   * chevron can drive it.
+   *
+   * The wizard used to draw its own "Back" button, which sat directly under the
+   * chevron the app shell already renders — two back controls a few pixels apart,
+   * which is what the customer reported on "Upgrade to Tier 2". Only one of them
+   * could be removed: the shell's chevron falls back to browser history, which
+   * leaves the page entirely instead of returning to step 3 of 5.
+   *
+   * The step state has to stay here — it is a five-part draft, not something the
+   * page should own — so the handler is passed up through a ref instead. The ref
+   * is written in an effect rather than during render so the value the page reads
+   * always matches the step that is actually on screen.
+   */
+  backRef?: React.MutableRefObject<(() => void) | null>;
 }) {
   const queryClient = useQueryClient();
 
@@ -154,26 +171,26 @@ export function Tier2Wizard({
     setStep(nextStep(step));
   };
 
-  const goBack = () => {
+  const goBack = useCallback(() => {
     if (step === "document") {
       onCancel();
       return;
     }
     setShowErrors(false);
     setStep(previousStep(step));
-  };
+  }, [step, onCancel]);
+
+  useEffect(() => {
+    if (!backRef) return;
+    backRef.current = goBack;
+    return () => {
+      backRef.current = null;
+    };
+  }, [backRef, goBack]);
 
   return (
     <div className="max-w-md mx-auto">
-      <button
-        onClick={goBack}
-        className="mb-5 flex items-center gap-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
-        data-testid="button-tier2-back"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        Back
-      </button>
-
+      {/* No back button here: the page header's chevron calls goBack via backRef. */}
       <h2 className="text-xl font-bold">Upgrade to Tier 2</h2>
       <p className="mt-1 text-sm text-muted-foreground">
         Step {stepNumber(step)} of {TIER2_STEPS.length} · {TIER2_STEP_LABELS[step]}

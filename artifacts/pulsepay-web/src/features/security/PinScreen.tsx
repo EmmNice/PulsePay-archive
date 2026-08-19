@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  AlertTriangle, ArrowLeft, Delete, Loader2, RefreshCw,
+  AlertTriangle, Delete, Loader2, RefreshCw,
 } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
@@ -284,19 +284,18 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
   const isForceSetup = forceReset && (phase === "enter-new" || phase === "confirm-new");
 
   return (
-    <Layout>
+    /*
+     * See AppLockScreen for why the arrow is Layout's and not this screen's.
+     *
+     * `hideBack` rather than a missing `onBack`: omitting the handler does not hide
+     * the arrow, it falls back to `window.history.back()`. During a forced setup
+     * that would hand the customer the exact escape the old conditional button was
+     * written to deny — leaving without a PIN.
+     */
+    <Layout onBack={onBack} hideBack={isForceSetup}>
       <div className="max-w-md mx-auto flex flex-col min-h-[80vh]">
         {/* Header */}
         <div className="flex items-center gap-3 px-1 pt-2 pb-4">
-          {!isForceSetup && (
-            <button
-              onClick={onBack}
-              className="w-9 h-9 flex items-center justify-center rounded-xl hover:bg-muted transition-colors"
-              data-testid="pin-back-btn"
-            >
-              <ArrowLeft className="w-5 h-5 text-foreground" />
-            </button>
-          )}
           <div>
             <h1 className="text-lg font-bold text-foreground">{meta.title}</h1>
             <p className="text-xs text-muted-foreground">{isOtpPhase && maskedEmail ? `Code sent to ${maskedEmail}` : meta.sub}</p>

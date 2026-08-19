@@ -171,7 +171,7 @@ export default function FundWallet() {
             <div>
               <p className="font-bold text-base text-foreground">Get Your Bank Account</p>
               <p className="text-sm text-muted-foreground mt-1">
-                Generate a dedicated 9PSB account number. Transfer any amount from any bank to fund your wallet instantly.
+                Generate a dedicated account number with our licensed banking partner. Transfer any amount from any bank to fund your wallet instantly.
               </p>
             </div>
             <Button
@@ -194,7 +194,9 @@ export default function FundWallet() {
                 <Building2 className="w-5 h-5 text-primary" />
               </div>
               <div className="flex-1">
-                <p className="font-bold text-sm text-foreground">{acct.bankName || "9 Payment Service Bank"}</p>
+                {/* Real bank name when we have one — it is where the money lands.
+                    The fallback names no vendor. */}
+                <p className="font-bold text-sm text-foreground">{acct.bankName || "Partner Bank"}</p>
                 <p className="text-xs text-muted-foreground">Bank Transfer · Instant · No fees</p>
               </div>
             </div>
@@ -327,7 +329,7 @@ export default function FundWallet() {
                   </div>
                   <div className="rounded-xl bg-info-surface border border-info/30 px-4 py-3 text-xs text-info">
                     <p className="font-semibold">Test Mode Active</p>
-                    <p>Flutterwave API keys not yet configured. This is a simulated payment — no real card is charged.</p>
+                    <p>Card payments are not yet configured. This is a simulated payment — no real card is charged.</p>
                   </div>
                 </div>
               ) : (
@@ -338,7 +340,7 @@ export default function FundWallet() {
                   <div>
                     <p className="font-bold text-base">Payment Page Opened</p>
                     <p className="text-sm text-muted-foreground mt-1">
-                      Complete your ₦{pendingRef.amount.toLocaleString()} payment in the Flutterwave window, then click below.
+                      Complete your ₦{pendingRef.amount.toLocaleString()} payment in the payment window, then click below.
                     </p>
                   </div>
                 </div>

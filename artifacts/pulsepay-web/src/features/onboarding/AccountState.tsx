@@ -103,7 +103,14 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
 
   const next = status.account?.nextAction as string;
   const accountNumber = account?.accountNumber;
-  const bankName = account?.bankName || "9 Payment Service Bank";
+  /*
+   * The real bank name when the provider gives one — that IS the customer's bank,
+   * it appears on their statement and on anything they use to receive money, so it
+   * has to be shown. Only the fallback is generic: naming our provider on a record
+   * that has not come back yet tells the customer nothing and puts a third party's
+   * brand in front of them.
+   */
+  const bankName = account?.bankName || "Partner Bank";
 
   // ── Account exists: show it ────────────────────────────────────────────────
   if (status.account?.provisioned && accountNumber) {

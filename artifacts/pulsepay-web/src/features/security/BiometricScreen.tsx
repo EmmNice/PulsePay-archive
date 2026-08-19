@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { ArrowLeft, Fingerprint, Smartphone } from "lucide-react";
+import { Fingerprint, Smartphone } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
 
@@ -35,16 +35,10 @@ export function BiometricScreen({ onBack }: { onBack: () => void }) {
 
 
   return (
-    <Layout>
+    /* See AppLockScreen: one back control, and it has to be Layout's. */
+    <Layout onBack={onBack}>
       <div className="max-w-md mx-auto">
         <div className="flex items-center gap-3 px-1 pt-2 pb-6">
-          <button
-            onClick={onBack}
-            className="w-9 h-9 flex items-center justify-center rounded-xl hover:bg-muted transition-colors"
-            data-testid="biometric-back-btn"
-          >
-            <ArrowLeft className="w-5 h-5 text-foreground" />
-          </button>
           <h1 className="text-lg font-bold text-foreground">Biometric Login</h1>
         </div>
 

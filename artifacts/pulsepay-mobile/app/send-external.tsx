@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -21,6 +22,7 @@ import { Button } from '@/components/Button';
 import { PinPad } from '@/components/PinPad';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
+import { toUserMessage } from '@/lib/errors';
 import type { Bank } from '@/lib/types';
 
 type Step = 'form' | 'pin' | 'success' | 'outcome';
@@ -44,6 +46,10 @@ export default function SendExternalScreen() {
   const [showBankPicker, setShowBankPicker] = useState(false);
   const [outcome, setOutcome] = useState<MoneyErrorView | null>(null);
   const [verifyFailed, setVerifyFailed] = useState(false);
+  /** Why the last name lookup could not complete — shown inline, with a retry. */
+  const [resolveError, setResolveError] = useState('');
+  /** Set when the number turns out to be a PulsePay account: an offer, not an error. */
+  const [internalOffer, setInternalOffer] = useState<string | null>(null);
   const describeError = useMoneyError('transfer');
 
   /*
@@ -65,18 +71,55 @@ export default function SendExternalScreen() {
 
   const banks = banksQ.data ?? [];
 
-  const verifyAccount = async () => {
-    if (accountNumber.length < 10 || !bankCode) return;
+  /**
+   * Resolve the account name from the number and the bank.
+   *
+   * Goes through `/api/transfers/resolve-account` rather than
+   * `/verify-account`, because that endpoint checks PulsePay's own accounts
+   * before spending a provider name enquiry — so a number that belongs to
+   * another PulsePay customer is recognised as one, and the customer can be
+   * offered the instant, free route instead of paying a bank-transfer fee to
+   * reach a wallet next door.
+   */
+  const resolveAccount = async () => {
+    if (accountNumber.length !== 10 || !bankCode) return;
     setVerifyLoading(true);
     setAccountName('');
     setVerifyFailed(false);
+    setResolveError('');
+    setInternalOffer(null);
     try {
-      const res = await api.post<{ accountName: string }>('/api/transfers/verify-account', {
-        accountNumber,
-        bankCode,
-      });
-      setAccountName(res.accountName);
-    } catch {
+      const res = await api.post<{
+        resolved?: boolean;
+        isInternal?: boolean;
+        isSelf?: boolean;
+        accountName?: string;
+        bankName?: string | null;
+        needsBank?: boolean;
+        message?: string;
+      }>('/api/transfers/resolve-account', { accountNumber, bankCode });
+
+      if (res.resolved && res.isInternal) {
+        /*
+         * Phrased as an offer rather than a correction. The customer is on the
+         * bank-transfer screen and there is nothing wrong with the number they
+         * typed — it just happens to have a better route.
+         */
+        setInternalOffer(
+          res.isSelf
+            ? 'This is your own PulsePay account.'
+            : 'This is a PulsePay account — send instantly and free instead?',
+        );
+        setAccountName(res.accountName ?? '');
+        return;
+      }
+      if (res.resolved && res.accountName) {
+        setAccountName(res.accountName);
+        // The provider's own name for the institution, when it gives one — it is
+        // the name that will appear on the recipient's statement.
+        if (res.bankName) setBankName(res.bankName);
+        return;
+      }
       /*
        * A failed lookup is NOT a name. This previously assigned the literal string
        * "Could not verify" to `accountName`, which then flowed into the confirm
@@ -85,13 +128,40 @@ export default function SendExternalScreen() {
        * with a placeholder recorded as the beneficiary.
        */
       setVerifyFailed(true);
+    } catch (err: unknown) {
+      // Keep the reason on screen with a retry. Silently clearing the field is
+      // how a customer ends up staring at a form that will not let them continue
+      // and cannot say why.
+      setResolveError(toUserMessage(err, 'transfer'));
     } finally {
       setVerifyLoading(false);
     }
   };
 
+  /**
+   * Run the lookup off the customer's typing — no button to press.
+   *
+   * Nothing is sent until there are 10 digits AND a bank, because the provider's
+   * name enquiry needs both. The 500ms delay matters: `/resolve-account` is rate
+   * limited, and firing on every keystroke while somebody corrects the last digit
+   * spends the allowance on requests whose answers are already stale.
+   *
+   * Re-runs whenever either half of the pair changes — the same number at a
+   * different bank is a different account, so a previously resolved name must not
+   * survive the change.
+   */
   useEffect(() => {
-    if (accountNumber.length === 10 && bankCode) void verifyAccount();
+    if (accountNumber.length !== 10 || !bankCode) {
+      setAccountName('');
+      setVerifyFailed(false);
+      setResolveError('');
+      setInternalOffer(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      void resolveAccount();
+    }, 500);
+    return () => clearTimeout(timer);
   }, [accountNumber, bankCode]);
 
   const handleNext = () => {
@@ -101,6 +171,16 @@ export default function SendExternalScreen() {
     }
     if (!accountName) {
       setError('We could not confirm this account. Check the number and bank.');
+      return;
+    }
+    /*
+     * The destination is one of our own accounts. Continuing would build a
+     * bank-transfer request the backend refuses outright (ACCOUNT_IS_INTERNAL),
+     * and even if it did not, the customer would be charged a fee to move money
+     * between two PulsePay wallets. The free route is one tap above.
+     */
+    if (internalOffer) {
+      setError('This is a PulsePay account — use "Send instantly and free" above to avoid the transfer fee.');
       return;
     }
     setError('');
@@ -220,7 +300,42 @@ export default function SendExternalScreen() {
               }
             />
 
-            {accountName ? (
+            {/*
+              Every state of a lookup that now runs by itself.
+
+              Because there is no button to press, the screen has to narrate: it is
+              working, this is the name, or this is why it stopped. An empty space
+              where the name should be reads as a broken app.
+            */}
+            {verifyLoading ? (
+              <View style={styles.resolvingRow}>
+                <ActivityIndicator size="small" color={colors.primary} />
+                <Text style={[styles.verifiedText, { color: colors.mutedForeground }]}>
+                  Checking account name…
+                </Text>
+              </View>
+            ) : resolveError ? (
+              <View style={{ gap: 8 }}>
+                <Banner tone="error" message={resolveError} />
+                <Button title="Try again" variant="outline" onPress={() => void resolveAccount()} />
+              </View>
+            ) : internalOffer ? (
+              <View style={{ gap: 8 }}>
+                <Banner
+                  tone="success"
+                  title={accountName || 'PulsePay account'}
+                  message={internalOffer}
+                />
+                <Button
+                  title="Send instantly and free"
+                  /* The number travels with them: making the customer retype the
+                     ten digits they just typed is a second chance to mistype. */
+                  onPress={() =>
+                    router.replace({ pathname: '/send-internal', params: { account: accountNumber } })
+                  }
+                />
+              </View>
+            ) : accountName ? (
               <View style={[styles.verifiedRow, { backgroundColor: `${colors.success}12`, borderRadius: 8 }]}>
                 <Feather name="user-check" size={14} color={colors.success} />
                 <Text style={[styles.verifiedText, { color: colors.success }]}>{accountName}</Text>
@@ -230,6 +345,13 @@ export default function SendExternalScreen() {
                 tone="warning"
                 message="We could not confirm this account. Check the account number and the bank before continuing."
               />
+            ) : accountNumber.length === 10 && !bankCode ? (
+              /* Say what is still needed. Not what the account is not — the
+                 customer chose Bank Transfer, so being told this "isn't a PulsePay
+                 account" is noise that reads as a rejection. */
+              <Text style={[styles.hintText, { color: colors.mutedForeground }]}>
+                Select the recipient's bank and we'll confirm the account name.
+              </Text>
             ) : null}
 
             <FormInput
@@ -337,7 +459,9 @@ const styles = StyleSheet.create({
   bankItem: { padding: 14, borderBottomWidth: StyleSheet.hairlineWidth },
   bankName: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
   verifiedRow: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10 },
+  resolvingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
   verifiedText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
+  hintText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { alignItems: 'center', gap: 12, paddingTop: 40, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center' },

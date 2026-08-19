@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useLocation } from "wouter";
 import { format } from "date-fns";
 import {
-  ArrowLeft,
   CheckCircle2,
   Headset,
   Loader2,
@@ -169,13 +168,12 @@ export default function TicketDetail() {
   return (
     <Layout title={`Case ${ticket.reference}`}>
       <div className="mx-auto w-full max-w-2xl space-y-5">
-        <button
-          onClick={() => navigate("/support")}
-          className="flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
-          data-testid="btn-back-support"
-        >
-          <ArrowLeft className="h-4 w-4" /> All cases
-        </button>
+        {/*
+          No inline "All cases" link here — the shell header's chevron is directly
+          above it and goes to the same place, which is the stacked pair of back
+          controls the customer reported. The not-found state above keeps its
+          button: there is nothing else on that screen to do.
+        */}
 
         {/* ── Header: reference, subject, status ─────────────────────────── */}
         <Card className="px-card py-card">

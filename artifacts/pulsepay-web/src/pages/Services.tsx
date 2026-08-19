@@ -33,8 +33,13 @@ export default function Services() {
           Sign out
         </Button>
 
+        {/*
+          The regulatory point a customer needs is that their money sits with a
+          licensed institution — not which one we contract with. Naming the partner
+          here put a brand the customer has no relationship with on our own footer.
+        */}
         <p className="pb-2 text-center text-caption text-muted-foreground">
-          PulsePay · Banking services provided by 9 Payment Service Bank
+          PulsePay · Powered by a licensed financial institution
         </p>
       </div>
     </Layout>

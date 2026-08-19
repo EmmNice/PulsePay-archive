@@ -563,9 +563,14 @@ export default function IdentityScreen() {
           <Button title="Continue" onPress={goNext} size="lg" />
         )}
 
-        {step !== 'document' && !submit.isPending ? (
-          <Button title="Back" variant="ghost" onPress={goBack} />
-        ) : null}
+        {/*
+          No "Back" button here.
+
+          `ScreenHeader` above is already given `onBack={goBack}`, so this rendered
+          a second control calling the same handler — one at the top of the screen
+          and one at the bottom of the form. The customer reported the same
+          duplication on the web version of this screen.
+        */}
       </KeyboardAwareScrollViewCompat>
     </View>
   );

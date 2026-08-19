@@ -20,8 +20,9 @@ import {
   ChevronDown,
   ChevronUp,
   Search,
-  ChevronLeft,
   ArrowLeftRight,
+  AlertCircle,
+  RotateCcw,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useWallet } from "@/hooks/use-wallet";
@@ -171,20 +172,15 @@ export default function Transfer() {
     setInternalAccountNumber(b.recipientAccountNumber);
   };
 
-  // External account auto-verify
-  const verifyMutation = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/transfers/verify-account", { accountNumber, bankCode: selectedBank });
-      return res.json();
-    },
-    onSuccess: (data: any) => {
-      setVerifiedAccount({ accountName: data.accountName });
-    },
-    onError: (e: Error) => {
-      setVerifiedAccount(null);
-      toast({ title: "Verification failed", description: toUserMessage(e, "transfer"), variant: "destructive" });
-    },
-  });
+  /*
+   * There is deliberately no separate `verifyMutation` here any more.
+   *
+   * A dead `POST /api/transfers/verify-account` mutation used to sit alongside
+   * the resolver below: nothing ever called it, but its `isPending` was still
+   * read for the input spinner, which made it look as though this screen had two
+   * name-enquiry paths. /resolve-account is the only one — it checks PulsePay's
+   * own accounts first and falls through to the provider's name enquiry.
+   */
 
   /**
    * Resolve the account as soon as there are 10 digits.
@@ -197,9 +193,28 @@ export default function Transfer() {
    * For accounts at other banks the bank still has to be chosen: 9PSB's name
    * enquiry requires the bank code, and there is no operation that maps an account
    * number to its institution. The endpoint returns needsBank so this screen can
-   * say that plainly instead of appearing broken.
+   * say what it still needs, without commenting on what the account is not.
    */
   const [resolveNotice, setResolveNotice] = useState<string | null>(null);
+  /**
+   * Why the last lookup failed, kept inline rather than only in a toast.
+   *
+   * A toast is gone in four seconds and takes the explanation with it. The
+   * customer is then looking at a filled-in form with no account name, no reason
+   * and no Continue button — indistinguishable from a broken screen. This keeps
+   * the reason next to the field and offers the retry explicitly.
+   */
+  const [resolveError, setResolveError] = useState<string | null>(null);
+  /**
+   * The sentence shown on the PulsePay step after a lookup moved the customer there.
+   *
+   * Kept separate from `resolveNotice` on purpose. `resolveNotice` belongs to the
+   * bank-transfer field and is rewritten by the resolver every time the number or
+   * the bank changes; the switch happened once and the explanation has to outlive
+   * that churn, or the PulsePay step ends up showing "Select the recipient's bank"
+   * — a prompt for a screen the customer is no longer on.
+   */
+  const [internalSwitchNotice, setInternalSwitchNotice] = useState<string | null>(null);
 
   const resolveMutation = useMutation({
     mutationFn: async (payload: { accountNumber: string; bankCode?: string }) => {
@@ -234,14 +249,27 @@ export default function Transfer() {
         });
         setInternalAccountNumber(data.accountNumber);
         // Clear external-only state so a later switch back to "Bank Transfer"
-        // does not carry over a stale bank/account pairing from this lookup.
+        // does not carry over a stale bank/account pairing from this lookup —
+        // including the number itself, which would otherwise resolve again and
+        // bounce the customer straight back out of the flow they just chose.
         setSelectedBank("");
         setSelectedBankName("");
+        setAccountNumber("");
         setVerifiedAccount(null);
-        setResolveNotice(
+        setResolveError(null);
+        setResolveNotice(null);
+        /*
+         * Phrased as an offer, not a verdict.
+         *
+         * The customer chose "Bank Transfer" and typed a number that turns out to
+         * be one of ours. That is good news — it costs them nothing and arrives
+         * at once — so it is said that way. The previous wording described the
+         * account rather than the benefit.
+         */
+        setInternalSwitchNotice(
           data.isSelf
             ? "This is your own account."
-            : "PulsePay account — instant and free.",
+            : "This is a PulsePay account — send instantly and free instead?",
         );
         return;
       }
@@ -249,31 +277,70 @@ export default function Transfer() {
         setVerifiedAccount({ accountName: data.accountName });
         if (data.bankName) setSelectedBankName(data.bankName);
         setResolveNotice(null);
+        setResolveError(null);
         return;
       }
       setVerifiedAccount(null);
-      setResolveNotice(data?.message ?? null);
+      setResolveError(null);
+      /*
+       * The neutral case: a 10-digit number with no bank chosen yet.
+       *
+       * The server's own `message` for this opens with "This isn't a PulsePay
+       * account", which is noise on a screen the customer reached by choosing
+       * Bank Transfer — they know. Worse, it reads as a rejection of the number
+       * they just typed, which is what was reported. So this flow supplies its
+       * own copy, which says only what is still needed. The server message is
+       * still used for anything else it might report.
+       */
+      setResolveNotice(
+        data?.needsBank
+          ? "Select the recipient's bank and we'll confirm the account name."
+          : (data?.message ?? null),
+      );
     },
     onError: (e: Error) => {
       setVerifiedAccount(null);
       setResolveNotice(null);
-      toast({ title: "Verification failed", description: toUserMessage(e, "transfer"), variant: "destructive" });
+      setResolveError(toUserMessage(e, "transfer"));
     },
   });
 
+  /**
+   * Fire the name enquiry off the customer's typing, with no button to press.
+   *
+   * Two rules make this safe to run automatically:
+   *
+   *   - Nothing is sent under 10 digits. A partial number cannot resolve, and
+   *     asking is a billable provider call and a hit against
+   *     `accountLookupLimiter`.
+   *   - 500ms of quiet first. Correcting the last digit of an account number is
+   *     normal, and without the delay each correction is another request; the
+   *     endpoint is rate-limited, so spamming it means the request that matters
+   *     is the one that gets refused.
+   *
+   * Re-runs when EITHER the number or the bank changes, because the name depends
+   * on the pair — picking a different bank for the same number is a different
+   * account, and must not keep showing the previous name.
+   */
   useEffect(() => {
     if (accountNumber.length !== 10) {
       setVerifiedAccount(null);
       setResolveNotice(null);
+      setResolveError(null);
       return;
     }
-    // Debounced so a customer typing or correcting the last digit does not fire a
-    // name enquiry per keystroke — each one is a billable provider call.
     const t = setTimeout(() => {
       resolveMutation.mutate({ accountNumber, ...(selectedBank ? { bankCode: selectedBank } : {}) });
-    }, 350);
+    }, 500);
     return () => clearTimeout(t);
   }, [accountNumber, selectedBank]);
+
+  /** Re-run the lookup the customer just watched fail, without retyping anything. */
+  const retryResolve = () => {
+    if (accountNumber.length !== 10) return;
+    setResolveError(null);
+    resolveMutation.mutate({ accountNumber, ...(selectedBank ? { bankCode: selectedBank } : {}) });
+  };
 
   /**
    * Whether money-out is currently paused for this customer, and why.
@@ -494,12 +561,15 @@ export default function Transfer() {
     setTransferType("internal");
     setInternalAccountNumber("");
     setResolvedUser(null);
+    setInternalSwitchNotice(null);
     setInternalAmount("");
     setInternalNote("");
     setSelectedBank("");
     setSelectedBankName("");
     setAccountNumber("");
     setVerifiedAccount(null);
+    setResolveNotice(null);
+    setResolveError(null);
     setExternalAmount("");
     setNarration("");
     setBankSearch("");
@@ -524,10 +594,27 @@ export default function Transfer() {
    */
   const paymentKeyRef = useRef<string | null>(null);
 
+  /**
+   * The single back affordance for this screen, handed to `Layout`.
+   *
+   * This page used to render its own "Back" button under the shell header's
+   * chevron, so a customer on "Send money" saw two back controls stacked one
+   * above the other — the reported bug. The shell already draws a chevron; what
+   * it could not know is that this screen navigates within itself using step
+   * state rather than the router, which is exactly what `Layout`'s `onBack` prop
+   * exists for.
+   *
+   * At the first step there is no earlier step to return to, so it falls through
+   * to browser history — otherwise the chevron would look present but do nothing.
+   */
   function goBack() {
     const stepOrder: TransferStep[] = ["type", "recipient", "amount", "review"];
     const idx = stepOrder.indexOf(step);
-    if (idx > 0) setStep(stepOrder[idx - 1]);
+    if (idx > 0) {
+      setStep(stepOrder[idx - 1]);
+      return;
+    }
+    window.history.back();
   }
 
   function handleConfirmTransfer() {
@@ -600,19 +687,9 @@ export default function Transfer() {
   }
 
   return (
-    <Layout>
+    /* The shell header's chevron IS this screen's back button — see goBack(). */
+    <Layout onBack={goBack}>
       <div className="max-w-md mx-auto pb-10">
-
-        {/* Header with back button */}
-        {step !== "type" && step !== "pin" && (
-          <button
-            onClick={goBack}
-            className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 transition-colors"
-          >
-            <ChevronLeft className="w-4 h-4" />
-            Back
-          </button>
-        )}
 
         {/*
           Tell the customer BEFORE they fill in a transfer.
@@ -742,7 +819,12 @@ export default function Transfer() {
                     placeholder="Enter 10-digit account number"
                     maxLength={10}
                     value={internalAccountNumber}
-                    onChange={(e) => setInternalAccountNumber(e.target.value.replace(/\D/g, ""))}
+                    onChange={(e) => {
+                      setInternalAccountNumber(e.target.value.replace(/\D/g, ""));
+                      // A different number is a different recipient; the note about
+                      // the account we switched from no longer describes it.
+                      setInternalSwitchNotice(null);
+                    }}
                     className="h-12 text-base pr-10 rounded-xl border-border/60 focus:border-primary"
                     data-testid="input-internal-account-number"
                   />
@@ -772,10 +854,24 @@ export default function Transfer() {
                   </p>
                   <p className="text-xs text-muted-foreground">{resolvedUser.accountNumber} - PulsePay</p>
                 </div>
-                <button onClick={() => { setResolvedUser(null); setInternalAccountNumber(""); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground">
+                <button onClick={() => { setResolvedUser(null); setInternalAccountNumber(""); setInternalSwitchNotice(null); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground">
                   <X className="w-4 h-4" />
                 </button>
               </div>
+            )}
+
+            {/*
+              Shown here because this is where the customer lands.
+              
+              Typing a PulsePay account number on the Bank Transfer screen switches
+              the flow to this one automatically, so the explanation has to appear
+              on THIS step — rendered only on the external step, the sentence
+              explaining the switch was never on screen when the switch happened.
+            */}
+            {resolvedUser && internalSwitchNotice && (
+              <p className="text-xs text-success font-medium" data-testid="text-internal-switch-notice">
+                {internalSwitchNotice}
+              </p>
             )}
 
             {resolvedUser && (
@@ -924,9 +1020,14 @@ export default function Transfer() {
                   onBlur={() => setTimeout(() => setShowAccountSuggestions(false), 150)}
                   data-testid="input-external-account-number"
                 />
-                {(resolveMutation.isPending || verifyMutation.isPending) && (
+                {resolveMutation.isPending && (
                   <div className="absolute right-3 top-1/2 -translate-y-1/2">
                     <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
+                  </div>
+                )}
+                {!resolveMutation.isPending && verifiedAccount && (
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                    <CheckCircle2 className="w-4 h-4 text-success" />
                   </div>
                 )}
 
@@ -963,16 +1064,55 @@ export default function Transfer() {
                   </div>
                 )}
               </div>
-              {verifiedAccount && (
-                <p className="text-xs text-success font-medium flex items-center gap-1 mt-1">
-                  <CheckCircle2 className="w-3 h-3" />{verifiedAccount.accountName}
-                  {resolveNotice && <span className="text-muted-foreground font-normal">· {resolveNotice}</span>}
+              {/*
+                The three states of an automatic lookup, each said out loud.
+
+                A silent field is the failure mode this replaces: the enquiry runs
+                on its own now, so the customer needs to be told it is running,
+                what it found, or why it did not finish — otherwise an absent
+                account name is indistinguishable from an app that has stopped.
+              */}
+              {resolveMutation.isPending && (
+                <p
+                  className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"
+                  role="status"
+                  data-testid="text-resolving-account"
+                >
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Checking account name…
                 </p>
               )}
-              {/* Not a PulsePay account and no bank chosen yet: say why nothing
-                  has resolved, rather than leaving the field looking broken. */}
-              {!verifiedAccount && resolveNotice && !resolveMutation.isPending && (
+              {!resolveMutation.isPending && verifiedAccount && (
+                <p className="text-xs text-success font-medium flex items-center gap-1 mt-1" data-testid="text-resolved-account-name">
+                  <CheckCircle2 className="w-3 h-3" />{verifiedAccount.accountName}
+                </p>
+              )}
+              {/* No bank chosen yet: say what is still needed, and nothing about
+                  what the account is not. */}
+              {!verifiedAccount && !resolveError && resolveNotice && !resolveMutation.isPending && (
                 <p className="text-xs text-muted-foreground mt-1">{resolveNotice}</p>
+              )}
+              {/* The lookup failed. The customer keeps the reason and a retry —
+                  never a dead form with no account name and no explanation. */}
+              {!resolveMutation.isPending && resolveError && (
+                <div
+                  className="mt-1.5 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-surface px-2.5 py-2"
+                  role="alert"
+                  data-testid="banner-resolve-failed"
+                >
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs text-foreground">{resolveError}</p>
+                    <button
+                      type="button"
+                      onClick={retryResolve}
+                      className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                      data-testid="btn-retry-resolve"
+                    >
+                      <RotateCcw className="h-3 w-3" /> Try again
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
 
