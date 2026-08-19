@@ -23,8 +23,11 @@ import {
   TIER2_IMAGE_MAX_BYTES,
   TIER2_IMAGE_SPEC,
   TIER2_STEPS,
+  TIER2_STEP_IMAGES,
+  TIER2_STEP_LABELS,
   TIER2_TOTAL_MAX_BYTES,
   totalImageBytes,
+  validateTier2All,
   validateTier2Step,
   type CapturedImage,
   type Tier2Draft,
@@ -61,18 +64,12 @@ function completeDraft(over: Partial<Tier2Draft> = {}): Tier2Draft {
   };
 }
 
-/**
- * The provider adapter is the authority on which fields are mandatory. If someone
- * adds a required field there, this test fails until the mobile bundle carries it —
- * which is the whole point: a silent mismatch is what broke Tier 2 originally.
- */
-describe('9PSB contract alignment', () => {
-  const adapter = readFileSync(
-    join(__dirname, '..', '..', '..', 'api-server', 'src', 'payment', 'adapters', 'PsbAdapter.ts'),
-    'utf8',
-  );
+const adapter = readFileSync(
+  join(__dirname, '..', '..', '..', 'api-server', 'src', 'payment', 'adapters', 'PsbAdapter.ts'),
+  'utf8',
+);
 
-  /*
+/*
    * Only the UNCONDITIONAL array literal. The adapter then conditionally pushes
    * `idExpiryDate` (non-NIN only) and `proofOfAddressVerification` (tier 3 only);
    * those are asserted separately below, because a NIN draft must NOT carry an
@@ -90,12 +87,18 @@ describe('9PSB contract alignment', () => {
    * A test in the mobile package broke because of an edit to the api-server, and the
    * failure named the wrong thing entirely.
    */
-  const requiredStart = adapter.indexOf('const required: Array<[string, unknown]> = [');
-  const requiredBlock = adapter.slice(
-    requiredStart,
-    adapter.indexOf('\n    ];', requiredStart),
-  );
+const requiredStart = adapter.indexOf('const required: Array<[string, unknown]> = [');
+const requiredBlock = adapter.slice(requiredStart, adapter.indexOf('\n    ];', requiredStart));
 
+/** The names 9PSB demands unconditionally, read from the adapter rather than retyped. */
+const ADAPTER_REQUIRED = [...requiredBlock.matchAll(/\["(\w+)",/g)].map((m) => m[1]!);
+
+/**
+ * The provider adapter is the authority on which fields are mandatory. If someone
+ * adds a required field there, this test fails until the mobile bundle carries it —
+ * which is the whole point: a silent mismatch is what broke Tier 2 originally.
+ */
+describe('9PSB contract alignment', () => {
   it('finds the adapter requirement list', () => {
     expect(requiredStart).toBeGreaterThan(-1);
     expect(requiredBlock.length).toBeGreaterThan(100);
@@ -110,12 +113,11 @@ describe('9PSB contract alignment', () => {
   });
 
   it('sends every unconditionally mandatory field the adapter checks', () => {
-    const names = [...requiredBlock.matchAll(/\["(\w+)",/g)].map((m) => m[1]);
     // Sanity: the adapter really does demand a long list, not one field.
-    expect(names.length).toBeGreaterThanOrEqual(14);
+    expect(ADAPTER_REQUIRED.length).toBeGreaterThanOrEqual(14);
 
     const docs = buildTier2Documents(completeDraft()) as unknown as Record<string, unknown>;
-    for (const field of names) {
+    for (const field of ADAPTER_REQUIRED) {
       expect(docs[field], `documents.${field} must be sent`).toBeTruthy();
     }
   });
@@ -162,77 +164,214 @@ describe('isIsoDate', () => {
   });
 });
 
-describe('validateTier2Step — document', () => {
+/**
+ * The wizard's shape.
+ *
+ * The steps were `document → photos → address → declaration → review`, split along the
+ * sections of the 9PSB payload. A customer reported the count: "NIN verification should
+ * be one step not 4 … I thought it NIN other ID and Utility?" — `declaration` was one
+ * radio group and `review` collected nothing.
+ *
+ * These pin the regrouping so it cannot quietly grow back to five.
+ */
+describe('the three steps', () => {
+  it('is exactly three, in the customer-facing order', () => {
+    expect(TIER2_STEPS.length).toBe(3);
+    expect([...TIER2_STEPS]).toEqual(['identity', 'selfie', 'residence']);
+  });
+
+  it('no longer has a step that collects nothing, or one that is a single question', () => {
+    // The two that did not earn a screen. `review`'s summary now sits above submit on
+    // `residence`, and the PEP question is validated there too.
+    expect([...TIER2_STEPS]).not.toContain('review');
+    expect([...TIER2_STEPS]).not.toContain('declaration');
+    expect(validateTier2Step('residence', completeDraft({ pep: '' }), NOW).errors.pep).toBeDefined();
+  });
+
+  it('labels every step in the words the customer used', () => {
+    for (const s of TIER2_STEPS) {
+      expect(TIER2_STEP_LABELS[s], s).toBeTruthy();
+    }
+    expect(TIER2_STEP_LABELS.identity).toBe('Your ID');
+    expect(TIER2_STEP_LABELS.selfie).toBe('Your photo');
+    expect(TIER2_STEP_LABELS.residence).toBe('Where you live');
+  });
+
+  it('spreads all five images across the steps, once each', () => {
+    // An image on no step would be collected by no screen and then rejected by 9PSB;
+    // an image on two steps would be asked for twice.
+    const assigned = TIER2_STEPS.flatMap((s) => [...TIER2_STEP_IMAGES[s]]);
+    expect([...assigned].sort()).toEqual([...TIER2_IMAGE_FIELDS].sort());
+    expect(new Set(assigned).size).toBe(assigned.length);
+  });
+});
+
+/**
+ * The screen itself, read as source.
+ *
+ * The rules above are unit-testable without a device, but "which step renders which
+ * capture card" is not a rule — it is what the screen does. The regression that matters
+ * is a screen that stops rendering part of the bundle: the validator would still demand
+ * the field, the customer would have no way to supply it, and submit would be stuck with
+ * no visible cause.
+ */
+describe('the mobile screen renders the three steps', () => {
+  const screen = readFileSync(join(__dirname, '..', '..', 'app', 'kyc', 'identity.tsx'), 'utf8');
+
+  it('has a branch for each step and none for the two that were dropped', () => {
+    for (const s of TIER2_STEPS) {
+      expect(screen, `step "${s}" must render`).toContain(`step === '${s}'`);
+    }
+    expect(screen).not.toContain("step === 'review'");
+    expect(screen).not.toContain("step === 'declaration'");
+    expect(screen).not.toContain("step === 'photos'");
+  });
+
+  it('captures each image on the step that owns it', () => {
+    expect(screen).toContain('TIER2_STEP_IMAGES.identity');
+    expect(screen).toContain('TIER2_STEP_IMAGES.selfie');
+    expect(screen).toContain('TIER2_STEP_IMAGES.residence');
+    // All five on one step would be the old "Photos" screen returning.
+    expect(screen).not.toContain('TIER2_IMAGE_FIELDS.map');
+  });
+
+  it('shows the summary above the submit button rather than on its own screen', () => {
+    const summaryAt = screen.indexOf('<SubmitSummary');
+    const submitAt = screen.indexOf("title=\"Submit to our banking partner\"");
+    expect(summaryAt).toBeGreaterThan(-1);
+    expect(summaryAt).toBeLessThan(submitAt);
+  });
+
+  it('derives the rail and the submit step from TIER2_STEPS', () => {
+    expect(screen).toContain('TIER2_STEPS.map');
+    expect(screen).toContain('step === TIER2_STEPS[TIER2_STEPS.length - 1]');
+    expect(screen).toContain('if (step === TIER2_STEPS[0])');
+  });
+
+  it('keeps one back control — the header chevron, not a button in the form', () => {
+    // Preserved from the fix that removed the duplicate: ScreenHeader owns back.
+    expect(screen).toContain('onBack={goBack}');
+    expect(screen).not.toMatch(/title="Back"/);
+  });
+
+  it('gates submit on the whole bundle, not on the visible step', () => {
+    expect(screen).toContain('isTier2Complete(draft)');
+  });
+});
+
+describe('validateTier2Step — identity', () => {
   it('requires an 11-digit NIN', () => {
-    const e = validateTier2Step('document', completeDraft({ idNumber: '123' }), NOW).errors;
+    const e = validateTier2Step('identity', completeDraft({ idNumber: '123' }), NOW).errors;
     expect(e.idNumber).toContain('11 digits');
   });
   it('accepts an alphanumeric non-NIN number', () => {
     const d = completeDraft({ idType: '4', idNumber: 'A01234567', idExpiryDate: '2030-01-01' });
-    expect(validateTier2Step('document', d, NOW).valid).toBe(true);
+    expect(validateTier2Step('identity', d, NOW).valid).toBe(true);
   });
   it('rejects a future issue date', () => {
-    const e = validateTier2Step('document', completeDraft({ idIssueDate: '2027-01-01' }), NOW).errors;
+    const e = validateTier2Step('identity', completeDraft({ idIssueDate: '2027-01-01' }), NOW).errors;
     expect(e.idIssueDate).toContain('future');
   });
   it('requires an expiry date for non-NIN types', () => {
     const d = completeDraft({ idType: '2', idNumber: 'ABC12345', idExpiryDate: '' });
-    expect(validateTier2Step('document', d, NOW).errors.idExpiryDate).toBeDefined();
+    expect(validateTier2Step('identity', d, NOW).errors.idExpiryDate).toBeDefined();
   });
   it('rejects an already-expired document', () => {
     const d = completeDraft({ idType: '2', idNumber: 'ABC12345', idExpiryDate: '2020-01-01' });
-    expect(validateTier2Step('document', d, NOW).errors.idExpiryDate).toContain('expired');
+    expect(validateTier2Step('identity', d, NOW).errors.idExpiryDate).toContain('expired');
   });
   it('does not ask a NIN for an expiry date', () => {
     const d = completeDraft({ idType: '1', idExpiryDate: '' });
-    expect(validateTier2Step('document', d, NOW).valid).toBe(true);
+    expect(validateTier2Step('identity', d, NOW).valid).toBe(true);
+  });
+  it('asks for both sides of the card, beside the number they carry', () => {
+    const d = completeDraft();
+    delete d.images.idCardBack;
+    expect(validateTier2Step('identity', d, NOW).errors.images).toContain('ID card — back');
+  });
+  it('does not complain about photos belonging to a later step', () => {
+    // The Continue button must reflect this screen only — the selfie has not been
+    // asked for yet.
+    const d = completeDraft();
+    delete d.images.userPhoto;
+    delete d.images.utilityBill;
+    expect(validateTier2Step('identity', d, NOW).valid).toBe(true);
   });
 });
 
-describe('validateTier2Step — photos', () => {
+describe('validateTier2Step — selfie', () => {
   it('names the images that are missing', () => {
-    const d = completeDraft({ images: { userPhoto: img() } });
-    const e = validateTier2Step('photos', d, NOW).errors;
-    expect(e.images).toContain('ID card — front');
-    expect(e.images).not.toContain('Your photo');
+    const d = completeDraft();
+    delete d.images.userPhoto;
+    const e = validateTier2Step('selfie', d, NOW).errors;
+    expect(e.images).toContain('Your photo');
+    expect(e.images).not.toContain('ID card — front');
   });
-  it('passes when all five are attached', () => {
-    expect(validateTier2Step('photos', completeDraft(), NOW).valid).toBe(true);
+  it('passes when the face and signature are attached', () => {
+    expect(validateTier2Step('selfie', completeDraft(), NOW).valid).toBe(true);
   });
-  it('rejects a payload over the total budget', () => {
-    const big = img(TIER2_TOTAL_MAX_BYTES);
-    const d = completeDraft({
-      images: {
-        userPhoto: big,
-        idCardFront: big,
-        idCardBack: big,
-        customerSignature: big,
-        utilityBill: big,
-      },
-    });
-    expect(validateTier2Step('photos', d, NOW).errors.images).toContain('too large');
+  it('requires the signature as well as the face', () => {
+    const d = completeDraft();
+    delete d.images.customerSignature;
+    expect(validateTier2Step('selfie', d, NOW).errors.images).toContain('signature');
   });
 });
 
-describe('validateTier2Step — address & declaration', () => {
+describe('validateTier2Step — residence', () => {
   it('requires every 9PSB address part', () => {
-    const e = validateTier2Step('address', emptyTier2Draft(), NOW).errors;
+    const e = validateTier2Step('residence', emptyTier2Draft(), NOW).errors;
     for (const k of ['houseNumber', 'streetName', 'nearestLandmark', 'city', 'state', 'localGovernment'] as const) {
       expect(e[k], k).toBeDefined();
     }
   });
   it('accepts a filled address', () => {
-    expect(validateTier2Step('address', completeDraft(), NOW).valid).toBe(true);
+    expect(validateTier2Step('residence', completeDraft(), NOW).valid).toBe(true);
   });
   it('requires a PEP answer of exactly true or false', () => {
-    expect(validateTier2Step('declaration', completeDraft({ pep: '' }), NOW).errors.pep).toBeDefined();
-    expect(validateTier2Step('declaration', completeDraft({ pep: 'true' }), NOW).valid).toBe(true);
+    expect(validateTier2Step('residence', completeDraft({ pep: '' }), NOW).errors.pep).toBeDefined();
+    expect(validateTier2Step('residence', completeDraft({ pep: 'true' }), NOW).valid).toBe(true);
+  });
+  it('asks for the utility bill beside the address it proves', () => {
+    const d = completeDraft();
+    delete d.images.utilityBill;
+    expect(validateTier2Step('residence', d, NOW).errors.images).toContain('Utility bill');
   });
 });
 
-describe('review step / isTier2Complete', () => {
-  it('aggregates errors from every earlier step', () => {
-    const e = validateTier2Step('review', emptyTier2Draft(), NOW).errors;
+/**
+ * The total-bytes budget is a property of the whole request, so it is checked on every
+ * step that can add an image rather than on one former `photos` screen.
+ */
+describe('the payload budget survives the regrouping', () => {
+  const big = img(TIER2_TOTAL_MAX_BYTES);
+  const oversize = completeDraft({
+    images: {
+      userPhoto: big,
+      idCardFront: big,
+      idCardBack: big,
+      customerSignature: big,
+      utilityBill: big,
+    },
+  });
+
+  it('is enforced on every step that captures an image', () => {
+    for (const s of TIER2_STEPS) {
+      expect(validateTier2Step(s, oversize, NOW).errors.images, s).toContain('too large');
+    }
+  });
+
+  it('blocks submission outright', () => {
+    expect(isTier2Complete(oversize, NOW)).toBe(false);
+  });
+});
+
+/**
+ * What the `review` step's aggregate check was for, and the reason removing that screen
+ * is safe: the gate was never the page, it was this.
+ */
+describe('isTier2Complete / validateTier2All', () => {
+  it('aggregates errors from every step, whichever one the customer is on', () => {
+    const e = validateTier2All(emptyTier2Draft(), NOW).errors;
     expect(e.idNumber).toBeDefined();
     expect(e.images).toBeDefined();
     expect(e.houseNumber).toBeDefined();
@@ -244,6 +383,82 @@ describe('review step / isTier2Complete', () => {
     const d = completeDraft();
     delete d.images.utilityBill;
     expect(isTier2Complete(d, NOW)).toBe(false);
+  });
+});
+
+/**
+ * The regrouping did not drop a field the provider requires.
+ *
+ * This is the test that matters most. Moving fourteen mandatory fields and five images
+ * from five screens onto three is exactly the kind of edit in which one quietly ends up
+ * on no screen at all — and the symptom would not be a failing form, it would be 9PSB
+ * rejecting the upgrade with "Missing required document fields", which is the original
+ * bug returning by a different route.
+ *
+ * The table is keyed by the adapter's own field names, and a test below asserts it
+ * covers exactly what the adapter demands — so adding a requirement there fails here
+ * until some step is made responsible for collecting it.
+ */
+const OWNERS: Record<string, { step: (typeof TIER2_STEPS)[number]; blank: (d: Tier2Draft) => void }> = {
+  idNumber:          { step: 'identity',  blank: (d) => { d.idNumber = ''; } },
+  idIssueDate:       { step: 'identity',  blank: (d) => { d.idIssueDate = ''; } },
+  idCardFront:       { step: 'identity',  blank: (d) => { delete d.images.idCardFront; } },
+  idCardBack:        { step: 'identity',  blank: (d) => { delete d.images.idCardBack; } },
+  userPhoto:         { step: 'selfie',    blank: (d) => { delete d.images.userPhoto; } },
+  customerSignature: { step: 'selfie',    blank: (d) => { delete d.images.customerSignature; } },
+  houseNumber:       { step: 'residence', blank: (d) => { d.houseNumber = ''; } },
+  streetName:        { step: 'residence', blank: (d) => { d.streetName = ''; } },
+  nearestLandmark:   { step: 'residence', blank: (d) => { d.nearestLandmark = ''; } },
+  city:              { step: 'residence', blank: (d) => { d.city = ''; } },
+  state:             { step: 'residence', blank: (d) => { d.state = ''; } },
+  localGovernment:   { step: 'residence', blank: (d) => { d.localGovernment = ''; } },
+  pep:               { step: 'residence', blank: (d) => { d.pep = ''; } },
+  utilityBill:       { step: 'residence', blank: (d) => { delete d.images.utilityBill; } },
+};
+
+describe('every mandatory 9PSB field is still collected, by exactly one step', () => {
+  it('accounts for precisely the unconditional requirement list in the adapter', () => {
+    // No field the provider wants is unowned, and no owner is invented.
+    expect(Object.keys(OWNERS).sort()).toEqual([...ADAPTER_REQUIRED].sort());
+  });
+
+  for (const [field, { step: owner, blank }] of Object.entries(OWNERS)) {
+    it(`${field} is validated by ${owner}, and by no other step`, () => {
+      const d = completeDraft();
+      blank(d);
+      const failing = TIER2_STEPS.filter((s) => !validateTier2Step(s, d, NOW).valid);
+      // Exactly one: a field on two steps is asked for twice, a field on none is
+      // asked for never and then rejected by 9PSB.
+      expect(failing).toEqual([owner]);
+    });
+  }
+
+  it('idExpiryDate is validated by identity, for the types that expire', () => {
+    // Conditional at the adapter (§6a: "Mandatory, Optional for NIN"), so it is not in
+    // OWNERS — but it still has to belong to exactly one step.
+    const d = completeDraft({ idType: '4', idNumber: 'A01234567', idExpiryDate: '' });
+    const failing = TIER2_STEPS.filter((s) => !validateTier2Step(s, d, NOW).valid);
+    expect(failing).toEqual(['identity']);
+  });
+
+  it('is incomplete when any single mandatory field is missing', () => {
+    // The one that proves nothing was silently dropped in the regrouping.
+    for (const [field, { blank }] of Object.entries(OWNERS)) {
+      const d = completeDraft();
+      blank(d);
+      expect(isTier2Complete(d, NOW), `${field} must be mandatory`).toBe(false);
+    }
+    // And the conditional one, for a document that does expire.
+    const passport = completeDraft({ idType: '4', idNumber: 'A01234567', idExpiryDate: '' });
+    expect(isTier2Complete(passport, NOW)).toBe(false);
+  });
+
+  it('still sends every mandatory field after the regrouping', () => {
+    // Belt and braces: the payload builder is unchanged, and must stay that way.
+    const docs = buildTier2Documents(completeDraft()) as unknown as Record<string, unknown>;
+    for (const field of ADAPTER_REQUIRED) {
+      expect(docs[field], `documents.${field} must still be sent`).toBeTruthy();
+    }
   });
 });
 
@@ -299,16 +514,34 @@ describe('payload size helpers', () => {
   });
 });
 
+/**
+ * Navigation is derived from `TIER2_STEPS`, so it followed the regrouping without being
+ * touched. These assert that it actually did — a hard-coded step name left behind in
+ * either helper would strand the customer.
+ */
 describe('step navigation', () => {
   it('walks forward and back without running off either end', () => {
-    expect(nextStep('document')).toBe('photos');
-    expect(nextStep('review')).toBe('review');
-    expect(previousStep('photos')).toBe('document');
-    expect(previousStep('document')).toBe('document');
+    expect(nextStep('identity')).toBe('selfie');
+    expect(nextStep('selfie')).toBe('residence');
+    expect(nextStep('residence')).toBe('residence');
+    expect(previousStep('residence')).toBe('selfie');
+    expect(previousStep('selfie')).toBe('identity');
+    expect(previousStep('identity')).toBe('identity');
   });
   it('numbers steps from 1', () => {
-    expect(stepNumber('document')).toBe(1);
-    expect(stepNumber('review')).toBe(TIER2_STEPS.length);
+    expect(stepNumber('identity')).toBe(1);
+    expect(stepNumber('selfie')).toBe(2);
+    expect(stepNumber('residence')).toBe(TIER2_STEPS.length);
+    expect(TIER2_STEPS.length).toBe(3);
+  });
+  it('reaches every step by walking forward from the first', () => {
+    // Three "Continue" taps must cover the wizard — if a step were unreachable, its
+    // fields would never be collected.
+    const walked: string[] = [TIER2_STEPS[0]!];
+    while (nextStep(walked[walked.length - 1] as never) !== walked[walked.length - 1]) {
+      walked.push(nextStep(walked[walked.length - 1] as never));
+    }
+    expect(walked).toEqual([...TIER2_STEPS]);
   });
 });
 

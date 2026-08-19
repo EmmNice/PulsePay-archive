@@ -31,6 +31,41 @@
  * are **base64** strings (`WalletUpgradeParams` in psb-waas.ts marks each one
  * `// base64`). Everything else is plain text.
  *
+ * ## Why three steps now, and why there were five
+ *
+ * The wizard was `document → photos → address → declaration → review`. That split
+ * was drawn along the shape of the 9PSB payload — a screen per section of §6a —
+ * rather than along anything a customer recognises. Two of the five barely earned a
+ * screen: `declaration` was a single yes/no radio group, and `review` collected
+ * nothing at all. A customer who came to "verify my NIN" was counted through five
+ * screens and reported it as such: *"NIN verification should be one step not 4 … I
+ * thought it NIN other ID and Utility?"*
+ *
+ * The steps are now grouped the way that sentence groups them — by the thing the
+ * customer is holding:
+ *
+ *   identity  ("Your ID")        idType, idNumber, idIssueDate, idExpiryDate,
+ *                               idCardFront, idCardBack
+ *   selfie    ("Your photo")     userPhoto, customerSignature
+ *   residence ("Where you live") houseNumber, streetName, city, state,
+ *                               localGovernment, nearestLandmark, utilityBill, pep
+ *
+ * **No field was dropped.** This is a regrouping of the same fourteen mandatory
+ * fields and five images onto fewer screens. It could not be a reduction: the
+ * adapter's `required` list above is checked before the request leaves our server,
+ * and 9PSB rejects an incomplete bundle, so removing any one of these makes Tier 2
+ * impossible rather than shorter. Every validation rule that ran under the old five
+ * step names still runs — under the step that now owns the field.
+ *
+ * `review` is gone as a *step*, not as a *safeguard*. The customer still sees what is
+ * about to be sent, as a compact summary rendered directly above the submit button on
+ * `residence`. A whole screen that collects nothing is what made this feel like five
+ * steps; the summary was never the problem, its own page number was.
+ *
+ * The PEP declaration lives on `residence` because it is one radio group, and because
+ * it is asked for the same reason the address is: it is a residency-and-standing
+ * question, not an identity one.
+ *
  * This module is deliberately free of React and react-native so every rule below
  * is unit-testable without a device.
  */
@@ -57,24 +92,32 @@ export interface CapturedImage {
   bytes: number;
 }
 
+/**
+ * The whole wizard's state, in one object.
+ *
+ * Grouped by the step that collects each field, so the draft reads in the same
+ * order the customer fills it in. `images` stays one map rather than being split
+ * per step — `TIER2_STEP_IMAGES` below says which step owns which image, and the
+ * payload builder wants them together anyway.
+ */
 export interface Tier2Draft {
-  // ── Document ──────────────────────────────────────────────────────────────
+  // ── identity ──────────────────────────────────────────────────────────────
   idType: string;
   idNumber: string;
   idIssueDate: string;
   idExpiryDate: string;
-  // ── Address ───────────────────────────────────────────────────────────────
+  // ── residence ─────────────────────────────────────────────────────────────
   houseNumber: string;
   streetName: string;
   nearestLandmark: string;
   city: string;
   state: string;
   localGovernment: string;
+  /** Optional at the provider (§6a), so it gates nothing. */
   placeOfBirth: string;
-  // ── Declarations ──────────────────────────────────────────────────────────
   /** 'true' | 'false' — a politically exposed person declaration. */
   pep: string;
-  // ── Images ────────────────────────────────────────────────────────────────
+  // ── images, spread across all three steps ─────────────────────────────────
   images: Partial<Record<Tier2ImageField, CapturedImage>>;
 }
 
@@ -124,17 +167,46 @@ export const TIER2_IMAGE_SPEC: Record<
   },
 };
 
-/** The wizard steps, in order. */
-export const TIER2_STEPS = ['document', 'photos', 'address', 'declaration', 'review'] as const;
+/**
+ * The wizard steps, in order.
+ *
+ * Three, grouped by what the customer is holding rather than by which section of
+ * the 9PSB payload the field lands in — see the regrouping note at the top of this
+ * file. `nextStep`, `previousStep`, `stepNumber` and both step rails are all derived
+ * from this array, so changing it changes the wizard everywhere at once.
+ */
+export const TIER2_STEPS = ['identity', 'selfie', 'residence'] as const;
 
 export type Tier2Step = (typeof TIER2_STEPS)[number];
 
+/**
+ * Labels in the customer's words, not the provider's. "Your ID" rather than
+ * "Document", because the complaint that prompted this restructure was phrased as
+ * "NIN, other ID and Utility" — that is the vocabulary being answered.
+ */
 export const TIER2_STEP_LABELS: Record<Tier2Step, string> = {
-  document: 'Document',
-  photos: 'Photos',
-  address: 'Address',
-  declaration: 'Declaration',
-  review: 'Review',
+  identity: 'Your ID',
+  selfie: 'Your photo',
+  residence: 'Where you live',
+};
+
+/**
+ * Which step captures which image.
+ *
+ * The five images used to sit together on one `photos` screen, which is why that
+ * screen existed at all. They now travel with the thing they are a photo *of*: the
+ * ID card scans belong beside the ID number, the utility bill belongs beside the
+ * address it proves. Only `customerSignature` has no natural partner, so it joins
+ * the selfie — both are "a picture of you", and neither needs a screen alone.
+ *
+ * Exhaustiveness matters: an image missing from every step here would be collected
+ * by no screen and then rejected by 9PSB. A test asserts the union of these lists
+ * is exactly `TIER2_IMAGE_FIELDS`, with no field appearing twice.
+ */
+export const TIER2_STEP_IMAGES: Record<Tier2Step, readonly Tier2ImageField[]> = {
+  identity: ['idCardFront', 'idCardBack'],
+  selfie: ['userPhoto', 'customerSignature'],
+  residence: ['utilityBill'],
 };
 
 /** Politically-exposed-person options. 9PSB takes the string 'true' / 'false'. */
@@ -281,9 +353,19 @@ export function totalImageBytes(images: Tier2Draft['images']): number {
   return TIER2_IMAGE_FIELDS.reduce((sum, key) => sum + (images[key]?.bytes ?? 0), 0);
 }
 
-/** Which images are still missing, in presentation order. */
-export function missingImages(images: Tier2Draft['images']): Tier2ImageField[] {
-  return TIER2_IMAGE_FIELDS.filter((key) => !images[key]?.base64);
+/**
+ * Which images are still missing, in presentation order.
+ *
+ * `fields` narrows the question to one step's images, which is what per-step
+ * validation needs now that the five are spread across three screens: a Continue
+ * button must not complain about a photo the customer has not been asked for yet.
+ * Defaults to the whole bundle, which is the question the submit button asks.
+ */
+export function missingImages(
+  images: Tier2Draft['images'],
+  fields: readonly Tier2ImageField[] = TIER2_IMAGE_FIELDS,
+): Tier2ImageField[] {
+  return fields.filter((key) => !images[key]?.base64);
 }
 
 export type Tier2Errors = Partial<Record<keyof Omit<Tier2Draft, 'images'> | 'images', string>>;
@@ -303,6 +385,12 @@ export function isIsoDate(value: string): boolean {
  * the fields the customer can currently see — a form that disables its own button
  * because of a field on another screen is unusable.
  *
+ * Every rule here also ran under the old five-step split; they have moved step, not
+ * changed. The mapping is: `document` → `identity`, `declaration` → `residence`,
+ * `address` → `residence`, and the `photos` image checks split three ways along
+ * `TIER2_STEP_IMAGES`. `review`'s aggregate check is now `isTier2Complete`, which is
+ * what gates submit.
+ *
  * `now` is injected so the "issue date in the past / expiry in the future" rules
  * are testable.
  */
@@ -314,7 +402,7 @@ export function validateTier2Step(
   const errors: Tier2Errors = {};
   const today = now.toISOString().slice(0, 10);
 
-  if (step === 'document') {
+  if (step === 'identity') {
     const number = draft.idNumber.trim();
     if (!draft.idType) errors.idType = 'Choose the document you are using';
     if (!number) {
@@ -341,8 +429,36 @@ export function validateTier2Step(
     }
   }
 
-  if (step === 'photos') {
-    const missing = missingImages(draft.images);
+  if (step === 'residence') {
+    if (!draft.houseNumber.trim()) errors.houseNumber = 'Enter your house number';
+    if (draft.streetName.trim().length < 3) errors.streetName = 'Enter your street name';
+    if (!draft.nearestLandmark.trim()) errors.nearestLandmark = 'Enter a nearby landmark';
+    if (!draft.city.trim()) errors.city = 'Enter your city or town';
+    if (!draft.state) errors.state = 'Select your state';
+    if (!draft.localGovernment) errors.localGovernment = 'Select your local government area';
+
+    // Was its own `declaration` screen. One radio group does not earn a step, and
+    // it is asked for the same reason the address is.
+    if (draft.pep !== 'true' && draft.pep !== 'false') {
+      errors.pep = 'Answer the politically exposed person question';
+    }
+  }
+
+  /*
+   * The image rules, formerly the whole of the `photos` step.
+   *
+   * Presence is checked only for the images THIS step asks for, so Continue reflects
+   * the screen the customer is looking at.
+   *
+   * The total-bytes budget is a property of the whole request, not of one screen, so
+   * it is checked on every step that can add an image. `totalImageBytes` only counts
+   * what has actually been captured, so this can never fire over a photo the customer
+   * has not been asked for yet — it fires the moment their latest capture pushes the
+   * bundle over, which is the moment they can still do something about it.
+   */
+  const stepImages = TIER2_STEP_IMAGES[step];
+  if (stepImages?.length) {
+    const missing = missingImages(draft.images, stepImages);
     if (missing.length) {
       errors.images = `Add ${missing.map((m) => TIER2_IMAGE_SPEC[m].label).join(', ')}`;
     } else if (totalImageBytes(draft.images) > TIER2_TOTAL_MAX_BYTES) {
@@ -350,35 +466,34 @@ export function validateTier2Step(
     }
   }
 
-  if (step === 'address') {
-    if (!draft.houseNumber.trim()) errors.houseNumber = 'Enter your house number';
-    if (draft.streetName.trim().length < 3) errors.streetName = 'Enter your street name';
-    if (!draft.nearestLandmark.trim()) errors.nearestLandmark = 'Enter a nearby landmark';
-    if (!draft.city.trim()) errors.city = 'Enter your city or town';
-    if (!draft.state) errors.state = 'Select your state';
-    if (!draft.localGovernment) errors.localGovernment = 'Select your local government area';
-  }
+  return { valid: Object.keys(errors).length === 0, errors };
+}
 
-  if (step === 'declaration') {
-    if (draft.pep !== 'true' && draft.pep !== 'false') {
-      errors.pep = 'Answer the politically exposed person question';
-    }
+/**
+ * Validate the entire bundle, whatever step the customer is on.
+ *
+ * This is what the old `review` step's aggregate check was for, and it is the reason
+ * dropping that screen is safe: the gate was never the page, it was this. Submit is
+ * driven from here, so a gap left on `identity` still blocks a submission attempted
+ * from `residence`.
+ *
+ * Iterates `TIER2_STEPS` rather than naming steps, so a future step cannot be added
+ * to the wizard and silently left out of the completeness check.
+ */
+export function validateTier2All(
+  draft: Tier2Draft,
+  now: Date = new Date(),
+): { valid: boolean; errors: Tier2Errors } {
+  const errors: Tier2Errors = {};
+  for (const s of TIER2_STEPS) {
+    Object.assign(errors, validateTier2Step(s, draft, now).errors);
   }
-
-  if (step === 'review') {
-    // The review step gates on everything, so a customer cannot reach submit with
-    // a gap left behind on an earlier screen.
-    for (const s of ['document', 'photos', 'address', 'declaration'] as Tier2Step[]) {
-      Object.assign(errors, validateTier2Step(s, draft, now).errors);
-    }
-  }
-
   return { valid: Object.keys(errors).length === 0, errors };
 }
 
 /** True when every step passes — drives the submit button. */
 export function isTier2Complete(draft: Tier2Draft, now: Date = new Date()): boolean {
-  return validateTier2Step('review', draft, now).valid;
+  return validateTier2All(draft, now).valid;
 }
 
 export interface Tier2Documents {
