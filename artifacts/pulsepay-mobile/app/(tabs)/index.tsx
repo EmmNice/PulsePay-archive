@@ -9,6 +9,8 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { Image } from 'expo-image';
+import { SvgUri } from 'react-native-svg';
 import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -18,7 +20,28 @@ import { api } from '@/lib/api';
 import { BalanceCard } from '@/components/BalanceCard';
 import { TransactionItem } from '@/components/TransactionItem';
 import { unreadCount, type InboxNotification } from '@/lib/notificationsLogic';
+import { initials } from '@/lib/profileLogic';
 import type { Transaction, Wallet } from '@/lib/types';
+
+/** Small header avatar — tapping it opens the account hub, mirroring web's AvatarButton. */
+function Avatar({
+  url,
+  fallback,
+  colors,
+}: {
+  url?: string | null;
+  fallback: string;
+  colors: ReturnType<typeof useColors>;
+}) {
+  const isSvg = !!url && url.startsWith('http') && url.includes('dicebear');
+  if (url && isSvg) return <SvgUri width={40} height={40} uri={url} />;
+  if (url) return <Image source={{ uri: url }} style={{ width: 40, height: 40, borderRadius: 12 }} contentFit="cover" />;
+  return (
+    <View style={[styles.avatarFallback, { backgroundColor: colors.primaryFill }]}>
+      <Text style={[styles.avatarInitials, { color: colors.primaryForeground }]}>{fallback}</Text>
+    </View>
+  );
+}
 
 interface QuickAction {
   icon: keyof typeof Feather.glyphMap;
@@ -98,27 +121,43 @@ export default function HomeScreen() {
       }
       showsVerticalScrollIndicator={false}
     >
-      {/* Header */}
+      {/*
+        Header — mirrors web's Layout.tsx home header exactly (avatar LEFT →
+        greeting, Support + Bell RIGHT). Previously: no avatar at all, and the
+        right side had Fin(zap)/Bell/Settings-gear — none of which is web's
+        pattern. Web's header never shows a Settings gear anywhere (on any
+        page); Settings is reached via the avatar -> /account hub ->
+        Preferences -> "App preferences". Fin is not a header icon on web
+        either — it's reached via the Money tab (see navigation.ts's
+        TAB_OWNERSHIP comment "Fin belongs to Money").
+      */}
       <View style={styles.header}>
-        <View>
+        <TouchableOpacity
+          onPress={() => router.push('/account')}
+          accessibilityRole="button"
+          accessibilityLabel="My account"
+        >
+          <Avatar url={user?.profileImageUrl} fallback={initials(user ?? {})} colors={colors} />
+        </TouchableOpacity>
+        <View style={{ flex: 1 }}>
           <Text style={[styles.greeting, { color: colors.mutedForeground }]}>
             {getGreeting()}
           </Text>
-          <Text style={[styles.name, { color: colors.foreground }]}>
-            {user?.firstName} {user?.lastName}
+          <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>
+            {user?.firstName || 'Welcome'}
           </Text>
         </View>
         <View style={styles.headerBtns}>
           <TouchableOpacity
-            style={[styles.notifBtn, { backgroundColor: colors.muted, borderRadius: 12 }]}
-            onPress={() => router.push('/money-ai')}
+            style={styles.notifBtn}
+            onPress={() => router.push('/support')}
             accessibilityRole="button"
-            accessibilityLabel="Ask Fin, your money assistant"
+            accessibilityLabel="PulsePay Support"
           >
-            <Feather name="zap" size={20} color={colors.mutedForeground} />
+            <Feather name="headphones" size={20} color={colors.mutedForeground} />
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.notifBtn, { backgroundColor: colors.muted, borderRadius: 12 }]}
+            style={styles.notifBtn}
             onPress={() => router.push('/notifications')}
             accessibilityRole="button"
             accessibilityLabel={
@@ -131,14 +170,6 @@ export default function HomeScreen() {
                 <Text style={styles.badgeText}>{unread > 9 ? '9+' : unread}</Text>
               </View>
             )}
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.notifBtn, { backgroundColor: colors.muted, borderRadius: 12 }]}
-            onPress={() => router.push('/settings')}
-            accessibilityRole="button"
-            accessibilityLabel="Settings"
-          >
-            <Feather name="settings" size={20} color={colors.mutedForeground} />
           </TouchableOpacity>
         </View>
       </View>
@@ -223,11 +254,13 @@ function getGreeting() {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { paddingHorizontal: 20, gap: 20 },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatarFallback: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  avatarInitials: { fontFamily: 'Outfit_700Bold', fontSize: 14 },
   greeting: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   name: { fontFamily: 'Outfit_700Bold', fontSize: 22, letterSpacing: -0.3 },
-  headerBtns: { flexDirection: 'row', gap: 10 },
-  notifBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  headerBtns: { flexDirection: 'row', gap: 4 },
+  notifBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   badge: {
     position: 'absolute',
     top: 4,

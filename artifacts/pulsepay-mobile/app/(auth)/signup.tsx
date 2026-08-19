@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Linking,
@@ -9,7 +9,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -23,6 +23,14 @@ export default function SignupScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { signup } = useAuth();
+  // `pulsepay://signup?ref=CODE` (or a universal link the OS routes to this
+  // screen) — Expo Router surfaces the query string here. Every referral share
+  // link (see lib/referralsLogic.ts's referralShareLink) points at
+  // `/signup?ref=CODE`, exactly mirroring web's `?ref=` handling in
+  // Signup.tsx — but this screen was never reading it, so a friend who
+  // followed a link still had to know to type the code in by hand, and if
+  // they didn't, neither side got paid.
+  const { ref } = useLocalSearchParams<{ ref?: string }>();
 
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -35,6 +43,14 @@ export default function SignupScreen() {
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  // Prefill from the link, same normalisation web applies — stays editable,
+  // so the customer can still clear or change it.
+  useEffect(() => {
+    if (!ref) return;
+    const normalised = ref.trim().toUpperCase().slice(0, 20);
+    if (normalised) setReferralCode(normalised);
+  }, [ref]);
 
   const handleSignup = async () => {
     if (!firstName.trim() || !lastName.trim() || !email.trim() || !phone.trim() || !password.trim()) {

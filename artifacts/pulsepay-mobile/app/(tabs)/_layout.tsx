@@ -1,6 +1,7 @@
 import React from 'react';
-import { Platform, StyleSheet, useColorScheme, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
+import { useThemePreference } from '@/context/ThemeContext';
 import { Feather } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
 import { Tabs } from 'expo-router';
@@ -9,8 +10,12 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 
 export default function TabLayout() {
   const colors = useColors();
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  // The blur tint must follow the customer's CHOSEN appearance, not the raw OS
+  // scheme — otherwise picking "Light" while the phone itself is in dark mode
+  // would still blur the tab bar dark, the one visual element that ignored the
+  // preference everything else in the app now respects.
+  const { effective } = useThemePreference();
+  const isDark = effective === 'dark';
   const isIOS = Platform.OS === 'ios';
   const isWeb = Platform.OS === 'web';
   const { tabBarHeight, bottomPad } = useScreenLayout();

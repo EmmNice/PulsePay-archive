@@ -32,25 +32,25 @@ export default function MoreScreen() {
     color?: string;
   }
 
+  /*
+   * These are SERVICES-owned rows only (mirrors web's SERVICE_GROUPS): things
+   * PulsePay offers, not things about the customer themselves.
+   *
+   * Identity verification, Personal details, Notifications, Security and
+   * Settings/App preferences previously lived in this same list — but those
+   * are ME-owned (web's ACCOUNT_GROUPS), reached from the header avatar, not
+   * from a services drawer. That merge is exactly the "services drawer AND a
+   * second account menu in one place" pattern web's navigation.ts documents
+   * removing. They now live in the account hub (app/account.tsx), reached
+   * from the profile chip below and from the home header avatar — never from
+   * two places at once.
+   */
   const settings: SettingRow[] = [
-    {
-      icon: 'shield',
-      label:
-        (user?.kycTier ?? 0) >= 3
-          ? 'Identity verification'
-          : 'Verify your identity',
-      route: '/kyc',
-      color: colors.primary,
-    },
-    { icon: 'user', label: 'Personal details', route: '/profile', color: colors.primary },
     { icon: 'list', label: 'Transactions', route: '/transactions', color: colors.primary },
     { icon: 'repeat', label: 'Subscriptions', route: '/subscriptions', color: colors.primary },
     { icon: 'zap', label: 'Ask Fin (Money AI)', route: '/money-ai', color: colors.primary },
-    { icon: 'bell', label: 'Notifications', route: '/notifications', color: colors.primary },
     { icon: 'gift', label: 'Referrals', route: '/referrals', color: colors.primary },
-    { icon: 'shield', label: 'Security', route: '/security', color: colors.primary },
     { icon: 'help-circle', label: 'Help & support', route: '/support', color: colors.primary },
-    { icon: 'settings', label: 'Settings', route: '/settings', color: colors.foreground },
   ];
 
   const handleLogout = async () => {
@@ -64,13 +64,18 @@ export default function MoreScreen() {
       contentContainerStyle={[styles.content, { paddingTop: topPad + 20 }]}
       showsVerticalScrollIndicator={false}
     >
-      {/* Profile chip */}
+      {/*
+        Profile chip — opens the account hub (My account), the same
+        destination as tapping the avatar on the Home header. Personal
+        details, verification, security and app preferences all live there
+        now; this chip is an entry point to it, not a duplicate of it.
+      */}
       <TouchableOpacity
         style={[styles.profileCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
-        onPress={() => router.push('/profile')}
+        onPress={() => router.push('/account')}
         activeOpacity={0.8}
         accessibilityRole="button"
-        accessibilityLabel="View personal details"
+        accessibilityLabel="My account"
       >
         <View style={[styles.avatar, { backgroundColor: `${colors.primary}20` }]}>
           <Text style={[styles.avatarText, { color: colors.primary }]}>
@@ -84,20 +89,14 @@ export default function MoreScreen() {
           <Text style={[styles.profileEmail, { color: colors.mutedForeground }]}>
             {user?.email}
           </Text>
-          {/* The badge is the most likely place a customer taps to ask "what does
-              my tier mean", so it leads to the verification hub. */}
-          <TouchableOpacity
-            onPress={() => router.push('/kyc')}
-            style={[styles.tierBadge, { backgroundColor: `${colors.primary}18` }]}
-            accessibilityRole="button"
-            accessibilityLabel="View identity verification"
-          >
+          <View style={[styles.tierBadge, { backgroundColor: `${colors.primary}18` }]}>
             <Text style={[styles.tierText, { color: colors.primary }]}>
               {TIER_DISPLAY[(user?.kycTier ?? 0) as 0 | 1 | 2 | 3]?.label ??
                 `Tier ${user?.kycTier ?? 0}`}
             </Text>
-          </TouchableOpacity>
+          </View>
         </View>
+        <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
       </TouchableOpacity>
 
       {/* Pulse Vault */}
@@ -136,9 +135,9 @@ export default function MoreScreen() {
         )}
       </View>
 
-      {/* Settings rows */}
+      {/* Services rows */}
       <View style={styles.section}>
-        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Account</Text>
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Services</Text>
         <View style={[styles.settingsCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
           {settings.map((s, i) => (
             <TouchableOpacity

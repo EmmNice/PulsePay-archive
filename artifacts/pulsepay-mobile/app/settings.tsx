@@ -15,13 +15,21 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
+import { useThemePreference, type ThemePreference } from '@/context/ThemeContext';
 import { enablePush, getPushState } from '@/lib/notifications';
 import { describePushState, type PushState } from '@/lib/notificationsLogic';
+
+const APPEARANCE_OPTIONS: { value: ThemePreference; label: string; icon: keyof typeof Feather.glyphMap }[] = [
+  { value: 'light', label: 'Light', icon: 'sun' },
+  { value: 'dark', label: 'Dark', icon: 'moon' },
+  { value: 'system', label: 'System', icon: 'smartphone' },
+];
 
 export default function SettingsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { user, logout, biometricEnabled, enableBiometric, disableBiometric } = useAuth();
+  const { preference, setPreference } = useThemePreference();
   const [biometricToggling, setBiometricToggling] = useState(false);
   const [push, setPush] = useState<PushState | null>(null);
   const [pushToggling, setPushToggling] = useState(false);
@@ -147,6 +155,61 @@ export default function SettingsScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {/*
+          Appearance — Light / Dark / System.
+          Mirrors web's identical 3-way segmented control on its own "App
+          preferences" page (Settings.tsx). This did not exist on mobile at
+          all before — there was no way to force Light or Dark independent of
+          the phone's own setting, and "System" wasn't a real choice because
+          it was the only possible behaviour.
+        */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>APPEARANCE</Text>
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+            <View style={styles.appearanceRow}>
+              <View
+                style={styles.segmented}
+                accessibilityRole="radiogroup"
+                accessibilityLabel="Appearance"
+              >
+                {APPEARANCE_OPTIONS.map((opt) => {
+                  const active = preference === opt.value;
+                  return (
+                    <TouchableOpacity
+                      key={opt.value}
+                      onPress={() => setPreference(opt.value)}
+                      style={[
+                        styles.segment,
+                        {
+                          backgroundColor: active ? colors.background : 'transparent',
+                          borderRadius: colors.radius - 4,
+                        },
+                      ]}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: active }}
+                      accessibilityLabel={opt.label}
+                    >
+                      <Feather
+                        name={opt.icon}
+                        size={14}
+                        color={active ? colors.foreground : colors.mutedForeground}
+                      />
+                      <Text
+                        style={[
+                          styles.segmentLabel,
+                          { color: active ? colors.foreground : colors.mutedForeground },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          </View>
+        </View>
+
         {/* Profile */}
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>PROFILE</Text>
@@ -276,6 +339,10 @@ const styles = StyleSheet.create({
   section: { gap: 8 },
   sectionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11, letterSpacing: 0.8 },
   card: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  appearanceRow: { padding: 14 },
+  segmented: { flexDirection: 'row', gap: 4, backgroundColor: 'rgba(128,128,128,0.12)', borderRadius: 10, padding: 4 },
+  segment: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8 },
+  segmentLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
   profileRow: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16 },
   avatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
   avatarText: { fontFamily: 'Outfit_700Bold', fontSize: 18 },

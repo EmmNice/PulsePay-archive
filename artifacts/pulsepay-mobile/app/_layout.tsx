@@ -20,6 +20,7 @@ import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider } from '@/context/AuthContext';
+import { ThemeProvider } from '@/context/ThemeContext';
 import { useNotificationTaps } from '@/hooks/useNotificationTaps';
 import { configureNotifications } from '@/lib/notifications';
 
@@ -70,6 +71,7 @@ function RootLayoutNav() {
       <Stack.Screen name="subscription-detail" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="money-ai" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="profile" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="account" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="security" options={{ headerShown: false, presentation: 'modal' }} />
       {/*
         KYC is a card stack rather than a modal: it is a multi-step flow that a
@@ -122,9 +124,17 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <GestureHandlerRootView style={{ flex: 1 }}>
             <KeyboardProvider>
-              <AuthProvider>
-                <RootLayoutNav />
-              </AuthProvider>
+              {/*
+                Above AuthProvider: the appearance preference is not tied to
+                being signed in — the lock screen, the login form and the
+                signed-in app must all honour the same Light/Dark/System
+                choice, not just the parts reached after auth.
+              */}
+              <ThemeProvider>
+                <AuthProvider>
+                  <RootLayoutNav />
+                </AuthProvider>
+              </ThemeProvider>
             </KeyboardProvider>
           </GestureHandlerRootView>
         </QueryClientProvider>
