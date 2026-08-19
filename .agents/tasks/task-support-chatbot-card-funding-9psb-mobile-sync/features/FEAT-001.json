@@ -2,7 +2,7 @@
   "id": "FEAT-001",
   "type": "feat",
   "description": "AI Support Chatbot - Backend conversation endpoint and web/mobile UI. Add a pre-ticket PulseAssist chatbot to the support pages that reuses the existing AIService.askGeneralAssistant() with [HANDOVER] escalation. When the AI determines it cannot help (returns handover signal), automatically create a support ticket and escalate to human agents in the admin panel.",
-  "status": "in_progress",
+  "status": "completed",
   "steps": [
     "1. Create a new API endpoint POST /api/support/chat that: (a) accepts { message, history?: Array<{role, text}> }, (b) calls AIService.askGeneralAssistant() with the user context, (c) checks for [HANDOVER] in the response (similar to assistWithTicket), (d) if handover detected, creates a support ticket via TicketService.create() with the conversation history as description, escalates it, and returns { reply, handover: true, ticketReference }, (e) if no handover, returns { reply, handover: false }. Pattern: follow the existing /api/ai/chat route at line 9344 of routes.ts but add handover detection from AIService.assistWithTicket pattern.",
     "2. Create web chatbot component at artifacts/pulsepay-web/src/features/support/SupportChat.tsx: (a) A chat UI panel that renders above the 'My cases' section on the Support page, (b) Uses the FinMessage component pattern for rendering messages (user bubble right, assistant bubble left with PulseAssistMark), (c) Input field at bottom, send button, (d) When handover:true is received, show a message like 'I have created a support case for you' with a link to the ticket, (e) Check /api/ai/status to show/hide the chatbot based on AI availability.",
@@ -27,5 +27,5 @@
     "cd artifacts/pulsepay-web && ./node_modules/.bin/vitest run"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "All typechecks pass (api-server, web, mobile). API tests (1906 passed), web tests (158 passed). Mobile Jest tests fail pre-existing due to vitest/commonjs incompatibility (verified by stashing changes - same failure on base). The new /api/support/chat endpoint is added to support/routes.ts which is registered by registerSupportRoutes, inheriting auth middleware. Mobile chat is a new screen at /support/chat with expo-router file-based routing."
 }
