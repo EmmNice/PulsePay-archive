@@ -84,6 +84,7 @@ export function Layout({
   children,
   title,
   onBack,
+  hideBack = false,
   fill = false,
   ownHeader = false,
 }: {
@@ -104,6 +105,17 @@ export function Layout({
    * thing at each depth.
    */
   onBack?: () => void;
+  /**
+   * Render no back control at all.
+   *
+   * Distinct from omitting `onBack`, which does NOT hide the arrow — it falls back
+   * to `window.history.back()`. A few screens are deliberate dead ends until the
+   * customer finishes something: the forced PIN setup is the one this was added
+   * for, where leaving without a PIN is the outcome the screen exists to prevent.
+   * Those screens used to draw their own conditional arrow, which is how they ended
+   * up with two; now they say so here instead.
+   */
+  hideBack?: boolean;
   /**
    * Let the page own its own scrolling instead of scrolling with the document.
    *
@@ -321,14 +333,16 @@ export function Layout({
           /* Sub-pages: Back + title LEFT, Bell RIGHT */
           <>
             <div className="flex items-center gap-2 flex-1 min-w-0">
-              <button
-                onClick={() => (onBack ? onBack() : window.history.back())}
-                className="-ml-1 flex h-tap w-tap shrink-0 items-center justify-center rounded-md transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                data-testid="button-back"
-                aria-label="Go back"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
+              {!hideBack && (
+                <button
+                  onClick={() => (onBack ? onBack() : window.history.back())}
+                  className="-ml-1 flex h-tap w-tap shrink-0 items-center justify-center rounded-md transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid="button-back"
+                  aria-label="Go back"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
               <h1 className="truncate text-subheading text-foreground">{pageTitle}</h1>
             </div>
             <button

@@ -38,6 +38,11 @@ const SRC = join(import.meta.dirname, "..");
  * header chevron to duplicate: Login, Signup, ForgotPassword, AdminLogin,
  * Features, and `VirtualCards`' full-screen PIN gate (which renders instead of
  * the page, outside `<Layout>`, and would otherwise have no way out at all).
+ *
+ * The three security screens WERE originally excluded here on the assumption that
+ * they render their own shell. Reading them showed the opposite: all three render
+ * `<Layout>` and drew their own arrow underneath its chevron, so they had the exact
+ * duplicate this file exists to prevent. They are covered now.
  */
 const LAYOUT_WRAPPED_PAGES = [
   "pages/Transfer.tsx",
@@ -47,6 +52,9 @@ const LAYOUT_WRAPPED_PAGES = [
   "pages/Dashboard.tsx",
   "features/kyc/Tier2Wizard.tsx",
   "features/support/CreateTicket.tsx",
+  "features/security/AppLockScreen.tsx",
+  "features/security/BiometricScreen.tsx",
+  "features/security/PinScreen.tsx",
 ];
 
 /** The file with comments and imports removed, so only real code is inspected. */
@@ -84,6 +92,9 @@ describe("Layout-wrapped screens render exactly one back control — the header 
       "button-back-to-checklist",
       "btn-back-support",
       "btn-cancel-create-ticket",
+      "app-lock-back-btn",
+      "biometric-back-btn",
+      "pin-back-btn",
     ]) {
       expect(source).not.toContain(`data-testid="${id}"`);
     }
@@ -129,6 +140,33 @@ describe("the screens that navigate within themselves hand Layout an onBack", ()
     expect(source).toContain("tier2BackRef");
     expect(source).toMatch(/<Layout onBack=\{\(\) => \(tier2BackRef\.current/);
     expect(source).toContain("backRef={tier2BackRef}");
+  });
+
+  it("the security screens hand Layout their own onBack", () => {
+    // SecurityCenter navigates by component state, so history would leave the
+    // security area rather than returning to its menu.
+    for (const screen of ["AppLockScreen", "BiometricScreen", "PinScreen"]) {
+      const source = readFileSync(join(SRC, "features", "security", `${screen}.tsx`), "utf8");
+      expect(source, screen).toMatch(/<Layout onBack=\{onBack\}/);
+    }
+  });
+
+  it("a forced PIN setup has NO back control, not merely a redirected one", () => {
+    /*
+     * The subtle part, and the reason `hideBack` exists.
+     *
+     * Omitting `onBack` does not hide Layout's chevron — it falls back to
+     * `window.history.back()`. So the obvious-looking `onBack={isForceSetup ?
+     * undefined : onBack}` would hand a customer who MUST set a PIN the exact
+     * escape the old conditional button was written to deny. `hideBack` removes
+     * the control instead of repointing it.
+     */
+    const pin = readFileSync(join(SRC, "features", "security", "PinScreen.tsx"), "utf8");
+    expect(pin).toContain("hideBack={isForceSetup}");
+    expect(pin).not.toMatch(/onBack=\{isForceSetup \?/);
+
+    const layout = readFileSync(join(SRC, "components", "Layout.tsx"), "utf8");
+    expect(layout).toContain("{!hideBack && (");
   });
 
   it("Tier2Wizard publishes goBack instead of drawing its own button", () => {

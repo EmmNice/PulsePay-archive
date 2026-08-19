@@ -1,5 +1,5 @@
 import React from "react";
-import { ArrowLeft } from "lucide-react";
+
 
 import { Layout } from "@/components/Layout";
 import {
@@ -39,16 +39,18 @@ export function AppLockSettingsScreen({ onBack }: { onBack: () => void }) {
   }
 
   return (
-    <Layout>
+    /*
+     * `onBack` goes to Layout rather than to a button drawn here.
+     *
+     * This screen used to render its own arrow directly under Layout's header
+     * chevron — two back controls, a few pixels apart, doing the same thing. The
+     * step lives in SecurityCenter's component state, so the chevron's default
+     * `window.history.back()` would leave the security area entirely; handing it
+     * `onBack` is what makes the single remaining control correct.
+     */
+    <Layout onBack={onBack}>
       <div className="max-w-md mx-auto pb-10">
         <div className="flex items-center gap-3 px-1 pt-2 pb-4">
-          <button
-            onClick={onBack}
-            className="w-9 h-9 flex items-center justify-center rounded-xl hover:bg-muted transition-colors"
-            data-testid="app-lock-back-btn"
-          >
-            <ArrowLeft className="w-5 h-5 text-foreground" />
-          </button>
           <h1 className="text-lg font-bold text-foreground">App Lock</h1>
         </div>
 
