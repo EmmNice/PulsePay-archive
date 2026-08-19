@@ -134,9 +134,34 @@ export interface StatementData {
  */
 const MAX_ROWS = 2_000;
 
+/**
+ * The account holder's name, cased for a formal document.
+ *
+ * Customers type their own names at signup and frequently do not capitalise them, so
+ * the statement was headed "Godson chukwuemeka" — a document meant to be handed to a
+ * landlord or an embassy, with the holder's surname in lower case. Nothing else on
+ * the page looks unfinished; this did.
+ *
+ * Only the DISPLAY is adjusted. The stored value is untouched: it is what the
+ * customer entered and what KYC matched against, and rewriting it would put the
+ * ledger and the identity record out of step.
+ *
+ * Deliberately conservative — it capitalises after spaces, hyphens and apostrophes
+ * so "ade-bayo" and "o'neill" come out right, and it does NOT lowercase the rest of
+ * a word, so "MacDonald", "OBrien" and an all-caps name a customer typed on purpose
+ * survive as written. Guessing harder than that gets names wrong, and a name is not
+ * ours to correct.
+ */
+function titleCaseName(raw: string): string {
+  return raw.replace(/(^|[\s\-'’])(\p{Ll})/gu, (_m, sep: string, ch: string) => sep + ch.toUpperCase());
+}
+
 function fullName(u: { firstName: string | null; lastName: string | null; email: string | null }): string {
   const n = [u.firstName, u.lastName].filter(Boolean).join(" ").trim();
-  return n || u.email || "PulsePay Customer";
+  if (n) return titleCaseName(n);
+  // An email address is not a name, so it is not title-cased — mangling the local
+  // part would make it wrong as well as odd.
+  return u.email || "PulsePay Customer";
 }
 
 function describe(row: { note: string | null; type: string }): string {
@@ -172,6 +197,44 @@ function prettyType(type: string): string {
     card_issuance_refund: "Card issuance fee refund",
   };
   return map[type] ?? type.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+}
+
+/**
+ * Transaction types that are wholly a fee.
+ *
+ * Distinct from a transfer margin, which is a fee EMBEDDED in a larger movement.
+ * These are charges in their own right, so the whole amount is the fee, and the
+ * statement's fee total is wrong without them — see the note at the call site.
+ */
+const FEE_TRANSACTION_TYPES = new Set([
+  "card_maintenance_fee",
+  "card_issuance_fee",
+  "vault_break_penalty",
+  "kyc_lookup_fee",
+  "utility_convenience_fee",
+]);
+
+/**
+ * Strip environment markers from a bank name before it reaches a customer document.
+ *
+ * The provisioning provider returns names like "Wema Bank (Dev)" on non-production
+ * infrastructure, and that string was printed verbatim under ACCOUNT DETAILS. A
+ * statement of account is submitted to landlords, embassies and lenders; "(Dev)" on
+ * it makes the document look fabricated and gets it rejected, while the footer on the
+ * same page asserts it is "valid for official purposes". One of those two had to go,
+ * and it is not the footer.
+ *
+ * This is presentation only. The stored value is untouched, because it is what the
+ * provider actually told us and support needs to see it.
+ */
+export function presentableBankName(raw: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    // "(Dev)", "[STAGING]", "- test" and similar trailing markers.
+    .replace(/\s*[([-]\s*(dev|development|test|testing|staging|sandbox|uat|demo)\s*[)\]]?\s*$/i, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return cleaned || raw.trim();
 }
 
 /** Present a raw ledger status as something a customer can act on. */
@@ -313,6 +376,9 @@ export async function assembleStatement(params: {
   }
 
   const statementRows: StatementRow[] = [];
+  // Captured once, so the period cap below and the footer's "Generated on" cannot
+  // disagree by the few milliseconds it takes to build the rows.
+  const generatedAt = new Date();
   let debits = 0;
   let credits = 0;
   let fees = 0;
@@ -328,6 +394,19 @@ export async function assembleStatement(params: {
     if (xfer?.[1] && feeByTransferId.has(xfer[1])) {
       fee = feeByTransferId.get(xfer[1])!;
     }
+    /*
+     * A standalone fee transaction IS a fee, and the total has to say so.
+     *
+     * `fees` only ever counted `transfer_margin` rows from platform revenue — the
+     * margin embedded inside a transfer. A card maintenance fee, an issuance fee or a
+     * vault early-withdrawal penalty is its own transaction, so none of them counted,
+     * and the statement printed "Fees charged in period: ₦0.00" directly above a
+     * ₦1,600.00 card maintenance fee it had just listed.
+     *
+     * That is a false statement of fact on a document customers submit to landlords,
+     * embassies and lenders. The figure is what makes the document worth issuing.
+     */
+    if (fee == null && FEE_TRANSACTION_TYPES.has(r.type)) fee = amount;
     if (fee != null) fees += fee;
 
     if (isCredit) credits += amount;
@@ -356,12 +435,24 @@ export async function assembleStatement(params: {
     },
     account: {
       accountNumber: va?.accountNumber ?? null,
-      bankName: va?.bankName ?? null,
+      bankName: presentableBankName(va?.bankName ?? null),
       accountName: va?.accountName ?? null,
       currency: "NGN",
       accountType: accountTypeLabel(user.accountType),
     },
-    period: { from, to, generatedAt: new Date() },
+    /*
+     * The period never extends past the moment the statement was generated.
+     *
+     * A request for "1–31 August" made on the 19th produced a document headed
+     * "01 Aug 2026 — 31 Aug 2026" and footed "Generated on 19 August 2026", i.e. a
+     * statement covering twelve days that have not happened. Anyone checking the
+     * figures against a bank record reads that as a document that cannot be trusted,
+     * and it invites the question of what else is in it.
+     *
+     * `from` is left alone — a period starting before the account existed is honest
+     * and simply shows no transactions.
+     */
+    period: { from, to: to.getTime() > generatedAt.getTime() ? generatedAt : to, generatedAt },
     openingBalance,
     closingBalance,
     balancesUnavailable: openingBalance === null || closingBalance === null,
@@ -400,11 +491,47 @@ export const CONTENT_WIDTH = 595.28 - PAGE_MARGIN.left - PAGE_MARGIN.right;
  * draws past it. There is a test asserting the sum, because nothing else will catch
  * this until somebody looks at a printed page.
  */
+/**
+ * Column widths, rebalanced so the description actually fits.
+ *
+ * ## The bug this fixes
+ *
+ * Description was 88pt — 78pt of usable width at 7.5pt type, about 24 characters —
+ * and rendered with `lineBreak: false`. A real note like
+ * "Airtime top-up (MTN) for +2349154800783" is 39 characters, so it ran straight out
+ * of its column and printed ON TOP of the Channel and Reference columns of the same
+ * row. `ellipsis: true` was set and did nothing: pdfkit can only place an ellipsis
+ * when it is allowed to break lines, so with `lineBreak: false` the option is
+ * silently ignored and the text simply overflows.
+ *
+ * The result on a customer's statement was overlapping, unreadable text where the
+ * description, the channel badge and the status badge all collided.
+ *
+ * Width now comes from the other columns, all of which had slack:
+ *   • Reference renders an 8-character short code, not 58pt worth.
+ *   • Channel holds one short word.
+ *   • Fees holds a figure that is usually blank.
+ *
+ * Where the width came from, and where it could NOT:
+ *
+ * `statement-format.test.ts` measures real glyph widths and asserts a minimum for
+ * date, channel and fee. A first attempt at this took width from all three and the
+ * tests rejected it — a full timestamp needs 63.2pt, the widest channel label 46.6pt,
+ * and a four-figure fee 33.2pt, all plus 10pt of padding. Those are floors, not
+ * preferences: below them the column clips, and a clipped figure on a statement is
+ * not a cosmetic problem.
+ *
+ * So the width comes from Reference alone, which renders an 8-character short code
+ * and had far more room than it needs.
+ *
+ * The total must stay within the A4 content width, and it does:
+ * 74+107+58+38+66+66+44+68 = 521 of 523.
+ */
 export const COLS = [
-  { key: "date", label: "Date & time", w: 76, align: "left" as const },
-  { key: "desc", label: "Description", w: 88, align: "left" as const },
+  { key: "date", label: "Date & time", w: 74, align: "left" as const },
+  { key: "desc", label: "Description", w: 107, align: "left" as const },
   { key: "channel", label: "Channel", w: 58, align: "left" as const },
-  { key: "ref", label: "Reference", w: 58, align: "left" as const },
+  { key: "ref", label: "Reference", w: 38, align: "left" as const },
   // The money columns get the width they need for ₦9,999,999.99 — the widest amount
   // a wallet can hold — rather than whatever was left over. A clipped figure is not
   // a cosmetic problem on a statement.
@@ -413,6 +540,9 @@ export const COLS = [
   { key: "fee", label: "Fees", w: 44, align: "right" as const },
   { key: "balance", label: "Balance", w: 68, align: "right" as const },
 ];
+
+/** Two lines of description, which is what the widened column can hold. */
+const DESC_MAX_LINES = 2;
 
 /**
  * Render the statement to a PDF stream.
@@ -572,9 +702,22 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   });
   y += boxH + 10;
 
+  /*
+   * The fee sentence, and what the Fees column means.
+   *
+   * Without the second clause a reader has no way to know whether Fees is additional
+   * to Debit or contained within it, and would be right to add them — which on a
+   * statement showing a ₦1,600 card maintenance fee would overstate the money that
+   * left the account by ₦1,600. The clause only appears when there is a fee to
+   * explain, so an ordinary statement is not cluttered by it.
+   */
+  const feeNote =
+    data.totals.fees > 0
+      ? ` Fees charged in period: ${amount(data.totals.fees)} — shown in the Fees column and already included in that row's Debit, not charged on top of it.`
+      : ` No fees were charged in this period.`;
+
   doc.font(fonts.body).fontSize(8).fillColor(MUTED).text(
-    `${data.totals.count} transaction(s) in this period. ` +
-      `Fees charged in period: ${amount(data.totals.fees)}. All amounts in ${data.account.currency}.`,
+    `${data.totals.count} transaction(s) in this period.${feeNote} All amounts in ${data.account.currency}.`,
     left, y, { width },
   );
   y = doc.y + 6;
@@ -628,7 +771,20 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
 
   let zebra = false;
   for (const r of data.rows) {
-    const rowH = 21;
+    /*
+     * Row height follows the description, which may need a second line.
+     *
+     * Measured with the same font and size the description is drawn in, so the
+     * reservation and the render cannot disagree — a row sized for one line with two
+     * lines drawn into it is exactly how the previous version produced overlapping
+     * text between adjacent rows.
+     */
+    doc.font(fonts.body).fontSize(7.5);
+    const descLines = Math.min(
+      DESC_MAX_LINES,
+      Math.max(1, Math.ceil(doc.widthOfString(r.description) / (COLS[1]!.w - 10))),
+    );
+    const rowH = descLines > 1 ? 30 : 21;
     if (y + rowH > contentBottom()) {
       doc.addPage();
       y = doc.page.margins.top;
@@ -650,8 +806,21 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     doc.font(fonts.body).fontSize(7).fillColor(INK);
     put(dateTime(r.date), COLS[0]!);
 
+    /*
+     * The description WRAPS, and is bounded by height.
+     *
+     * `lineBreak` must be true for `ellipsis` to do anything at all — with it false,
+     * pdfkit ignores the ellipsis and overflows the column, which is what printed
+     * description text across the Channel and Reference columns. `height` caps it at
+     * two lines so a pathological note cannot push into the next row.
+     */
     doc.fontSize(7.5);
-    put(r.description, COLS[1]!, { ellipsis: true });
+    put(r.description, COLS[1]!, {
+      lineBreak: true,
+      ellipsis: true,
+      height: DESC_MAX_LINES * 9.5,
+      lineGap: 0.5,
+    });
 
     doc.fontSize(6.5).fillColor(MUTED);
     put(r.channel, COLS[2]!, { ellipsis: true });
@@ -677,8 +846,15 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
      * single short word and always leaves the second line free.
      */
     if (r.status !== "Successful") {
+      /*
+       * Placed relative to THIS row's height, not at a fixed offset.
+       *
+       * `y + 12` was hardcoded, so on a two-line row the badge landed on the second
+       * line of the channel text, and on a one-line row it sat below the rule. It now
+       * hangs off the bottom of whatever height the row actually took.
+       */
       doc.font(fonts.bold).fillColor("#B45309").fontSize(5.5)
-        .text(r.status.toUpperCase(), left + COLS[0]!.w + COLS[1]!.w + 5, y + 12, {
+        .text(r.status.toUpperCase(), left + COLS[0]!.w + COLS[1]!.w + 5, y + rowH - 9, {
           width: COLS[2]!.w - 10,
           lineBreak: false,
         });

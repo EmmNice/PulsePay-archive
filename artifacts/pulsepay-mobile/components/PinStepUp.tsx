@@ -127,12 +127,32 @@ export function PinStepUp({
         The attempt budget, only once the server has actually reported it.
         Never guessed — a made-up count either alarms a customer who has plenty of
         attempts left or reassures one who has none.
+
+        The LAST attempt is escalated deliberately. The consequence of getting it wrong
+        is not another error message, it is losing every money-out action for 24 hours
+        — and a customer three digits into a fourth guess has no way to know they are
+        one keystroke from that unless it is said plainly. A quiet grey line reading
+        "1 attempt remaining" is not proportionate to what is about to happen.
       */}
       {typeof attemptsLeft === 'number' && attemptsLeft > 0 ? (
-        <Text style={[styles.attempts, { color: colors.mutedForeground }]}>
-          {attemptsLeft} attempt{attemptsLeft === 1 ? '' : 's'} remaining before money-out is paused
-          for 24 hours.
-        </Text>
+        attemptsLeft === 1 ? (
+          <View
+            style={[
+              styles.lastAttempt,
+              { backgroundColor: `${colors.destructive}14`, borderColor: `${colors.destructive}3D` },
+            ]}
+          >
+            <Feather name="alert-triangle" size={15} color={colors.destructive} />
+            <Text style={[styles.lastAttemptText, { color: colors.destructive }]}>
+              This is your last attempt. One more incorrect PIN pauses transfers, card funding
+              and withdrawals for 24 hours. Use “Forgot PIN” instead if you are unsure.
+            </Text>
+          </View>
+        ) : (
+          <Text style={[styles.attempts, { color: colors.mutedForeground }]}>
+            {attemptsLeft} attempts remaining before money-out is paused for 24 hours.
+          </Text>
+        )
       ) : null}
 
       <Text style={[styles.footer, { color: colors.mutedForeground }]}>
@@ -160,6 +180,21 @@ const styles = StyleSheet.create({
     fontSize: 12,
     textAlign: 'center',
     marginTop: -6,
+  },
+  lastAttempt: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginTop: -6,
+  },
+  lastAttemptText: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 12.5,
+    lineHeight: 18,
+    flex: 1,
   },
   footer: {
     fontFamily: 'PlusJakartaSans_400Regular',

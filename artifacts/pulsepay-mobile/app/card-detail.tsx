@@ -302,18 +302,54 @@ export default function CardDetailScreen() {
     }
   };
 
-  /** Freeze / unfreeze. Never PIN-gated: a protective action must be instant. */
+  /**
+   * Freeze / unfreeze. Never PIN-gated: a protective action must be instant.
+   *
+   * ## Why the update is optimistic
+   *
+   * Somebody freezing a card is usually reacting to something — a charge they do not
+   * recognise, a phone they have just realised is missing. In that moment the round
+   * trip to the issuer is the difference between "it worked" and "did that go
+   * through?", and a customer who is unsure taps again. So the card graphic changes
+   * IMMEDIATELY: it goes to the dark frozen colourway with a CARD FROZEN pill across
+   * it, which is a change nobody can miss.
+   *
+   * A success haptic fires alongside it — `notificationAsync`, not the lighter
+   * `impactAsync` that was here, because this is a confirmation of a security action
+   * rather than a button acknowledgement, and it needs to be felt when the phone is
+   * being looked at rather than held.
+   *
+   * If the issuer refuses, the optimistic value is rolled back explicitly. Leaving a
+   * card LOOKING frozen when it is still live is far worse than a moment's lag —
+   * that is a customer believing they are protected when they are not.
+   */
   const toggleFreeze = async () => {
     if (!card) return;
     const freezing = card.status === 'active';
+    const previous = card.status;
+    const optimistic = freezing ? 'frozen' : 'active';
+
     setBusy(true);
+    // Paint the new state now, before the network is involved.
+    queryClient.setQueryData<Card[]>(['cards'], (list) =>
+      (list ?? []).map((c) => (c.cardId === cardId ? { ...c, status: optimistic } : c)),
+    );
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+
     try {
       await api.post(`/api/cards/${cardId}/${freezing ? 'freeze' : 'unfreeze'}`, {});
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       await refreshCard();
       setMode('detail');
     } catch (err: any) {
-      Alert.alert('Could not update card', toUserMessage(err, 'card'));
+      // Roll back — a card that only LOOKS frozen is a false sense of safety.
+      queryClient.setQueryData<Card[]>(['cards'], (list) =>
+        (list ?? []).map((c) => (c.cardId === cardId ? { ...c, status: previous } : c)),
+      );
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Alert.alert(
+        freezing ? 'Card is NOT frozen' : 'Card is still frozen',
+        `${toUserMessage(err, 'card')}\n\nYour card was not changed. Please try again, or contact support if this keeps happening.`,
+      );
     } finally {
       setBusy(false);
     }
@@ -911,24 +947,53 @@ export default function CardDetailScreen() {
                     label="Delete Card"
                     hint="Permanently remove this card — cannot be undone"
                     destructive
-                    onPress={() =>
+                    /*
+                     * Names the card, states the balance, and says what happens to it.
+                     *
+                     * IMPORTANT correction to how this is often described: terminating
+                     * does NOT sweep the balance back to the wallet. The card is
+                     * cancelled at the issuer and the money is stranded until support
+                     * recovers it. Telling a customer their balance "will stay in your
+                     * main wallet" would be a false assurance that costs them real
+                     * money, so this says the opposite, in the imperative, and blocks
+                     * the action while there is anything left on the card.
+                     */
+                    onPress={() => {
+                      const label = `${card.cardType?.trim() || 'Card'} ending ${last4}`;
+                      if (balance > 0) {
+                        Alert.alert(
+                          'Withdraw your balance first',
+                          `${label} still holds ${formatCardAmount(balance, card.currency)}.\n\n` +
+                            'Terminating does NOT move this money for you. The card is cancelled at ' +
+                            'the issuer and the balance can only be recovered by contacting support.\n\n' +
+                            'Withdraw it to your PulsePay wallet, then terminate.',
+                          [
+                            { text: 'Cancel', style: 'cancel' },
+                            {
+                              text: 'Withdraw now',
+                              onPress: () => { setActionError(''); setWithdrawAmount(''); setMode('withdraw'); },
+                            },
+                          ],
+                        );
+                        return;
+                      }
                       Alert.alert(
                         'Terminate this card?',
-                        'The card will be cancelled with our card issuer and will stop working immediately.\n\n' +
-                          'This cannot be undone — a terminated card can never be reactivated.\n\n' +
-                          (balance > 0
-                            ? `You still have ${formatCardAmount(balance, card.currency)} on this card. Withdraw it first — terminating does not move funds for you.`
-                            : 'Withdraw any remaining balance first: terminating does not move funds for you.'),
+                        `${label}\nBalance: ${formatCardAmount(balance, card.currency)}\n\n` +
+                          'It will be cancelled with our card issuer and stop working immediately — ' +
+                          'including for any merchant that bills it on a subscription.\n\n' +
+                          'This cannot be undone. A terminated card can never be reactivated, and you ' +
+                          'will need to create a new one.',
                         [
                           { text: 'Cancel', style: 'cancel' },
                           {
-                            text: 'Continue',
+                            text: 'Terminate',
                             style: 'destructive',
                             onPress: () => { resetPinState(); setMode('terminate-pin'); },
                           },
                         ],
-                      )
-                    }
+                      );
+                    }}
                     last
                   />
                 </View>
@@ -960,10 +1025,22 @@ export default function CardDetailScreen() {
                       This is your CARD PIN
                     </Text>
                     <Text style={[styles.pinExplainBody, { color: colors.mutedForeground }]}>
-                      You'll use it at ATMs, on POS terminals and for online card payments.
-                      It is <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>not</Text> your
-                      PulsePay transaction PIN, and it never authorises anything inside the app.
+                      Your <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>Card PIN</Text> is
+                      for shop, POS and ATM payments.{'\n'}
+                      Your <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>Transaction PIN</Text>{' '}
+                      is the master code for moving money — transfers, funding this card, and
+                      withdrawals.
                     </Text>
+                    {/*
+                      Shown EVERY time, not once.
+
+                      A first-run tooltip is the right pattern for teaching a gesture, and the
+                      wrong one for distinguishing two secrets: the cost of forgetting is that a
+                      customer types the code that moves their money into a prompt that stores it
+                      as their POS PIN. That mistake is silent, and somebody who sets a card PIN
+                      twice a year will have forgotten by the second time. Two lines of standing
+                      copy is a small price for never having to rely on them remembering.
+                    */}
                   </View>
                 </View>
 

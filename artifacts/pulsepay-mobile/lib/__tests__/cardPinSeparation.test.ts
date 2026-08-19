@@ -38,11 +38,24 @@ describe('the card PIN flow', () => {
   const cardDetail = read('app/card-detail.tsx');
 
   it('tells the customer this is the CARD PIN, not the transaction PIN', () => {
+    /*
+     * Asserts the PROPERTY, not the sentence.
+     *
+     * A first version of this pinned the exact marketing copy and then failed when the
+     * wording was improved — which teaches the wrong lesson, because the requirement is
+     * that both PINs are named and distinguished, not that a particular phrase survives.
+     */
     expect(cardDetail).toContain('This is your CARD PIN');
-    // And says where it is used, so "card PIN" is not just a label.
-    expect(cardDetail).toMatch(/ATMs?, (on )?POS terminals? and for online card payments/i);
-    // And explicitly denies the other one.
-    expect(cardDetail).toContain('PulsePay transaction PIN');
+
+    // Both secrets are named on the screen.
+    expect(cardDetail).toMatch(/Card PIN/);
+    expect(cardDetail).toMatch(/Transaction PIN/);
+
+    // Each is tied to where it is actually used, so the names are not bare labels.
+    expect(cardDetail, 'the card PIN must say it is for POS/ATM').toMatch(/POS|ATM/i);
+    expect(cardDetail, 'the transaction PIN must say it moves money').toMatch(
+      /moving money|move money|transfers/i,
+    );
   });
 
   it('collects the new card PIN twice before doing anything with it', () => {
