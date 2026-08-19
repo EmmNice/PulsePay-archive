@@ -229,6 +229,108 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
   });
 
+  // ── PulseAssist support chat ─────────────────────────────────────────────
+  /**
+   * Pre-ticket AI chat. The customer talks to PulseAssist before filing a case.
+   * If the assistant decides it cannot resolve the issue it appends [HANDOVER],
+   * and we automatically create a ticket and escalate to a human agent.
+   */
+  app.post("/api/support/chat", isAuthenticated, async (req: any, res) => {
+    try {
+      const { message, history } = req.body ?? {};
+      if (!message?.trim()) {
+        res.status(400).json({ message: "Message required" });
+        return;
+      }
+
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) {
+        res.status(404).json({ message: "Account not found" });
+        return;
+      }
+
+      // Build context identical to /api/ai/chat
+      const tierNames: Record<number, string> = {
+        0: "Unverified",
+        1: "Tier 1 (BVN verified)",
+        2: "Tier 2 (Full KYC)",
+        3: "Tier 3 (Premium)",
+      };
+      const context = [
+        `User: ${user.firstName || "User"}`,
+        `KYC: ${tierNames[(user as any).kycTier ?? 0] ?? "Unverified"}`,
+        `BVN verified: ${(user as any).bvnVerified ? "Yes" : "No"}`,
+        `NIN verified: ${(user as any).ninVerified ? "Yes" : "No"}`,
+      ].join(" | ");
+
+      const result = await AIService.askGeneralAssistant({
+        message: String(message).trim(),
+        context,
+        isAuthenticated: true,
+      });
+
+      // Detect [HANDOVER] signal (pattern from AIService.assistWithTicket)
+      const handover = /\[HANDOVER\]\s*$/i.test(result.reply);
+      const cleanReply = result.reply.replace(/\[HANDOVER\]\s*$/i, "").trim();
+
+      if (handover) {
+        // Build a description from the conversation history
+        const historyLines = Array.isArray(history)
+          ? history
+              .slice(-10)
+              .map((h: { role?: string; text?: string }) =>
+                `${h.role === "user" ? "Customer" : "PulseAssist"}: ${h.text ?? ""}`,
+              )
+              .join("\n")
+          : "";
+        const description = historyLines
+          ? `${historyLines}\nCustomer: ${String(message).trim()}\nPulseAssist: ${cleanReply}`
+          : `Customer: ${String(message).trim()}\nPulseAssist: ${cleanReply}`;
+
+        const actor = actorFromUser(user);
+        const ticket = await TicketService.create(
+          {
+            userId,
+            source: "app",
+            category: "general",
+            issueType: "question",
+            subject: "Escalated from PulseAssist chat",
+            description,
+          },
+          actor,
+        );
+
+        if (ticket) {
+          await TicketService.escalate(
+            ticket.id,
+            { type: "ai", name: "PulseAssist" },
+            "PulseAssist determined this issue requires human assistance",
+          );
+        }
+
+        res.json({
+          reply: cleanReply,
+          handover: true,
+          ticketReference: ticket?.reference ?? null,
+        });
+        return;
+      }
+
+      res.json({
+        reply: cleanReply,
+        handover: false,
+        ...(result.degraded ? { degraded: true } : {}),
+      });
+    } catch (e: any) {
+      console.error("[Support Chat] Error:", e?.message);
+      res.status(500).json({
+        reply: "PulseAssist is temporarily unavailable. Please report your issue directly.",
+        handover: false,
+      });
+    }
+  });
+
   // ── Customer: create ────────────────────────────────────────────────────
   app.post("/api/support/tickets", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {

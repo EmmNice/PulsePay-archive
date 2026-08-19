@@ -1,0 +1,26 @@
+{
+  "id": "FEAT-002",
+  "type": "fix",
+  "description": "Card Funding error differentiation and FLW_PUBLIC_KEY. The catch-all 503 'Card funding is temporarily unavailable' at POST /api/wallet/fund-card/initialize hides the real cause. Differentiate three failure modes: (1) Flutterwave not configured (missing FLW_SECRET_KEY), (2) provider rejected the request, (3) network error. Also return publicKey from FLW_PUBLIC_KEY in successful responses for frontend inline checkout.",
+  "status": "pending",
+  "steps": [
+    "1. Modify the catch block in POST /api/wallet/fund-card/initialize (routes.ts around line 12153): Instead of a blanket 503, inspect the error: (a) If it is a FlutterwaveError with message containing 'not configured' or httpStatus 503 with the config message, return 503 { message: 'Flutterwave is not configured', code: 'PROVIDER_NOT_CONFIGURED' }, (b) If it is a FlutterwaveError with httpStatus 4xx (provider rejection), return 502 { message: 'Flutterwave rejected the request: <error.message>', code: 'PROVIDER_REJECTED' }, (c) If it is a FlutterwaveError with httpStatus 0 (network failure), return 503 { message: 'Could not reach the payment provider. Please try again.', code: 'PROVIDER_NETWORK_ERROR' }, (d) Otherwise, keep the generic 503 message as fallback.",
+    "2. Import PaymentConfig (which has flutterwave.publicKey reading FLW_PUBLIC_KEY) and include publicKey in the successful response. In the FlutterwaveAdapter.initializeCardPayment, add publicKey to the returned DTO. The route already returns init.publicKey in the response (line 12150), so update CardPaymentInitDTO to include an optional publicKey field, and have FlutterwaveAdapter populate it from PaymentConfig.flutterwave.publicKey when available.",
+    "3. Add/update the CardPaymentInitDTO type in artifacts/api-server/src/payment/types/dtos.ts to include publicKey?: string.",
+    "4. Update FlutterwaveAdapter.initializeCardPayment to return publicKey from PaymentConfig when flutterwaveEnabled is true.",
+    "5. Add a test in the api-server test suite verifying the differentiated error messages for each case."
+  ],
+  "acceptance_criteria": [
+    "When FLW_SECRET_KEY is not set and a card funding request comes in, the response says 'Flutterwave is not configured' with code PROVIDER_NOT_CONFIGURED",
+    "When Flutterwave returns a 4xx error, the response says 'Flutterwave rejected the request' with code PROVIDER_REJECTED",
+    "When there is a network error reaching Flutterwave, the response says 'Could not reach the payment provider' with code PROVIDER_NETWORK_ERROR",
+    "Successful card funding init responses include publicKey field (from FLW_PUBLIC_KEY env var) when available",
+    "TypeScript compiles without errors"
+  ],
+  "verification": [
+    "pnpm --filter @workspace/api-server run typecheck",
+    "cd artifacts/api-server && ./node_modules/.bin/vitest run"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

@@ -1,0 +1,24 @@
+{
+  "id": "FEAT-004",
+  "type": "fix",
+  "description": "Mobile sync - Ensure mobile has PulseAssist branding, headset icon change, and consistent support page. The web support page uses <Headset /> from lucide-react and shows 'Powered by PulseAssist' while mobile shows 'Powered by Pulse Assist' (space). Sync the mobile to match: fix the subtitle text to 'Powered by PulseAssist' (no space), and optionally use a custom PulseAssistMark-style icon if feasible in React Native.",
+  "status": "pending",
+  "steps": [
+    "1. Fix branding text in artifacts/pulsepay-mobile/app/support/index.tsx: Change ScreenHeader subtitle from 'Powered by Pulse Assist' to 'Powered by PulseAssist' (no space, matching web).",
+    "2. The web support page uses a Headset icon from lucide-react. The mobile uses the ScreenHeader component which likely has its own icon handling. Since the web changed to use a custom PulseAssistMark (or Headset icon with PulseAssist text), verify the mobile header presents consistently. If the ScreenHeader supports an icon prop, use the Feather 'headphones' icon (closest to lucide Headset).",
+    "3. The mobile support chatbot integration was done in FEAT-001. Verify the chat is accessible from the mobile support page and uses the PulseAssist branding.",
+    "4. Run mobile typecheck and tests to confirm no regressions."
+  ],
+  "acceptance_criteria": [
+    "Mobile support page subtitle reads 'Powered by PulseAssist' (no space)",
+    "Mobile support page has consistent branding with the web version",
+    "TypeScript compiles without errors for mobile",
+    "Mobile tests pass"
+  ],
+  "verification": [
+    "pnpm --filter @workspace/pulsepay-mobile run typecheck",
+    "pnpm --filter @workspace/pulsepay-mobile run test"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

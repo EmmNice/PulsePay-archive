@@ -1,0 +1,7 @@
+{
+  "task_id": "task-support-chatbot-card-funding-9psb-mobile-sync",
+  "task_description": "Four-part feature set: (1) AI support chatbot on web and mobile support pages that can escalate to human agents, (2) Card funding error differentiation showing specific failure reasons instead of a generic 503, (3) 9PSB documentation updates with confirmed answers and KYC resubmit capability for declined customers, (4) Mobile sync to match web PulseAssist branding.",
+  "status": "in_progress",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004"],
+  "blocked_reason": null
+}

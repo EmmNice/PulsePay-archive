@@ -58,6 +58,27 @@ export default function SupportHomeScreen() {
         refreshing={isRefetching}
         ListHeaderComponent={
           <View style={styles.headerBlock}>
+            {/* Ask PulseAssist */}
+            <TouchableOpacity
+              style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
+              onPress={() => router.push('/support/chat')}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+            >
+              <View style={styles.chatCardHeader}>
+                <View style={[styles.chatIcon, { backgroundColor: `${colors.primary}18` }]}>
+                  <Feather name="message-circle" size={18} color={colors.primary} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.cardTitle, { color: colors.foreground }]}>Ask PulseAssist</Text>
+                  <Text style={[styles.chatSubtitle, { color: colors.mutedForeground }]}>
+                    Get instant answers or escalate to our team
+                  </Text>
+                </View>
+                <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+              </View>
+            </TouchableOpacity>
+
             {/* Primary action */}
             <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <Text style={[styles.cardTitle, { color: colors.foreground }]}>Something gone wrong?</Text>
@@ -202,6 +223,9 @@ const styles = StyleSheet.create({
   list: { paddingHorizontal: 20, paddingTop: 4 },
   headerBlock: { gap: 18, paddingBottom: 12 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16 },
+  chatCardHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  chatIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  chatSubtitle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
   cardTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
   cardBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20, marginTop: 6 },
   casesHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

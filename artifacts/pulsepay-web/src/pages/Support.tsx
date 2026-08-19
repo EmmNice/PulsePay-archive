@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/hooks/use-auth";
 import { apiRequest } from "@/lib/queryClient";
 import { CreateTicket } from "@/features/support/CreateTicket";
+import { SupportChat } from "@/features/support/SupportChat";
 import type { SupportTicket } from "@/features/support/types";
 
 /**
@@ -109,6 +110,9 @@ export default function Support() {
             <p className="mt-0.5 text-label text-muted-foreground">Powered by PulseAssist</p>
           </div>
         </div>
+
+        {/* ── PulseAssist Chat ─────────────────────────────────────────────── */}
+        <SupportChat />
 
         {/* ── Primary action ───────────────────────────────────────────────── */}
         <Card className="px-card py-card">
