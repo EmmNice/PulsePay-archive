@@ -6226,7 +6226,38 @@ export async function registerRoutes(
   // Never logged to audit trail to avoid PCI violations. Only available to card owner.
   // financialLimiter is applied because this endpoint hands out payment credentials:
   // it previously had no rate limit at all and could be polled freely.
-  app.get("/api/cards/:cardId/reveal", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
+  /*
+   * POST, not GET, and PIN-gated.
+   *
+   * ## Why the method changed
+   *
+   * This has to carry a PIN in the body, and a GET with a body is not reliably
+   * transmitted. It is also not a cacheable read: it hands out payment
+   * credentials, and it must never sit in a proxy cache or a browser history entry.
+   * The GET form is kept below as a permanent 410 so an older client fails with an
+   * explanation rather than a confusing 404.
+   *
+   * ## Why the PIN is enforced HERE
+   *
+   * It was enforced only in the web client, as a gate over the whole cards
+   * section. That is not a control: it is a branch in JavaScript we ship to the
+   * customer's browser, so anyone who wanted the PAN could call this endpoint
+   * directly with nothing but a session cookie and skip it entirely. Meanwhile a
+   * customer who only wanted to check their card balance was made to type a PIN
+   * they did not need to — the worst of both, a prompt that inconveniences the
+   * honest and stops nobody.
+   *
+   * A full PAN plus CVV is spendable anywhere on the internet. That makes revealing
+   * it strictly more dangerous than the wallet transfers already behind
+   * `requirePinForDebit`, so it gets the same gate — which also means a stolen
+   * session alone is not enough to lift a customer's card credentials.
+   *
+   * `requirePinForDebit` refuses an account with no PIN configured
+   * (PIN_SETUP_REQUIRED) rather than waving it through. That is deliberate and
+   * consistent with money-out: an account that cannot authorise a debit should not
+   * be able to export a credential that authorises debits elsewhere.
+   */
+  app.post("/api/cards/:cardId/reveal", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -6234,6 +6265,21 @@ export async function registerRoutes(
         .where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
       if (card.status === "terminated") { res.status(403).json({ message: "Card is terminated" }); return; }
+
+      /*
+       * Record every reveal.
+       *
+       * The card credentials themselves are never logged — that would be the PCI
+       * violation this endpoint is careful to avoid — but the FACT of a reveal is
+       * exactly what a customer disputing a fraudulent charge needs, and what
+       * shows whether a session was used to lift a PAN.
+       */
+      logSecurityEvent("card_credentials_revealed", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: "/api/cards/:cardId/reveal",
+        details: `Full credentials revealed for card ···${card.maskedNumber?.slice(-4) ?? "????"}`,
+      }).catch(() => {});
 
       /*
        * PAN is decrypted here and nowhere else. CVV is NOT stored (PCI DSS
@@ -6302,6 +6348,21 @@ export async function registerRoutes(
     } catch (e: any) {
       internalError(res, e, "Failed to reveal card details");
     }
+  });
+
+  /*
+   * The former GET form, retired.
+   *
+   * Answered explicitly rather than left to fall through to a 404, because a 404
+   * on a route that used to work reads as "your card is missing" — the most
+   * alarming possible message for a customer looking at their own card. An older
+   * client build gets a sentence that tells them what to do instead.
+   */
+  app.get("/api/cards/:cardId/reveal", isAuthenticated, (_req: any, res) => {
+    res.status(410).json({
+      code: "CARD_REVEAL_METHOD_CHANGED",
+      message: "Please update the PulsePay app to view your full card details.",
+    });
   });
 
   /**

@@ -81,17 +81,53 @@ export interface Card {
   currency: string;
   /** Numeric balance as string from backend */
   balance: string | number;
-  status: 'active' | 'frozen' | 'terminated';
+  status: 'active' | 'frozen' | 'terminated' | 'pending';
   alertsEnabled?: boolean;
   createdAt?: string;
+  /** Embossed name. Web prints this on the card as CARD HOLDER. */
+  nameOnCard?: string | null;
+  /** Card network, e.g. "MASTERCARD". Drives which network mark is drawn. */
+  cardType?: string | null;
+  /** Whether a card PIN has been set — presence flag only, never the hash. */
+  cardPinHash?: string | null;
+  onlinePaymentsEnabled?: boolean;
+  contactlessEnabled?: boolean;
+  spendingLimitUsd?: number | string | null;
 }
 
 export interface CardReveal {
   /** Full card number with spaces, e.g. "5412 1234 5678 9012" */
   fullCardNumber: string;
-  cvv: string;
+  /** Omitted rather than faked when the issuer does not supply it. */
+  cvv?: string;
+  cvvAvailable?: boolean;
   expiryMonth: string;
   expiryYear: string;
+}
+
+/** GET /api/cards/pricing — what a card costs, before the customer commits. */
+export interface CardPricing {
+  ngnPerUsd?: number | null;
+  issuance: Record<string, { amountNgn: number; priced: string }>;
+  maintenance: Record<
+    string,
+    {
+      amountNgn: number;
+      priced: string;
+      everyDays: number | null;
+      freeForFirstDays: number | null;
+    }
+  >;
+  nonPayment?: { warningAfterDays?: number | null; terminatedAfterDays?: number | null };
+}
+
+/** A merchant holding a stored-credential token against a card. */
+export interface MerchantToken {
+  id: string;
+  merchantName: string;
+  status?: string;
+  lastUsedAt?: string | null;
+  createdAt?: string | null;
 }
 
 export interface Vault {

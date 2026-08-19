@@ -68,6 +68,16 @@ export type SecurityEventType =
    * case it does not.
    */
   | "kyc_upgrade_status_disagreement"
+  /*
+   * A customer revealed their own full PAN and CVV.
+   *
+   * The credentials are never logged — that is the PCI violation the reveal
+   * endpoint exists to avoid — but the FACT of a reveal is what a customer
+   * disputing a fraudulent charge needs, and what shows whether a stolen session
+   * was used to lift a card credential. Legitimate and common, so "low"; its value
+   * is as a trail, not an alert.
+   */
+  | "card_credentials_revealed"
   | "card_pin_set"
   | "card_controls_updated"
   | "card_token_revoked"
@@ -221,6 +231,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   kyc_upgrade_status_unrecognised: "high",
   // A possibly-approved customer left on their old tier. Alerts.
   kyc_upgrade_status_disagreement: "high",
+  card_credentials_revealed: "low",
   card_pin_set: "low",
   card_controls_updated: "low",
   card_token_revoked: "medium",

@@ -1,0 +1,149 @@
+import React from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import { useColors } from '@/hooks/useColors';
+import { PinPad } from '@/components/PinPad';
+
+/**
+ * A transaction-PIN prompt that says WHY it is asking.
+ *
+ * ## Why this exists
+ *
+ * The PIN pad used to appear on the funding screen at the same time as the amount
+ * field, with the bare label "Enter PIN to confirm". Two things went wrong with
+ * that, and both were reported:
+ *
+ *   1. **It asked before it needed to.** A customer who had not yet typed an
+ *      amount could enter their PIN, and the handler verified the PIN FIRST and
+ *      checked the amount afterwards — so a missing amount surfaced as
+ *      "Enter a valid amount" printed directly under the PIN dots. It reads as
+ *      "your PIN is wrong". Worse, it had already spent a real attempt against a
+ *      counter that pauses money-out for 24 hours after five failures. An amount
+ *      typo could cost a customer a day of transfers.
+ *
+ *   2. **It never explained itself.** A PIN prompt with no stated reason trains
+ *      people to type their PIN whenever something asks, which is exactly the
+ *      habit that makes phishing work. If we want the PIN to mean something, the
+ *      customer has to know what they are authorising.
+ *
+ * So this component is only ever rendered once the thing being authorised is
+ * fully known and valid, and it always states what the PIN will do. `summary` is
+ * the specific action in the customer's own terms — "Fund your card with ₦5,000
+ * ($2.99)" — not a generic "confirm".
+ *
+ * ## What it does not do
+ *
+ * It does not verify anything. The PIN is handed to the caller, which sends it
+ * with the operation itself so the SERVER verifies it exactly once, as part of the
+ * debit. The previous flow called `/api/pin/verify` and then posted the debit
+ * without the PIN, which meant two separate things happened: a client-side check
+ * that proved nothing, and a server-side gate that was never satisfied — so
+ * funding failed with PIN_REQUIRED even when the customer typed the right PIN.
+ */
+export function PinStepUp({
+  summary,
+  onComplete,
+  error,
+  loading,
+  attemptsLeft,
+  note,
+}: {
+  /** What the PIN authorises, stated concretely. */
+  summary: string;
+  onComplete: (pin: string) => void;
+  error?: string;
+  loading?: boolean;
+  /** Remaining attempts, when the server has told us. */
+  attemptsLeft?: number | null;
+  /** Extra reassurance under the summary, e.g. where the money goes. */
+  note?: string;
+}) {
+  const colors = useColors();
+
+  return (
+    <ScrollView
+      contentContainerStyle={styles.wrap}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+    >
+      {/*
+        What the PIN is for, before the keypad. Stated as the action itself so the
+        customer is authorising something specific rather than answering a prompt.
+      */}
+      <View
+        style={[
+          styles.reason,
+          { backgroundColor: `${colors.primary}0F`, borderColor: `${colors.primary}2E`, borderRadius: 16 },
+        ]}
+      >
+        <View style={[styles.shield, { backgroundColor: `${colors.primary}1F` }]}>
+          <Feather name="shield" size={18} color={colors.primary} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.reasonTitle, { color: colors.foreground }]}>
+            Confirm with your transaction PIN
+          </Text>
+          <Text style={[styles.reasonBody, { color: colors.mutedForeground }]}>{summary}</Text>
+          {note ? (
+            <Text style={[styles.reasonNote, { color: colors.mutedForeground }]}>{note}</Text>
+          ) : null}
+        </View>
+      </View>
+
+      <PinPad
+        onComplete={onComplete}
+        /*
+         * Deliberately blank: the panel above already says what this authorises,
+         * and repeating "Enter PIN to confirm" here would be the generic prompt
+         * this component exists to replace.
+         */
+        label=""
+        error={error}
+        loading={loading}
+      />
+
+      {/*
+        The attempt budget, only once the server has actually reported it.
+        Never guessed — a made-up count either alarms a customer who has plenty of
+        attempts left or reassures one who has none.
+      */}
+      {typeof attemptsLeft === 'number' && attemptsLeft > 0 ? (
+        <Text style={[styles.attempts, { color: colors.mutedForeground }]}>
+          {attemptsLeft} attempt{attemptsLeft === 1 ? '' : 's'} remaining before money-out is paused
+          for 24 hours.
+        </Text>
+      ) : null}
+
+      <Text style={[styles.footer, { color: colors.mutedForeground }]}>
+        PulsePay will never ask for your PIN by call, SMS or email.
+      </Text>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: { gap: 18, paddingBottom: 24 },
+  reason: {
+    flexDirection: 'row',
+    gap: 12,
+    padding: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'flex-start',
+  },
+  shield: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  reasonTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  reasonBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, marginTop: 3 },
+  reasonNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17, marginTop: 6 },
+  attempts: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 12,
+    textAlign: 'center',
+    marginTop: -6,
+  },
+  footer: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 11.5,
+    textAlign: 'center',
+    lineHeight: 17,
+  },
+});

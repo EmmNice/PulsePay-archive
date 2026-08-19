@@ -209,16 +209,18 @@ describe("call sites cannot truthy-test the outcome object", () => {
     expect(unlock).toContain("if (result.unlocked)");
   });
 
-  it("every money screen checks .valid on the PIN result", () => {
+  it("every screen that verifies a PIN client-side checks .valid on the result", () => {
     /*
      * Same class of bug, worse consequence: `if (!valid)` on an object is always
      * false, so a WRONG PIN would have been accepted and the payment submitted.
+     *
+     * `card-detail.tsx` is deliberately NOT in this list any more — see the test
+     * below. It no longer verifies a PIN on the client at all.
      */
     for (const screen of [
       "app/send-internal.tsx",
       "app/send-external.tsx",
       "app/vault-detail.tsx",
-      "app/card-detail.tsx",
     ]) {
       const source = read(screen);
       expect(source, `${screen} must not truthy-test the PIN result object`).not.toMatch(
@@ -226,6 +228,71 @@ describe("call sites cannot truthy-test the outcome object", () => {
       );
       expect(source, `${screen} must check .valid`).toContain("if (!pinCheck.valid)");
     }
+  });
+
+  it("card funding sends the PIN to the server instead of checking it locally", () => {
+    /*
+     * A stronger guarantee than checking `.valid`, and the fix for a real bug.
+     *
+     * Card funding used to call `verifyPin()` and then post the debit WITHOUT the
+     * PIN. Two separate things happened: a client-side check that proved nothing to
+     * the server, and `requirePinForDebit` on the route — which reads
+     * `req.body.pin` — never being satisfied. Every funding attempt was refused
+     * with PIN_REQUIRED even when the customer typed the correct PIN.
+     *
+     * Sending the PIN with the debit means the server verifies it exactly once, as
+     * part of the operation it authorises, so one attempt is spent per real
+     * attempt rather than two round trips disagreeing about what happened.
+     */
+    const source = read("app/card-detail.tsx");
+    /*
+     * Comments stripped before the absence checks. The fix is documented in place
+     * and that documentation necessarily names the endpoint it stopped calling, so
+     * a bare `not.toContain` would match the explanation rather than any code — a
+     * test that fails precisely because the change was explained.
+     */
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+    // No client-side verification of the transaction PIN remains.
+    expect(code).not.toMatch(/await\s+verifyPin\(/);
+    expect(code).not.toContain("/api/pin/verify");
+
+    // The fund request carries the PIN.
+    const fundCall = code.slice(code.indexOf("/api/cards/${cardId}/fund"));
+    expect(fundCall.slice(0, 260)).toContain("pin,");
+
+    // So does reveal, which is now PIN-gated server-side because a full PAN and
+    // CVV are spendable anywhere online.
+    expect(source).toMatch(/\/reveal`, \{ pin \}/);
+  });
+
+  it("card funding validates the amount BEFORE it asks for a PIN", () => {
+    /*
+     * The reported bug: the amount field and the PIN pad were on screen together
+     * and the handler verified the PIN first, so a missing amount surfaced as
+     * "Enter a valid amount" printed under the PIN dots — reading as "your PIN is
+     * wrong" — after already spending an attempt against the counter that pauses
+     * money-out for 24 hours. An amount typo could cost a day of transfers.
+     *
+     * The PIN step is now a separate mode reachable only once the amount and the FX
+     * quote are valid.
+     */
+    const source = read("app/card-detail.tsx");
+
+    // A distinct step, gated on a validity flag.
+    expect(source).toContain("fundAmountValid");
+    expect(source).toMatch(/disabled=\{!fundAmountValid\}/);
+    expect(source).toContain("'fund-pin'");
+
+    /*
+     * And the PIN step states what it authorises, rather than a bare prompt.
+     * Anchored on the RENDER site — `mode === 'fund-pin'` also appears in the FX
+     * query's `enabled` condition, which is not what this is about.
+     */
+    expect(source).toContain("PinStepUp");
+    const pinStep = source.slice(source.indexOf("{mode === 'fund-pin' && ("));
+    expect(pinStep.slice(0, 700)).toContain("summary=");
+    expect(pinStep.slice(0, 700)).toContain("attemptsLeft=");
   });
 
   it("money screens surface the backend's PIN message rather than a generic one", () => {

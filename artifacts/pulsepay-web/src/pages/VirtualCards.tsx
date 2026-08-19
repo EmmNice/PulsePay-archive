@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, API_BASE, newIdempotencyKey } from "@/lib/queryClient";
+import { PinConfirmSheet } from "@/components/PinConfirmSheet";
 import { useAuth } from "@/hooks/use-auth";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { format } from "date-fns";
@@ -381,7 +382,14 @@ function CardVisual({ card, showDetails, revealedCard }: {
                 PulsePay
               </span>
               <span style={{ color: labelColor }} className="text-micro font-medium tracking-widest uppercase">
-                {card.currency} {"\u00b7"} Virtual
+                {/*
+                  "USD CARD" / "NGN CARD", not "USD · Virtual".
+                  The section this card lives in is already called Virtual Cards, so
+                  the word spent characters restating context instead of naming the
+                  thing that actually distinguishes one card from another — its
+                  currency. The mobile app prints the identical string.
+                */}
+                {card.currency} Card
               </span>
             </div>
           </div>
@@ -485,196 +493,25 @@ type ViewState =
   | { screen: "create" };
 
 // ── PIN Gate ────────────────────────────────────────────────────────────────
-/**
- * The card-access PIN gate.
+/*
+ * The blanket card-access PIN gate has been DELETED.
  *
- * `onCancel` is not optional, and that is the point. This screen had no way out:
- * it renders instead of the whole Cards page, outside `<Layout>`, so neither the
- * app header nor the bottom tab bar was on screen. Tapping the Cards tab by
- * accident meant entering your transfer PIN to get back to anything else — a
- * confirmation dialog you can only dismiss by authenticating.
+ * It rendered instead of the whole Cards page whenever the customer had a PIN,
+ * demanding one before anything was on screen. That was both too strict and worth
+ * nothing:
  *
- * The back affordance matches `features/security/PinScreen.tsx`, which is the
- * app's established pattern for a full-screen gate: an ArrowLeft ghost button in
- * a header row, with the title beside it.
+ *   • Too strict — somebody who only wanted to check a card balance had to
+ *     authorise "access to your cards", which is not an action. A PIN prompt that
+ *     names no action is how people learn to type their PIN whenever a screen asks,
+ *     which is precisely the habit phishing relies on.
+ *   • Worth nothing — it was a branch in JavaScript shipped to the browser.
+ *     Anyone who actually wanted the card credentials could call
+ *     `/api/cards/:cardId/reveal` directly with a session cookie and never meet it.
+ *
+ * Both endpoints that warrant a PIN — fund (a debit) and reveal (which hands out a
+ * spendable PAN and CVV) — now enforce it on the SERVER, and `PinConfirmSheet`
+ * collects it at the moment of the action while naming what it authorises.
  */
-function PinGate({ onUnlocked, onCancel, userId }: { onUnlocked: () => void; onCancel: () => void; userId: string }) {
-  const [digits, setDigits] = useState<string[]>([]);
-  const [error, setError] = useState("");
-  const [locked, setLocked] = useState(false);
-  const [loading, setLoading] = useState(false);
-
-  async function submit(pin: string) {
-    setLoading(true);
-    setError("");
-    try {
-      if (!userId) {
-        setError("Session error. Please refresh the page and try again.");
-        setLoading(false);
-        return;
-      }
-      // Use fetch directly so we always get the response body even on non-2xx
-      const res = await fetch(`${API_BASE}/api/pin/verify`, {
-        method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          "X-User-ID": userId,
-        },
-        body: JSON.stringify({ pin, userId }),
-        credentials: "include",
-      });
-      const data = await res.json();
-
-      if (data.noPinSet || data.valid) {
-        onUnlocked();
-        return;
-      }
-      if (data.locked) {
-        setLocked(true);
-        setError("Too many wrong attempts. Your card access is locked for 24 hours. Please contact support.");
-        setLoading(false);
-        return;
-      }
-      if (data.error) {
-        setError(data.error);
-        setDigits([]);
-        setLoading(false);
-        return;
-      }
-      setError(data.attemptsLeft != null
-        ? `Incorrect PIN. ${data.attemptsLeft} attempt${data.attemptsLeft !== 1 ? "s" : ""} remaining.`
-        : "Incorrect PIN. Please try again.");
-      setDigits([]);
-    } catch (e: any) {
-      setError("Connection error. Please check your internet and try again.");
-      setDigits([]);
-    }
-    setLoading(false);
-  }
-
-  function pressDigit(d: string) {
-    if (locked || loading) return;
-    const next = [...digits, d];
-    setDigits(next);
-    if (next.length === 4) submit(next.join(""));
-  }
-
-  function backspace() {
-    setDigits(d => d.slice(0, -1));
-    setError("");
-  }
-
-  const pad = ["1","2","3","4","5","6","7","8","9","","0","⌫"];
-
-  return (
-    <div className="min-h-screen bg-background flex flex-col px-6">
-      {/*
-        The way out. Positioned in a header row rather than floating, so it is in
-        the place a back button is on every other screen in the app.
-      */}
-      <div className="pt-5 pb-2">
-        <button
-          onClick={onCancel}
-          className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted active:scale-95 transition-all"
-          aria-label="Go back"
-          data-testid="pin-gate-back"
-        >
-          <ArrowLeft className="w-5 h-5 text-foreground" />
-        </button>
-      </div>
-
-      <div className="flex-1 flex flex-col items-center justify-center pb-16">
-      <div className="w-full max-w-xs text-center">
-        <div className="w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto mb-5">
-          <CreditCard className="w-8 h-8 text-primary" />
-        </div>
-        <h1 className="text-xl font-bold text-foreground mb-1">Enter your PIN</h1>
-        <p className="text-sm text-muted-foreground mb-8">Confirm your identity to access your cards</p>
-
-        {/* Dot indicators */}
-        <div className="flex justify-center gap-4 mb-8">
-          {[0,1,2,3].map(i => (
-            <div
-              key={i}
-              className={`w-3.5 h-3.5 rounded-full border-2 transition-all duration-150 ${
-                i < digits.length
-                  ? "bg-primary border-primary scale-110"
-                  : "border-border bg-transparent"
-              }`}
-            />
-          ))}
-        </div>
-
-        {/* Error message */}
-        {error && (
-          <p className="text-xs text-destructive font-medium mb-4 px-2">{error}</p>
-        )}
-
-        {loading && (
-          <div className="flex justify-center mb-4">
-            <Loader2 className="w-5 h-5 animate-spin text-primary" />
-          </div>
-        )}
-
-        {/* Numeric keypad */}
-        {!loading && !locked && (
-          <div className="grid grid-cols-3 gap-3">
-            {pad.map((key, i) => {
-              if (key === "") return <div key={i} />;
-              if (key === "⌫") return (
-                <button
-                  key={i}
-                  onClick={backspace}
-                  className="h-14 rounded-2xl flex items-center justify-center text-muted-foreground hover:bg-muted active:scale-95 transition-all"
-                  data-testid="pin-backspace"
-                >
-                  <svg width="20" height="16" viewBox="0 0 20 16" fill="none">
-                    <path d="M7 1L1 8l6 7h12V1H7z" stroke="currentColor" strokeWidth="1.5" fill="none"/>
-                    <path d="M12 5l4 6M16 5l-4 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
-                  </svg>
-                </button>
-              );
-              return (
-                <button
-                  key={i}
-                  onClick={() => pressDigit(key)}
-                  className="h-14 rounded-2xl bg-card border border-border/60 text-xl font-semibold text-foreground hover:bg-muted active:scale-95 transition-all shadow-sm"
-                  data-testid={`pin-key-${key}`}
-                >
-                  {key}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/*
-          A locked-out customer has no PIN to enter, so the keypad is hidden and
-          the only useful actions are leaving and getting help. Previously this
-          state showed an error above an invisible keypad with no way forward at
-          all — a dead end inside a dead end.
-        */}
-        {locked && (
-          <div className="space-y-2">
-            <button
-              onClick={onCancel}
-              className="w-full h-11 rounded-xl bg-primary-fill text-primary-foreground font-semibold text-sm active:scale-[0.98] transition-all"
-              data-testid="pin-locked-leave"
-            >
-              Go back
-            </button>
-            <Link href="/support">
-              <button className="w-full h-11 rounded-xl border border-border/60 font-semibold text-sm hover:bg-muted active:scale-[0.98] transition-all">
-                Contact support
-              </button>
-            </Link>
-          </div>
-        )}
-      </div>
-      </div>
-    </div>
-  );
-}
 
 function CardNotifications({ cardId }: { cardId: number }) {
   const { data: allNotifs = [] } = useQuery<any[]>({ queryKey: ["/api/notifications"], staleTime: 30_000 });
@@ -712,8 +549,36 @@ export default function VirtualCards() {
   const { user } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [pinUnlocked, setPinUnlocked] = useState(false);
   const [view, setView] = useState<ViewState>({ screen: "list" });
+  /**
+   * The pending action awaiting a transaction PIN.
+   *
+   * ## Why a blanket gate was the wrong shape
+   *
+   * The whole cards section used to sit behind a PIN prompt, shown before anything
+   * was on screen. That was simultaneously too strict and worth nothing:
+   *
+   *   • Too strict — a customer who only wanted to look at a balance had to
+   *     authorise "access to your cards", which is not an action, so the PIN meant
+   *     nothing at the moment they typed it. That is exactly how people learn to
+   *     enter a PIN whenever a screen asks.
+   *   • Worth nothing — it was a branch in JavaScript we hand to the browser.
+   *     Anyone who actually wanted the card credentials could call
+   *     `/api/cards/:id/reveal` directly with a session cookie and never meet it.
+   *
+   * The gate now lives on the SERVER, on the two endpoints that warrant it —
+   * funding (a debit) and reveal (which hands out a spendable PAN and CVV). This
+   * state holds whichever of those the customer has just asked for, so the prompt
+   * can name the specific thing it is authorising and pass the PIN into the request
+   * itself rather than into a separate check that proved nothing.
+   */
+  const [pinAction, setPinAction] = useState<
+    | null
+    | { kind: "fund"; card: VirtualCard; amountNgn: number; expectedUsd?: number; summary: string }
+    | { kind: "reveal"; card: VirtualCard; summary: string }
+  >(null);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [revealedCard, setRevealedCard] = useState<{ fullCardNumber: string; cvv: string } | null>(null);
   const [revealLoading, setRevealLoading] = useState(false);
@@ -729,6 +594,54 @@ export default function VirtualCards() {
 
   const hasPin = (user as any)?.hasPin ?? false;
   const [, navigate] = useLocation();
+
+  const closePinPrompt = () => {
+    setPinAction(null);
+    setPinError(null);
+    setPinAttemptsLeft(null);
+  };
+
+
+  /**
+   * Interpret a PIN-gate rejection, keeping the customer on the prompt.
+   *
+   * Returns true when the error was a PIN problem and has been shown in place.
+   * These four codes come from `pinGate.ts` and each needs different handling:
+   * a wrong PIN is retryable and carries a budget, a missing PIN is a bug on our
+   * side, no PIN configured needs a setup trip, and a lockout is not retryable at
+   * all — showing a keypad to a locked-out customer is a dead end.
+   */
+  const handlePinError = (e: any, code?: string): boolean => {
+    const body = e?.body ?? {};
+    if (code === "WRONG_PIN") {
+      setPinAttemptsLeft(typeof body.attemptsLeft === "number" ? body.attemptsLeft : null);
+      setPinError(body.message ?? "Incorrect transaction PIN.");
+      return true;
+    }
+    if (code === "PIN_REQUIRED") {
+      setPinError("Your transaction PIN is required.");
+      return true;
+    }
+    if (code === "PIN_SETUP_REQUIRED") {
+      closePinPrompt();
+      toast({
+        title: "Set your transaction PIN",
+        description: body.message ?? "Set your 4-digit transaction PIN first. Your funds are safe — this is a one-time setup.",
+      });
+      navigate("/settings");
+      return true;
+    }
+    if (code === "ACCOUNT_LOCKED") {
+      closePinPrompt();
+      toast({
+        title: "Money-out is paused",
+        description: body.message ?? "Too many incorrect PIN attempts. Money-out is paused for 24 hours.",
+        variant: "destructive",
+      });
+      return true;
+    }
+    return false;
+  };
 
   /**
    * Leaving the Cards section without unlocking it.
@@ -756,7 +669,21 @@ export default function VirtualCards() {
   };
 
   const kycTier = (user as any)?.kycTier ?? 0;
-  const canCreate = kycTier >= 1;
+  /**
+   * Tier 2, matching what the SERVER actually requires.
+   *
+   * This was `kycTier >= 1`, while `POST /api/cards/create` refuses anything below
+   * Tier 2 with `KYC_TIER_REQUIRED`. So a Tier 1 customer was shown the "New Card"
+   * button, allowed all the way through the create screen — currency chosen, fees
+   * read, price on the button — and only then told they could not do it. That is
+   * the reported "trying to add card but getting error": the client was inviting an
+   * action the server was always going to refuse.
+   *
+   * A client-side gate that disagrees with the server is worse than no gate, so
+   * this now mirrors the server's threshold exactly.
+   */
+  const MIN_CARD_TIER = 2;
+  const canCreate = kycTier >= MIN_CARD_TIER;
 
   const { data: cards = [], isLoading } = useQuery<VirtualCard[]>({ queryKey: ["/api/cards"] });
   const allCards = Array.isArray(cards) ? cards : [];
@@ -921,9 +848,23 @@ export default function VirtualCards() {
   });
 
   const fundMutation = useMutation({
-    mutationFn: ({ cardId, amount, expectedUsd }: { cardId: string; amount: number; expectedUsd?: number }) =>
+    mutationFn: ({ cardId, amount, expectedUsd, pin }: { cardId: string; amount: number; expectedUsd?: number; pin: string }) =>
       apiRequest("POST", `/api/cards/${cardId}/fund`, {
         amountNgn: amount,
+        /*
+         * The transaction PIN, sent WITH the debit.
+         *
+         * This was missing entirely, and its absence broke funding for every
+         * customer who had a PIN: the route is wrapped in `requirePinForDebit`,
+         * which reads `req.body.pin`, so every attempt was refused with
+         * `PIN_REQUIRED` and surfaced as a generic failure. The old code verified
+         * a PIN through `/api/pin/verify` and then posted without it — a check the
+         * server never saw, and a gate the client never satisfied.
+         *
+         * Sending it here means the server verifies it exactly once, as part of
+         * the operation it authorises, so one attempt is spent per real attempt.
+         */
+        pin,
         /*
          * What we showed the customer.
          *
@@ -950,9 +891,21 @@ export default function VirtualCards() {
         });
       }
       setFundAmt("");
+      closePinPrompt();
       setView({ screen: "detail", card: updated });
     },
     onError: (e: any) => {
+      const code = e?.body?.code ?? e?.code;
+
+      /*
+       * PIN failures stay ON the PIN prompt.
+       *
+       * Dismissing the sheet and showing a toast would lose the amount the
+       * customer already entered and give them nowhere to retype the PIN, so a
+       * single mistyped digit would mean starting the whole flow again.
+       */
+      if (handlePinError(e, code)) return;
+
       /*
        * The rate moved between preview and confirmation.
        *
@@ -960,8 +913,8 @@ export default function VirtualCards() {
        * again" — the generic retry copy would have the customer re-submitting
        * against a rate that will keep being rejected.
        */
-      const code = e?.body?.code ?? e?.code;
       if (code === "FX_RATE_CHANGED") {
+        closePinPrompt();
         queryClient.invalidateQueries({ queryKey: ["/api/cards/fx"] });
         toast({
           title: "The rate changed",
@@ -970,6 +923,7 @@ export default function VirtualCards() {
         });
         return;
       }
+      closePinPrompt();
       toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" });
     },
   });
@@ -1056,10 +1010,97 @@ export default function VirtualCards() {
     onError: (e: any) => toast({ title: "Failed to revoke", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
-  // ── PIN GATE (after all hooks — Rules of Hooks compliant) ──────────────────
-  if (hasPin && !pinUnlocked) {
-    return <PinGate onUnlocked={() => setPinUnlocked(true)} onCancel={leaveCards} userId={user?.id ?? ""} />;
-  }
+  /**
+   * The customer entered four digits. Send them WITH the action they authorise.
+   *
+   * Both branches post the PIN to the endpoint doing the work, so the server
+   * verifies it once as part of that work. Nothing here checks the PIN itself —
+   * a client-side check would prove nothing and, as the old flow showed, silently
+   * diverge from what the server actually requires.
+   */
+  const submitPin = async (pin: string) => {
+    if (!pinAction) return;
+    setPinError(null);
+
+    if (pinAction.kind === "fund") {
+      fundMutation.mutate({
+        cardId: pinAction.card.cardId,
+        amount: pinAction.amountNgn,
+        expectedUsd: pinAction.expectedUsd,
+        pin,
+      });
+      return;
+    }
+
+    // Reveal. POST, not GET: it carries a PIN and must never be cached.
+    setRevealLoading(true);
+    try {
+      const r = await fetch(`${API_BASE}/api/cards/${pinAction.card.cardId}/reveal`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+        credentials: "include",
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        const err = { body: data, message: data?.message };
+        if (handlePinError(err, data?.code)) return;
+        closePinPrompt();
+        toast({
+          title: "Could not reveal card details",
+          description: data?.message ?? "Please try again in a moment.",
+          variant: "destructive",
+        });
+        return;
+      }
+      setRevealedCard(data);
+      setShowDetails(true);
+      closePinPrompt();
+    } catch {
+      closePinPrompt();
+      toast({
+        title: "Could not reveal card details",
+        description: "Please check your connection and try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setRevealLoading(false);
+    }
+  };
+
+  /*
+   * Rendered into the two screens that can raise it (fund and detail).
+   *
+   * Declared once rather than duplicated: the sheet is `position: fixed`, so where
+   * in the tree it mounts makes no visual difference, but two copies of the props
+   * would be two places to keep the wiring correct.
+   */
+  const pinSheet = (
+    <PinConfirmSheet
+      open={!!pinAction}
+      summary={pinAction?.summary ?? ""}
+      note={
+        pinAction?.kind === "reveal"
+          ? "Your card details are shown once and are not stored on this device."
+          : "The money moves from your PulsePay wallet to this card."
+      }
+      confirming={pinAction?.kind === "fund" ? fundMutation.isPending : revealLoading}
+      error={pinError}
+      attemptsLeft={pinAttemptsLeft}
+      onConfirm={submitPin}
+      onCancel={closePinPrompt}
+    />
+  );
+
+  /*
+   * The blanket PIN gate that used to live here has been removed.
+   *
+   * It asked for a PIN before the customer had chosen to do anything, so the PIN
+   * authorised nothing specific — and being client-side, it protected nothing
+   * either: `/api/cards/:id/reveal` was reachable with a session cookie alone.
+   * Both endpoints that warrant a PIN now enforce it server-side, and
+   * `PinConfirmSheet` collects it at the point of the action. See `pinAction`.
+   */
 
   /* ── CONNECTED SUBSCRIPTIONS / MERCHANT CONTROLS SCREEN ── */
   if (view.screen === "merchants") {
@@ -1341,12 +1382,28 @@ export default function VirtualCards() {
                 // A USD card cannot be funded without a rate to fund it at.
                 (isUsd && (!fx || !fundPreview?.acceptable))
               }
+              /*
+                Open the PIN prompt — the amount and the rate are already validated
+                by the `disabled` guard above, so the PIN is only ever asked for
+                once there is a real, valid debit to authorise. Asking earlier meant
+                an amount mistake surfaced as a PIN error and spent a real attempt
+                against the 24-hour money-out lockout.
+              */
               onClick={() =>
-                fundMutation.mutate({
-                  cardId: card.cardId,
-                  amount: fundNgn,
+                setPinAction({
+                  kind: "fund",
+                  card,
+                  amountNgn: fundNgn,
                   // Only sent for USD, where a rate exists to disagree about.
                   ...(isUsd && fundPreview ? { expectedUsd: fundPreview.amountUsd } : {}),
+                  /*
+                   * The exact thing the PIN authorises, in the customer's terms.
+                   * Built here because this is the only place that knows both the
+                   * naira debit and the dollars it becomes.
+                   */
+                  summary: isUsd && fundPreview
+                    ? `Fund your card with ₦${fundNgn.toLocaleString("en-NG")} — $${fundPreview.amountUsd.toFixed(2)} at ₦${fx?.effectiveRate.toFixed(2)}/$1.`
+                    : `Fund your card with ₦${fundNgn.toLocaleString("en-NG")} from your PulsePay wallet.`,
                 })
               }
               data-testid="button-confirm-fund"
@@ -1386,6 +1443,9 @@ export default function VirtualCards() {
             )}
           </div>
         </div>
+        {/* The PIN prompt, raised by the Fund button once the amount and rate
+            are already valid. See `pinAction`. */}
+        {pinSheet}
       </Layout>
     );
   }
@@ -1726,18 +1786,21 @@ export default function VirtualCards() {
                 setRevealedCard(null);
                 return;
               }
-              setRevealLoading(true);
-              try {
-                const r = await fetch(`${API_BASE}/api/cards/${card.cardId}/reveal`, { credentials: "include" });
-                if (!r.ok) throw new Error((await r.json()).message || "Failed");
-                const data = await r.json();
-                setRevealedCard(data);
-                setShowDetails(true);
-              } catch (e: any) {
-                toast({ title: "Could not reveal card details", description: toUserMessage(e, "card"), variant: "destructive" });
-              } finally {
-                setRevealLoading(false);
-              }
+              /*
+               * Revealing now requires the transaction PIN, enforced server-side.
+               *
+               * A full PAN plus CVV is spendable anywhere on the internet, which
+               * makes this strictly more dangerous than the wallet transfers that
+               * were already PIN-gated — and until now it was reachable with a
+               * session cookie alone. The prompt names what it is for, so this is
+               * the customer authorising the export of a card credential rather
+               * than clearing an unexplained gate on the way into the section.
+               */
+              setPinAction({
+                kind: "reveal",
+                card,
+                summary: `Show the full number, expiry and CVV for your card ending ${(card.maskedNumber ?? "").replace(/\D/g, "").slice(-4) || "••••"}.`,
+              });
             }}
             disabled={revealLoading}
             className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mx-auto disabled:opacity-50"
@@ -2078,12 +2141,19 @@ export default function VirtualCards() {
             </SheetContent>
           </Sheet>
         </div>
+        {/* The PIN prompt, raised by "View Card Details". Revealing a full PAN and
+            CVV is now PIN-gated server-side. See `pinAction`. */}
+        {pinSheet}
       </Layout>
     );
   }
 
   /* ── CREATE CARD SCREEN ── */
   if (view.screen === "create") {
+    // One live card per currency, matching the server's own limit.
+    const selectedCurrencyHeld = liveCards.some(
+      (c) => (c.currency ?? "").toUpperCase() === newCurrency,
+    );
     return (
       <Layout title="New Card" onBack={() => setView({ screen: "list" })}>
         <div className="max-w-md mx-auto space-y-5">
@@ -2092,22 +2162,50 @@ export default function VirtualCards() {
             <p className="text-sm text-muted-foreground mt-1">Choose your card currency type.</p>
           </div>
 
+          {/*
+            Currencies the customer ALREADY holds a live card in are shown as
+            taken rather than offered.
+
+            The server permits one live card per currency and answers
+            `CARD_LIMIT_REACHED`. Nothing here knew that, so somebody with a USD
+            card was invited to create a second one, read the fee, tapped a button
+            priced "$3", and got an error — which is the other half of the reported
+            "trying to add card but getting error". Terminated cards do not count,
+            matching the server, so replacing a card still works.
+          */}
           <div className="grid grid-cols-2 gap-3">
-            {(["USD", "NGN"] as const).map((curr) => (
-              <button
-                key={curr}
-                onClick={() => setNewCurrency(curr)}
-                className={`rounded-2xl border p-4 text-left transition-all ${newCurrency === curr ? "border-primary bg-primary/5 shadow-sm" : "border-border/60 bg-card hover:border-border"}`}
-              >
-                <CurrencyBadge currency={curr} />
-                <p className="font-semibold text-sm text-foreground mt-2">
-                  {curr === "USD" ? "USD Card" : "NGN Card"}
-                </p>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  {curr === "USD" ? "For global online payments" : "For local Nigerian payments"}
-                </p>
-              </button>
-            ))}
+            {(["USD", "NGN"] as const).map((curr) => {
+              const alreadyHeld = liveCards.some((c) => (c.currency ?? "").toUpperCase() === curr);
+              const selected = newCurrency === curr;
+              return (
+                <button
+                  key={curr}
+                  onClick={() => !alreadyHeld && setNewCurrency(curr)}
+                  disabled={alreadyHeld}
+                  aria-disabled={alreadyHeld}
+                  className={`rounded-2xl border p-4 text-left transition-all ${
+                    alreadyHeld
+                      ? "border-border/40 bg-muted/40 opacity-60 cursor-not-allowed"
+                      : selected
+                        ? "border-primary bg-primary/5 shadow-sm"
+                        : "border-border/60 bg-card hover:border-border"
+                  }`}
+                  data-testid={`button-currency-${curr}`}
+                >
+                  <CurrencyBadge currency={curr} />
+                  <p className="font-semibold text-sm text-foreground mt-2">
+                    {curr === "USD" ? "USD Card" : "NGN Card"}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {alreadyHeld
+                      ? "You already have one — terminate it to create another"
+                      : curr === "USD"
+                        ? "For global online payments"
+                        : "For local Nigerian payments"}
+                  </p>
+                </button>
+              );
+            })}
           </div>
 
           {/*
@@ -2164,10 +2262,30 @@ export default function VirtualCards() {
             </div>
           )}
 
+          {/*
+            Both blocking conditions are stated here rather than left to the server
+            to reject. A disabled button with a reason beside it is a better answer
+            than an enabled button and an error toast.
+          */}
+          {selectedCurrencyHeld && (
+            <div className="rounded-xl border border-border/60 bg-muted/40 p-4 text-xs text-muted-foreground leading-relaxed">
+              You already have a live {newCurrency} card. PulsePay allows one card per
+              currency — terminate the existing one from its Card Settings first, and
+              withdraw any balance before you do.
+            </div>
+          )}
+
           <Button
             className="w-full h-11"
             onClick={() => createMutation.mutate()}
-            disabled={createMutation.isPending || pricingLoading || !pricing}
+            disabled={
+              createMutation.isPending ||
+              pricingLoading ||
+              !pricing ||
+              // Mirrors the server: below Tier 2, and one live card per currency.
+              !canCreate ||
+              selectedCurrencyHeld
+            }
             data-testid="button-confirm-create"
           >
             {createMutation.isPending || pricingLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Plus className="w-4 h-4 mr-2" />}
@@ -2175,11 +2293,15 @@ export default function VirtualCards() {
               ? "Checking price…"
               : !pricing
                 ? "Pricing unavailable"
-                : issuanceFeeNgn === 0
-                  ? `Create ${newCurrency} Card`
-                  : newCurrency === "USD"
-                    ? `Create ${newCurrency} Card — ${issuancePriced}`
-                    : `Create ${newCurrency} Card — ₦${issuanceFeeNgn!.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                : !canCreate
+                  ? "Tier 2 verification needed"
+                  : selectedCurrencyHeld
+                    ? `You already have a ${newCurrency} card`
+                    : issuanceFeeNgn === 0
+                      ? `Create ${newCurrency} Card`
+                      : newCurrency === "USD"
+                        ? `Create ${newCurrency} Card — ${issuancePriced}`
+                        : `Create ${newCurrency} Card — ₦${issuanceFeeNgn!.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
           </Button>
         </div>
       </Layout>
@@ -2188,10 +2310,13 @@ export default function VirtualCards() {
 
   /* ── CARD LIST (HOME) ── */
 
-  // PIN gate — shown after all hooks are called (Rules of Hooks compliant)
-  if (hasPin && !pinUnlocked) {
-    return <PinGate onUnlocked={() => setPinUnlocked(true)} onCancel={leaveCards} userId={user?.id ?? ""} />;
-  }
+  /*
+   * The second copy of the blanket PIN gate lived here and is gone too.
+   *
+   * It was unreachable — the first copy returned before this line — so it was dead
+   * code that still looked like a control. Both are replaced by the server-side
+   * gate on the two endpoints that need one; see `pinAction`.
+   */
 
   const activeCount = safeCards.filter((c) => c.status === "active").length;
   const frozenCount = safeCards.filter((c) => c.status === "frozen").length;
@@ -2337,8 +2462,16 @@ export default function VirtualCards() {
         {!canCreate && (
           <div className="flex gap-2.5 p-4 rounded-2xl bg-warning-surface border border-warning/20 mb-6 mx-1">
             <ShieldCheck className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+            {/*
+              Names the tier the server actually requires. This said "Complete your
+              BVN verification", which is Tier 1 — so a customer who had done
+              exactly that came back, found the message still showing, and had no
+              way to know that what was really wanted was the Tier 2 NIN check.
+            */}
             <p className="text-xs text-warning leading-relaxed">
-              Complete your BVN verification to create virtual cards.{" "}
+              {kycTier >= 1
+                ? "Virtual cards need Tier 2 verification (your NIN). Your BVN is already verified."
+                : "Virtual cards need Tier 2 verification. Start with your BVN, then your NIN."}{" "}
               {/* wouter Link, not a raw anchor: a bare href reloaded the whole
                   SPA and threw away the customer's session state. */}
               <Link href="/kyc" className="underline font-semibold">Verify now →</Link>
