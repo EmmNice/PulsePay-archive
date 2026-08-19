@@ -24,8 +24,35 @@ interface QuickAction {
   icon: keyof typeof Feather.glyphMap;
   label: string;
   route: string;
-  color: string;
 }
+
+/*
+ * Quick actions all wear the brand — mirrors web's Dashboard.tsx exactly.
+ *
+ * This previously had only 3 actions (Send/Bills/Cards), each a different hue
+ * (coral/amber/purple), while web's Home has 7 (Airtime/Data/Transfer/
+ * Electricity/Cable TV/Vault/Cards) all sharing one coral surface colour. Two
+ * separate mismatches from web's design: fewer shortcuts, AND a colour-per-tile
+ * scheme web deliberately removed (see the comment on the identical constant in
+ * web's Dashboard.tsx) because colour here carries no meaning — a shortcut is
+ * not a state, so tinting it doesn't communicate anything and just makes the
+ * row look like unrelated chips instead of one product.
+ *
+ * All 7 are shown directly rather than behind a "see more" toggle: the mobile
+ * screen is a single column with the tab bar for primary navigation, so a 7-item
+ * wrap grid still fits without web's argument for progressive disclosure (web
+ * is optimising a wider one-page dashboard with more competing content above
+ * the fold).
+ */
+const QUICK_ACTIONS: QuickAction[] = [
+  { icon: 'smartphone', label: 'Airtime', route: '/airtime' },
+  { icon: 'wifi', label: 'Data', route: '/data-plans' },
+  { icon: 'repeat', label: 'Transfer', route: '/(tabs)/transfer' },
+  { icon: 'zap', label: 'Electricity', route: '/electricity' },
+  { icon: 'tv', label: 'Cable TV', route: '/cable' },
+  { icon: 'target', label: 'Vault', route: '/vault-create' },
+  { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards' },
+];
 
 export default function HomeScreen() {
   const colors = useColors();
@@ -61,14 +88,6 @@ export default function HomeScreen() {
     await Promise.all([walletQ.refetch(), txQ.refetch()]);
     setRefreshing(false);
   }, [walletQ, txQ]);
-
-  const quickActions: QuickAction[] = [
-    { icon: 'send', label: 'Send', route: '/send-internal', color: colors.primary },
-    { icon: 'zap', label: 'Bills', route: '/(tabs)/bills', color: '#F59E0B' },
-    { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards', color: '#7C3AED' },
-  ];
-
-
 
   return (
     <ScrollView
@@ -137,19 +156,20 @@ export default function HomeScreen() {
         />
       )}
 
-      {/* Quick actions */}
+      {/* Quick actions — wraps to a second row rather than a single scrolling
+          line, since there are 7 now instead of 3. */}
       <View style={styles.actions}>
-        {quickActions.map((a) => (
+        {QUICK_ACTIONS.map((a) => (
           <TouchableOpacity
             key={a.label}
             style={styles.actionItem}
             onPress={() => router.push(a.route as any)}
             activeOpacity={0.75}
           >
-            <View style={[styles.actionIcon, { backgroundColor: `${a.color}18`, borderRadius: 14 }]}>
-              <Feather name={a.icon} size={22} color={a.color} />
+            <View style={[styles.actionIcon, { backgroundColor: `${colors.primary}18`, borderRadius: 14 }]}>
+              <Feather name={a.icon} size={22} color={colors.primary} />
             </View>
-            <Text style={[styles.actionLabel, { color: colors.foreground }]}>{a.label}</Text>
+            <Text style={[styles.actionLabel, { color: colors.foreground }]} numberOfLines={1}>{a.label}</Text>
           </TouchableOpacity>
         ))}
       </View>
@@ -222,9 +242,9 @@ const styles = StyleSheet.create({
   },
   badgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, color: '#fff' },
   balanceSkeleton: { height: 160 },
-  actions: { flexDirection: 'row', justifyContent: 'space-between' },
-  actionItem: { alignItems: 'center', gap: 8 },
-  actionIcon: { width: 60, height: 60, alignItems: 'center', justifyContent: 'center' },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 16 },
+  actionItem: { alignItems: 'center', gap: 8, width: '25%' },
+  actionIcon: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center' },
   actionLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
   section: { gap: 4 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 8 },
