@@ -156,6 +156,26 @@ export type SecurityEventType =
   /* A recognised device was added to the account's known set after a step-up. */
   | "device_recognised"
   /*
+   * ── Biometric quick sign-in (see biometricAuth.ts) ────────────────────────
+   *
+   * A device-bound token that stands in for the PASSWORD factor, so every event
+   * in its lifecycle is an event in the lifecycle of a credential.
+   */
+  /* A device was granted a token that can later sign in without a password. */
+  | "biometric_login_enrolled"
+  /*
+   * A presented token was refused.
+   *
+   * Severity is raised to "high" by the caller for a device mismatch
+   * specifically: a legitimate device never presents another device's token, so
+   * that case is a compromise indicator rather than a stale credential.
+   */
+  | "biometric_login_refused"
+  /* A session was created from a biometric token rather than a password. */
+  | "biometric_login_success"
+  /* The customer turned quick sign-in off, or a credential change revoked it. */
+  | "biometric_login_revoked"
+  /*
    * Outgoing transfers were held after a sensitive credential change. The hold is
    * the control that breaks the change-credential-then-drain sequence, so each
    * application is worth a record.
@@ -235,6 +255,16 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   facial_verification_passed: "high",
   facial_verification_failed: "medium",
   facial_verification_required: "medium",
+  /*
+   * Enrolling is a deliberate act by an authenticated customer, and revoking is
+   * them turning it off — both are records rather than concerns. A refusal is
+   * usually just a stale token, so "low" by default; the caller escalates the
+   * device-mismatch case to "high" explicitly.
+   */
+  biometric_login_enrolled: "low",
+  biometric_login_refused: "low",
+  biometric_login_success: "low",
+  biometric_login_revoked: "low",
   device_step_up_required: "medium",
   device_recognised: "low",
   transfer_hold_applied: "medium",

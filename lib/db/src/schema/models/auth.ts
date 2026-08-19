@@ -273,6 +273,49 @@ export const users = pgTable("users", {
    */
   requiresFacialVerification: boolean("requires_facial_verification").default(false).notNull(),
   facialVerifiedAt: timestamp("facial_verified_at"),
+
+  // ── Biometric quick sign-in (see src/biometricAuth.ts) ─────────────────────
+  //
+  // A device-bound refresh credential, so a customer can sign in with Face ID or
+  // a fingerprint instead of retyping their password — the "quick login" every
+  // bank app offers.
+  //
+  // Why this needs to exist at all: biometrics on a phone authenticate the person
+  // to the DEVICE, not to us. `expo-local-authentication` returns a boolean, and a
+  // boolean from the client is a claim, not evidence — the app-lock gate is
+  // explicit that it is a privacy gate over an already-authenticated session and
+  // not an authorisation boundary. To turn a local biometric success into a
+  // PulsePay session there has to be a real credential on the device that the
+  // biometric releases, and that credential has to be verifiable here.
+  //
+  // Why not just store the password: `lib/secureStorage.ts` states that the raw
+  // password must never be stored, and it is right. A password is reusable across
+  // every channel, cannot be scoped to one device, and cannot be revoked without
+  // changing it everywhere. This token is single-purpose, bound to one device id,
+  // rotated on every use, and revocable on its own.
+  //
+  // One token per user, not a table: the CBN one-account-one-device rule already
+  // permits exactly one bound device, so a second row could never be legitimately
+  // used.
+  /**
+   * SHA-256 of the trust token. Never the token itself.
+   *
+   * Plain SHA-256 rather than bcrypt is correct here and only here: the token is
+   * 32 bytes from a CSPRNG, so there is no dictionary to attack and no work factor
+   * worth paying on a value with 256 bits of entropy. Passwords need bcrypt
+   * because humans choose them.
+   */
+  biometricTokenHash: text("biometric_token_hash"),
+  /**
+   * The device this token is valid from. A token presented from any other device
+   * is refused even if the hash matches, so exfiltrating the value alone is not
+   * enough.
+   */
+  biometricTokenDeviceId: text("biometric_token_device_id"),
+  /** Hard expiry. A quick-login credential must not outlive the customer's memory of enrolling it. */
+  biometricTokenExpiresAt: timestamp("biometric_token_expires_at"),
+  /** When the current token was issued — every use rotates it, so this moves. */
+  biometricTokenIssuedAt: timestamp("biometric_token_issued_at"),
   /** Consecutive failed facial checks, for its own brute-force ceiling. */
   facialVerificationAttempts: integer("facial_verification_attempts").default(0).notNull(),
   facialVerificationBlockedUntil: timestamp("facial_verification_blocked_until"),

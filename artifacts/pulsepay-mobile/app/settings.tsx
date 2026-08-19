@@ -21,10 +21,12 @@ import { initials } from '@/lib/profileLogic';
 import {
   LOCK_MODES,
   LOCK_MODE_LABELS,
+  checkBiometricAvailability,
   readLockMode,
   writeLockMode,
   type LockMode,
 } from '@/lib/appLock';
+import { api } from '@/lib/api';
 import { enablePush, getPushState } from '@/lib/notifications';
 import { describePushState, type PushState } from '@/lib/notificationsLogic';
 
@@ -37,17 +39,49 @@ const APPEARANCE_OPTIONS: { value: ThemePreference; label: string; icon: keyof t
 export default function SettingsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user, logout, biometricEnabled, enableBiometric, disableBiometric } = useAuth();
+  const {
+    user,
+    logout,
+    biometricEnabled,
+    enableBiometric,
+    disableBiometric,
+    enableBiometricLogin,
+    disableBiometricLogin,
+  } = useAuth();
   const { preference, setPreference } = useThemePreference();
   const [biometricToggling, setBiometricToggling] = useState(false);
   const [push, setPush] = useState<PushState | null>(null);
   const [pushToggling, setPushToggling] = useState(false);
   const [lockMode, setLockMode] = useState<LockMode>('immediately');
+  /*
+   * Quick sign-in enrolment, read from the SERVER.
+   *
+   * Deliberately not inferred from local storage: the server revokes the token on
+   * any credential change (see transferHold.ts), so a local flag would keep
+   * claiming quick sign-in was on after a password reset had silently withdrawn it.
+   * The switch has to reflect what will actually happen.
+   */
+  const [quickEnrolled, setQuickEnrolled] = useState<boolean | null>(null);
+  const [quickToggling, setQuickToggling] = useState(false);
+  const [quickHardware, setQuickHardware] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     void readLockMode().then((mode) => {
       if (!cancelled) setLockMode(mode);
+    });
+    void api
+      .get<{ enrolled: boolean }>('/api/auth/biometric/status')
+      .then((status) => {
+        if (!cancelled) setQuickEnrolled(status.enrolled);
+      })
+      .catch(() => {
+        if (!cancelled) setQuickEnrolled(false);
+      });
+    // Whether the hardware could support it at all, so the row is hidden rather
+    // than shown as a switch that can only ever fail.
+    void checkBiometricAvailability().then((availability) => {
+      if (!cancelled) setQuickHardware(availability.available);
     });
     return () => {
       cancelled = true;
@@ -148,6 +182,57 @@ export default function SettingsScreen() {
       }
     } finally {
       setBiometricToggling(false);
+    }
+  };
+
+  /**
+   * Quick sign-in — signing IN with biometrics, not merely unlocking.
+   *
+   * A deliberately separate control from "Biometric unlock" above, because they are
+   * different powers and a customer is entitled to want one without the other:
+   *
+   *   Biometric unlock  — lifts the privacy overlay on a session that already
+   *                       exists. Cannot create one. Entirely on-device.
+   *   Quick sign-in     — exchanges a server-issued, device-bound credential for a
+   *                       new session, standing in for the password.
+   *
+   * Collapsing them into one switch would mean enabling a screen lock silently
+   * provisioned a password-equivalent on the handset.
+   */
+  const handleQuickSignInToggle = async (value: boolean) => {
+    setQuickToggling(true);
+    try {
+      if (!value) {
+        await disableBiometricLogin();
+        setQuickEnrolled(false);
+        return;
+      }
+      const result = await enableBiometricLogin();
+      if (result.enrolled) {
+        setQuickEnrolled(true);
+        return;
+      }
+      setQuickEnrolled(false);
+      Alert.alert(
+        'Quick sign-in unavailable',
+        result.reason === 'not_enrolled'
+          ? 'Set up Face ID or a fingerprint in your device settings first, then turn this on.'
+          : result.reason === 'no_hardware'
+            ? 'This device does not have a biometric sensor.'
+            : result.reason === 'keystore_refused'
+              /*
+               * The Keychain/Keystore would not hold the token behind an OS
+               * authentication gate. Stated plainly rather than silently storing it
+               * unprotected: an unprotected token is a password-equivalent readable
+               * by anything on the device.
+               */
+              ? 'Your device would not store the sign-in key securely. Add a screen lock (PIN, pattern or password) in your device settings, then try again.'
+              : result.reason === 'step_up_required'
+                ? 'For your security, sign in again before turning this on.'
+                : (result.message ?? 'We could not set up quick sign-in. Please try again.'),
+      );
+    } finally {
+      setQuickToggling(false);
     }
   };
 
@@ -272,6 +357,41 @@ export default function SettingsScreen() {
                   trackColor={{ false: colors.border, true: `${colors.primary}80` }}
                   thumbColor={biometricEnabled ? colors.primary : colors.mutedForeground}
                   disabled={biometricToggling}
+                />
+              </View>
+            )}
+
+            {/*
+              QUICK SIGN-IN — signing in with biometrics rather than a password.
+
+              A separate switch from "Biometric unlock" above on purpose. That one
+              lifts the privacy overlay on a session that already exists and cannot
+              create one; this one provisions a device-bound credential that stands
+              in for the password. Collapsing them would mean enabling a screen lock
+              silently put a password-equivalent on the handset.
+
+              Hidden entirely when the hardware cannot support it, rather than shown
+              as a switch that can only fail.
+            */}
+            {Platform.OS !== 'web' && quickHardware && (
+              <View style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }]}>
+                <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
+                  <Feather name="user-check" size={18} color={colors.primary} />
+                </View>
+                <View style={styles.rowText}>
+                  <Text style={[styles.rowLabel, { color: colors.foreground }]}>Quick sign-in</Text>
+                  <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                    Sign in with your face or fingerprint instead of your password
+                  </Text>
+                </View>
+                <Switch
+                  value={quickEnrolled === true}
+                  onValueChange={handleQuickSignInToggle}
+                  trackColor={{ false: colors.border, true: `${colors.primary}80` }}
+                  thumbColor={quickEnrolled ? colors.primary : colors.mutedForeground}
+                  // Disabled until the server has told us the real state, so the
+                  // switch cannot be flipped from a guessed position.
+                  disabled={quickToggling || quickEnrolled === null}
                 />
               </View>
             )}

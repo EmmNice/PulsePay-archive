@@ -30,6 +30,7 @@ import { users } from "@workspace/db";
 
 import { db } from "./db.js";
 import { logSecurityEvent } from "./securityTelemetry.js";
+import { revokeBiometricToken } from "./biometricAuth.js";
 
 /**
  * How long outgoing transfers are held.
@@ -86,6 +87,35 @@ export async function applyTransferHold(
     .returning({ transferHoldUntil: users.transferHoldUntil });
 
   const effective = updated?.transferHoldUntil ? new Date(updated.transferHoldUntil) : until;
+
+  /*
+   * A credential change also revokes biometric quick sign-in.
+   *
+   * This is the right hook because it is already the ONE place all four sensitive
+   * credential changes converge — PIN change, PIN reset, password change, phone
+   * change. Hanging the revocation off each call site instead would mean four
+   * chances to forget, and the fifth credential change added later would silently
+   * not be covered.
+   *
+   * Why it must happen at all: the biometric token stands in for the password (see
+   * biometricAuth.ts). Somebody who recovers an account — the legitimate remedy
+   * for a takeover — must not leave a live password-free credential on a handset
+   * they do not hold. Changing the password would otherwise lock the attacker out
+   * of the password path while leaving quick sign-in working on their device,
+   * which inverts the whole point of the reset.
+   *
+   * Best-effort, deliberately: the hold itself is the control that breaks the
+   * change-credential-then-drain sequence, and it has already been applied. A
+   * failure to clear a convenience credential must not throw away that hold. It is
+   * logged loudly instead.
+   */
+  await revokeBiometricToken(userId, now).catch((err) => {
+    console.error(
+      `[TransferHold] Failed to revoke biometric sign-in for ${userId} after ${reason} — ` +
+        "quick sign-in may still be live on a previously enrolled device:",
+      err,
+    );
+  });
 
   await logSecurityEvent("transfer_hold_applied", {
     userId,

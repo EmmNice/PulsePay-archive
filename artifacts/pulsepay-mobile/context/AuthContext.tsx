@@ -7,6 +7,12 @@ import {
   type BiometricUnlockOutcome,
 } from '@/lib/appLock';
 import { getCachedPushToken } from '@/lib/notifications';
+import {
+  clearBiometricToken,
+  persistRotatedToken,
+  readBiometricToken,
+  storeBiometricToken,
+} from '@/lib/biometricLogin';
 import { PREFERENCE_KEYS, preferenceStore } from '@/lib/secureStorage';
 import type { User } from '@/lib/types';
 
@@ -167,9 +173,50 @@ interface AuthContextType {
   /** Returns availability so the caller can explain why it could not be enabled. */
   enableBiometric: () => Promise<BiometricAvailability>;
   disableBiometric: () => Promise<void>;
+  /**
+   * Sign in with Face ID / fingerprint instead of a password.
+   *
+   * Distinct from `biometricUnlock`, and the distinction matters: that one lifts
+   * the privacy lock over a session that already exists, and it cannot create one.
+   * This exchanges a device-bound server-issued token — released by the OS only
+   * after it authenticates the user — for a real session.
+   */
+  biometricLogin: () => Promise<BiometricLoginResult>;
+  /** Enrol this device for quick sign-in. Requires a recent authenticated session. */
+  enableBiometricLogin: () => Promise<BiometricLoginEnrolResult>;
+  disableBiometricLogin: () => Promise<void>;
   refreshUser: () => Promise<void>;
   verifyPin: (pin: string) => Promise<PinVerifyResult>;
 }
+
+/** Outcome of a biometric sign-in attempt. */
+export type BiometricLoginResult =
+  | { type: 'success' }
+  /**
+   * No usable credential on this device: nothing enrolled, or the OS refused to
+   * release it (cancelled, failed, or the keystore entry invalidated because the
+   * device's biometric enrolment changed).
+   */
+  | { type: 'unavailable' }
+  /** The server refused the token. It has been discarded locally. */
+  | { type: 'password_required'; message: string };
+
+export type BiometricLoginEnrolResult =
+  | { enrolled: true }
+  | {
+      enrolled: false;
+      reason:
+        | 'unsupported_platform'
+        | 'no_hardware'
+        | 'not_enrolled'
+        | 'error'
+        /** The Keychain/Keystore would not store the token behind an OS auth gate. */
+        | 'keystore_refused'
+        /** The session is too old to authorise minting a password-equivalent. */
+        | 'step_up_required'
+        | 'refused';
+      message?: string;
+    };
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
@@ -282,6 +329,115 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     else await refreshUser();
     return { type: 'success' };
   }, [refreshUser]);
+
+  /**
+   * Sign in with the device's biometrics instead of a password.
+   *
+   * The biometric is enforced by the OPERATING SYSTEM, not by this function:
+   * `readBiometricToken()` asks the Keychain / Keystore for a value stored with
+   * `requireAuthentication: true`, so the platform refuses to release it until it
+   * has authenticated the user itself. No token means no request to make. See
+   * lib/biometricLogin.ts for why a boolean from `expo-local-authentication`
+   * could not be used for this on its own.
+   *
+   * Every failure resolves to a result rather than throwing, because the caller's
+   * response to all of them is identical — show the password form — and an
+   * exception would make a cancelled Face ID prompt look like a fault.
+   */
+  const biometricLogin = useCallback(async (): Promise<BiometricLoginResult> => {
+    const deviceId = await getOrCreateDeviceId();
+
+    // This is the line that raises the OS prompt.
+    const token = await readBiometricToken();
+    if (!token) return { type: 'unavailable' };
+
+    const response = await apiFetch('/api/auth/biometric/login', {
+      method: 'POST',
+      body: JSON.stringify({ token, deviceId }),
+    });
+
+    let body: Record<string, unknown> = {};
+    try {
+      body = await response.json();
+    } catch {}
+
+    if (!response.ok) {
+      /*
+       * The token did not work. Forget it.
+       *
+       * The server rotates on every redemption and revokes on any credential
+       * change, so a refusal means this copy is spent or withdrawn — keeping it
+       * would offer a biometric button that authenticates the customer and then
+       * fails, which is worse than no button. `password_required` tells the screen
+       * to stop offering quick sign-in for this session.
+       */
+      await clearBiometricToken().catch(() => {});
+      return {
+        type: 'password_required',
+        message: (body?.message as string) || 'Please sign in with your password.',
+      };
+    }
+
+    /*
+     * Store the ROTATED token. Rotation is what makes a captured token
+     * unreplayable, so the replacement has to be persisted or quick sign-in works
+     * exactly once. `persistRotatedToken` discards the credential entirely if the
+     * write fails, which degrades to the password rather than to a broken button.
+     */
+    const rotated = body?.biometricToken as string | undefined;
+    const email = (body?.email as string | undefined) ?? '';
+    if (rotated) await persistRotatedToken(rotated, email);
+    else await clearBiometricToken().catch(() => {});
+
+    setUser(body as unknown as User);
+    return { type: 'success' };
+  }, []);
+
+  /**
+   * Turn quick sign-in on for this device.
+   *
+   * Order matters: the server issues the token first, and it is only stored if the
+   * Keychain accepts `requireAuthentication`. If the platform refuses that — an
+   * Android device with no secure lock screen — the token is NOT kept in
+   * unprotected storage as a consolation. A password-equivalent readable without
+   * authentication is worse than not having the feature, so the enrolment is
+   * revoked server-side and the customer keeps using their password.
+   */
+  const enableBiometricLogin = useCallback(async (): Promise<BiometricLoginEnrolResult> => {
+    const availability = await checkBiometricAvailability();
+    if (!availability.available) return { enrolled: false, reason: availability.reason };
+
+    const deviceId = await getOrCreateDeviceId();
+    try {
+      const issued = await api.post<{ token: string; expiresAt: string }>(
+        '/api/auth/biometric/enroll',
+        { deviceId },
+      );
+      const stored = await storeBiometricToken(issued.token, user?.email ?? '');
+      if (!stored) {
+        // Do not leave a live server-side credential with no protected local copy.
+        await api.post('/api/auth/biometric/revoke', {}).catch(() => {});
+        return { enrolled: false, reason: 'keystore_refused' };
+      }
+      return { enrolled: true };
+    } catch (err: any) {
+      /*
+       * `requireRecentActivity` answers 403 when the session is too old to
+       * authorise this. Surfaced distinctly so the screen can ask for the password
+       * instead of reporting a generic failure.
+       */
+      if (err?.status === 403 && err?.data?.code === 'STEP_UP_REQUIRED') {
+        return { enrolled: false, reason: 'step_up_required' };
+      }
+      return { enrolled: false, reason: 'refused', message: err?.message };
+    }
+  }, [user?.email]);
+
+  /** Turn quick sign-in off, locally and on the server. */
+  const disableBiometricLogin = useCallback(async () => {
+    await clearBiometricToken().catch(() => {});
+    await api.post('/api/auth/biometric/revoke', {}).catch(() => {});
+  }, []);
 
   /**
    * Create the account, and RETURN the server's response.
@@ -423,6 +579,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await api.post('/api/auth/logout');
     } catch {}
     await clearSession();
+    /*
+     * The biometric sign-in credential deliberately SURVIVES a logout.
+     *
+     * Signing out and then getting back in with Face ID is the entire point of the
+     * feature — clearing it here would mean quick sign-in only ever worked until
+     * the first deliberate logout, i.e. never in the situation customers actually
+     * want it. `clearCustomerSession()` keeps the device id for a related reason.
+     *
+     * It stays safe because the credential is not readable by holding the handset:
+     * the Keychain / Keystore will not release it until the OS has authenticated
+     * the user, and both platforms invalidate the entry when the device's biometric
+     * enrolment changes — so a new fingerprint added by somebody else destroys it
+     * rather than inheriting it. Turning quick sign-in off is a separate, explicit
+     * action (`disableBiometricLogin`), which is where a customer handing on a
+     * phone should go, and any credential change revokes it server-side anyway.
+     */
     setUser(null);
   }, []);
 
@@ -552,6 +724,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         unlockWithPassword,
         enableBiometric,
         disableBiometric,
+        biometricLogin,
+        enableBiometricLogin,
+        disableBiometricLogin,
         refreshUser,
         verifyPin,
       }}

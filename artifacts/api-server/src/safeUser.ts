@@ -104,6 +104,26 @@ export const SECRET_USER_FIELDS = [
    * The verification endpoint returns the count for the attempt it just spent.
    */
   "facialVerificationAttempts",
+  /*
+   * Biometric quick sign-in credential (see biometricAuth.ts).
+   *
+   * `biometricTokenHash` is the stored form of a credential that stands in for the
+   * PASSWORD, so it is denied for the same reason `passwordHash` is. The hash
+   * cannot be reversed, but a client has no business holding it and it is the
+   * lookup key for redemption — leaking it would let anyone who could also learn
+   * the device id probe for the account it belongs to.
+   *
+   * `biometricTokenDeviceId` is denied alongside `boundDeviceId` above: it
+   * identifies the customer's hardware, and disclosing which device id a token
+   * expects hands over half of what redemption checks.
+   *
+   * The two TIMESTAMPS are not listed and are safe to send. The settings screen
+   * legitimately shows when quick sign-in expires, and there is a dedicated
+   * /api/auth/biometric/status endpoint precisely so the UI does not have to infer
+   * enrolment from the presence of a secret.
+   */
+  "biometricTokenHash",
+  "biometricTokenDeviceId",
 ] as const;
 
 /**
@@ -123,6 +143,18 @@ export const NON_SECRET_SENSITIVE_LOOKING = [
   "referralCode",
   // A count of free-transfer tokens, shown in the transfer flow.
   "freeTransferTokens",
+  /*
+   * Biometric quick sign-in TIMESTAMPS — safe, unlike the hash and device id,
+   * which are denied above.
+   *
+   * Neither is a credential or an input to one. They say when quick sign-in was
+   * set up and when it lapses, which is what a settings screen has to show a
+   * customer about a credential on their own device. Knowing that an expiry
+   * exists does not help redeem anything: redemption needs the token and the
+   * matching device id, and both are denied.
+   */
+  "biometricTokenExpiresAt",
+  "biometricTokenIssuedAt",
 ] as const;
 
 export function toSafeUser<T extends Record<string, any>>(user: T): Record<string, any> {

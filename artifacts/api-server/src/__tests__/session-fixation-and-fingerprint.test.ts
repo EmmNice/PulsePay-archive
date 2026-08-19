@@ -57,13 +57,21 @@ const routes = read("routes/routes.ts");
 const idempotency = read("idempotency.ts");
 
 describe("every path that authenticates a session issues a new id", () => {
-  it("regenerates before assigning userId, on all four", () => {
+  it("regenerates before assigning userId, on every authenticating path", () => {
     const assignments = [...auth.matchAll(/req\.session\.userId = /g)].map((m) => m.index!);
-    // login, signup verify-otp, test-mode verify, reactivate.
-    expect(assignments).toHaveLength(4);
+    /*
+     * login, signup verify-otp, test-mode verify, reactivate, biometric login.
+     *
+     * The count is asserted deliberately rather than derived. It is the thing that
+     * makes a NEW authentication path impossible to add without reading this test —
+     * which is how biometric quick sign-in (the fifth) came to be checked here at
+     * all. If this number needs changing, a path that creates a logged-in session
+     * has just been added, and the loop below is what it has to satisfy.
+     */
+    expect(assignments).toHaveLength(5);
 
     const regenerations = [...auth.matchAll(/regenerateSession\(req\)/g)].map((m) => m.index!);
-    expect(regenerations).toHaveLength(4);
+    expect(regenerations).toHaveLength(5);
 
     // Each assignment must be preceded by a regeneration that is nearer to it than
     // the previous assignment is — i.e. one regeneration per authentication.

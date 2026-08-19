@@ -32,6 +32,7 @@ import { adminHostBootMessage, adminHostGuard, legacySessionCookieShim } from ".
 import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning";
 import { runAccountSecurityMigration } from "./migrate_account_security";
 import { runReferralCashMigration } from "./migrate_referral_cash";
+import { runBiometricLoginMigration } from "./migrate_biometric_login";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -552,6 +553,23 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "Referral cash migration FAILED — referral rewards will not be recorded or paid",
+    );
+  }
+  try {
+    /*
+     * Biometric quick sign-in columns.
+     *
+     * Not fatal: quick sign-in stands in for the password, so without these
+     * columns enrolment errors and customers sign in with their password exactly
+     * as they do today. Nothing about money movement depends on it. Logged at
+     * error level because the failure is otherwise invisible — the feature would
+     * look implemented and silently never work.
+     */
+    await runBiometricLoginMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Biometric quick sign-in migration FAILED — biometric login will not be available",
     );
   }
   try {

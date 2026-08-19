@@ -15,7 +15,13 @@ import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { sendEmail, emailDeliverable, otpEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
 import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
-import { authLimiter, registrationLimiter } from "./security";
+import { authLimiter, registrationLimiter, requireRecentActivity } from "./security";
+import {
+  biometricEnrolmentStatus,
+  issueBiometricToken,
+  redeemBiometricToken,
+  revokeBiometricToken,
+} from "./biometricAuth";
 import { issueAdminChallengeToken } from "./admin-token";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import { LEGACY_SESSION_COOKIE, USER_SESSION_COOKIE } from "./integrations/auth/oidcAuth";
@@ -1415,6 +1421,260 @@ export function registerLocalAuthRoutes(app: Express) {
     } catch (err: any) {
       console.error("Login error:", err);
       res.status(500).json({ message: "Login failed. Please try again." });
+    }
+  });
+
+  /*
+   * ── Biometric quick sign-in ───────────────────────────────────────────────
+   *
+   * "Sign in with Face ID / fingerprint". See biometricAuth.ts for why a
+   * device-bound token is required and why the device's own biometric result
+   * cannot be trusted on its own: it authenticates the holder to the DEVICE, and
+   * a boolean from a client is a claim rather than evidence.
+   *
+   * The token stands in for the PASSWORD factor and nothing else. Enrolling needs
+   * a live authenticated session, redemption re-runs every post-password check an
+   * ordinary login runs, and money movement is still gated by the transaction PIN
+   * on the server for every debit.
+   */
+
+  /**
+   * POST /api/auth/biometric/enroll  { deviceId }
+   *
+   * Requires an authenticated session AND recent activity. `requireRecentActivity`
+   * matters here: this mints a credential that can later replace the password, so
+   * it must not be obtainable from a session someone walked up to and found open.
+   * That is the same reasoning the step-up applies to money movement.
+   */
+  app.post("/api/auth/biometric/enroll", isLocalAuthenticated, requireRecentActivity, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId as string | undefined;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+
+      const deviceId = typeof req.body?.deviceId === "string" ? req.body.deviceId.trim() : "";
+      if (!deviceId) {
+        res.status(400).json({ code: "DEVICE_ID_REQUIRED", message: "A device identifier is required." });
+        return;
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) { res.status(401).json({ message: "Not authenticated" }); return; }
+
+      /*
+       * Refuse on an account that is not in good standing.
+       *
+       * Enrolling would create a credential that outlives the session, so an
+       * account which cannot log in normally must not acquire one that skips the
+       * password.
+       */
+      if (user.isSuspended || user.isLoginBlocked || user.requiresFacialVerification || !user.isVerified) {
+        res.status(403).json({
+          code: "BIOMETRIC_ENROLMENT_REFUSED",
+          message: "Biometric sign-in is not available on this account right now.",
+        });
+        return;
+      }
+
+      /*
+       * The device must be the one bound to the account.
+       *
+       * Without this, a session opened on device A could mint a quick-login
+       * credential for device B — handing a second device permanent password-free
+       * access in direct contradiction of the one-account-one-device rule.
+       */
+      if (user.boundDeviceId && user.boundDeviceId !== deviceId) {
+        res.status(403).json({
+          code: "DEVICE_NOT_BOUND",
+          message: "Biometric sign-in can only be set up on your registered device.",
+        });
+        return;
+      }
+
+      const issued = await issueBiometricToken(userId, deviceId);
+
+      logSecurityEvent("biometric_login_enrolled", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: "/api/auth/biometric/enroll",
+        details: `Biometric quick sign-in enrolled for device ${deviceId.slice(0, 12)}…`,
+      }).catch(() => {});
+
+      // The raw token is returned exactly once and is never logged.
+      res.json({ token: issued.token, expiresAt: issued.expiresAt.toISOString() });
+    } catch (err: any) {
+      console.error("biometric enroll error:", err);
+      res.status(500).json({ message: "Could not set up biometric sign-in. Please try again." });
+    }
+  });
+
+  /**
+   * POST /api/auth/biometric/login  { token, deviceId }
+   *
+   * Rate-limited by the same `authLimiter` as the password path, because it IS a
+   * sign-in path and must not be a way around that ceiling.
+   */
+  app.post("/api/auth/biometric/login", authLimiter, async (req: any, res) => {
+    try {
+      const token = typeof req.body?.token === "string" ? req.body.token : "";
+      const deviceId = typeof req.body?.deviceId === "string" ? req.body.deviceId.trim() : "";
+
+      /*
+       * ONE response for every failure.
+       *
+       * Distinguishing "unknown token" from "wrong device" from "expired" would
+       * tell an attacker which half of a guess was right, and would reveal whether
+       * a given device has ever enrolled. The client's only correct reaction to
+       * any of them is identical anyway: discard the stored token and ask for the
+       * password.
+       */
+      const refuse = () => {
+        res.status(401).json({
+          code: "BIOMETRIC_TOKEN_INVALID",
+          message: "Please sign in with your password.",
+        });
+      };
+
+      if (!token || !deviceId) { refuse(); return; }
+
+      const outcome = await redeemBiometricToken(token, deviceId);
+      if (!outcome.ok) {
+        logSecurityEvent("biometric_login_refused", {
+          ipAddress: getClientIp(req),
+          endpoint: "/api/auth/biometric/login",
+          severity: outcome.reason === "device_mismatch" ? "high" : "low",
+          details: `Biometric sign-in refused (${outcome.reason})`,
+        }).catch(() => {});
+        refuse();
+        return;
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.id, outcome.userId));
+      if (!user) { refuse(); return; }
+
+      /*
+       * Every post-password check an ordinary login performs, re-run here.
+       *
+       * This is what stops the token being a bypass rather than a substitute. A
+       * token issued last month must not carry a customer past a suspension, an
+       * unverified email or a facial requirement imposed since. On any of these
+       * the credential is destroyed as well as refused: the account needs
+       * attention through the normal login path, and leaving a live quick-login
+       * credential behind would let the customer keep going round this one.
+       */
+      if (user.isSuspended || user.isLoginBlocked || user.requiresFacialVerification || !user.isVerified) {
+        await revokeBiometricToken(user.id);
+        res.status(403).json({
+          code: "BIOMETRIC_UNAVAILABLE",
+          message: "Please sign in with your password to continue.",
+        });
+        return;
+      }
+
+      /*
+       * The device must still be the bound one.
+       *
+       * `redeemBiometricToken` already checked the token's own device binding;
+       * this checks the ACCOUNT's, which an admin or a later login could have
+       * changed since enrolment.
+       */
+      if (user.boundDeviceId && user.boundDeviceId !== deviceId) {
+        await revokeBiometricToken(user.id);
+        res.status(403).json({
+          code: "BIOMETRIC_UNAVAILABLE",
+          message: "Please sign in with your password to continue.",
+        });
+        return;
+      }
+
+      // Session fixation: a new id on authentication, exactly as the password path.
+      const regenerated = await regenerateSession(req);
+      if (regenerated !== "ok") {
+        res.status(503).json({ message: "Login service temporarily unavailable. Please try again in a moment." });
+        return;
+      }
+      req.session.userId = user.id;
+      req.session.authProvider = "local";
+      const saved = await saveSession(req);
+      if (saved !== "ok") {
+        res.status(503).json({ message: "Login service temporarily unavailable. Please try again in a moment." });
+        return;
+      }
+
+      try {
+        await bindDeviceAndKillOtherSessions(user.id, deviceId, req.session.id);
+      } catch (_) {}
+
+      try {
+        await db
+          .update(users)
+          .set({ lastLoginIp: getClientIp(req) ?? null, lastLoginAt: new Date() })
+          .where(eq(users.id, user.id));
+        await db.insert(activeSessions).values({
+          userId: user.id,
+          sessionToken: req.session.id,
+          deviceInfo: ((req.headers["user-agent"] as string | undefined) ?? "Unknown").slice(0, 255),
+          ipAddress: getClientIp(req),
+        });
+      } catch (_) {}
+
+      logSecurityEvent("biometric_login_success", {
+        userId: user.id,
+        ipAddress: getClientIp(req),
+        endpoint: "/api/auth/biometric/login",
+        details: "Signed in with biometric quick sign-in",
+      }).catch(() => {});
+
+      /*
+       * The ROTATED token goes back with the response.
+       *
+       * Rotation is what makes a captured token unreplayable, so the client has to
+       * be handed its replacement or quick sign-in would work exactly once. A
+       * client that fails to store it simply falls back to the password, which is
+       * the safe direction.
+       */
+      res.json({
+        ...toSafeUser(user as any),
+        biometricToken: outcome.rotated.token,
+        biometricTokenExpiresAt: outcome.rotated.expiresAt.toISOString(),
+      });
+    } catch (err: any) {
+      console.error("biometric login error:", err);
+      res.status(500).json({ message: "Login failed. Please try again." });
+    }
+  });
+
+  /** POST /api/auth/biometric/revoke — turn quick sign-in off. */
+  app.post("/api/auth/biometric/revoke", isLocalAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId as string | undefined;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      await revokeBiometricToken(userId);
+      logSecurityEvent("biometric_login_revoked", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: "/api/auth/biometric/revoke",
+        details: "Biometric quick sign-in disabled",
+      }).catch(() => {});
+      res.json({ success: true });
+    } catch (err: any) {
+      console.error("biometric revoke error:", err);
+      res.status(500).json({ message: "Could not turn off biometric sign-in." });
+    }
+  });
+
+  /** GET /api/auth/biometric/status — whether quick sign-in is enrolled. */
+  app.get("/api/auth/biometric/status", isLocalAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId as string | undefined;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      const status = await biometricEnrolmentStatus(userId);
+      res.json({
+        enrolled: status.enrolled,
+        expiresAt: status.expiresAt?.toISOString() ?? null,
+      });
+    } catch (err: any) {
+      console.error("biometric status error:", err);
+      res.status(500).json({ message: "Could not read biometric sign-in status." });
     }
   });
 
