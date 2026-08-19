@@ -1,9 +1,19 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, Gift, Users } from "lucide-react";
+import { Check, Clock, Copy, Gift, Wallet } from "lucide-react";
 
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import {
+  formatNgn,
+  paidTotalLabel,
+  referralDisplay,
+  referralShareLink,
+  referralShareMessage,
+  reviewNotice,
+  rewardHeadline,
+  type ReferralInfo,
+} from "@/lib/referralsLogic";
 
 /**
  * Refer & Earn.
@@ -12,12 +22,21 @@ import { useToast } from "@/hooks/use-toast";
  * not an app preference, so it now lives under Services → Rewards. Spacing is
  * owned by the parent page rather than baked in here, so it can sit inside a
  * normal page container.
+ *
+ * ## The copy this replaces was promising the wrong reward
+ *
+ * It said "Share your code, earn free transfers" and "You earn 3 free transfers",
+ * and it headlined a free-transfer-token count. The reward is now ₦500 CASH to
+ * the customer AND ₦500 to their friend. It also showed a hardcoded reward count
+ * where the real earned/paid naira totals belong, and said nothing about payout
+ * review — so a customer whose reward was sitting in `earned` had no way to tell
+ * it had worked. All of that now comes from the API via `referralsLogic`.
  */
 export function ReferralCard() {
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
 
-  const { data: referral, isLoading } = useQuery<any>({
+  const { data: referral, isLoading } = useQuery<ReferralInfo>({
     queryKey: ["/api/user/referral"],
     queryFn: async () => {
       const r = await apiRequest("GET", "/api/user/referral");
@@ -26,9 +45,12 @@ export function ReferralCard() {
     staleTime: 30000,
   });
 
+  const info = referralDisplay(referral);
+  const link = referralShareLink(referral, info.code);
+
   const handleCopy = () => {
-    if (!referral?.referralCode) return;
-    navigator.clipboard.writeText(referral.referralCode).then(() => {
+    if (!info.hasCode) return;
+    navigator.clipboard.writeText(info.code).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
       toast({ title: "Referral code copied!" });
@@ -40,13 +62,11 @@ export function ReferralCard() {
   const handleShare = () => {
     // The previous fallback pointed at a hard-coded https://pulsepay.com.ng/register,
     // but the sign-up route is /signup — so every shared link 404'd whenever the
-    // server did not supply shareLink. Derive the origin instead of hard-coding it.
-    const fallback = `${window.location.origin}/signup?ref=${referral?.referralCode ?? ""}`;
-    const link = referral?.shareLink || fallback;
+    // server did not supply shareLink. `referralShareLink` derives it instead.
     if (navigator.share) {
       navigator.share({
         title: "Join me on PulsePay",
-        text: `Use my referral code ${referral?.referralCode} to sign up — we both win!`,
+        text: referralShareMessage(info.code, link, info.rewardPerSideNgn),
         url: link,
       }).catch(() => {});
     } else {
@@ -59,10 +79,7 @@ export function ReferralCard() {
     return <div className="h-28 rounded-2xl bg-muted animate-pulse" />;
   }
 
-  const code = referral?.referralCode ?? "—";
-  const tokens = referral?.freeTransferTokens ?? 0;
-  const completed = referral?.stats?.completed ?? 0;
-  const pending = referral?.stats?.pending ?? 0;
+  const notice = reviewNotice(info);
 
   return (
     <div className="rounded-2xl bg-primary/5 border border-primary/20 overflow-hidden" data-testid="referral-card">
@@ -74,19 +91,25 @@ export function ReferralCard() {
             </div>
             <div>
               <p className="text-sm font-bold text-foreground">Refer &amp; Earn</p>
-              <p className="text-micro text-muted-foreground">Share your code, earn free transfers</p>
+              <p className="text-micro text-muted-foreground" data-testid="text-referral-headline">
+                {rewardHeadline(info.rewardPerSideNgn)}
+              </p>
             </div>
           </div>
-          {tokens > 0 && (
+          {info.paidNgn > 0 && (
             <div className="flex items-center gap-1 bg-success-surface border border-success/20 rounded-full px-2.5 py-1">
-              <span className="text-xs font-bold text-success">{tokens} token{tokens !== 1 ? "s" : ""}</span>
+              <span className="text-xs font-bold text-success" data-testid="text-referral-paid">
+                {formatNgn(info.paidNgn)} earned
+              </span>
             </div>
           )}
         </div>
 
         {/* Referral code display */}
         <div className="flex items-center gap-2 bg-background/70 border border-border/60 rounded-xl px-4 py-2.5 mb-3">
-          <span className="flex-1 font-mono text-lg font-bold tracking-[0.2em] text-foreground" data-testid="text-referral-code">{code}</span>
+          <span className="flex-1 font-mono text-lg font-bold tracking-[0.2em] text-foreground" data-testid="text-referral-code">
+            {info.hasCode ? info.code : "—"}
+          </span>
           <button
             onClick={handleCopy}
             className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
@@ -97,16 +120,26 @@ export function ReferralCard() {
           </button>
         </div>
 
-        {/* Stats row */}
-        <div className="flex items-center gap-4 mb-3">
+        {/* Real naira totals from the API — not a hardcoded reward count. */}
+        <div className="flex flex-wrap items-center gap-4 mb-3">
           <div className="flex items-center gap-1.5">
-            <Users className="w-3 h-3 text-muted-foreground" />
-            <span className="text-xs text-muted-foreground">{completed} reward{completed !== 1 ? "s" : ""} earned</span>
+            <Wallet className="w-3 h-3 text-muted-foreground" />
+            <span className="text-xs text-muted-foreground" data-testid="text-referral-paid-total">
+              {paidTotalLabel(info.paidNgn)}
+            </span>
           </div>
-          {pending > 0 && (
+          {info.earnedNgn > 0 && (
+            <div className="flex items-center gap-1.5">
+              <Clock className="w-3 h-3 text-warning" />
+              <span className="text-xs text-muted-foreground" data-testid="text-referral-awaiting">
+                {formatNgn(info.earnedNgn)} awaiting review
+              </span>
+            </div>
+          )}
+          {info.pending > 0 && (
             <div className="flex items-center gap-1.5">
               <div className="w-1.5 h-1.5 rounded-full bg-warning animate-pulse" />
-              <span className="text-xs text-muted-foreground">{pending} pending</span>
+              <span className="text-xs text-muted-foreground">{info.pending} invited, not yet qualified</span>
             </div>
           )}
         </div>
@@ -120,8 +153,18 @@ export function ReferralCard() {
         </button>
 
         <p className="text-micro text-muted-foreground text-center mt-2 leading-relaxed">
-          Invite friends · They verify BVN + fund ₦1,000 · You earn 3 free transfers
+          Invite friends · They verify BVN + fund {formatNgn(info.fundingThresholdNgn)} ·
+          You each get {formatNgn(info.rewardPerSideNgn)}
         </p>
+
+        {notice && (
+          <p
+            className="text-micro text-foreground bg-warning-surface border border-warning/20 rounded-xl px-3 py-2 mt-2 leading-relaxed"
+            data-testid="text-referral-review-notice"
+          >
+            {notice}
+          </p>
+        )}
       </div>
     </div>
   );
