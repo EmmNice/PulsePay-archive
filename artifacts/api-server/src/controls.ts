@@ -45,7 +45,39 @@ export interface BankControlDefaults {
   // is debited (amount − commission) and the FULL face value is delivered.
   airtime_commission_percent: number; // default 5 (was hardcoded in routes)
   data_commission_percent: number;    // default 0 = no margin, user pays face value
+  // ── Referral cash rewards (see src/referral.ts) ───────────────────────────
+  // Paid to BOTH the referrer and the referee, per successful referral.
+  referral_cash_reward_ngn: number;
+  // Total NAIRA the promotion may ever pay out, and the running total paid.
+  //
+  // These are deliberately NEW keys rather than a reuse of the old
+  // `referral_reward_budget_cap` / `referral_tokens_awarded` pair, which counted
+  // free-transfer TOKENS. Repurposing them would have read an existing token
+  // count (e.g. 300 tokens) as "₦300 already spent", quietly mispricing the
+  // remaining budget on day one.
+  referral_cash_budget_cap_ngn: number;
+  referral_cash_paid_ngn: number;
+  // When FALSE (the default) an earned referral waits for an operator to approve
+  // it and no money moves unattended. When TRUE it is paid as soon as it is earned.
+  referral_auto_payout: boolean;
+  // Anti-abuse: the referee must have a completed wallet credit of at least this
+  // much before either side earns anything. Without a funding requirement a farm
+  // of unfunded accounts collects cash.
+  referral_funding_threshold_ngn: number;
 }
+
+/**
+ * The referral cash reward, in naira, per side — the ONE place the number lives.
+ *
+ * It is the default for the `referral_cash_reward_ngn` control, so an operator can
+ * change the live amount through PATCH /api/admin/controls/:key with no deploy,
+ * and this value is only the fallback when the row is absent.
+ */
+export const REFERRAL_CASH_REWARD_NGN_DEFAULT = 500;
+
+/** Default ceiling on total promotional naira, and the funding bar for the referee. */
+export const REFERRAL_CASH_BUDGET_CAP_NGN_DEFAULT = 1_000_000;
+export const REFERRAL_FUNDING_THRESHOLD_NGN_DEFAULT = 1_000;
 
 const DEFAULTS: BankControlDefaults = {
   transfers_enabled: true,
@@ -78,6 +110,13 @@ const DEFAULTS: BankControlDefaults = {
   outbound_fee_flat_rate: 50,           // spec default: ₦50 flat when no tier matches
   airtime_commission_percent: 5,        // preserves the previous hardcoded 0.95 multiplier
   data_commission_percent: 0,           // 0 = current behaviour (user pays face value)
+  // Referral cash rewards — ₦500 each to referrer and referee.
+  referral_cash_reward_ngn: REFERRAL_CASH_REWARD_NGN_DEFAULT,
+  referral_cash_budget_cap_ngn: REFERRAL_CASH_BUDGET_CAP_NGN_DEFAULT,
+  referral_cash_paid_ngn: 0,
+  // OFF by default: money must never move without an operator opting in.
+  referral_auto_payout: false,
+  referral_funding_threshold_ngn: REFERRAL_FUNDING_THRESHOLD_NGN_DEFAULT,
 };
 
 /** Every valid control key, derived from DEFAULTS so the two can never drift. */

@@ -37,12 +37,21 @@ import {
 import { eq, ne, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
 import { users } from "@workspace/db";
 
+/**
+ * The handle Drizzle hands to a `db.transaction()` callback.
+ *
+ * Derived from `db` rather than imported as a `PgTransaction<...>` generic so it
+ * cannot drift from the actual driver/schema types, and so the test suites that
+ * `vi.mock("../db")` with a PGlite-backed instance still typecheck.
+ */
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 export interface IStorage {
   // Wallet
   getWallet(userId: string): Promise<Wallet | undefined>;
   createWallet(userId: string): Promise<Wallet>;
   debitWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; enforceLimitsForUserId?: string }): Promise<{ wallet: Wallet; transaction: Transaction }>;
-  creditWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
+  creditWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; capLimit?: number; tx?: DbTransaction }): Promise<{ wallet: Wallet; transaction: Transaction }>;
   searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]>;
 
   // Transactions
@@ -261,9 +270,23 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async creditWallet(walletId: number, amount: number, note: string, type = "credit", opts?: { gatewayReference?: string; capLimit?: number }): Promise<{ wallet: Wallet; transaction: Transaction }> {
+  /**
+   * Credit a wallet and write the matching ledger row.
+   *
+   * `opts.tx` lets a caller that is ALREADY inside a `db.transaction()` run the
+   * credit on that same transaction instead of opening a nested one. Without it,
+   * a caller crediting two wallets "atomically" would get two independent
+   * commits on two pooled connections — so a failure on the second side would
+   * leave the first side paid, and with `max: 10` the outer transaction holding
+   * one client while waiting for another risks exhausting the pool (the deadlock
+   * documented in controls.ts). The referral payout credits both parties in one
+   * transaction and needs exactly this.
+   *
+   * Callers with no transaction of their own pass nothing and behave as before.
+   */
+  async creditWallet(walletId: number, amount: number, note: string, type = "credit", opts?: { gatewayReference?: string; capLimit?: number; tx?: DbTransaction }): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Credit amount must be greater than zero");
-    return await db.transaction(async (tx) => {
+    const run = async (tx: DbTransaction): Promise<{ wallet: Wallet; transaction: Transaction }> => {
       // Lock the row to prevent concurrent credit races
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
       // Optional KYC balance cap enforced atomically in the SAME locked update to
@@ -310,7 +333,8 @@ export class DatabaseStorage implements IStorage {
         availableBalanceAfter: koboToNumber(balanceAfterKobo).toFixed(2),
       }).returning();
       return { wallet: updated, transaction: record };
-    });
+    };
+    return opts?.tx ? await run(opts.tx) : await db.transaction(run);
   }
 
 

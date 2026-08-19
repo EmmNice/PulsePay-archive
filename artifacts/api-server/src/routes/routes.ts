@@ -68,7 +68,24 @@ import { getControlBool, getControlNumber, seedDefaultControls, isControlKey, va
 import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { internalError } from "../http-errors";
-import { checkAndProcessMilestone } from "../referral";
+import {
+  checkAndProcessMilestone,
+  payReferral,
+  rejectReferral,
+  listReferrals,
+  findReferralsByCode,
+  getReferralSummary,
+  getUserReferralStats,
+  getReferralRewardNgn,
+  getFundingThresholdNgn,
+  isReferralStatus,
+  REFERRAL_STATUSES,
+  STATUS_PENDING,
+  STATUS_EARNED,
+  STATUS_PAID,
+  STATUS_REJECTED,
+  STATUS_LEGACY_SETTLED,
+} from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
@@ -11092,7 +11109,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   // ── Referral System ─────────────────────────────────────────────────────────
 
-  /** GET /api/user/referral — user's referral code, token balance, and stats */
+  /**
+   * GET /api/user/referral — the customer's own code, cash reward figures and stats.
+   *
+   * `rewardPerSideNgn` is served from the server-side control so the screen never
+   * has to hardcode the amount, and `stats.earned` / `stats.earnedNgn` let the UI
+   * distinguish "qualified, being reviewed before crediting" from "failed" — a
+   * customer whose reward is sitting in `earned` must not be told it did not work.
+   */
   app.get("/api/user/referral", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -11101,16 +11125,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .from(users).where(eq(users.id, userId));
       if (!userRow) { res.status(404).json({ message: "User not found" }); return; }
 
-      const userReferrals = await db.select().from(referrals).where(eq(referrals.referrerId, userId));
-      const pending = userReferrals.filter(r => r.status === "pending").length;
-      const completed = userReferrals.filter(r => r.status === "completed").length;
-      const totalTokensEarned = userReferrals.reduce((sum, r) => sum + (r.tokensAwarded ?? 0), 0);
+      const [stats, rewardPerSideNgn, fundingThresholdNgn] = await Promise.all([
+        getUserReferralStats(userId),
+        getReferralRewardNgn(),
+        getFundingThresholdNgn(),
+      ]);
 
       res.json({
         referralCode: userRow.referralCode,
+        // Retained for the transfer flow, which still shows a token balance. The
+        // referral reward no longer mints tokens.
         freeTransferTokens: userRow.freeTransferTokens,
-        stats: { pending, completed, totalTokensEarned },
-        shareLink: `https://pulsepay.com.ng/register?ref=${userRow.referralCode}`,
+        rewardPerSideNgn,
+        fundingThresholdNgn,
+        stats,
+        shareLink: `https://pulsepay.com.ng/signup?ref=${userRow.referralCode}`,
       });
     } catch (e: any) { internalError(res, e); }
   });
@@ -11126,29 +11155,172 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { internalError(res, e); }
   });
 
-  /** GET /api/admin/referrals — admin: all referrals with user details */
-  app.get("/api/admin/referrals", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  /*
+   * ── Admin referral console ────────────────────────────────────────────────
+   *
+   * The reads are `isAdminMiddleware`. The two routes that decide the fate of a
+   * cash reward — approve and reject — additionally require
+   * `isFinanceAdminMiddleware`, the same stack as PATCH
+   * /api/admin/users/:userId/balance, because approving a referral moves real
+   * money into two customer wallets.
+   *
+   * `/summary` and `/search` are declared before any `/:id` route so a literal
+   * path segment can never be captured as an id.
+   */
+
+  /** GET /api/admin/referrals/summary — totals earned, paid, outstanding, remaining budget */
+  app.get("/api/admin/referrals/summary", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try {
-      const rows = await db.execute(sql`
-        SELECT
-          r.id, r.status, r.completed_at, r.tokens_awarded, r.created_at,
-          ru.email AS referrer_email, ru.first_name AS referrer_first, ru.last_name AS referrer_last,
-          ru.referral_code,
-          re.email AS referee_email, re.first_name AS referee_first, re.last_name AS referee_last
-        FROM referrals r
-        JOIN users ru ON r.referrer_id = ru.id
-        JOIN users re ON r.referee_id = re.id
-        ORDER BY r.created_at DESC
-        LIMIT 200
-      `);
-      const [budgetCap] = await db.execute(sql`SELECT value FROM bank_controls WHERE key = 'referral_reward_budget_cap'`) as unknown as any[];
-      const [tokensAwarded] = await db.execute(sql`SELECT value FROM bank_controls WHERE key = 'referral_tokens_awarded'`) as unknown as any[];
+      res.json(await getReferralSummary());
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /**
+   * GET /api/admin/referrals/search?code=PPXXXXXX
+   * Resolve a referral code to the OWNER's name/email plus everyone who signed up
+   * with it, each with their milestone and payout status.
+   */
+  app.get("/api/admin/referrals/search", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const code = String(req.query.code ?? "").trim();
+      if (!code) { res.status(400).json({ message: "A referral code is required" }); return; }
+      const { owner, referrals: rows } = await findReferralsByCode(code);
+      if (!owner) {
+        res.status(404).json({ message: `No customer owns the referral code "${code.toUpperCase()}".` });
+        return;
+      }
+      const counts = { pending: 0, earned: 0, paid: 0, rejected: 0, legacySettled: 0 };
+      for (const row of rows) {
+        if (row.status === STATUS_PENDING) counts.pending++;
+        else if (row.status === STATUS_EARNED) counts.earned++;
+        else if (row.status === STATUS_PAID) counts.paid++;
+        else if (row.status === STATUS_REJECTED) counts.rejected++;
+        else if (row.status === STATUS_LEGACY_SETTLED) counts.legacySettled++;
+      }
       res.json({
-        referrals: rows,
-        budgetCap: parseInt(String(budgetCap?.value ?? "10000"), 10),
-        tokensAwarded: parseInt(String(tokensAwarded?.value ?? "0"), 10),
+        owner: {
+          id: owner.id,
+          name: [owner.firstName, owner.lastName].filter(Boolean).join(" ") || owner.email || owner.id,
+          firstName: owner.firstName,
+          lastName: owner.lastName,
+          email: owner.email,
+          referralCode: owner.referralCode,
+          joinedAt: owner.createdAt,
+        },
+        counts,
+        signups: rows,
       });
     } catch (e: any) { internalError(res, e); }
+  });
+
+  /** GET /api/admin/referrals?status=earned&limit=200 — list/filter all referrals */
+  app.get("/api/admin/referrals", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const rawStatus = String(req.query.status ?? "").trim();
+      if (rawStatus && rawStatus !== "all" && !isReferralStatus(rawStatus)) {
+        res.status(400).json({ message: `Unknown status "${rawStatus}"`, validStatuses: REFERRAL_STATUSES });
+        return;
+      }
+      const limit = parseInt(String(req.query.limit ?? "200"), 10);
+      const rows = await listReferrals({
+        status: rawStatus && rawStatus !== "all" ? rawStatus : undefined,
+        limit: Number.isFinite(limit) ? limit : 200,
+      });
+      res.json({ referrals: rows, summary: await getReferralSummary() });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /**
+   * POST /api/admin/referrals/:id/approve — pay BOTH sides.
+   *
+   * Idempotent: payReferral takes a row lock and only pays a referral still in
+   * `earned`, so a double-clicked button returns 409 ALREADY_PAID having moved
+   * nothing. The amount is read from the referral row, never from this request.
+   */
+  app.post("/api/admin/referrals/:id/approve", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const referralId = parseInt(req.params.id, 10);
+      if (!Number.isFinite(referralId)) { res.status(400).json({ message: "Invalid referral id" }); return; }
+      const adminId = getUserId(req);
+      const result = await payReferral(referralId, { approvedBy: adminId });
+      if (!result.ok) {
+        await auditLog(req, "REFERRAL_PAYOUT_DECLINED_BY_SYSTEM", "referral", String(referralId), {
+          adminId, reason: result.reason,
+        });
+        res.status(result.reason === "NOT_FOUND" ? 404 : 409).json({ message: result.message, reason: result.reason });
+        return;
+      }
+      await auditLog(req, "REFERRAL_PAYOUT_APPROVED", "referral", String(referralId), {
+        adminId,
+        amountPerSideNgn: result.amountPerSideNgn,
+        totalPaidNgn: result.totalPaidNgn,
+        referrerId: result.referrerId,
+        refereeId: result.refereeId,
+        referrerTransactionId: result.referrerTransactionId,
+        refereeTransactionId: result.refereeTransactionId,
+      });
+      res.json({ success: true, ...result });
+    } catch (e: any) { internalError(res, e, "Failed to pay referral"); }
+  });
+
+  /** POST /api/admin/referrals/:id/reject — record a reason, pay nothing */
+  app.post("/api/admin/referrals/:id/reject", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const referralId = parseInt(req.params.id, 10);
+      if (!Number.isFinite(referralId)) { res.status(400).json({ message: "Invalid referral id" }); return; }
+      const reason = String(req.body?.reason ?? "").trim();
+      if (!reason) { res.status(400).json({ message: "A rejection reason is required" }); return; }
+      const adminId = getUserId(req);
+      const result = await rejectReferral(referralId, { rejectedBy: adminId, reason });
+      if (!result.ok) {
+        res.status(result.reason === "NOT_FOUND" ? 404 : 409).json({ message: result.message, reason: result.reason });
+        return;
+      }
+      await auditLog(req, "REFERRAL_PAYOUT_REJECTED", "referral", String(referralId), { adminId, reason });
+      res.json({ success: true, referralId });
+    } catch (e: any) { internalError(res, e, "Failed to reject referral"); }
+  });
+
+  /**
+   * POST /api/admin/referrals/approve-batch — work the whole `earned` queue.
+   *
+   * Still operator-initiated. Each referral is paid in its own transaction so one
+   * failure (a missing wallet, an exhausted budget) does not roll back the
+   * referrals that were paid successfully, and every outcome is reported back and
+   * audit-logged individually.
+   */
+  app.post("/api/admin/referrals/approve-batch", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : null;
+      if (!rawIds || rawIds.length === 0) { res.status(400).json({ message: "ids (array of referral ids) is required" }); return; }
+      if (rawIds.length > 100) { res.status(400).json({ message: "Approve at most 100 referrals at a time" }); return; }
+      const ids = rawIds.map((v: any) => parseInt(String(v), 10)).filter((n: number) => Number.isFinite(n));
+      if (ids.length === 0) { res.status(400).json({ message: "No valid referral ids supplied" }); return; }
+
+      const adminId = getUserId(req);
+      const paid: any[] = [];
+      const skipped: any[] = [];
+      for (const referralId of ids) {
+        const result = await payReferral(referralId, { approvedBy: adminId });
+        if (result.ok) {
+          paid.push(result);
+          await auditLog(req, "REFERRAL_PAYOUT_APPROVED", "referral", String(referralId), {
+            adminId, batch: true,
+            amountPerSideNgn: result.amountPerSideNgn,
+            totalPaidNgn: result.totalPaidNgn,
+            referrerId: result.referrerId,
+            refereeId: result.refereeId,
+          });
+        } else {
+          skipped.push({ referralId, reason: result.reason, message: result.message });
+        }
+      }
+      await auditLog(req, "REFERRAL_PAYOUT_BATCH", "referral", undefined, {
+        adminId, requested: ids.length, paidCount: paid.length, skippedCount: skipped.length,
+        totalPaidNgn: paid.reduce((sum, r) => sum + r.totalPaidNgn, 0),
+      });
+      res.json({ success: true, paidCount: paid.length, skippedCount: skipped.length, paid, skipped });
+    } catch (e: any) { internalError(res, e, "Failed to approve referrals"); }
   });
 
   /** PATCH /api/admin/users/:id/adjust-tokens — super-admin only: manually add/remove tokens */

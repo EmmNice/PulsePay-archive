@@ -1258,8 +1258,25 @@ export type AdminPricingTier = typeof adminPricingTiers.$inferSelect;
 export type InsertAdminPricingTier = typeof adminPricingTiers.$inferInsert;
 
 // ── Referrals ─────────────────────────────────────────────────────────────────
-// Tracks referrer → referee relationships.
-// status: pending → completed once referee meets both milestone conditions.
+// Tracks referrer → referee relationships and the CASH reward owed to each side.
+//
+// Lifecycle (see artifacts/api-server/src/referral.ts for the state machine):
+//
+//   pending  → relationship logged at signup, milestone not yet met.
+//   earned   → milestone met (BVN verified AND a completed credit ≥ threshold).
+//              The amount owed to each side is FROZEN onto the row here, and
+//              NO money has moved. This is the first half of the two-step payout.
+//   paid     → both wallets credited, one ledger row written per side.
+//   rejected → an operator declined it; nothing was paid, reason recorded.
+//
+//   completed → LEGACY TERMINAL STATUS. Rows carrying it were settled under the
+//              old scheme, which awarded `tokens_awarded` free-transfer tokens to
+//              the referrer only and paid no cash at all. They are deliberately
+//              NOT migrated to `earned`: those referrers already received the
+//              reward that was promised at the time, and rewriting them would
+//              retroactively owe every historical referral ₦500 of real money.
+//              The engine treats `completed` as settled and never writes it again.
+//
 // Unique constraint on referee_id ensures one referral per user (cannot be referred twice).
 export const referrals = pgTable(
   "referrals",
@@ -1267,10 +1284,35 @@ export const referrals = pgTable(
     id: serial("id").primaryKey(),
     referrerId: text("referrer_id").notNull().references(() => users.id, { onDelete: "cascade" }),
     refereeId: text("referee_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-    status: text("status").default("pending").notNull(),  // pending | completed
+    status: text("status").default("pending").notNull(),  // pending | earned | paid | rejected | completed (legacy)
+    // Set when the milestone was met, under either scheme.
     completedAt: timestamp("completed_at"),
+    // Legacy token award. Retained so historical rows stay auditable and so the
+    // separate free-transfer-token feature (pricing.ts) is untouched; the cash
+    // reward path never writes it.
     tokensAwarded: integer("tokens_awarded").default(0).notNull(),
     createdAt: timestamp("created_at").defaultNow(),
+
+    // ── Cash reward accounting (per side) ────────────────────────────────────
+    // Frozen at `earned` time from the operator-configured control, so that
+    // changing the control later never silently re-prices a reward that has
+    // already been promised, and so the payout amount can never come from a
+    // client request.
+    referrerRewardNgn: numeric("referrer_reward_ngn", { precision: 12, scale: 2 }).default("0.00").notNull(),
+    refereeRewardNgn: numeric("referee_reward_ngn", { precision: 12, scale: 2 }).default("0.00").notNull(),
+    earnedAt: timestamp("earned_at"),
+
+    // ── Two-step payout audit ───────────────────────────────────────────────
+    approvedAt: timestamp("approved_at"),
+    approvedBy: text("approved_by"),        // admin user id, or "system:auto_payout"
+    paidAt: timestamp("paid_at"),
+    rejectedAt: timestamp("rejected_at"),
+    rejectedBy: text("rejected_by"),
+    rejectionReason: text("rejection_reason"),
+    // The ledger rows written for each side, so a payout can be traced to the
+    // customer's statement without guessing.
+    referrerTransactionId: integer("referrer_transaction_id"),
+    refereeTransactionId: integer("referee_transaction_id"),
   },
   (t) => [uniqueIndex("referrals_referee_unique").on(t.refereeId)]
 );

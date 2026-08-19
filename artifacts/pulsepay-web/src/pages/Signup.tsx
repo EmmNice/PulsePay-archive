@@ -24,6 +24,15 @@ const signupSchema = z.object({
   phone: z.string().min(10, "Enter a valid phone number").max(15, "Phone number too long"),
   password: z.string().min(8, "Password must be at least 8 characters"),
   confirmPassword: z.string(),
+  /*
+   * OPTIONAL referral code.
+   *
+   * Deliberately not validated against a format beyond a length ceiling: an
+   * unknown or malformed code must never fail the signup. The server looks it up
+   * and ignores it if it does not resolve (registerReferral logs and returns), so
+   * a customer who mistypes a friend's code still gets an account.
+   */
+  referralCode: z.string().max(20, "Referral code is too long").optional().or(z.literal("")),
   termsAccepted: z.boolean().refine((v) => v === true, {
     message: "You must accept the Terms of Service and Privacy Policy to continue.",
   }),
@@ -485,16 +494,37 @@ export default function Signup() {
 
   const form = useForm<SignupForm>({
     resolver: zodResolver(signupSchema),
-    defaultValues: { lastName: "", firstName: "", middleName: "", email: "", phone: "", password: "", confirmPassword: "", termsAccepted: false },
+    defaultValues: { lastName: "", firstName: "", middleName: "", email: "", phone: "", password: "", confirmPassword: "", referralCode: "", termsAccepted: false },
   });
+
+  /*
+   * Prefill the referral code from `?ref=CODE`.
+   *
+   * Every share link this app produces points at /signup?ref=CODE, and the code
+   * was being dropped on the floor: the field did not exist, so a customer who
+   * followed a friend's link had to know to type the code in anyway and neither
+   * side got paid. It stays editable — the customer can clear or change it.
+   */
+  useEffect(() => {
+    const ref = new URLSearchParams(window.location.search).get("ref");
+    if (!ref) return;
+    const normalised = ref.trim().toUpperCase().slice(0, 20);
+    if (normalised) form.setValue("referralCode", normalised);
+  }, [form]);
 
   const signupMutation = useMutation({
     mutationFn: async (data: SignupForm) => {
       /*
        * `termsAccepted` is SENT: the server records the consent timestamp, version
        * and IP, and rejects a signup without it.
+       *
+       * An empty referral code is omitted entirely rather than sent as "", so the
+       * server stores NULL for `referredBy` instead of an empty string that would
+       * later be looked up as a code.
        */
-      const { confirmPassword: _, ...body } = data;
+      const { confirmPassword: _, referralCode, ...rest } = data;
+      const trimmedReferral = (referralCode ?? "").trim().toUpperCase();
+      const body = { ...rest, ...(trimmedReferral ? { referralCode: trimmedReferral } : {}) };
       const res = await apiRequest("POST", "/api/auth/signup", body);
       if (!res.ok) {
         const err = await res.json();
@@ -749,6 +779,37 @@ export default function Signup() {
                             </button>
                           </div>
                         </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  {/*
+                    * Optional referral code. Prefilled from ?ref= when the customer
+                    * arrived from a share link, and upper-cased as they type to match
+                    * how codes are generated and looked up server-side.
+                    */}
+                  <FormField
+                    control={form.control}
+                    name="referralCode"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Referral code (optional)</FormLabel>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            value={field.value ?? ""}
+                            onChange={(e) => field.onChange(e.target.value.toUpperCase())}
+                            placeholder="Who invited you?"
+                            autoCapitalize="characters"
+                            autoComplete="off"
+                            className="h-12 rounded-lg font-mono tracking-widest"
+                            data-testid="input-referral-code"
+                          />
+                        </FormControl>
+                        <p className="text-xs text-muted-foreground">
+                          Have a friend's code? You'll both get a cash reward once you verify your BVN and fund your wallet.
+                        </p>
                         <FormMessage />
                       </FormItem>
                     )}

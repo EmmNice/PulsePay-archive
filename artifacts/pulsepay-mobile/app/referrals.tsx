@@ -18,13 +18,33 @@ import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
 import { api } from '@/lib/api';
 import {
+  formatNgn,
+  howItWorksSteps,
+  paidTotalLabel,
+  payoutExplainer,
   referralDisplay,
   referralShareLink,
   referralShareMessage,
-  rewardsEarnedLabel,
-  tokensLabel,
+  reviewNotice,
+  rewardHeadline,
   type ReferralInfo,
 } from '@/lib/referralsLogic';
+
+/**
+ * Refer & Earn.
+ *
+ * ## The copy this replaces was promising the wrong reward
+ *
+ * The hero said "Invite friends, earn rewards", a stat card headlined a
+ * free-transfer-token count, and the closing note said rewards "are credited
+ * automatically" — describing three free transfers to the referrer only. The
+ * reward is now ₦500 CASH to the customer AND ₦500 to their friend, and payout
+ * is reviewed before crediting, so "automatically" was doubly wrong: wrong
+ * reward, and wrong about the timing.
+ *
+ * Every figure and every amount comes from GET /api/user/referral so this screen
+ * cannot drift from what the server will actually pay.
+ */
 
 export default function ReferralsScreen() {
   const colors = useColors();
@@ -40,6 +60,7 @@ export default function ReferralsScreen() {
 
   const info = referralDisplay(data);
   const link = referralShareLink(data, info.code);
+  const notice = reviewNotice(info);
 
   const handleCopy = async () => {
     if (!info.code) return;
@@ -51,7 +72,10 @@ export default function ReferralsScreen() {
   const handleShare = async () => {
     if (!info.code) return;
     try {
-      await Share.share({ message: referralShareMessage(info.code, link), title: 'Join PulsePay' });
+      await Share.share({
+        message: referralShareMessage(info.code, link, info.rewardPerSideNgn),
+        title: 'Join PulsePay',
+      });
     } catch {
       // User dismissed the sheet — not an error.
     }
@@ -73,9 +97,13 @@ export default function ReferralsScreen() {
           <View style={[styles.heroIcon, { backgroundColor: `${colors.primary}18` }]}>
             <Feather name="gift" size={44} color={colors.primary} />
           </View>
-          <Text style={[styles.heroTitle, { color: colors.foreground }]}>Invite friends, earn rewards</Text>
+          <Text style={[styles.heroTitle, { color: colors.foreground }]}>
+            {rewardHeadline(info.rewardPerSideNgn)}
+          </Text>
           <Text style={[styles.heroSub, { color: colors.mutedForeground }]}>
-            Share your code. When a friend verifies their BVN and funds their wallet, you both earn.
+            Share your code. When a friend verifies their BVN and funds{' '}
+            {formatNgn(info.fundingThresholdNgn)}, you each get {formatNgn(info.rewardPerSideNgn)} cash in
+            your PulsePay wallet.
           </Text>
         </View>
 
@@ -93,27 +121,27 @@ export default function ReferralsScreen() {
           <Text style={[styles.noCode, { color: colors.mutedForeground }]}>No referral code found.</Text>
         ) : (
           <>
-            {/* Stats: tokens balance + rewards earned + pending */}
+            {/* Real naira totals from the API — paid, awaiting review, invited. */}
             <View style={styles.statsRow}>
               <StatCard
-                icon="award"
-                value={String(info.tokens)}
-                label={info.tokens === 1 ? 'Free transfer' : 'Free transfers'}
+                icon="dollar-sign"
+                value={formatNgn(info.paidNgn)}
+                label="Paid to you"
                 tint={colors.success}
                 colors={colors}
               />
               <StatCard
-                icon="users"
-                value={String(info.completed)}
-                label={info.completed === 1 ? 'Reward earned' : 'Rewards earned'}
-                tint={colors.primary}
+                icon="clock"
+                value={formatNgn(info.earnedNgn)}
+                label="Awaiting review"
+                tint={colors.warning}
                 colors={colors}
               />
               <StatCard
-                icon="clock"
+                icon="users"
                 value={String(info.pending)}
-                label="Pending"
-                tint={colors.warning}
+                label="Not yet qualified"
+                tint={colors.primary}
                 colors={colors}
               />
             </View>
@@ -122,13 +150,11 @@ export default function ReferralsScreen() {
             <View style={[styles.codeBox, { backgroundColor: `${colors.primary}10`, borderColor: colors.primary }]}>
               <Text style={[styles.codeLabel, { color: colors.mutedForeground }]}>Your referral code</Text>
               <Text style={[styles.code, { color: colors.primary }]}>{info.code}</Text>
-              {info.tokens > 0 && (
-                <View style={[styles.tokenPill, { backgroundColor: `${colors.success}18` }]}>
-                  <Text style={[styles.tokenPillText, { color: colors.success }]}>
-                    {tokensLabel(info.tokens)} available
-                  </Text>
-                </View>
-              )}
+              <View style={[styles.tokenPill, { backgroundColor: `${colors.success}18` }]}>
+                <Text style={[styles.tokenPillText, { color: colors.success }]}>
+                  {paidTotalLabel(info.paidNgn)}
+                </Text>
+              </View>
             </View>
 
             <View style={styles.btns}>
@@ -153,9 +179,19 @@ export default function ReferralsScreen() {
               <Text style={[styles.link, { color: colors.primary }]} numberOfLines={1}>{link}</Text>
             </View>
 
+            {/*
+              * A reward sitting in `earned` has qualified and is queued for
+              * review, not failed. Saying so is the whole point of this block.
+              */}
+            {notice && (
+              <View style={[styles.noticeBox, { backgroundColor: `${colors.warning}14`, borderColor: `${colors.warning}40` }]}>
+                <Feather name="clock" size={14} color={colors.warning} />
+                <Text style={[styles.noticeText, { color: colors.foreground }]}>{notice}</Text>
+              </View>
+            )}
+
             <Text style={[styles.rewardsNote, { color: colors.mutedForeground }]}>
-              {rewardsEarnedLabel(info.completed)} · rewards are credited automatically once your friend
-              verifies their BVN and funds their wallet.
+              {payoutExplainer(info.rewardPerSideNgn, info.fundingThresholdNgn)}
             </Text>
           </>
         )}
@@ -163,16 +199,12 @@ export default function ReferralsScreen() {
         {/* How it works */}
         <View style={styles.howSection}>
           <Text style={[styles.howTitle, { color: colors.foreground }]}>How it works</Text>
-          {[
-            { n: '1', text: 'Share your code with friends' },
-            { n: '2', text: 'They sign up, verify BVN and fund their wallet' },
-            { n: '3', text: 'Free transfers are credited to you automatically' },
-          ].map((s) => (
-            <View key={s.n} style={styles.step}>
+          {howItWorksSteps(info.rewardPerSideNgn, info.fundingThresholdNgn).map((text, i) => (
+            <View key={text} style={styles.step}>
               <View style={[styles.stepNum, { backgroundColor: colors.primaryFill }]}>
-                <Text style={[styles.stepNumText, { color: colors.primaryForeground }]}>{s.n}</Text>
+                <Text style={[styles.stepNumText, { color: colors.primaryForeground }]}>{i + 1}</Text>
               </View>
-              <Text style={[styles.stepText, { color: colors.foreground }]}>{s.text}</Text>
+              <Text style={[styles.stepText, { color: colors.foreground }]}>{text}</Text>
             </View>
           ))}
         </View>
@@ -236,6 +268,8 @@ const styles = StyleSheet.create({
   linkLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
   link: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   rewardsNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, textAlign: 'center' },
+  noticeBox: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 12, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
+  noticeText: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17 },
   noCode: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center' },
   howSection: { gap: 12 },
   howTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },

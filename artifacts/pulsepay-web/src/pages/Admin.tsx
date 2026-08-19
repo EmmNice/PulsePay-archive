@@ -18,7 +18,7 @@ import {
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
   BarChart3, DollarSign, Activity, TrendingDown, Loader2,
   Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
-  Link2, Copy, KeyRound, ShieldAlert, AlertOctagon, Database, FileText,
+  Link2, Copy, KeyRound, ShieldAlert, AlertOctagon, Database, FileText, Gift,
 } from "lucide-react";
 import { ComplianceTab, TxMonitorTab, DocVaultTab, StrReportTab } from "@/components/admin/ComplianceTabs";
 import {
@@ -39,12 +39,13 @@ import {
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
+  AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "compliance" | "tx-monitor" | "doc-vault" | "str-report";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "tx-monitor" | "doc-vault" | "str-report";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -1737,6 +1738,107 @@ export default function Admin() {
     refetchInterval: tab === "pricing" ? 30000 : false,
   });
 
+  /* ── Referrals tab ──────────────────────────────────────────────────────────
+   * The queue of cash rewards awaiting a payout decision, plus the code search
+   * that resolves a referral code to the customer who owns it.
+   */
+  const [referralStatusFilter, setReferralStatusFilter] = useState<string>("earned");
+  const [referralCodeQuery, setReferralCodeQuery] = useState("");
+  const [referralCodeSubmitted, setReferralCodeSubmitted] = useState("");
+  const [referralRejectId, setReferralRejectId] = useState<number | null>(null);
+  const [referralRejectReason, setReferralRejectReason] = useState("");
+
+  const { data: referralQueue, isLoading: referralQueueLoading, refetch: refetchReferralQueue } = useQuery<any>({
+    queryKey: ["/api/admin/referrals", referralStatusFilter],
+    queryFn: async () => {
+      const r = await apiRequest("GET", `/api/admin/referrals?status=${encodeURIComponent(referralStatusFilter)}`);
+      return r.json();
+    },
+    enabled: tab === "referrals",
+  });
+  const referralSummary = referralQueue?.summary;
+
+  const { data: referralCodeResult, isLoading: referralSearchLoading, error: referralSearchError } = useQuery<any>({
+    queryKey: ["/api/admin/referrals/search", referralCodeSubmitted],
+    queryFn: async () => {
+      const r = await apiRequest("GET", `/api/admin/referrals/search?code=${encodeURIComponent(referralCodeSubmitted)}`);
+      if (!r.ok) throw new Error((await r.json()).message || "Referral code not found");
+      return r.json();
+    },
+    enabled: tab === "referrals" && referralCodeSubmitted.length > 0,
+    retry: false,
+  });
+
+  const refreshReferralViews = () => {
+    refetchReferralQueue();
+    queryClient.invalidateQueries({ queryKey: ["/api/admin/referrals/search"] });
+  };
+
+  const approveReferralMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const r = await apiRequest("POST", `/api/admin/referrals/${id}/approve`, {});
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.message || "Could not pay this referral");
+      return body;
+    },
+    onSuccess: (data) => {
+      refreshReferralViews();
+      toast({
+        title: "Referral paid",
+        description: `₦${data.amountPerSideNgn} to each side — ₦${data.totalPaidNgn} total.`,
+        variant: "success",
+      });
+    },
+    onError: (e: any) => toast({ title: "Not paid", description: e.message, variant: "destructive" }),
+  });
+
+  const rejectReferralMutation = useMutation({
+    mutationFn: async ({ id, reason }: { id: number; reason: string }) => {
+      const r = await apiRequest("POST", `/api/admin/referrals/${id}/reject`, { reason });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.message || "Could not reject this referral");
+      return body;
+    },
+    onSuccess: () => {
+      refreshReferralViews();
+      setReferralRejectId(null);
+      setReferralRejectReason("");
+      toast({ title: "Referral rejected", description: "No money was moved." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  const approveReferralBatchMutation = useMutation({
+    mutationFn: async (ids: number[]) => {
+      const r = await apiRequest("POST", "/api/admin/referrals/approve-batch", { ids });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.message || "Could not pay these referrals");
+      return body;
+    },
+    onSuccess: (data) => {
+      refreshReferralViews();
+      toast({
+        title: `${data.paidCount} referral${data.paidCount === 1 ? "" : "s"} paid`,
+        description: data.skippedCount > 0 ? `${data.skippedCount} skipped — see the list for why.` : undefined,
+        variant: "success",
+      });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  /* The auto-payout switch is just a bank_control, so it reuses the existing
+   * super-admin-guarded PATCH /api/admin/controls/:key route. */
+  const referralControlMutation = useMutation({
+    mutationFn: async ({ key, value }: { key: string; value: string }) => {
+      const r = await apiRequest("PATCH", `/api/admin/controls/${key}`, { value });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.message || "Could not update this setting");
+      return body;
+    },
+    onSuccess: () => { refetchReferralQueue(); toast({ title: "Setting updated" }); },
+    onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
   const createTierMutation = useMutation({
     mutationFn: async (data: any) => { const r = await apiRequest("POST", "/api/admin/pricing-tiers", data); return r.json(); },
     onSuccess: () => { refetchPricingTiers(); setShowTierForm(false); setTierForm({ label: "", minAmount: "", maxAmount: "", standardFee: "", tokenFee: "", sortOrder: "0", isActive: true }); toast({ title: "Pricing tier created" }); },
@@ -2076,6 +2178,9 @@ export default function Admin() {
     ...(isSuperAdmin ? [{ key: "security" as const, label: "Security", icon: ShieldCheck }] : []),
     ...(isSuperAdmin ? [{ key: "audit-log" as const, label: "Audit Trail", icon: Clock }] : []),
     ...(isSuperAdmin ? [{ key: "pricing" as const, label: "Pricing & Referrals", icon: DollarSign }] : []),
+    // Referral payouts move real money, so the queue is visible to any admin but
+    // the Approve/Reject actions are finance-admin-gated on the server.
+    { key: "referrals", label: "Referrals", icon: Gift, count: referralSummary?.counts?.earned || undefined },
     ...(isSuperAdmin ? [{ key: "compliance" as const, label: "Compliance", icon: ShieldAlert }] : []),
     ...(isSuperAdmin ? [{ key: "tx-monitor" as const, label: "TX Monitoring", icon: Activity }] : []),
     ...(isSuperAdmin ? [{ key: "doc-vault" as const, label: "Document Vault", icon: Database }] : []),
@@ -2086,7 +2191,7 @@ export default function Admin() {
   const navGroups: { label: string; items: typeof tabs }[] = [
     { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
     { label: "Users", items: tabs.filter(t => ["users", "admin-members", "kyc"].includes(t.key)) },
-    { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "pricing", "cards"].includes(t.key)) },
+    { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "pricing", "referrals", "cards"].includes(t.key)) },
     { label: "Operations", items: tabs.filter(t => ["support"].includes(t.key)) },
     { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
@@ -4131,6 +4236,277 @@ export default function Admin() {
               )}
             </div>
           </div>
+        )}
+
+        {/* ── Referrals Tab ─────────────────────────────────────────────────
+          * Everyone who registered with someone's referral code, the ₦500-a-side
+          * cash rewards they generated, and the two-step control over when that
+          * money actually moves.
+          */}
+        {tab === "referrals" && (
+          <TabErrorBoundary label="Referrals">
+            <div className="space-y-4" data-testid="admin-referrals-tab">
+              <div>
+                <h2 className="text-xl font-bold">Referrals</h2>
+                <p className="text-sm text-muted-foreground">
+                  Everyone who signed up with a referral code, and the cash rewards owed to each side.
+                  Nothing is credited until it is approved here — or until auto-payout is switched on.
+                </p>
+              </div>
+
+              {/* ── Summary ── */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                {[
+                  { label: "Awaiting payout", value: String(referralSummary?.counts?.earned ?? 0), sub: `₦${Number(referralSummary?.outstandingNgn ?? 0).toLocaleString()} owed`, tone: "text-amber-400" },
+                  { label: "Paid", value: String(referralSummary?.counts?.paid ?? 0), sub: `₦${Number(referralSummary?.totalPaidNgn ?? 0).toLocaleString()} credited`, tone: "text-emerald-400" },
+                  { label: "Reward per side", value: `₦${Number(referralSummary?.rewardPerSideNgn ?? 0).toLocaleString()}`, sub: `Friend must fund ₦${Number(referralSummary?.fundingThresholdNgn ?? 0).toLocaleString()}`, tone: "text-foreground" },
+                  { label: "Budget remaining", value: `₦${Number(referralSummary?.budgetRemainingNgn ?? 0).toLocaleString()}`, sub: `of ₦${Number(referralSummary?.budgetCapNgn ?? 0).toLocaleString()} cap`, tone: "text-foreground" },
+                ].map((card) => (
+                  <div key={card.label} className="bg-card border border-border/60 rounded-2xl p-4">
+                    <p className="text-micro text-muted-foreground">{card.label}</p>
+                    <p className={`text-xl font-bold mt-1 ${card.tone}`}>{card.value}</p>
+                    <p className="text-micro text-muted-foreground mt-0.5">{card.sub}</p>
+                  </div>
+                ))}
+              </div>
+
+              {/* ── Auto-payout toggle ── */}
+              <div className="bg-card border border-border/60 rounded-2xl p-4 flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold">Automatic payout</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {referralSummary?.autoPayoutEnabled
+                      ? "ON — a reward is credited to both wallets the moment the friend qualifies. No approval step."
+                      : "OFF — every reward waits here for approval. Money never moves unattended."}
+                  </p>
+                  {!isSuperAdmin && (
+                    <p className="text-micro text-muted-foreground mt-1">Only a super-admin can change this.</p>
+                  )}
+                </div>
+                <button
+                  onClick={() => referralControlMutation.mutate({
+                    key: "referral_auto_payout",
+                    value: referralSummary?.autoPayoutEnabled ? "false" : "true",
+                  })}
+                  disabled={!isSuperAdmin || referralControlMutation.isPending}
+                  className="shrink-0 disabled:opacity-40"
+                  aria-label="Toggle automatic referral payout"
+                  data-testid="toggle-referral-auto-payout"
+                >
+                  {referralSummary?.autoPayoutEnabled
+                    ? <ToggleRight className="w-10 h-10 text-emerald-400" />
+                    : <ToggleLeft className="w-10 h-10 text-muted-foreground" />}
+                </button>
+              </div>
+
+              {/* ── Code search ── */}
+              <div className="bg-card border border-border/60 rounded-2xl p-4 space-y-3">
+                <div>
+                  <p className="text-sm font-bold">Find a referral code's owner</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Type a code to see whose it is and everyone who registered with it.
+                  </p>
+                </div>
+                <form
+                  className="flex gap-2"
+                  onSubmit={(e) => { e.preventDefault(); setReferralCodeSubmitted(referralCodeQuery.trim().toUpperCase()); }}
+                >
+                  <Input
+                    value={referralCodeQuery}
+                    onChange={(e) => setReferralCodeQuery(e.target.value.toUpperCase())}
+                    placeholder="e.g. PP7X9K2M"
+                    className="font-mono tracking-widest"
+                    data-testid="input-referral-code-search"
+                  />
+                  <Button type="submit" disabled={!referralCodeQuery.trim()} data-testid="button-referral-code-search">
+                    <Search className="w-4 h-4 mr-1.5" /> Search
+                  </Button>
+                </form>
+
+                {referralSearchLoading && referralCodeSubmitted && <Skeleton className="h-20 rounded-xl" />}
+                {referralSearchError && (
+                  <p className="text-xs text-destructive" data-testid="text-referral-search-error">
+                    {(referralSearchError as Error).message}
+                  </p>
+                )}
+                {referralCodeResult?.owner && (
+                  <div className="rounded-xl bg-muted/40 border border-border/40 p-3" data-testid="referral-search-result">
+                    <p className="text-sm font-bold" data-testid="text-referral-owner-name">
+                      {referralCodeResult.owner.name}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {referralCodeResult.owner.email} · Code {referralCodeResult.owner.referralCode}
+                    </p>
+                    <p className="text-micro text-muted-foreground mt-1.5">
+                      {referralCodeResult.signups.length} signup{referralCodeResult.signups.length === 1 ? "" : "s"} ·{" "}
+                      {referralCodeResult.counts.earned} awaiting payout · {referralCodeResult.counts.paid} paid ·{" "}
+                      {referralCodeResult.counts.pending} not yet qualified
+                    </p>
+                    {referralCodeResult.signups.length > 0 && (
+                      <div className="mt-2 divide-y divide-border/40">
+                        {referralCodeResult.signups.map((s: any) => (
+                          <div key={s.id} className="py-1.5 flex items-center justify-between gap-2">
+                            <span className="text-xs truncate">
+                              {[s.referee_first, s.referee_last].filter(Boolean).join(" ") || s.referee_email}
+                              <span className="text-muted-foreground"> · {s.referee_email}</span>
+                            </span>
+                            <span className="text-micro font-bold px-2 py-0.5 rounded-full bg-muted shrink-0">
+                              {s.status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* ── Queue ── */}
+              <div className="flex flex-wrap items-center gap-2">
+                {["earned", "pending", "paid", "rejected", "completed", "all"].map((s) => (
+                  <button
+                    key={s}
+                    onClick={() => setReferralStatusFilter(s)}
+                    className={`text-xs font-bold px-3 py-1.5 rounded-full border transition-colors ${
+                      referralStatusFilter === s
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-card text-muted-foreground border-border/60 hover:text-foreground"
+                    }`}
+                    data-testid={`filter-referral-${s}`}
+                  >
+                    {s === "completed" ? "legacy (tokens)" : s === "earned" ? "awaiting payout" : s}
+                  </button>
+                ))}
+                {referralStatusFilter === "earned" && (referralQueue?.referrals ?? []).length > 0 && (
+                  <Button
+                    size="sm"
+                    className="ml-auto"
+                    disabled={approveReferralBatchMutation.isPending}
+                    onClick={() => approveReferralBatchMutation.mutate(
+                      (referralQueue?.referrals ?? []).map((r: any) => r.id),
+                    )}
+                    data-testid="button-referral-approve-all"
+                  >
+                    {approveReferralBatchMutation.isPending
+                      ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                      : <CheckSquare className="w-4 h-4 mr-1.5" />}
+                    Approve all {(referralQueue?.referrals ?? []).length}
+                  </Button>
+                )}
+              </div>
+
+              {referralQueueLoading ? (
+                <div className="space-y-2">{[...Array(6)].map((_, i) => <Skeleton key={i} className="h-16 rounded-xl" />)}</div>
+              ) : (referralQueue?.referrals ?? []).length === 0 ? (
+                <div className="text-center py-12 text-muted-foreground">
+                  <Gift className="w-10 h-10 mx-auto mb-2 opacity-30" />
+                  <p className="text-sm" data-testid="text-referrals-empty">
+                    No referrals with this status.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {(referralQueue?.referrals ?? []).map((r: any) => {
+                    const perSide = Number(r.referrer_reward_ngn ?? 0);
+                    const statusTone =
+                      r.status === "paid" ? "bg-emerald-500/15 text-emerald-400"
+                      : r.status === "earned" ? "bg-amber-500/15 text-amber-400"
+                      : r.status === "rejected" ? "bg-rose-500/15 text-rose-400"
+                      : "bg-muted text-muted-foreground";
+                    return (
+                      <div
+                        key={r.id}
+                        className="bg-card border border-border/50 rounded-xl px-4 py-3 flex flex-wrap items-center gap-3"
+                        data-testid={`referral-row-${r.id}`}
+                      >
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-semibold truncate">
+                            {[r.referrer_first, r.referrer_last].filter(Boolean).join(" ") || r.referrer_email}
+                            <span className="text-muted-foreground font-normal"> → </span>
+                            {[r.referee_first, r.referee_last].filter(Boolean).join(" ") || r.referee_email}
+                          </p>
+                          <p className="text-micro text-muted-foreground truncate">
+                            {r.referrer_email} · Code {r.referral_code} · joined{" "}
+                            {r.created_at ? format(new Date(r.created_at), "MMM d, yyyy") : "—"}
+                            {r.rejection_reason ? ` · rejected: ${r.rejection_reason}` : ""}
+                          </p>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          {r.status === "completed" ? (
+                            <p className="text-xs text-muted-foreground">
+                              {r.tokens_awarded} free transfer{r.tokens_awarded === 1 ? "" : "s"} (old scheme)
+                            </p>
+                          ) : (
+                            <p className="text-sm font-bold">₦{perSide.toLocaleString()} <span className="text-micro font-normal text-muted-foreground">each side</span></p>
+                          )}
+                        </div>
+
+                        <span className={`text-micro font-bold px-2 py-0.5 rounded-full shrink-0 ${statusTone}`} data-testid={`referral-status-${r.id}`}>
+                          {r.status === "completed" ? "legacy settled" : r.status}
+                        </span>
+
+                        {(r.status === "earned" || r.status === "pending") && (
+                          <div className="flex gap-1.5 shrink-0">
+                            {r.status === "earned" && (
+                              <Button
+                                size="sm"
+                                disabled={approveReferralMutation.isPending}
+                                onClick={() => approveReferralMutation.mutate(r.id)}
+                                data-testid={`button-referral-approve-${r.id}`}
+                              >
+                                Approve
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => { setReferralRejectId(r.id); setReferralRejectReason(""); }}
+                              data-testid={`button-referral-reject-${r.id}`}
+                            >
+                              Reject
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Rejection reason prompt — a reason is mandatory server-side. */}
+              <AlertDialog open={referralRejectId !== null} onOpenChange={(open) => { if (!open) setReferralRejectId(null); }}>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Reject this referral?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      Nothing will be credited to either party. The reason is recorded in the audit trail.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <Input
+                    value={referralRejectReason}
+                    onChange={(e) => setReferralRejectReason(e.target.value)}
+                    placeholder="Why is this being rejected?"
+                    data-testid="input-referral-reject-reason"
+                  />
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction
+                      disabled={!referralRejectReason.trim() || rejectReferralMutation.isPending}
+                      onClick={() => {
+                        if (referralRejectId !== null && referralRejectReason.trim()) {
+                          rejectReferralMutation.mutate({ id: referralRejectId, reason: referralRejectReason.trim() });
+                        }
+                      }}
+                      data-testid="button-referral-reject-confirm"
+                    >
+                      Reject
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            </div>
+          </TabErrorBoundary>
         )}
 
         {/* ── Compliance Tab ── */}
