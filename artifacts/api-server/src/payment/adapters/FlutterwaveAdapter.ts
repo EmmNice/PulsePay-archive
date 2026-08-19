@@ -21,6 +21,7 @@
  */
 
 import * as flw from "../../flutterwave.js";
+import { paymentConfig } from "../config/PaymentConfig.js";
 import { classifyProviderError, UnsupportedOperationError, ValidationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
 import type {
@@ -67,6 +68,7 @@ export class FlutterwaveAdapter implements IPaymentProvider {
       return {
         reference: params.reference,
         authorizationUrl: undefined,
+        publicKey: paymentConfig.flutterwave.publicKey || undefined,
         testMode: true,
         amount: params.amountNgn,
       };
@@ -88,6 +90,7 @@ export class FlutterwaveAdapter implements IPaymentProvider {
       return {
         reference: result.txRef,
         authorizationUrl: result.paymentLink,
+        publicKey: paymentConfig.flutterwave.publicKey || undefined,
         testMode: false,
         amount: params.amountNgn,
       };

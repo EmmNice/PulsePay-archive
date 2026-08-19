@@ -20,25 +20,27 @@ Yes, for both. No polling required.
 **3. ~~If it does not fire for upgrades, how should we detect approval?~~ MOOT** — it
 fires. One residual question, below.
 
-**16. If a §9b notification is lost, is there a supported way to reconcile?**
+**16. ~~If a §9b notification is lost, is there a supported way to reconcile?~~
+PARTLY ANSWERED.**
+
+Webhook retry count is **5**. The interval schedule is not specified. This is enough
+to cover transient delivery failures, so the "permanently lost" scenario documented
+below is less likely than originally feared.
 
 The webhook is now the only thing that can move a customer off Pending; we have no
-scheduled `upgrade_status` sweep. If a delivery is permanently lost, that customer stays
-Pending indefinitely. Two things would settle how we handle it:
+scheduled `upgrade_status` sweep. If all 5 retries are exhausted and the delivery is
+permanently lost, that customer stays Pending indefinitely. Still open:
 
-- What is your **retry policy** for §9b specifically (count and intervals)?
 - Is polling `upgrade_status` acceptable as a **reconciliation** sweep for accounts still
   Pending after some period, and if so at what frequency and rate limit?
 
-**17. Is the 100,000-character base64 limit per image, or for the whole request?**
+**17. ~~Is the 100,000-character base64 limit per image, or for the whole request?~~
+CLARIFIED.**
 
-You wrote: *"if you are using Base64 to pass the image, the character length should not
-exceed 100,000 characters."* We have implemented it as **per image**, which is the
-literal reading, and both our apps now compress each document to fit.
-
-If you meant 100,000 characters for the entire `wallet_upgrade` request, the real budget
-is about 16,600 characters per image across the six image fields, and we need to
-recompress much more aggressively. Please confirm which.
+9PSB confirmed: **500KB per file OR 100,000 base64 characters, whichever is smaller.**
+We are at 100,000 base64 chars which equates to approximately 75KB of decoded image
+data, well under the 500KB file-size limit. So the effective ceiling remains 100,000
+base64 characters per image as currently implemented.
 
 Related: is there a **minimum** resolution or file size you require for a document to be
 reviewable? We would rather not compress below what your reviewers can read.
@@ -51,21 +53,17 @@ reviewable? We would rather not compress below what your reviewers can read.
 ID (NIN) … `4` International Passport, NIN recommended. Matches what we send. No
 change needed.
 
-**5. Gender mapping — your collection contradicts itself.**
+**5. ~~Gender mapping — your collection contradicts itself.~~ ANSWERED/CLOSED.**
 
-We send `0 = Male, 1 = Female`. The `open_wallet` example in your own Postman
-collection pairs an apparently male name with `gender: 1`. Which is correct? A wrong
-mapping is a KYC data mismatch that would surface as an unexplained decline.
+Confirmed: `0 = Male, 1 = Female`. The `open_wallet` example in the Postman
+collection that pairs a male name with `gender: 1` was misleading sample data.
+Our mapping is correct as-is. No change needed.
 
-**6. `idIssueDate` / `idExpiryDate` wire format.**
+**6. ~~`idIssueDate` / `idExpiryDate` wire format.~~ ANSWERED/CLOSED.**
 
-The collection types both as `<dateTime>` with no example value. What is the exact
-expected format, with a literal example? We currently send `yyyy-MM-dd` (e.g.
-`2019-04-15`), which the sandbox accepted at submission — but acceptance at submission
-is not proof it parses correctly at review time.
-
-Also please confirm `idExpiryDate` is genuinely optional when `idType` is NIN, as §6a
-implies ("Mandatory, Optional for NIN").
+Confirmed: `yyyy-MM-dd` (e.g. `2019-04-15`) is correct. Also confirmed that
+`idExpiryDate` is genuinely optional when `idType` is NIN, as §6a states
+("Mandatory, Optional for NIN"). No change needed.
 
 **7. Is `/waas` the correct root for every endpoint?**
 
@@ -88,20 +86,20 @@ succeed and we need to change that.
 from?** We need this for reconciliation and to make sure the account backing it cannot
 run dry silently.
 
-**10. Typical Tier 2 review turnaround in production?** We want to tell customers "this
-usually takes X" rather than leaving them on an open-ended Pending.
+**10. ~~Typical Tier 2 review turnaround in production?~~ ANSWERED.**
+
+24-48 hours is the typical approval window on production. We show "usually completes
+within 24-48 hours" in the pending UI.
 
 **11. ~~On a decline — is there a machine-readable reason code, or only free text?~~
-PARTLY ANSWERED.**
+ANSWERED/CLOSED.**
 
-Free text in `message`. We store it and show it to the customer. Still open: **can the
-customer correct and resubmit**, is there a limit or cooldown, and do we resubmit via
-`wallet_upgrade` again or a different endpoint? A declined customer is still a dead end in
-our UI because we do not know whether a retry is permitted.
+Free text in `message`. We store it and show it to the customer.
 
-And can the customer correct and resubmit? If so, is there a limit or cooldown, and do
-we resubmit via `wallet_upgrade` again or a different endpoint? Right now a declined
-customer is a dead end in our UI because we do not know whether a retry is permitted.
+**Resubmission after decline:** YES. The `wallet_upgrade` data can be edited and
+resubmitted even after a DECLINE. There is no cooldown period. Resubmission uses the
+same `wallet_upgrade` endpoint. Our UI now allows tapping the rejected milestone to
+re-enter the Tier2Wizard and resubmit corrected documents.
 
 **12. What happens if `wallet_upgrade` is submitted twice for the same wallet while one
 upgrade is still pending?** Error, replace the previous request, or two queued reviews?

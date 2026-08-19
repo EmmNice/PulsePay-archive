@@ -215,6 +215,24 @@ export const publicSupportLimiter = rateLimit({
 });
 
 /**
+ * Authenticated support chat guard — 20 messages per minute per IP.
+ *
+ * `POST /api/support/chat` is behind `isAuthenticated` but every call triggers
+ * an OpenAI request and potentially creates a ticket + escalation. Without a
+ * throttle, a motivated user with a valid token could drive unbounded AI cost
+ * and fill the ticket queue. Twenty per minute is generous for real conversation
+ * (no one types faster than ~3 messages per minute) and blocks scripted abuse.
+ */
+export const supportChatLimiter = rateLimit({
+  store: sharedRateLimitStore("support-chat"),
+  windowMs: 60_000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { reply: "Too many requests. Please wait a moment before sending another message." },
+});
+
+/**
  * Statement verification guard — 30 lookups per 10 minutes per IP.
  *
  * `GET /api/statements/verify/:reference` is unauthenticated by necessity: the

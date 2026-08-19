@@ -20,7 +20,7 @@ import {
 import { findCategory, findIssue, SUPPORT_CATEGORIES } from "./taxonomy.js";
 import { customerSlaMessage, evaluateSla, isTicketPriority, slaFor, TICKET_PRIORITIES } from "./sla.js";
 import { findResolutionOutcome, listResolutionOutcomes } from "./resolution.js";
-import { publicSupportLimiter } from "../security";
+import { publicSupportLimiter, supportChatLimiter } from "../security";
 import { internalError } from "../http-errors";
 
 /**
@@ -226,6 +226,130 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     } catch (e: any) {
       console.error("[Support] public contact failed:", e?.message);
       res.status(500).json({ message: "Could not submit your message. Please try again." });
+    }
+  });
+
+  // ── PulseAssist support chat ─────────────────────────────────────────────
+  /**
+   * Pre-ticket AI chat. The customer talks to PulseAssist before filing a case.
+   * If the assistant decides it cannot resolve the issue it appends [HANDOVER],
+   * and we automatically create a ticket and escalate to a human agent.
+   */
+  app.post("/api/support/chat", isAuthenticated, supportChatLimiter, async (req: any, res) => {
+    try {
+      const { message, history } = req.body ?? {};
+      if (!message?.trim()) {
+        res.status(400).json({ message: "Message required" });
+        return;
+      }
+
+      // Cap message length to prevent inflated AI prompts (mirrors the 5000-char
+      // limit on the public contact route).
+      if (String(message).trim().length > 5000) {
+        res.status(400).json({ message: "Message is too long — please keep it under 5,000 characters." });
+        return;
+      }
+
+      // Cap history to 20 entries to bound request payload size and AI token cost.
+      const safeHistory: Array<{ role?: string; text?: string }> = Array.isArray(history)
+        ? history.slice(-20)
+        : [];
+
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) {
+        res.status(404).json({ message: "Account not found" });
+        return;
+      }
+
+      // Build context identical to /api/ai/chat
+      const tierNames: Record<number, string> = {
+        0: "Unverified",
+        1: "Tier 1 (BVN verified)",
+        2: "Tier 2 (Full KYC)",
+        3: "Tier 3 (Premium)",
+      };
+      const context = [
+        `User: ${user.firstName || "User"}`,
+        `KYC: ${tierNames[(user as any).kycTier ?? 0] ?? "Unverified"}`,
+        `BVN verified: ${(user as any).bvnVerified ? "Yes" : "No"}`,
+        `NIN verified: ${(user as any).ninVerified ? "Yes" : "No"}`,
+      ].join(" | ");
+
+      const result = await AIService.askGeneralAssistant({
+        message: String(message).trim(),
+        context,
+        isAuthenticated: true,
+      });
+
+      // Detect [HANDOVER] signal (pattern from AIService.assistWithTicket)
+      const handover = /\[HANDOVER\]\s*$/i.test(result.reply);
+      const cleanReply = result.reply.replace(/\[HANDOVER\]\s*$/i, "").trim();
+
+      if (handover) {
+        // Build a description from the conversation history
+        const historyLines = safeHistory.length > 0
+          ? safeHistory
+              .slice(-10)
+              .map((h) =>
+                `${h.role === "user" ? "Customer" : "PulseAssist"}: ${h.text ?? ""}`,
+              )
+              .join("\n")
+          : "";
+        const description = historyLines
+          ? `${historyLines}\nCustomer: ${String(message).trim()}\nPulseAssist: ${cleanReply}`
+          : `Customer: ${String(message).trim()}\nPulseAssist: ${cleanReply}`;
+
+        const actor = actorFromUser(user);
+        /*
+         * Category defaults to "general/question" intentionally. The AI has already
+         * determined this needs human help via [HANDOVER], but extracting a structured
+         * category from freeform conversation would be unreliable and add latency
+         * (another AI call). The ticket subject ("Escalated from PulseAssist chat")
+         * plus the full conversation in the description give the human agent enough
+         * context to triage without a pre-assigned category. This is a known
+         * simplification; if triage becomes a bottleneck we can add category
+         * extraction as a follow-up.
+         */
+        const ticket = await TicketService.create(
+          {
+            userId,
+            source: "app",
+            category: "general",
+            issueType: "question",
+            subject: "Escalated from PulseAssist chat",
+            description,
+          },
+          actor,
+        );
+
+        if (ticket) {
+          await TicketService.escalate(
+            ticket.id,
+            { type: "ai", name: "PulseAssist" },
+            "PulseAssist determined this issue requires human assistance",
+          );
+        }
+
+        res.json({
+          reply: cleanReply,
+          handover: true,
+          ticketReference: ticket?.reference ?? null,
+        });
+        return;
+      }
+
+      res.json({
+        reply: cleanReply,
+        handover: false,
+        ...(result.degraded ? { degraded: true } : {}),
+      });
+    } catch (e: any) {
+      console.error("[Support Chat] Error:", e?.message);
+      res.status(500).json({
+        reply: "PulseAssist is temporarily unavailable. Please report your issue directly.",
+        handover: false,
+      });
     }
   });
 

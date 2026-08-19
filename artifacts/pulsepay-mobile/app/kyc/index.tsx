@@ -148,6 +148,14 @@ export default function KycHubScreen() {
               />
             ) : null}
 
+            {status?.identityStatus === 'FAILED' && status.kycRejectionReason ? (
+              <Banner
+                tone="error"
+                title="Your identity verification was not approved"
+                message={`${status.kycRejectionReason}\n\nTap "Add a valid ID" below to correct and resubmit.`}
+              />
+            ) : null}
+
             <View style={styles.steps}>
               <Milestone
                 state={bvn}

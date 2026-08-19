@@ -12152,6 +12152,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }); return; }
     } catch (e: any) {
       console.error("[fund-card/initialize] provider failure:", e?.stack ?? e?.message);
+
+      // Differentiate error causes for actionable client messages
+      const flwErr = e instanceof flutterwave.FlutterwaveError
+        ? e
+        : (e?.originalError instanceof flutterwave.FlutterwaveError ? e.originalError : null);
+
+      if (flwErr) {
+        if (flwErr.httpStatus === 503 && /not configured/i.test(flwErr.message)) {
+          res.status(503).json({ message: "Flutterwave is not configured", code: "PROVIDER_NOT_CONFIGURED" });
+          return;
+        }
+        if (flwErr.httpStatus === 0) {
+          res.status(503).json({ message: "Could not reach the payment provider. Please try again.", code: "PROVIDER_NETWORK_ERROR" });
+          return;
+        }
+        if (flwErr.httpStatus >= 400 && flwErr.httpStatus < 500) {
+          res.status(502).json({ message: `Flutterwave rejected the request: ${flwErr.message}`, code: "PROVIDER_REJECTED" });
+          return;
+        }
+      }
+
       res.status(503).json({ message: "Card funding is temporarily unavailable. Please try again shortly." });
     }
   });

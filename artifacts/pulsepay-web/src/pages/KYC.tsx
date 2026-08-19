@@ -519,6 +519,7 @@ export default function KYC() {
           idTypes={idTypes}
           defaultIdType={defaultIdType}
           onCancel={() => setView("checklist")}
+          rejectionReason={kycStatus?.identityStatus === "FAILED" ? kycStatus?.kycRejectionReason : null}
           onSubmitted={({ pending, message }) => {
             invalidate();
             toast({

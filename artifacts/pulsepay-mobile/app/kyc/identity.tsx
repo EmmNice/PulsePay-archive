@@ -73,6 +73,14 @@ export default function IdentityScreen() {
     staleTime: 60 * 60 * 1000,
   });
 
+  const statusQ = useQuery({
+    queryKey: ['kyc-status'],
+    queryFn: kycApi.status,
+    staleTime: 30_000,
+  });
+  const rejectionReason =
+    statusQ.data?.identityStatus === 'FAILED' ? statusQ.data?.kycRejectionReason : null;
+
   const statesQ = useQuery({
     queryKey: ['onboarding-states'],
     queryFn: () => onboardingApi.states(),
@@ -271,6 +279,15 @@ export default function IdentityScreen() {
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]}
         keyboardShouldPersistTaps="handled"
       >
+        {/* Rejection banner — shown when user is resubmitting after a decline */}
+        {rejectionReason ? (
+          <Banner
+            tone="error"
+            title="Your previous submission was not approved"
+            message={`${rejectionReason}\n\nYou can correct the issue and resubmit below.`}
+          />
+        ) : null}
+
         {/* ── Step 1: the document ─────────────────────────────────────────── */}
         {step === 'document' && (
           <>

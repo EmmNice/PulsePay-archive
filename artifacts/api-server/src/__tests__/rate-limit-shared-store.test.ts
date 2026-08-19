@@ -181,8 +181,14 @@ describe("every limiter uses it", () => {
     const src = fs.readFileSync(path.resolve(__dirname, "../security.ts"), "utf8");
     const prefixes = [...src.matchAll(/sharedRateLimitStore\("([^"]+)"\)/g)].map((m) => m[1]);
     /*
-     * 10 now. The two most recent arrivals and why the blanket general limiter was
-     * not enough for either:
+     * 11 now. The most recent arrival and why the blanket general limiter was
+     * not enough:
+     *
+     *   supportChatLimiter ("support-chat") — the authenticated chatbot endpoint
+     *   calls OpenAI on every request and can create tickets; a per-user throttle
+     *   bounds cost and queue flooding.
+     *
+     * Previous arrivals:
      *
      *   accountLookupLimiter ("account-lookup") — the lookup discloses a customer's
      *   name (and, before the same fix, their email) for a given account number.
@@ -191,8 +197,8 @@ describe("every limiter uses it", () => {
      *   since the person checking a statement is a landlord with no PulsePay
      *   account, and it returns a closing balance.
      */
-    expect(prefixes.length).toBe(10);
-    expect(new Set(prefixes).size).toBe(10);
+    expect(prefixes.length).toBe(11);
+    expect(new Set(prefixes).size).toBe(11);
   });
 });
 
