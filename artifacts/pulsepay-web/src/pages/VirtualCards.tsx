@@ -217,20 +217,18 @@ function CardVisual({ card, showDetails, revealedCard }: {
     "linear-gradient(160deg, #1A1A1C 0%, #0C0C0D 30%, #050505 55%, #0A0A0B 78%, #141416 100%)";
 
   /*
-   * Currency → colourway assignment: USD carries the coral/espresso colourway,
-   * NGN carries the brushed graphite black. This was briefly swapped the other
-   * way, then reverted: the app's own chrome (header, "Your Cards" hero, nav
-   * accents) is coral, so a coral Naira card sat inside a coral dashboard and
-   * disappeared into it — the card needs to read as a distinct physical object,
-   * not the same colour as the screen around it. USD, which is not the
-   * currency shown on the coral hero balance, is free to carry the brand
-   * colour without that clash.
+   * Currency → colourway assignment: NGN carries the coral/espresso colourway,
+   * USD carries the brushed graphite black — the original pairing. (This flag
+   * was swapped both ways in earlier revisions before settling back here; the
+   * fix for the coral-card-on-coral-dashboard clash lives on the dashboard's
+   * OWN hero banner, in the "Premium Hero / Header Section" block further
+   * down in this file, not in which currency gets which card colour.)
    *
    * Every visual decision below reads `coralTheme`, not the currency directly,
    * so a future re-pairing (e.g. once a physical card exists) only needs this
    * one line changed.
    */
-  const coralTheme = isUsd;
+  const coralTheme = !isUsd;
 
   const activeBg = coralTheme ? coralBg : graphiteBg;
 
@@ -2201,11 +2199,25 @@ export default function VirtualCards() {
   return (
     <Layout>
       <div className="max-w-md mx-auto pb-8">
-        {/* ── Premium Hero / Header Section ── */}
-        <div className="relative overflow-hidden rounded-b-3xl bg-primary px-5 pt-6 pb-8 -mx-4 mb-6 shadow-2xl">
-          {/* Decorative orbs */}
-          <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-primary/10 blur-3xl" />
-          <div className="absolute -left-8 bottom-0 w-32 h-32 rounded-full bg-primary/5 blur-2xl" />
+        {/*
+          ── Premium Hero / Header Section ──
+          Previously `bg-primary` (Pulse Coral) — the SAME colour as the NGN
+          card rendered a few rows below it, so a Naira-card customer saw the
+          card visually vanish into its own dashboard header. This surface and
+          the cards below it need to look like DIFFERENT objects, so the hero
+          gets its own colourway: a deep slate-navy, distinct in hue from both
+          the coral card (warm red-orange) and the graphite card (neutral
+          near-black) — it reads as premium banking chrome rather than either
+          card's colour. See the matching swap made and then reverted in the
+          card gradients themselves; this is the actual fix for that clash.
+        */}
+        <div
+          className="relative overflow-hidden rounded-b-3xl px-5 pt-6 pb-8 -mx-4 mb-6 shadow-2xl"
+          style={{ background: "linear-gradient(150deg, #232E42 0%, #161D2B 55%, #0E121C 100%)" }}
+        >
+          {/* Decorative orbs — white-on-navy highlights, not a competing brand hue */}
+          <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-white/[0.05] blur-3xl" />
+          <div className="absolute -left-8 bottom-0 w-32 h-32 rounded-full bg-primary/10 blur-2xl" />
           <div className="absolute right-4 top-4 w-20 h-20 rounded-full bg-white/[0.03]" />
 
           {/* Header row */}
